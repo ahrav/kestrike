@@ -1,6 +1,6 @@
 //! The host-side records of a hardware campaign: the observer log of an episode, the host reservation,
 //! the custody markers that quarantine the host, and the identity of a launch. The FIS controller
-//! starts `scripts/hardware-lane.py`, which writes the same log and markers.
+//! starts the hardware lane, which writes the same log and markers.
 //!
 //! - [`Observer::append`] writes one JSON object and a line feed behind the log's last byte under an
 //!   exclusive `flock`, so the event stands on a line of its own where the log is empty or ends at a
@@ -83,6 +83,7 @@ mod within;
 
 pub use clock::{Clocks, System};
 pub use custody::{BOOT_ID, CustodyError, boot_id, held_custody, held_custody_strict};
+pub(crate) use custody::{group_census, holds_memory, is_pid_name, pid, stat_fields};
 pub use facts::{FactsError, Kernel, device_identities, host_facts, read};
 pub use launch::{RevisionError, git_revision, git_revision_until, mappings_facts};
 pub use marker::{
@@ -92,4 +93,8 @@ pub(crate) use observer::past;
 pub use observer::{EventError, NODE, Observer, ObserverError, POLL};
 pub use registry::registry_rows;
 pub use reservation::{Reservation, reserve_host};
-pub use stop::{Custody, Leader, Marked, StopError, group_alive, group_running, stopped};
+pub(crate) use stop::send;
+pub use stop::{
+    Custody, Leader, Marked, StopError, dumping, group_alive, group_dumping, group_running,
+    stop_proved, stopped,
+};

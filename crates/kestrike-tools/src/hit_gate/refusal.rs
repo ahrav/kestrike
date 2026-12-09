@@ -1,20 +1,22 @@
-//! The gate's refusal. Its [`Kind`] says who words its sentence: the gate's rules, or the library where
-//! those rules word none.
+//! A [`Refusal`] is immutable: it keeps the sentence and the [`Kind`] its constructor set. Only
+//! [`Refusal::unfit`] sets the unfit mark, on a fault with an empty sentence.
 
 use std::fmt;
 
 use crate::json::Unfit;
 use crate::text::Text;
 
-/// Who words a refusal's sentence.
+/// The outcome a refusal covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A sentence of the gate's rules: a path that does not open, a file of another kind, over its limit
-    /// or grown while it was read, bytes that are no JSON, or the manifest check's own refusal.
+    /// An input that a rule refuses. The readers' refusals are examples: a path that does not open, a
+    /// file of another kind, over its limit or growing during the read, invalid JSON, and every
+    /// manifest check refusal, including a report that the check cannot read a value's kind.
     Refused,
-    /// The library's sentence for an outcome the gate's rules word no sentence for: a failed status, read
-    /// or close of an opened file, a manifest check error without a sentence, a catalog of another shape,
-    /// or a lookup of an array or an object among the obligation ids.
+    /// A failure outside the gate's rules. The readers' faults are examples: a failed status, read or
+    /// close of an opened file, a manifest check error without a sentence, a catalog of another shape,
+    /// or a lookup of an array or an object among the obligation ids. [`Refusal::unfit`] makes the
+    /// marked fault of a failed reservation.
     Fault,
 }
 

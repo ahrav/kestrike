@@ -5161,11 +5161,11 @@ fn attached_as(
     s
 }
 
-fn opened_record(shard: Shard) -> Shared {
+fn opened_record(shard: Shard, attempts: u32) -> Shared {
     let store = Shared::new();
     let seeded = ShardRecord {
         shard,
-        attempts: 1,
+        attempts,
         checkpoint: Some(prior()),
         cut: 40,
         ..record()
@@ -5190,7 +5190,7 @@ fn log_state(
 #[test]
 fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures_storage() {
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let store = opened_record(shard());
+        let store = opened_record(shard(), 1);
         let mut host = client(&store);
         let layout = *suffix_set(1).layout();
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
@@ -5261,7 +5261,7 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
 #[test]
 fn a_later_storage_that_publishes_the_earlier_pair_opens_the_earlier_tenures_read_and_set() {
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let store = opened_record(shard());
+        let store = opened_record(shard(), 1);
         let mut host = client(&store);
         let layout = *suffix_set(1).layout();
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
@@ -5300,7 +5300,7 @@ fn a_later_storage_that_publishes_the_earlier_pair_opens_the_earlier_tenures_rea
 fn an_opening_with_a_set_and_a_record_of_another_shard_is_refused() {
     let other = Shard::new(shard().get() + 1).unwrap();
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let store = opened_record(other);
+        let store = opened_record(other, 1);
         let mut host = client(&store);
         let layout = *suffix_set(1).layout();
         let mut possible = PossiblyNamed::new((other, SESSION), layout, Some(prior()));
@@ -5342,7 +5342,7 @@ fn an_opening_with_a_set_and_a_record_of_another_shard_is_refused() {
 fn an_opening_under_the_attached_pair_over_a_read_its_set_does_not_hold_is_refused_unplaced() {
     let other = Shard::new(shard().get() + 1).unwrap();
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let store = opened_record(other);
+        let store = opened_record(other, 1);
         let mut host = client(&store);
         let layout = *suffix_set(1).layout();
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
@@ -5376,7 +5376,7 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
         ..own()
     };
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let store = opened_record(shard());
+        let store = opened_record(shard(), 1);
         let mut host = client(&store);
         let layout = *suffix_set(1).layout();
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
@@ -5427,7 +5427,7 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
 #[test]
 fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let store = opened_record(shard());
+        let store = opened_record(shard(), 1);
         let mut host = client(&store);
         let layout = *suffix_set(1).layout();
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
@@ -5461,14 +5461,7 @@ fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
 fn an_opening_over_a_later_tenures_read_and_set_is_refused_on_an_earlier_tenures_storage() {
     let generation = (2 << 32) | (LATER & u64::from(u32::MAX));
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let store = Shared::new();
-        let seeded = ShardRecord {
-            attempts: 2,
-            checkpoint: Some(prior()),
-            cut: 40,
-            ..record()
-        };
-        client(&store).create_shard(seeded).unwrap();
+        let store = opened_record(shard(), 2);
         let mut host = client(&store);
         let second = Target {
             attempts: 2,
@@ -5520,7 +5513,7 @@ fn an_opening_over_a_later_tenures_read_and_set_is_refused_on_an_earlier_tenures
 #[test]
 fn an_opening_over_the_log_its_tenure_opened_returns_unopened_with_no_request() {
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let store = opened_record(shard());
+        let store = opened_record(shard(), 1);
         let mut host = client(&store);
         let layout = *suffix_set(1).layout();
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));

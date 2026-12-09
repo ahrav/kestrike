@@ -290,8 +290,14 @@ fn a_start_reads_its_token_in_the_directory_it_made() {
     let mut command = Command::new("/bin/true");
     let start = Start::of(&mut command, "A_HELD_START");
     let aside = start.place.with_extension("aside");
-    fs::rename(&start.place, &aside).expect("the directory is moved aside");
-    fs::create_dir(&start.place).expect("a directory takes the path");
+    let swap = || {
+        fs::rename(&start.place, &aside).expect("the directory is moved aside");
+        fs::create_dir(&start.place).expect("a directory takes the path");
+    };
+    assert!(
+        !start.own.taken_behind(&start.place, &swap),
+        "an empty directory that takes the path between the lookups shows no claim"
+    );
     assert!(!unclaimed(&start.place), "the path names no token");
     assert!(
         start.own.holds_token(),
@@ -368,6 +374,10 @@ fn a_token_is_a_regular_file_of_the_starter_s_digits_alone() {
     }
     fs::write(&token, [0xff, 0xfe]).expect("the token is written");
     assert_eq!(asked(&place.0), None, "bytes that are no text");
+    fs::write(&token, "0").expect("the token is written");
+    let none = claimed_by(place.0.as_os_str().to_owned(), 0);
+    assert_eq!(none, None, "a parent that reads as 0");
+    assert_eq!(fs::read_to_string(&token).ok().as_deref(), Some("0"));
     fs::write(&token, own.to_string()).expect("the token is written");
     let linked = Removed::new("linked");
     std::os::unix::fs::symlink(&token, linked.0.join(TOKEN)).expect("the link is made");
@@ -377,10 +387,11 @@ fn a_token_is_a_regular_file_of_the_starter_s_digits_alone() {
     // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
     let made = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
-    for refused in [linked.0.clone(), other.0.clone()] {
+    let entries = [linked.0.clone(), other.0.clone()];
+    for (refused, parent) in entries.iter().flat_map(|entry| [(entry, own), (entry, 0)]) {
         let asked = refused.clone();
         let ended = within(Duration::from_secs(60), move || {
-            std::panic::catch_unwind(|| claimed_by(asked.into_os_string(), own))
+            std::panic::catch_unwind(|| claimed_by(asked.into_os_string(), parent))
         });
         let payload = ended.expect_err("an entry that is no regular file is refused");
         let message = payload

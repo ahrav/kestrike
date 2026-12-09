@@ -40,9 +40,12 @@ pub(super) const TOOL: &str = "host-stop-controller: ";
 /// restoration pending, 1 for an abort, 2 for a refusal or a signal raised before the run starts to
 /// make `injection/`. For `restore`:
 /// 0 for a restoration written; 1 for a restoration not shown within its bound, cut by a signal in
-/// the caller check or the poll, or unwritten, which can leave a linked mark standing, and for a
-/// restoration written after the seal that ends observation, which stands. For `seal`: 0 for a seal
-/// written; 1 for a seal unwritten or left standing with its durability unknown; 2 for a signal
+/// the caller check or the poll, or unwritten, which can leave a linked mark standing or a mark
+/// that may stand. `restore` also returns 1 if it writes a restoration after a seal required to
+/// name that restoration ([`must_be_sealed`](crate::gameday::must_be_sealed)). The restoration
+/// mark remains in place. For `seal`: 0 for a seal
+/// written; 1 for a seal unwritten, left standing with its durability unknown, or left as a mark
+/// that may stand; 2 for a signal
 /// raised between the lock's take and the read that ends the seal's armed span, which follows the
 /// last of the seal's checks and precedes the mark's write. Every
 /// command returns 2 for a refusal and for an
@@ -160,11 +163,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         if !self.written.is_empty() {
             return Err(Halt::order("a run starts with marks written"));
         }
-        self.cx.record.arm();
-        let read = self.before_injection(package, evidence);
-        let read = self.raised(read);
-        self.cx.record.disarm();
-        let (root, run, roles) = read?;
+        let (root, run, roles) = self.armed(|c| c.before_injection(package, evidence))?;
         let injection = beside(&root, "injection");
         self.cx.record.hold();
         if let Err(error) = self.cx.files.mkdir(&injection) {
@@ -186,6 +185,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         });
         self.cx.record.disarm();
         self.cx.record.end_hold();
+        let mut may_stand = None;
         let (cause, guardrail, detail) = match ended {
             Ok(code) => return Ok(code),
             Err(Halt::Aborted(aborted)) => (
@@ -196,10 +196,15 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             Err(Halt::Interrupted(raised)) => {
                 ("signal", None, Text::from(format!("signal {raised}")))
             }
-            Err(halt) => ("exception", None, halt_text(halt)),
+            Err(halt) => {
+                if let Halt::Fault(Fault::MayStand(sentence)) = &halt {
+                    may_stand = Some(sentence.clone());
+                }
+                ("exception", None, halt_text(halt))
+            }
         };
         if self.written.contains(&"roles") {
-            let code = self.abort(cause, guardrail, &detail);
+            let code = self.abort(cause, guardrail, &detail, may_stand);
             drop(held);
             return Ok(code);
         }
@@ -385,11 +390,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     /// `run` starts before making `injection/` ends with the roles' write, and `stopped.json` is
     /// written unarmed.
     fn inject(&mut self, root: &Path, run: &Run, roles: &Value) -> Result<u8, Halt> {
-        self.cx.record.arm();
-        let observed = self.observed(root, run, roles);
-        let observed = self.raised(observed);
-        self.cx.record.disarm();
-        let stopped = observed?;
+        let stopped = self.armed(|c| c.observed(root, run, roles))?;
         self.mark("stopped", &stopped)?;
         let end = exact(member(member_object(run.package(), "run"), "end"))
             .expect("the package check admitted the run window's end");
@@ -618,7 +619,13 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     /// lone surrogate has no UTF-8 form, which the mark's layout requires; the cut can end inside an
     /// escape. The escape reads at most [`DETAIL_MAX`] code points of the detail. It makes no call
     /// that changes an instance; returns 1.
-    fn abort(&mut self, cause: &'static str, guardrail: Option<Text>, detail: &Text) -> u8 {
+    fn abort(
+        &mut self,
+        cause: &'static str,
+        guardrail: Option<Text>,
+        detail: &Text,
+        may_stand: Option<Text>,
+    ) -> u8 {
         self.deadline = None;
         let mut text = if !self.sent {
             Text::from("no stop request was sent")
@@ -658,12 +665,23 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         mark.insert("time", Value::Float(time));
         mark.insert("detail", Value::String(cut.clone()));
         let mark = Value::Object(mark);
-        self.abort_mark("abort", &mark);
+        if let Some(line) = self.abort_mark("abort", &mark) {
+            self.cx.say(Stream::Err, &line);
+        }
+        let mut retried = None;
         if let Some(shown) = self.shown.clone()
             && self.written.contains(&"abort")
             && !self.written.contains(&"stopped")
         {
-            self.abort_mark("stopped", &shown);
+            retried = self.abort_mark("stopped", &shown);
+        }
+        // The abort mark caps its detail at `DETAIL_MAX` characters, which a long evidence path
+        // can reach inside the sentence, so standard error takes the sentence whole.
+        if let Some(sentence) = may_stand {
+            self.cx.say(Stream::Err, &text!(TOOL, sentence));
+        }
+        if let Some(line) = retried {
+            self.cx.say(Stream::Err, &line);
         }
         let mut line = Text::from(format!("{TOOL}aborted on {cause}"));
         if let Some(guardrail) = &guardrail {
@@ -700,24 +718,26 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
-    /// Writes the mark `name` in the abort path, and prints on standard error a line that says it
-    /// stands with its durability unknown or is unwritten when the write fails or panics. A write
+    /// Writes the mark `name` in the abort path, and returns the line for standard error that says it
+    /// stands with its durability unknown, may stand or is unwritten when the write fails or
+    /// panics. For a mark absent from `self.written`, the line says `may stand` if this write or
+    /// an earlier write of the same mark in this run ended with a link of unknown outcome. A write
     /// that panics inside its hold leaves the record unheld.
-    fn abort_mark(&mut self, name: &'static str, value: &Value) {
+    fn abort_mark(&mut self, name: &'static str, value: &Value) -> Option<Text> {
         let wrote = caught(|| self.mark(name, value));
         self.cx.record.end_hold();
-        let Err(halt) = wrote else {
-            return;
-        };
-        let failed = halt_text(halt);
+        let halt = wrote.err()?;
         let standing = if self.written.contains(&name) {
             "stands with its durability unknown"
+        } else if self.may_stand.contains(&name) {
+            "may stand"
         } else {
             "is unwritten"
         };
+        let failed = halt_text(halt);
         let mut line = Text::from(format!("{TOOL}{name}.json {standing}: "));
         line.push_text(&failed);
-        self.cx.say(Stream::Err, &line);
+        Some(line)
     }
 }
 

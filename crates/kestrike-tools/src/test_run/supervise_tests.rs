@@ -19,7 +19,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Supervised, concluded, supervised};
+use super::{GRACE, Supervised, concluded, supervised};
 use crate::environ::Environ;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
@@ -291,6 +291,7 @@ fn a_leader_that_another_waiter_reaped_is_a_fault() {
             OsStr::new("/bin/true"),
             Ok(waited),
             Ok(GroupStopped::ReapedElsewhere),
+            false,
         );
         assert_eq!(
             outcome.map(drop),
@@ -333,7 +334,7 @@ fn a_conclusion_gives_the_stop_s_fault_then_the_failed_read_then_the_signal_then
             &signalled,
             Ok(Leader::Running),
             reaped(0),
-            interrupted,
+            interrupted.clone(),
         ),
         (
             "a failed read",
@@ -344,10 +345,17 @@ fn a_conclusion_gives_the_stop_s_fault_then_the_failed_read_then_the_signal_then
         ),
         (
             "a leader that outlived the stop",
-            &signalled,
+            &quiet,
             unread(),
             Ok(GroupStopped::Running),
             unstopped("its leader outlived the stop"),
+        ),
+        (
+            "a leader that outlived the stop behind a recorded signal",
+            &signalled,
+            unread(),
+            Ok(GroupStopped::Running),
+            interrupted,
         ),
         (
             "a failed stop",
@@ -365,8 +373,31 @@ fn a_conclusion_gives_the_stop_s_fault_then_the_failed_read_then_the_signal_then
         ),
     ];
     for (row, interrupt, waited, stopped, expected) in rows {
-        let outcome = concluded(interrupt, OsStr::new("/bin/true"), waited, stopped);
-        assert_eq!(outcome.map(|done| exited(Ok(done))), expected, "{row}");
+        let outcome = concluded(interrupt, OsStr::new("/bin/true"), waited, stopped, false);
+        let outcome = outcome.map(|timed| match timed {
+            super::Timed::Within(done) => exited(Ok(done)),
+            super::Timed::Expired => panic!("{row}: no expiry under a wait that reached no limit"),
+        });
+        assert_eq!(outcome, expected, "{row}");
+    }
+    for (row, stopped) in [
+        ("an expired wait behind a reap", reaped(0)),
+        (
+            "an expired wait behind a leader that outlived the stop",
+            Ok(GroupStopped::Running),
+        ),
+    ] {
+        let outcome = concluded(
+            &quiet,
+            OsStr::new("/bin/true"),
+            Ok(Leader::Running),
+            stopped,
+            true,
+        );
+        assert!(
+            matches!(outcome, Ok(super::Timed::Expired)),
+            "{row}: {outcome:?}"
+        );
     }
 }
 
@@ -837,8 +868,8 @@ fn a_relative_entry_of_the_given_path_is_read_against_the_child_s_directory() {
 
 /// A program with an interpreter line that is found along `PATH` gets as its script operand the
 /// candidate the search tried: an absolute entry, a `/` and the name; a relative entry, a `/` and
-/// the name, read against the child's working directory; the name alone for an empty entry; and
-/// an entry that ends in a `/`, a second `/` and the name.
+/// the name, read against the child's working directory; `./` and the name for an empty entry;
+/// and an entry that ends in a `/` and the name, with no second `/`.
 #[test]
 fn a_script_found_along_the_path_is_named_by_the_candidate_the_search_tried() {
     let scratch = Scratch::new("test-run-operand");
@@ -849,15 +880,13 @@ fn a_script_found_along_the_path_is_named_by_the_candidate_the_search_tried() {
     absolute.push("/tool");
     let mut slashed = entry.clone();
     slashed.push("/");
-    let mut doubled = entry.clone();
-    doubled.push("//tool");
     let rows = [
-        ("an absolute entry", entry, &scratch.0, absolute),
+        ("an absolute entry", entry, &scratch.0, absolute.clone()),
         (
             "an entry that ends in a slash",
             slashed,
             &scratch.0,
-            doubled,
+            absolute,
         ),
         (
             "a relative entry",
@@ -865,7 +894,7 @@ fn a_script_found_along_the_path_is_named_by_the_candidate_the_search_tried() {
             &scratch.0,
             "bin/tool".into(),
         ),
-        ("an empty entry", OsString::new(), &bin, "tool".into()),
+        ("an empty entry", OsString::new(), &bin, "./tool".into()),
     ];
     for (row, path, cwd, operand) in rows {
         let out = scratch.0.join("out");
@@ -892,7 +921,6 @@ fn a_script_found_along_the_path_is_named_by_the_candidate_the_search_tried() {
 /// and no child held: a searched name of more than `NAME_MAX` bytes gives `ENAMETOOLONG`, where
 /// the search of the one missing `PATH` entry gives `ENOENT` for a short name, and a NUL byte in a
 /// variable's value gives `InvalidInput`.
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn a_command_the_last_hook_refuses_is_unstarted_with_both_files_truncated() {
     let scratch = Scratch::new("test-run-refusal");
@@ -994,4 +1022,288 @@ fn the_child_starts_with_sigxfsz_at_its_default_under_a_caller_that_ignores_it()
         !ignores("supervised.out"),
         "the supervised child holds SIGXFSZ at its default"
     );
+}
+
+fn timed_in(
+    scratch: &Scratch,
+    interrupt: &Interrupt,
+    argv: &[OsString],
+    limit: Option<Duration>,
+    held: &mut dyn FnMut(&Child),
+) -> Result<super::Timed, Stop> {
+    super::timed(
+        interrupt,
+        argv,
+        &scratch.0.join("out"),
+        &scratch.0.join("err"),
+        Some(&scratch.0),
+        &environ(scratch),
+        limit,
+        held,
+    )
+}
+
+/// The leader is a shell that ignores SIGTERM and writes the wait status of its child to `ended`
+/// in the scratch directory. The child is a shell that `env` starts with SIGTERM at its default;
+/// it creates `ready` and replaces itself with a `sleep`, which keeps that disposition. The hook
+/// returns once `ready` exists, so the stop's SIGTERM finds the leader's trap set and the child's
+/// SIGTERM at its default. `timed` sets the deadline before it calls the hook, so time spent
+/// waiting for `ready` counts toward the limit. A status of 128 plus SIGTERM shows that SIGTERM
+/// ended the child, and `ended` shows that the leader survived SIGTERM long enough to record the
+/// status. A child that outlives the SIGTERM holds the leader in its wait until the group's
+/// SIGKILL ends both, so the leader writes no `ended`.
+#[test]
+fn a_timed_wait_that_reaches_its_limit_expires_and_reaps_the_leader() {
+    let scratch = Scratch::new("test-run-expiry");
+    let ready = scratch.0.join("ready");
+    let mut pinned = None;
+    let begun = Instant::now();
+    let outcome = timed_in(
+        &scratch,
+        &Interrupt::new(),
+        &words(&[
+            "/bin/sh",
+            "-c",
+            "trap '' TERM; /usr/bin/env --default-signal=TERM /bin/sh -c \
+             ': > ready; exec /usr/bin/sleep 60'; echo \"$?\" > ended",
+        ]),
+        Some(Duration::from_millis(200)),
+        &mut |child| {
+            pinned = Some(Pinned::child(child));
+            let waited = Instant::now();
+            while !ready.exists() {
+                assert!(waited.elapsed() < LIMIT, "the child creates `ready`");
+                thread::sleep(Duration::from_millis(10));
+            }
+        },
+    );
+    assert!(matches!(outcome, Ok(super::Timed::Expired)), "{outcome:?}");
+    assert!(begun.elapsed() >= Duration::from_millis(200));
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("ended")).ok(),
+        Some(format!("{}\n", 128 + libc::SIGTERM)),
+        "SIGTERM ends the sleep, and the shell exits with no SIGKILL"
+    );
+    assert!(
+        pinned.expect("the hook ran").reaped(),
+        "timed reaped the leader"
+    );
+}
+
+/// `Duration::MAX` overflows the deadline calculation; `timed` still returns the leader's exit status.
+#[test]
+fn a_leader_that_exits_within_the_limit_gives_its_status() {
+    let scratch = Scratch::new("test-run-within");
+    for limit in [Duration::from_secs(60), Duration::MAX] {
+        let outcome = timed_in(
+            &scratch,
+            &Interrupt::new(),
+            &words(&["/bin/sh", "-c", "/usr/bin/sleep 0.2; exit 7"]),
+            Some(limit),
+            &mut |_| (),
+        );
+        assert!(
+            matches!(outcome, Ok(super::Timed::Within(Supervised::Exited(7)))),
+            "{limit:?}: {outcome:?}"
+        );
+    }
+}
+
+/// The hook waits for the leader to exit before `timed` reads its state, so the read observes the exit
+/// despite the zero limit.
+#[test]
+fn a_leader_the_last_read_finds_ended_is_an_exit_past_the_limit() {
+    let scratch = Scratch::new("test-run-ended");
+    let outcome = timed_in(
+        &scratch,
+        &Interrupt::new(),
+        &words(&["/bin/sh", "-c", "exit 5"]),
+        Some(Duration::ZERO),
+        &mut |child| assert!(ends(&Pinned::child(child)), "the leader exits"),
+    );
+    assert!(
+        matches!(outcome, Ok(super::Timed::Within(Supervised::Exited(5)))),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_signal_recorded_by_the_limit_refuses_ahead_of_expiry() {
+    let scratch = Scratch::new("test-run-signal-limit");
+    for recorded in [true, false] {
+        let interrupt = Interrupt::new();
+        if recorded {
+            interrupt.record(libc::SIGTERM);
+        }
+        let outcome = timed_in(
+            &scratch,
+            &interrupt,
+            &words(&["/usr/bin/sleep", "60"]),
+            Some(Duration::ZERO),
+            &mut |_| (),
+        );
+        if recorded {
+            assert_eq!(outcome.err(), Some(Stop::interrupted(libc::SIGTERM)));
+        } else {
+            assert!(matches!(outcome, Ok(super::Timed::Expired)), "{outcome:?}");
+        }
+    }
+}
+
+fn reread_in(scratch: &Scratch, reads_again: bool) -> Result<super::Timed, Stop> {
+    let pinned = std::cell::OnceCell::new();
+    let go = scratch.0.join("go");
+    super::timed_with(
+        &Interrupt::new(),
+        &words(&[
+            "/bin/sh",
+            "-c",
+            "end=$(($(/usr/bin/date +%s) + 60)); until [ -e go ]; do \
+             [ \"$(/usr/bin/date +%s)\" -lt \"$end\" ] || exit 9; /usr/bin/sleep 0.01; done; exit 7",
+        ]),
+        &scratch.0.join("out"),
+        &scratch.0.join("err"),
+        Some(&scratch.0),
+        &environ(scratch),
+        Some(Duration::ZERO),
+        &mut |child| {
+            pinned
+                .set(Pinned::child(child))
+                .expect("the hook runs once");
+        },
+        &mut |pid| {
+            File::create_new(&go)?;
+            assert!(
+                ends(pinned.get().expect("the hook ran")),
+                "the leader exits"
+            );
+            if reads_again {
+                crate::process::leader(pid)
+            } else {
+                Ok(Leader::Running)
+            }
+        },
+        &mut crate::process::stop_group,
+    )
+}
+
+/// The zero limit ends the wait at its first read, while the leader still waits for the file `go`.
+/// The further read creates `go` and waits for the leader's exit before it reads the state, so the
+/// exit falls behind the cutoff and between the two reads. The control arm waits for the same exit
+/// and returns `Leader::Running` in place of the further read. A leader that finds no `go` within
+/// 60 s exits 9, so a wait that loses its limit ends the case with that status.
+#[test]
+fn a_leader_that_exits_behind_the_last_sample_gives_its_exit() {
+    let read = reread_in(&Scratch::new("test-run-reread"), true);
+    assert!(
+        matches!(read, Ok(super::Timed::Within(Supervised::Exited(7)))),
+        "{read:?}"
+    );
+    let sampled = reread_in(&Scratch::new("test-run-sampled"), false);
+    assert!(matches!(sampled, Ok(super::Timed::Expired)), "{sampled:?}");
+}
+
+type Stopping = Option<(Option<Duration>, bool)>;
+
+type Outlived<'a> = (&'a str, &'a [&'a str], bool, Option<Duration>, Option<i32>);
+
+fn outlived_in(
+    scratch: &Scratch,
+    interrupt: &Interrupt,
+    program: &[&str],
+    limit: Option<Duration>,
+    during: Option<i32>,
+) -> (Result<super::Timed, Stop>, Stopping) {
+    let mut pinned = None;
+    let mut stopping = None;
+    let outcome = super::timed_with(
+        interrupt,
+        &words(program),
+        &scratch.0.join("out"),
+        &scratch.0.join("err"),
+        Some(&scratch.0),
+        &environ(scratch),
+        limit,
+        &mut |child| pinned = Some(Pinned::child(child)),
+        &mut crate::process::leader,
+        &mut |_, stop| {
+            stopping = Some((stop.reap(), stop.kills_leader()));
+            if let Some(signal) = during {
+                assert_eq!(interrupt.recorded(), None, "no signal ahead of the stop");
+                interrupt.record(signal);
+            }
+            Ok(GroupStopped::Running)
+        },
+    );
+    let pinned = pinned.expect("the hook ran");
+    if !pinned.ended() {
+        assert_eq!(pinned.signal(libc::SIGKILL).ok(), Some(true));
+    }
+    let mut status: libc::c_int = 0;
+    // SAFETY: `waitpid` writes the wait status into `status`, a live `c_int` that the call borrows
+    // for its duration, and reaps `pinned.pid`, a child of this process that no other wait reaped.
+    let reaped = unsafe { libc::waitpid(pinned.pid, &raw mut status, 0) };
+    assert_eq!(reaped, pinned.pid, "the case reaps the stand-in");
+    pinned.released();
+    (outcome, stopping)
+}
+
+/// The stop's reap waits at most [`GRACE`] behind a SIGKILL through the leader's identity. A leader
+/// that outlives that bound gives the interruption where a signal is recorded ahead of the stop or
+/// during it, else the expiry behind a wait that reached its limit, else the fault that names the
+/// stop it outlived.
+#[test]
+fn a_leader_that_outlives_the_reap_s_bound_gives_the_expiry_or_the_interruption() {
+    const SLEEP: &[&str] = &["/usr/bin/sleep", "60"];
+    let interrupted = Some(Err(Stop::interrupted(libc::SIGTERM)));
+    let rows: [Outlived<'_>; 5] = [
+        ("an expired wait", SLEEP, false, Some(Duration::ZERO), None),
+        (
+            "a signal ahead of an unbounded wait",
+            SLEEP,
+            true,
+            None,
+            None,
+        ),
+        (
+            "a signal ahead of a bounded wait",
+            SLEEP,
+            true,
+            Some(Duration::ZERO),
+            None,
+        ),
+        (
+            "a signal during the stop",
+            SLEEP,
+            false,
+            Some(Duration::ZERO),
+            Some(libc::SIGTERM),
+        ),
+        ("neither", &["/bin/true"], false, None, None),
+    ];
+    for (row, program, signalled, limit, during) in rows {
+        let interrupt = Interrupt::new();
+        if signalled {
+            interrupt.record(libc::SIGTERM);
+        }
+        let scratch = Scratch::new("test-run-outlived");
+        let (outcome, stopping) = outlived_in(&scratch, &interrupt, program, limit, during);
+        assert_eq!(stopping, Some((Some(GRACE), true)), "{row}");
+        match row {
+            "an expired wait" => {
+                assert!(
+                    matches!(outcome, Ok(super::Timed::Expired)),
+                    "{row}: {outcome:?}"
+                );
+            }
+            "neither" => assert_eq!(
+                outcome.err(),
+                Some(Stop::Fault(Text::from(
+                    "supervise: the group of /bin/true cannot be stopped: its leader outlived the stop"
+                ))),
+                "{row}"
+            ),
+            _ => assert_eq!(Some(outcome.map(drop)), interrupted.clone(), "{row}"),
+        }
+    }
 }

@@ -1,5 +1,5 @@
 //! Python-style `len`, `int`, `round`, `repr`, `str`, the type's name and truth for JSON values, their
-//! equality and order ([`equal`], [`same`] and [`less`]), `repr` and the format `g` for floats, [`hexdigest`] for the SHA-256 hex of bytes, [`say`], which writes one
+//! equality and order ([`equal`], [`same`], [`less`] and [`sorted`]), `repr` and the format `g` for floats, [`hexdigest`] for the SHA-256 hex of bytes, [`say`], which writes one
 //! line with its control characters and surrogates escaped, and the digit rules of a string:
 //! [`isdigit`], [`digit_value`], [`ascii_digits`], [`int_digits`] and [`decimal`], which reads a run
 //! through [`int_digits`].
@@ -7,6 +7,7 @@
 //! A JSON value stands for the Python value `json.loads` gives for it: an object is a `dict`, an array
 //! a `list`, `null` is `None`, and an integer, a float, a boolean and a string are Python's own.
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::fmt::{self, Write as _};
 use std::io::{self, Write};
@@ -58,7 +59,12 @@ pub fn int(value: &Value) -> Result<Integer, String> {
             return Err("int() takes a string or a number".to_owned());
         }
     };
-    let refused = || format!("invalid literal for int() with base 10: {}", text.repr());
+    let refused = || {
+        format!(
+            "invalid literal for int() with base 10: {}",
+            text.repr_prefix(200)
+        )
+    };
     let trimmed = text
         .to_str()
         .ok_or_else(refused)?
@@ -354,6 +360,23 @@ fn push_value_repr(value: &Value, out: &mut String) {
     }
 }
 
+/// The code points that Python 3.9's `repr` escapes as unassigned: those Unicode 13.0 had not
+/// assigned, and the noncharacters.
+static UNASSIGNED: LazyLock<Class> = LazyLock::new(|| Class::new(r"[\p{Cn}\P{age:13.0}]"));
+
+/// `value` as Python 3.9's `repr` writes it: [`repr`] with each [`UNASSIGNED`] code point
+/// written as its `\u` or `\U` escape.
+pub fn repr_3_9(value: &Value) -> String {
+    repr(value)
+        .chars()
+        .map(|c| match u32::from(c) {
+            _ if !UNASSIGNED.contains(c) => c.to_string(),
+            code @ ..=0xFFFF => format!("\\u{code:04x}"),
+            code => format!("\\U{code:08x}"),
+        })
+        .collect()
+}
+
 /// `type_name` is the name Python gives the type of the value, `type(value).__name__`: `dict`, `list`,
 /// `str`, `int`, `float`, `bool` or `NoneType`.
 pub fn type_name(value: &Value) -> &'static str {
@@ -626,6 +649,84 @@ pub fn less(left: &Value, right: &Value) -> Option<bool> {
             _ => return Some(compare(&number(left)?, &number(right)?) == Some(Ordering::Less)),
         }
     }
+}
+
+/// `sorted` orders `items` by [`less`] in the steps by which CPython 3.9 sorts a list of fewer than
+/// 64 items: the run at the start, which is reversed where it strictly descends, then each later
+/// item placed by a binary search for the last position it is not below. Where the items have one
+/// order the result is the list Python's `sorted` gives, equal items in their first order.
+///
+/// A `NaN` is below and above no number, so with one among the items the result depends on which
+/// pairs are compared, and so does whether two items without an order ever meet. These steps compare
+/// the pairs CPython compares, so a list of fewer than 64 items gets CPython's result, `NaN` or not.
+/// CPython merges runs from 64 items on, so a longer list that holds a `NaN` can get another order
+/// here than CPython's, and where its items are arrays a type error that CPython's merge passes by,
+/// or the reverse.
+///
+/// Both statements of CPython's result hold where CPython completes each comparison. CPython raises
+/// a recursion error on a comparison of arrays nested past its recursion limit, which depends on the
+/// interpreter's settings and its call stack; `less` compares such arrays.
+///
+/// # Errors
+///
+/// The first compared pair `less` cannot order, as the two items of the list themselves.
+pub fn sorted<T: Borrow<Value>>(mut items: Vec<T>) -> Result<Vec<T>, Unordered<T>> {
+    match order(&mut items) {
+        Ok(()) => Ok(items),
+        Err((later, earlier)) => {
+            // `later` is the higher index, so its removal leaves the item at `earlier` in place.
+            let later = items.swap_remove(later);
+            let earlier = items.swap_remove(earlier);
+            Err(Unordered { later, earlier })
+        }
+    }
+}
+
+/// Two items of a list that [`less`] cannot order, by their places in the list when [`sorted`]
+/// compared them.
+#[derive(Debug, PartialEq)]
+pub struct Unordered<T> {
+    pub later: T,
+    pub earlier: T,
+}
+
+/// Orders `items` in place by the steps of [`sorted`].
+///
+/// # Errors
+///
+/// The places of the first compared pair `less` cannot order: the later item's, which is the higher,
+/// then the earlier item's.
+fn order<T: Borrow<Value>>(items: &mut [T]) -> Result<(), (usize, usize)> {
+    let below = |items: &[T], later: usize, earlier: usize| {
+        less(items[later].borrow(), items[earlier].borrow()).ok_or((later, earlier))
+    };
+    if items.len() < 2 {
+        return Ok(());
+    }
+    let mut run = 2;
+    if below(items, 1, 0)? {
+        while run < items.len() && below(items, run, run - 1)? {
+            run += 1;
+        }
+        items[..run].reverse();
+    } else {
+        while run < items.len() && !below(items, run, run - 1)? {
+            run += 1;
+        }
+    }
+    for placed in run..items.len() {
+        let (mut low, mut high) = (0, placed);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if below(items, placed, middle)? {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        items[low..=placed].rotate_right(1);
+    }
+    Ok(())
 }
 
 /// The code points outside category `Nd` for which Python 3.9's `str.isdigit()` holds, under Unicode 13.0.

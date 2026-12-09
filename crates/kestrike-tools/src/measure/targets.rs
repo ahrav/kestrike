@@ -1,6 +1,5 @@
 //! [`Targets::read`] reads a kind's targets file, `{"kind": K, "targets": [ROW, ...]}`, in which
-//! each row is an object whose member `target` names one measure as `K.<measure>`.
-//! [`Targets::read`] accepts extra row members and uses only `target`.
+//! the member `id` names each row.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -40,6 +39,7 @@ pub enum Problem {
     Kind,
     Target,
     Repeated,
+    Retired,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +66,7 @@ impl fmt::Display for Refusal {
             Problem::Kind => write!(f, "names another kind than the workload file"),
             Problem::Target => write!(f, "names no measure of the file's kind"),
             Problem::Repeated => write!(f, "repeats an earlier target"),
+            Problem::Retired => write!(f, "the key is retired; a row names itself under id"),
         }
     }
 }
@@ -120,14 +121,17 @@ impl Targets {
         let mut ids = Vec::new();
         let mut seen = HashSet::new();
         for (at, row) in rows.iter().enumerate() {
-            let path = format!("targets[{at}].target");
+            let path = format!("targets[{at}].id");
             let Value::Object(fields) = row else {
                 return Err(refuse(
                     &format!("targets[{at}]"),
                     Problem::Type("an object"),
                 ));
             };
-            let id = match fields.iter().find(|(name, _)| name == "target") {
+            if fields.iter().any(|(name, _)| name == "target") {
+                return Err(refuse(&format!("targets[{at}].target"), Problem::Retired));
+            }
+            let id = match fields.iter().find(|(name, _)| name == "id") {
                 None => return Err(refuse(&path, Problem::Missing)),
                 Some((_, Value::Text(id))) => id,
                 Some(_) => return Err(refuse(&path, Problem::Type("a string"))),

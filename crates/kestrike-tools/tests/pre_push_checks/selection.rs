@@ -8,6 +8,7 @@ use super::guard::contract;
 use super::lines::{assert_plan, fixture, plan_row};
 use super::push::LINKS_REGISTRY;
 use super::repository::{Repository, STUB, ZERO, child, id};
+use super::sent::tracks_an_unrelated_root;
 
 const SELECTION: [Check; 2] = [Check::SelectTests, Check::Admit];
 
@@ -131,23 +132,15 @@ fn a_rust_path_holding_a_line_feed_runs_selection_checks() {
     );
 }
 
-/// `links` commits [`LINKS_REGISTRY`], its model `tla/Lifecycle.tla`, its cited file `crates/cited.rs`,
-/// the control model `tla/Other.tla` and the stub runner `tla/check.py`, then returns the commit.
 fn links(repository: &Repository) -> String {
     repository.commit(&[
         ("verification/models/links.json", LINKS_REGISTRY),
         ("tla/Lifecycle.tla", "Next == A\n"),
         ("tla/Other.tla", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
-        ("tla/check.py", STUB),
     ])
 }
 
-/// A model, a cited file and the registry select `Links`, and a change to `tla/Other.tla` yields an
-/// empty plan. A change to `tla/check.py` selects `SelectTests`, `Admit` and `Links`, a change under
-/// the links module selects `Links` and `LinksSelfTest`, a change to
-/// `crates/kestrike-tools/src/classes.rs` selects `Links`, and a change under the tool's cases selects
-/// `LinksSelfTest` alone.
 #[test]
 fn each_links_input_runs_its_checks() {
     if child().is_some() {
@@ -160,7 +153,7 @@ fn each_links_input_runs_its_checks() {
         "verification/models/links.json",
         "crates/cited.rs",
         "tla/Other.tla",
-        "tla/check.py",
+        "crates/kestrike-tools/src/tla_check/properties.rs",
         "tla/Lifecycle.tla",
         "crates/kestrike-tools/src/links/check.rs",
         "crates/kestrike-tools/tests/model_links/runs.rs",
@@ -175,7 +168,12 @@ fn each_links_input_runs_its_checks() {
         .map(|tip| (tip.as_str(), base.as_str()))
         .collect();
     let check = [Check::Links];
-    let loaded = [Check::SelectTests, Check::Admit, Check::Links];
+    let loaded = [
+        Check::SelectTests,
+        Check::Admit,
+        Check::Links,
+        Check::TlaCheck,
+    ];
     assert_plan(
         &repository,
         &id(module_path!(), "each_links_input_runs_its_checks"),
@@ -254,6 +252,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     repository.git(&["checkout", "-q", "--detach", &base]);
     let linked = links(&repository);
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     let every = [Check::SelectTests, Check::Admit, Check::Reconcile];
     let with = |more: &[Check]| every.iter().chain(more).copied().collect::<Vec<_>>();
     let all = with(&[
@@ -335,9 +334,6 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     );
 }
 
-/// A change under the directory of the helper the host stop cases start a test executable through runs
-/// both `Check::HostStop` and `Check::LinksSelfTest` at every tip because both suites use the helper
-/// to start tests. Both checks match `restart` as a complete path component.
 #[test]
 fn a_change_to_the_start_helper_alone_runs_the_links_and_the_host_stop_cases() {
     if child().is_some() {
@@ -355,7 +351,10 @@ fn a_change_to_the_start_helper_alone_runs_the_links_and_the_host_stop_cases() {
             "a_change_to_the_start_helper_alone_runs_the_links_and_the_host_stop_cases",
         ),
         &[(&helper, &base), (&beside, &helper)],
-        &[(&helper, &[Check::LinksSelfTest, Check::HostStop])],
+        &[(
+            &helper,
+            &[Check::LinksSelfTest, Check::HostStop, Check::TlaCheck],
+        )],
     );
 }
 
@@ -509,6 +508,7 @@ fn an_unreadable_links_registry_runs_the_links_check() {
     let broken = repository.commit(&[("verification/models/links.json", "not json")]);
     let head = repository.commit(&[("crates/plain.rs", "edited\n")]);
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     let every = [
         Check::SelectTests,
         Check::Admit,
@@ -543,6 +543,7 @@ fn a_new_branch_without_origin_main_runs_each_links_row_by_the_file_its_tip_hold
     let registry = links(&repository);
     let both = repository.commit(&[cases]);
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     let every = [Check::SelectTests, Check::Admit, Check::Reconcile];
     let with = |more: &[Check]| every.iter().chain(more).copied().collect::<Vec<_>>();
     let (linked, unit) = (with(&[Check::Links]), with(&[Check::LinksSelfTest]));

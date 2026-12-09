@@ -24,6 +24,7 @@ mod controls_texts;
 mod cuts;
 mod held;
 mod read;
+mod retry;
 mod texts;
 mod walking;
 

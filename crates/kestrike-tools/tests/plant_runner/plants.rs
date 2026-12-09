@@ -199,20 +199,57 @@ fn a_record_outside_strict_utf_8_is_unreadable() {
 }
 
 const FIELDS: &str = "plant.json holds exactly the fields id, row, fix, files, restores, proof, \
-                      expected, miss_cause";
+                      expected, miss_cause, and target where its proof builds in another test target \
+                      than the library's";
 
-/// The record is one object of the eight fields, each once.
+/// `targeted` is a valid record of `alpha` with the member `target` added as the JSON `value`.
+fn targeted(value: &str) -> String {
+    let mut members = members("alpha", "src/lib.rs");
+    members.push(("target".to_owned(), value.to_owned()));
+    record(&members)
+}
+
+/// The record is one object of the eight fields, each once, and of `target` beside them where it
+/// holds one: a ninth member of another name and a record that lacks a field beside its `target` are
+/// refused.
 #[test]
 fn the_record_holds_exactly_the_eight_fields() {
     let mut extra = members("alpha", "src/lib.rs");
     extra.push(("note".to_owned(), "1".to_owned()));
     let mut short = members("alpha", "src/lib.rs");
     short.pop();
+    let mut swapped = short.clone();
+    swapped.push(("target".to_owned(), "\"failover_unit\"".to_owned()));
     rows(&[
         (FIELDS, &|r| r.write(JSON, "[]")),
         (FIELDS, &|r| r.write(JSON, "null")),
         (FIELDS, &|r| r.write(JSON, record(&extra))),
         (FIELDS, &|r| r.write(JSON, record(&short))),
+        (FIELDS, &|r| r.write(JSON, record(&swapped))),
+    ]);
+}
+
+const TARGET: &str = "target names a test target in letters, digits, `_` and `-` behind a first letter or \
+                      digit, and a proof of the library's target holds none";
+
+/// A record's `target` names a test target in ASCII letters, digits, `_` and `-` behind a first letter
+/// or digit, so the helper reads it as no option and as no end of its options, and is another name
+/// than `lib`, which a record names by holding no target.
+#[test]
+fn a_target_is_a_test_target_s_name_and_not_the_library_s() {
+    let target = |value: &'static str| move |r: &Repository| r.write(JSON, targeted(value));
+    rows(&[
+        (TARGET, &target("\"lib\"")),
+        (TARGET, &target("\"\"")),
+        (TARGET, &target("\"net unit\"")),
+        (TARGET, &target("\"a/b\"")),
+        (TARGET, &target("\"f\\u00e9\"")),
+        (TARGET, &target("[\"failover_unit\"]")),
+        (TARGET, &target("null")),
+        (TARGET, &target("\"--release\"")),
+        (TARGET, &target("\"-\"")),
+        (TARGET, &target("\"--\"")),
+        (TARGET, &target("\"_unit\"")),
     ]);
 }
 

@@ -34,6 +34,31 @@ pub(crate) fn peer(role: &str) -> &'static str {
     address(if role == "owner" { "client" } else { "owner" })
 }
 
+fn rekeyed(roles: &mut Value, name: &str) {
+    let found = as_object(roles);
+    assert!(found.get("client").is_some(), "{roles:?} hold a client");
+    assert!(found.get(name).is_none(), "{roles:?} hold no {name}");
+    let mut renamed = Object::new();
+    for (key, value) in found.iter() {
+        if *key == "client" {
+            renamed.insert(name, value.clone());
+        } else {
+            renamed.insert(key.clone(), value.clone());
+        }
+    }
+    *roles = Value::Object(renamed);
+}
+
+/// `client_named` writes the key `client` as `name` in the roles of the qualification's profile and
+/// in `qualification.interface.roles`. It panics where either object lacks `client` or holds `name`.
+pub(crate) fn client_named(document: &mut Value, name: &str) {
+    let profile = as_text(at(at(document, "qualification"), "profile")).to_owned();
+    let profile = at_mut(at_mut(document, "profiles"), &profile);
+    rekeyed(at_mut(profile, "roles"), name);
+    let interface = at_mut(at_mut(document, "qualification"), "interface");
+    rekeyed(at_mut(interface, "roles"), name);
+}
+
 pub(crate) fn text(value: &str) -> Value {
     Value::String(Text::from(value))
 }
@@ -152,12 +177,16 @@ pub(crate) struct Arranged {
 
 impl Arranged {
     pub(crate) fn new() -> Self {
-        let scratch = Scratch::new("hit-gate-run");
+        Self::labeled("hit-gate-run")
+    }
+
+    pub(crate) fn quoted() -> Self {
+        Self::labeled("hit-gate-\"run")
+    }
+
+    fn labeled(label: &str) -> Self {
+        let scratch = Scratch::new(label);
         let path = scratch.0.to_str().expect("the scratch path is UTF-8");
-        assert!(
-            !path.contains('"'),
-            "the fixtures write the scratch path inside a JSON text"
-        );
         assert_eq!(
             Text::from(path).repr().to_string(),
             format!("'{path}'"),
@@ -287,7 +316,8 @@ impl Arranged {
                     Value::Null
                 },
             );
-            mappings.insert("address", text(address(role)));
+            let placed = if role == "owner" { "owner" } else { "client" };
+            mappings.insert("address", text(address(placed)));
             let digest = python::hexdigest(role.as_bytes());
             mappings.insert("sha256", text(&digest));
             let mut inputs = Object::new();
@@ -362,6 +392,19 @@ impl Arranged {
 }
 
 pub(crate) const EPISODE: &str = "r0";
+
+/// `escaped_path` returns the text of `dir`, a `/`, `stem`, the surrogates U+DCC3 and U+DCA9, which
+/// stand for the two UTF-8 bytes of `é` in a file's name, and `rest`.
+pub(crate) fn escaped_path(dir: &Path, stem: &str, rest: &str) -> Value {
+    let dir = dir.to_str().expect("the scratch path is UTF-8");
+    let mut path = Text::from(format!("{dir}/{stem}"));
+    for code in [0xdcc3, 0xdca9] {
+        path.push_code_point(code)
+            .expect("a surrogate is a code point");
+    }
+    path.push_str(rest);
+    Value::String(path)
+}
 
 pub(crate) fn stand_in(
     _platforms: &Value,

@@ -18,7 +18,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"missed","reason":"each expected profile reached 300 runs and the root holds no suspect","miss_cause":null}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"missed","reason":"each expected profile reached 300 runs and the root holds no suspect","miss_cause":null}"#,
     },
     Row {
         name: "cause_13",
@@ -30,7 +30,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"crash-loop has no run counted"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"crash-loop has no run counted"}"#,
     },
     Row {
         name: "cause_12",
@@ -42,7 +42,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":0,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"smoke stayed below 300 runs after 10 sweeps"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":0,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"smoke stayed below 300 runs after 10 sweeps"}"#,
     },
     Row {
         name: "cause_11",
@@ -54,7 +54,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":0,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` names campaign 'plant-other' and counts {}"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":0,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` names campaign 'plant-other' and counts {}"}"#,
     },
     Row {
         name: "cause_10",
@@ -66,7 +66,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":0,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the last sweep exited 1 and the root holds no verdict key"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":0,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the last sweep exited 1 and the root holds no verdict key"}"#,
     },
     Row {
         name: "cause_9",
@@ -78,7 +78,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":0,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`suspects.jsonl` lists 1 suspects"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":0,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`suspects.jsonl` lists 1 suspects"}"#,
     },
     Row {
         name: "cause_8",
@@ -90,7 +90,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":0,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` counts 2 suspects at the root"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":0,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` counts 2 suspects at the root"}"#,
     },
     Row {
         name: "cause_7",
@@ -102,7 +102,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":0,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the root holds suspects in control-a (1)"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":0,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the root holds suspects in control-a (1)"}"#,
     },
     Row {
         name: "cause_6",
@@ -114,7 +114,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":1,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` made no finding of violation: u in run 1 of smoke"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":1,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` made no finding of violation: u in run 1 of smoke"}"#,
     },
     Row {
         name: "cause_5",
@@ -126,7 +126,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":1,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` held its queue: backlog holds 64 failure pins without a resolved disposition at limit 64; dispose findings or raise backlog"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":1,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` held its queue: backlog holds 64 failure pins without a resolved disposition at limit 64; dispose findings or raise backlog"}"#,
     },
     Row {
         name: "cause_4",
@@ -138,7 +138,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":1,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"alarm":"3 control runs were missed"},"head_failures":[],"result":"no verdict","reason":"the root holds alarm"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":1,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"alarm":"3 control runs were missed"},"head_failures":[],"result":"no verdict","reason":"the root holds alarm"}"#,
     },
     Row {
         name: "cause_3",
@@ -150,7 +150,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":2,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"alarm":"3 control runs were missed"},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: c in run 2 of smoke did not run: its manifest differs from the job `confirm` ran"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":2,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"alarm":"3 control runs were missed"},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: c in run 2 of smoke did not run: its manifest differs from the job `confirm` ran"}"#,
     },
     Row {
         name: "cause_2",
@@ -162,7 +162,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, "built\n{\"class\": \"violation\", \"reason\": \"violation: lost write\"}\n")],
         confirms: 1,
         asked: &[(r#"crash-loop/3-13"#, "profile = crash-loop\nroot = 13\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":2,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":1,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"alarm":"3 control runs were missed"},"head_failures":[{"profile":"crash-loop","run":3,"seed":13,"key":"panic: h","finding":"F-h","head":"violation: lost write","reason":"the seed of panic: h in run 3 of crash-loop does not pass on the unpatched head: violation: lost write"}],"result":"no verdict","reason":"the seed of panic: h in run 3 of crash-loop does not pass on the unpatched head: violation: lost write"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":2,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":1,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"alarm":"3 control runs were missed"},"head_failures":[{"profile":"crash-loop","run":3,"seed":13,"key":"panic: h","finding":"F-h","head":"violation: lost write","reason":"the seed of panic: h in run 3 of crash-loop does not pass on the unpatched head: violation: lost write"}],"result":"no verdict","reason":"the seed of panic: h in run 3 of crash-loop does not pass on the unpatched head: violation: lost write"}"#,
     },
     Row {
         name: "cause_1",
@@ -174,7 +174,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, "built\n{\"class\": \"violation\", \"reason\": \"violation: lost write\"}\n")],
         confirms: 1,
         asked: &[(r#"crash-loop/3-13"#, "profile = crash-loop\nroot = 13\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":4,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":1,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"alarm":"3 control runs were missed"},"head_failures":[{"profile":"crash-loop","run":3,"seed":13,"key":"panic: h","finding":"F-h","head":"violation: lost write","reason":"the seed of panic: h in run 3 of crash-loop does not pass on the unpatched head: violation: lost write"}],"result":"no verdict","reason":"the sweep's replay of violation: d in run 4 of smoke differs, so its seed does not determine the run"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":4,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":1,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"alarm":"3 control runs were missed"},"head_failures":[{"profile":"crash-loop","run":3,"seed":13,"key":"panic: h","finding":"F-h","head":"violation: lost write","reason":"the seed of panic: h in run 3 of crash-loop does not pass on the unpatched head: violation: lost write"}],"result":"no verdict","reason":"the sweep's replay of violation: d in run 4 of smoke differs, so its seed does not determine the run"}"#,
     },
     Row {
         name: "a_catch_outranks_every_cause",
@@ -186,7 +186,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, "built\n{\"class\": \"violation\", \"reason\": \"violation: lost write\"}\n"), (0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"crash-loop/3-13"#, "profile = crash-loop\nroot = 13\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"crash-loop/5-15"#, "profile = crash-loop\nroot = 15\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":4,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":2,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"alarm":"3 control runs were missed"},"head_failures":[{"profile":"crash-loop","run":3,"seed":13,"key":"panic: h","finding":"F-h","head":"violation: lost write","reason":"the seed of panic: h in run 3 of crash-loop does not pass on the unpatched head: violation: lost write"}],"result":"caught","reason":"violation: k in run 5 of crash-loop","suspect":{"profile":"crash-loop","run":5,"seed":15,"key":"violation: k","finding":"F-k","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":299,"runs":299,"pass":0,"suspects":4,"range":[0,298],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":0,"pass":0,"suspects":2,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"alarm":"3 control runs were missed"},"head_failures":[{"profile":"crash-loop","run":3,"seed":13,"key":"panic: h","finding":"F-h","head":"violation: lost write","reason":"the seed of panic: h in run 3 of crash-loop does not pass on the unpatched head: violation: lost write"}],"result":"caught","reason":"violation: k in run 5 of crash-loop","suspect":{"profile":"crash-loop","run":5,"seed":15,"key":"violation: k","finding":"F-k","head":"counts"}}"#,
     },
     Row {
         name: "a_confirmed_suspect_whose_seed_passes_on_the_head_is_caught",
@@ -198,7 +198,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
     },
     Row {
         name: "a_panic_is_a_catch",
@@ -210,7 +210,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"panic: p in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"panic: p","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"panic: p in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"panic: p","finding":"F-a","head":"counts"}}"#,
     },
     Row {
         name: "a_test_source_panic_whose_seed_passes_on_the_head_leaves_no_verdict_ahead_of_a_verdict_key",
@@ -222,7 +222,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":0,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"no_pass":["smoke"]},"head_failures":[],"result":"no verdict","reason":"the confirmed suspect panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke panicked in a test source, which catches no plant"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":0,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"no_pass":["smoke"]},"head_failures":[],"result":"no verdict","reason":"the confirmed suspect panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke panicked in a test source, which catches no plant"}"#,
     },
     Row {
         name: "the_same_panic_at_a_production_path_is_a_catch",
@@ -234,7 +234,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":0,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"no_pass":["smoke"]},"head_failures":[],"result":"caught","reason":"panic: crates/kestrike/src/net/put.rs:130:39 in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"panic: crates/kestrike/src/net/put.rs:130:39","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":0,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"no_pass":["smoke"]},"head_failures":[],"result":"caught","reason":"panic: crates/kestrike/src/net/put.rs:130:39 in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"panic: crates/kestrike/src/net/put.rs:130:39","finding":"F-a","head":"counts"}}"#,
     },
     Row {
         name: "a_violation_behind_a_test_source_panic_is_the_catch",
@@ -246,7 +246,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#), (0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":0,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"no_pass":["smoke"]},"head_failures":[],"result":"caught","reason":"violation: v in run 2 of smoke","suspect":{"profile":"smoke","run":2,"seed":12,"key":"violation: v","finding":"F-v","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":0,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"no_pass":["smoke"]},"head_failures":[],"result":"caught","reason":"violation: v in run 2 of smoke","suspect":{"profile":"smoke","run":2,"seed":12,"key":"violation: v","finding":"F-v","head":"counts"}}"#,
     },
     Row {
         name: "a_production_panic_behind_a_test_source_panic_is_the_catch",
@@ -258,7 +258,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#), (0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":0,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"no_pass":["smoke"]},"head_failures":[],"result":"caught","reason":"panic: crates/kestrike/src/net/put.rs:130:39 in run 2 of smoke","suspect":{"profile":"smoke","run":2,"seed":12,"key":"panic: crates/kestrike/src/net/put.rs:130:39","finding":"F-p","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":0,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"no_pass":["smoke"]},"head_failures":[],"result":"caught","reason":"panic: crates/kestrike/src/net/put.rs:130:39 in run 2 of smoke","suspect":{"profile":"smoke","run":2,"seed":12,"key":"panic: crates/kestrike/src/net/put.rs:130:39","finding":"F-p","head":"counts"}}"#,
     },
     Row {
         name: "the_test_source_panic_stands_behind_an_unchecked_seed",
@@ -270,7 +270,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: c in run 2 of smoke did not run: its manifest differs from the job `confirm` ran"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: c in run 2 of smoke did not run: its manifest differs from the job `confirm` ran"}"#,
     },
     Row {
         name: "of_two_test_source_panics_the_first_is_the_reason",
@@ -282,7 +282,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#), (0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the confirmed suspect panic: crates/kestrike/tests/a.rs:1:1 in run 2 of smoke panicked in a test source, which catches no plant"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the confirmed suspect panic: crates/kestrike/tests/a.rs:1:1 in run 2 of smoke panicked in a test source, which catches no plant"}"#,
     },
     Row {
         name: "of_three_test_source_panics_the_first_listed_is_the_reason",
@@ -294,7 +294,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#), (0, r#"{"class": "counts", "reason": null}"#), (0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/3-13"#, "profile = smoke\nroot = 13\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":3,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the confirmed suspect panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 2 of smoke panicked in a test source, which catches no plant"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":3,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the confirmed suspect panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 2 of smoke panicked in a test source, which catches no plant"}"#,
     },
     Row {
         name: "a_test_source_panic_whose_seed_fails_on_the_head_is_a_head_failure",
@@ -306,7 +306,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, "built\n{\"class\": \"violation\", \"reason\": \"violation: lost write\"}\n")],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"panic: crates/kestrike/src/net/put_tests.rs:130:39","finding":"F-a","head":"violation: lost write","reason":"the seed of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke does not pass on the unpatched head: violation: lost write"}],"result":"no verdict","reason":"the seed of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke does not pass on the unpatched head: violation: lost write"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"panic: crates/kestrike/src/net/put_tests.rs:130:39","finding":"F-a","head":"violation: lost write","reason":"the seed of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke does not pass on the unpatched head: violation: lost write"}],"result":"no verdict","reason":"the seed of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke does not pass on the unpatched head: violation: lost write"}"#,
     },
     Row {
         name: "a_test_source_panic_whose_seed_fails_on_the_head_behind_a_catch_is_a_head_failure",
@@ -318,7 +318,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#), (1, "built\n{\"class\": \"violation\", \"reason\": \"violation: lost write\"}\n")],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":2,"seed":12,"key":"panic: crates/kestrike/src/net/put_tests.rs:130:39","finding":"F-a","head":"violation: lost write","reason":"the seed of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 2 of smoke does not pass on the unpatched head: violation: lost write"}],"result":"caught","reason":"violation: v in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: v","finding":"F-v","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":2,"seed":12,"key":"panic: crates/kestrike/src/net/put_tests.rs:130:39","finding":"F-a","head":"violation: lost write","reason":"the seed of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 2 of smoke does not pass on the unpatched head: violation: lost write"}],"result":"caught","reason":"violation: v in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: v","finding":"F-v","head":"counts"}}"#,
     },
     Row {
         name: "a_test_source_panic_whose_seed_exits_4_on_the_head_is_a_head_failure",
@@ -330,7 +330,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(4, r#"{"class": "panic", "reason": "crates/kestrike/src/net/put_tests.rs:130:39: refused"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"panic: crates/kestrike/src/net/put_tests.rs:130:39","finding":"F-a","head":"panic: crates/kestrike/src/net/put_tests.rs:130:39: refused","reason":"the seed of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke does not pass on the unpatched head: panic: crates/kestrike/src/net/put_tests.rs:130:39: refused"}],"result":"no verdict","reason":"the seed of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke does not pass on the unpatched head: panic: crates/kestrike/src/net/put_tests.rs:130:39: refused"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"panic: crates/kestrike/src/net/put_tests.rs:130:39","finding":"F-a","head":"panic: crates/kestrike/src/net/put_tests.rs:130:39: refused","reason":"the seed of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke does not pass on the unpatched head: panic: crates/kestrike/src/net/put_tests.rs:130:39: refused"}],"result":"no verdict","reason":"the seed of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke does not pass on the unpatched head: panic: crates/kestrike/src/net/put_tests.rs:130:39: refused"}"#,
     },
     Row {
         name: "a_catch_ahead_of_a_test_source_panic_whose_seed_passes_on_the_head_stays_the_catch",
@@ -342,7 +342,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#), (0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: v in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: v","finding":"F-v","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: v in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: v","finding":"F-v","head":"counts"}}"#,
     },
     Row {
         name: "a_violation_whose_key_reads_as_a_test_source_panic_is_a_catch",
@@ -354,7 +354,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"panic: crates/kestrike/src/net/put_tests.rs:130:39","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"panic: crates/kestrike/src/net/put_tests.rs:130:39","finding":"F-a","head":"counts"}}"#,
     },
     Row {
         name: "a_listed_differing_replay_behind_a_test_source_panic_is_the_reason",
@@ -366,7 +366,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":3,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the sweep's replay of violation: a in run 2 of smoke differs, so its seed does not determine the run"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":3,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the sweep's replay of violation: a in run 2 of smoke differs, so its seed does not determine the run"}"#,
     },
     Row {
         name: "a_replay_that_may_be_unlisted_in_another_profile_behind_a_test_source_panic_is_the_reason",
@@ -378,7 +378,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives crash-loop no count of its suspects by key, so a differing replay of violation: k in run 3 of crash-loop may be unlisted"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives crash-loop no count of its suspects by key, so a differing replay of violation: k in run 3 of crash-loop may be unlisted"}"#,
     },
     Row {
         name: "a_seed_that_fails_on_the_head_behind_a_test_source_panic_is_the_reason",
@@ -390,7 +390,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#), (1, "built\n{\"class\": \"violation\", \"reason\": \"violation: lost write\"}\n")],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":2,"seed":12,"key":"violation: v","finding":"F-v","head":"violation: lost write","reason":"the seed of violation: v in run 2 of smoke does not pass on the unpatched head: violation: lost write"}],"result":"no verdict","reason":"the seed of violation: v in run 2 of smoke does not pass on the unpatched head: violation: lost write"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":2,"seed":12,"key":"violation: v","finding":"F-v","head":"violation: lost write","reason":"the seed of violation: v in run 2 of smoke does not pass on the unpatched head: violation: lost write"}],"result":"no verdict","reason":"the seed of violation: v in run 2 of smoke does not pass on the unpatched head: violation: lost write"}"#,
     },
     Row {
         name: "a_confirmed_test_source_panic_behind_an_unconfirmed_one_is_the_reason",
@@ -402,7 +402,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the confirmed suspect panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 2 of smoke panicked in a test source, which catches no plant"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the confirmed suspect panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 2 of smoke panicked in a test source, which catches no plant"}"#,
     },
     Row {
         name: "an_unconfirmed_test_source_panic_is_named_as_unconfirmed",
@@ -414,7 +414,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` made no finding of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` made no finding of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke"}"#,
     },
     Row {
         name: "a_test_source_panic_whose_replay_differs_is_named_as_differing",
@@ -426,7 +426,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the sweep's replay of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke differs, so its seed does not determine the run"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the sweep's replay of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke differs, so its seed does not determine the run"}"#,
     },
     Row {
         name: "a_test_source_panic_whose_replay_may_be_unlisted_is_named_as_such",
@@ -438,7 +438,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives smoke no count of its suspects by key, so a differing replay of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke may be unlisted"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives smoke no count of its suspects by key, so a differing replay of panic: crates/kestrike/src/net/put_tests.rs:130:39 in run 1 of smoke may be unlisted"}"#,
     },
     Row {
         name: "a_listed_differing_replay_gives_no_catch",
@@ -450,7 +450,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the sweep's replay of violation: a in run 1 of smoke differs, so its seed does not determine the run"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the sweep's replay of violation: a in run 1 of smoke differs, so its seed does not determine the run"}"#,
     },
     Row {
         name: "a_profile_without_its_suspects_by_key_may_hide_a_differing_replay",
@@ -462,7 +462,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives smoke no count of its suspects by key, so a differing replay of violation: a in run 1 of smoke may be unlisted"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives smoke no count of its suspects by key, so a differing replay of violation: a in run 1 of smoke may be unlisted"}"#,
     },
     Row {
         name: "a_count_by_key_that_is_no_integer_may_hide_a_differing_replay",
@@ -474,7 +474,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives smoke no count of its suspects by key, so a differing replay of violation: a in run 1 of smoke may be unlisted"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives smoke no count of its suspects by key, so a differing replay of violation: a in run 1 of smoke may be unlisted"}"#,
     },
     Row {
         name: "a_count_by_key_that_does_not_sum_to_the_suspects_may_hide_a_differing_replay",
@@ -486,7 +486,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` counts 2 suspects of smoke and 1 by key, so a differing replay of violation: a in run 1 of smoke may be unlisted"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` counts 2 suspects of smoke and 1 by key, so a differing replay of violation: a in run 1 of smoke may be unlisted"}"#,
     },
     Row {
         name: "a_key_that_counts_fewer_suspects_than_the_list_may_hide_a_differing_replay",
@@ -498,7 +498,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`suspects.jsonl` lists 2 suspects of smoke under `violation: a` and `campaign sweep-status` counts 1, so a differing replay of violation: a in run 1 of smoke may be unlisted"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`suspects.jsonl` lists 2 suspects of smoke under `violation: a` and `campaign sweep-status` counts 1, so a differing replay of violation: a in run 1 of smoke may be unlisted"}"#,
     },
     Row {
         name: "a_differing_replay_counted_and_not_listed_gives_no_catch",
@@ -510,7 +510,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` counts 1 suspects of smoke under `replay differs: b` and `suspects.jsonl` lists 0, so a differing replay of violation: a in run 1 of smoke may be unlisted"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` counts 1 suspects of smoke under `replay differs: b` and `suspects.jsonl` lists 0, so a differing replay of violation: a in run 1 of smoke may be unlisted"}"#,
     },
     Row {
         name: "a_suspect_under_other_counted_and_not_listed_gives_no_catch",
@@ -522,7 +522,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` counts 1 suspects of smoke under `other` and `suspects.jsonl` lists 0, so a differing replay of violation: a in run 1 of smoke may be unlisted"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` counts 1 suspects of smoke under `other` and `suspects.jsonl` lists 0, so a differing replay of violation: a in run 1 of smoke may be unlisted"}"#,
     },
     Row {
         name: "a_profile_that_may_hide_a_replay_leaves_another_profile_to_catch",
@@ -534,7 +534,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts"}"#)],
         confirms: 1,
         asked: &[(r#"crash-loop/3-13"#, "profile = crash-loop\nroot = 13\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: k in run 3 of crash-loop","suspect":{"profile":"crash-loop","run":3,"seed":13,"key":"violation: k","finding":"F-k","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: k in run 3 of crash-loop","suspect":{"profile":"crash-loop","run":3,"seed":13,"key":"violation: k","finding":"F-k","head":"counts"}}"#,
     },
     Row {
         name: "a_finding_of_another_class_run_seed_or_profile_or_shape_confirms_nothing",
@@ -546,7 +546,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` made no finding of violation: a in run 1 of smoke"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` made no finding of violation: a in run 1 of smoke"}"#,
     },
     Row {
         name: "a_manifest_digest_that_is_no_text_runs_no_seed_check",
@@ -558,7 +558,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: its manifest differs from the job `confirm` ran"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: its manifest differs from the job `confirm` ran"}"#,
     },
     // The tool's own reading, a stated difference: an OS error in the standard library's words.
     Row {
@@ -571,7 +571,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: <work>/plants/alpha/root/manifests/smoke.manifest: No such file or directory (os error 2)"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: <work>/plants/alpha/root/manifests/smoke.manifest: No such file or directory (os error 2)"}"#,
     },
     Row {
         name: "a_status_with_counts_is_another_plants",
@@ -583,7 +583,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{"workers":4},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` names campaign 'plant-alpha' and counts {'workers': 4}"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{"workers":4},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` names campaign 'plant-alpha' and counts {'workers': 4}"}"#,
     },
     Row {
         name: "a_status_without_a_campaign_is_another_plants",
@@ -595,7 +595,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` names campaign None and counts {}"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` names campaign None and counts {}"}"#,
     },
     Row {
         name: "a_suspect_list_that_is_a_directory_leaves_no_verdict",
@@ -607,7 +607,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the root's suspects.jsonl is no regular file"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the root's suspects.jsonl is no regular file"}"#,
     },
     Row {
         name: "a_suspect_list_that_is_a_dangling_link_leaves_no_verdict",
@@ -619,7 +619,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the root's suspects.jsonl is no regular file"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the root's suspects.jsonl is no regular file"}"#,
     },
     Row {
         name: "a_last_record_a_kill_cut_short_is_not_read",
@@ -631,7 +631,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"missed","reason":"each expected profile reached 300 runs and the root holds no suspect","miss_cause":null}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"missed","reason":"each expected profile reached 300 runs and the root holds no suspect","miss_cause":null}"#,
     },
     Row {
         name: "a_complete_line_that_is_no_suspect_leaves_no_verdict_0",
@@ -643,7 +643,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
     },
     Row {
         name: "a_complete_line_that_is_no_suspect_leaves_no_verdict_1",
@@ -655,7 +655,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
     },
     Row {
         name: "a_complete_line_that_is_no_suspect_leaves_no_verdict_2",
@@ -667,7 +667,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
     },
     Row {
         name: "a_complete_line_that_is_no_suspect_leaves_no_verdict_3",
@@ -679,7 +679,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
     },
     Row {
         name: "a_complete_line_that_is_no_suspect_leaves_no_verdict_4",
@@ -691,7 +691,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
     },
     Row {
         name: "a_complete_line_that_is_no_suspect_leaves_no_verdict_5",
@@ -703,7 +703,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
     },
     Row {
         name: "a_complete_line_that_is_no_suspect_leaves_no_verdict_6",
@@ -715,7 +715,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
     },
     Row {
         name: "a_complete_line_that_is_no_suspect_leaves_no_verdict_7",
@@ -727,7 +727,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
     },
     Row {
         name: "a_complete_line_that_is_no_suspect_leaves_no_verdict_8",
@@ -739,7 +739,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
     },
     Row {
         name: "a_complete_line_that_is_no_suspect_leaves_no_verdict_9",
@@ -751,7 +751,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
     },
     Row {
         name: "a_complete_line_that_is_no_suspect_leaves_no_verdict_10",
@@ -763,7 +763,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
     },
     Row {
         name: "a_suspect_listed_twice_is_checked_once",
@@ -775,7 +775,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
     },
     // The judgment pairs a finding with a suspect by profile, run, seed and class, so a finding whose
     // recorded identity differs from the suspect's, both in the places and the form campaign writes
@@ -790,7 +790,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","finding":"F-b","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","finding":"F-b","head":"counts"}}"#,
     },
     Row {
         name: "a_line_separator_inside_a_record_ends_no_line",
@@ -802,7 +802,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a\u2028b in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a\u2028b","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a\u2028b in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a\u2028b","finding":"F-a","head":"counts"}}"#,
     },
     Row {
         name: "a_seed_check_that_exits_0_with_another_class_ran_nothing",
@@ -814,7 +814,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "panic", "reason": "panic: boom"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: exit 0 with the class panic"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: exit 0 with the class panic"}"#,
     },
     Row {
         name: "a_seed_check_that_prints_no_result_ran_nothing",
@@ -826,7 +826,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(2, "worker gone\n")],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: exit 2 with no result"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: exit 2 with no result"}"#,
     },
     Row {
         name: "a_seed_check_whose_result_has_no_class_ran_nothing",
@@ -838,7 +838,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, r#"{"reason": "violation: x"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: exit 1 with no result"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: exit 1 with no result"}"#,
     },
     Row {
         name: "a_seed_check_whose_result_repeats_a_member_ran_nothing",
@@ -850,7 +850,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, r#"{"class": "violation", "class": "panic"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: exit 1 with no result"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: exit 1 with no result"}"#,
     },
     Row {
         name: "a_seed_that_fails_with_its_class_named_once",
@@ -862,7 +862,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, r#"{"class": "violation", "reason": "violation: lost"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"violation: lost","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: lost"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: lost"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"violation: lost","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: lost"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: lost"}"#,
     },
     Row {
         name: "a_seed_that_fails_with_a_bare_reason_gains_its_class",
@@ -874,7 +874,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(4, r#"{"class": "panic", "reason": "boom"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"panic: boom","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: panic: boom"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: panic: boom"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"panic: boom","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: panic: boom"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: panic: boom"}"#,
     },
     Row {
         name: "a_seed_that_fails_with_a_false_reason_is_its_class",
@@ -886,7 +886,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, r#"{"class": "violation", "reason": ""}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"violation","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"violation","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation"}"#,
     },
     Row {
         name: "a_seed_that_fails_with_a_reason_of_another_shape",
@@ -898,7 +898,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, r#"{"class": "violation", "reason": [1, "a", null]}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"violation: [1, 'a', None]","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: [1, 'a', None]"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: [1, 'a', None]"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"violation: [1, 'a', None]","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: [1, 'a', None]"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: [1, 'a', None]"}"#,
     },
     Row {
         name: "a_seed_reason_that_reads_as_its_class_stays_a_value",
@@ -910,7 +910,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, r#"{"class": "{'a'", "reason": {"a": 1}}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":{"a":1},"reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: {'a': 1}"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: {'a': 1}"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":{"a":1},"reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: {'a': 1}"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: {'a': 1}"}"#,
     },
     Row {
         name: "a_seed_class_of_another_shape_is_read_as_python_writes_it",
@@ -922,7 +922,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(4, r#"{"class": false, "reason": 0.5}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"False: 0.5","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: False: 0.5"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: False: 0.5"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"False: 0.5","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: False: 0.5"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: False: 0.5"}"#,
     },
     Row {
         name: "a_seed_check_that_exits_otherwise_is_unchecked",
@@ -934,7 +934,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(2, r#"{"class": "violation", "reason": "violation: x"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke on the unpatched head exited 2 (violation: x)"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke on the unpatched head exited 2 (violation: x)"}"#,
     },
     Row {
         name: "a_seed_check_a_signal_ended_is_unchecked",
@@ -946,7 +946,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(-9, "log\n{\"class\": \"counts\"}\n")],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke on the unpatched head exited -9 (counts)"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke on the unpatched head exited -9 (counts)"}"#,
     },
     Row {
         name: "a_confirm_that_exits_otherwise_leaves_no_verdict",
@@ -958,7 +958,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 3"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 3"}"#,
     },
     Row {
         name: "a_confirm_that_leaves_its_queue_leaves_no_verdict",
@@ -970,7 +970,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` left its queue at dispatch 'running'"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` left its queue at dispatch 'running'"}"#,
     },
     Row {
         name: "a_confirm_without_a_dispatch_leaves_no_verdict",
@@ -982,7 +982,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` left its queue at dispatch None"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` left its queue at dispatch None"}"#,
     },
     Row {
         name: "a_confirm_that_prints_no_object_leaves_no_verdict",
@@ -995,7 +995,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` printed no JSON object"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` printed no JSON object"}"#,
     },
     Row {
         name: "a_confirm_that_repeats_a_member_leaves_no_verdict",
@@ -1007,7 +1007,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` printed no JSON object: repeated member dispatch"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` printed no JSON object: repeated member dispatch"}"#,
     },
     Row {
         name: "a_confirm_held_with_a_rejection_leaves_no_verdict",
@@ -1019,7 +1019,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
     },
     Row {
         name: "a_confirm_held_with_omitted_refusals_leaves_no_verdict",
@@ -1031,7 +1031,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
     },
     Row {
         name: "a_confirm_held_by_another_refusal_leaves_no_verdict",
@@ -1043,7 +1043,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
     },
     Row {
         name: "a_confirm_held_without_refusals_leaves_no_verdict",
@@ -1055,7 +1055,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
     },
     Row {
         name: "a_confirm_with_no_list_of_findings_leaves_no_verdict",
@@ -1067,7 +1067,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` printed no list of findings"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` printed no list of findings"}"#,
     },
     Row {
         name: "a_confirm_with_a_finding_of_another_shape_leaves_no_verdict",
@@ -1079,7 +1079,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` printed no list of findings"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` printed no list of findings"}"#,
     },
     Row {
         name: "a_confirm_held_at_its_backlog_keeps_its_findings",
@@ -1091,7 +1091,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
     },
     Row {
         name: "each_confirmed_seed_is_checked_in_list_order_and_the_first_pass_is_the_catch",
@@ -1103,7 +1103,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(2, r#"no result"#), (0, r#"{"class": "counts"}"#), (1, r#"{"class": "violation", "reason": "violation: z"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/3-13"#, "profile = smoke\nroot = 13\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":3,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":3,"seed":13,"key":"violation: c","finding":"F-c","head":"violation: z","reason":"the seed of violation: c in run 3 of smoke does not pass on the unpatched head: violation: z"}],"result":"caught","reason":"violation: b in run 2 of smoke","suspect":{"profile":"smoke","run":2,"seed":12,"key":"violation: b","finding":"F-b","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":3,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":3,"seed":13,"key":"violation: c","finding":"F-c","head":"violation: z","reason":"the seed of violation: c in run 3 of smoke does not pass on the unpatched head: violation: z"}],"result":"caught","reason":"violation: b in run 2 of smoke","suspect":{"profile":"smoke","run":2,"seed":12,"key":"violation: b","finding":"F-b","head":"counts"}}"#,
     },
     Row {
         name: "a_later_seed_that_passes_leaves_the_first_catch",
@@ -1115,7 +1115,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts"}"#), (0, r#"{"class": "counts", "reason": "counts: again"}"#), (4, r#"{"class": "panic"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/3-13"#, "profile = smoke\nroot = 13\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":3,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":3,"seed":13,"key":"violation: c","finding":"F-c","head":"panic","reason":"the seed of violation: c in run 3 of smoke does not pass on the unpatched head: panic"}],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":3,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":3,"seed":13,"key":"violation: c","finding":"F-c","head":"panic","reason":"the seed of violation: c in run 3 of smoke does not pass on the unpatched head: panic"}],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
     },
     Row {
         name: "a_status_profile_without_a_suspect_count_leaves_no_verdict",
@@ -1127,7 +1127,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives control-a no suspect count"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives control-a no suspect count"}"#,
     },
     Row {
         name: "each_status_profile_without_a_suspect_count_is_named_in_order",
@@ -1139,7 +1139,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives control-a, control-b no suspect count"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives control-a, control-b no suspect count"}"#,
     },
     Row {
         name: "a_status_without_an_expected_profile_leaves_no_verdict",
@@ -1151,7 +1151,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{},"controls":null,"histories":null,"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` names no profile crash-loop"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{},"controls":null,"histories":null,"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` names no profile crash-loop"}"#,
     },
     Row {
         name: "a_profile_counter_that_is_no_integer_leaves_no_verdict",
@@ -1163,7 +1163,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{},"controls":null,"histories":null,"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives smoke no count of next, runs, pass, suspects"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{},"controls":null,"histories":null,"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives smoke no count of next, runs, pass, suspects"}"#,
     },
     Row {
         name: "a_profile_whose_counters_are_out_of_order_leaves_no_verdict",
@@ -1175,7 +1175,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{},"controls":null,"histories":null,"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives smoke counts out of order: pass 300, runs 300, next 10"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{},"controls":null,"histories":null,"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives smoke counts out of order: pass 300, runs 300, next 10"}"#,
     },
     Row {
         name: "a_profile_with_no_run_has_no_range",
@@ -1187,7 +1187,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":0,"runs":0,"pass":0,"suspects":0,"range":null,"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"smoke stayed below 300 runs after 10 sweeps"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":0,"runs":0,"pass":0,"suspects":0,"range":null,"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"smoke stayed below 300 runs after 10 sweeps"}"#,
     },
     Row {
         name: "a_root_suspect_count_that_is_no_integer_leaves_no_verdict",
@@ -1199,7 +1199,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` counts '0' suspects at the root"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` counts '0' suspects at the root"}"#,
     },
     Row {
         name: "a_root_without_a_suspect_count_leaves_no_verdict",
@@ -1211,7 +1211,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` counts None suspects at the root"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` counts None suspects at the root"}"#,
     },
     Row {
         name: "each_verdict_key_present_is_named_in_order",
@@ -1223,7 +1223,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"no_pass":null,"unreached":0},"head_failures":[],"result":"no verdict","reason":"the root holds no_pass, unreached"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"no_pass":null,"unreached":0},"head_failures":[],"result":"no verdict","reason":"the root holds no_pass, unreached"}"#,
     },
     Row {
         name: "a_suspect_of_another_class_is_no_catch",
@@ -1235,7 +1235,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the root holds suspects in smoke (1)"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the root holds suspects in smoke (1)"}"#,
     },
     Row {
         name: "held_suspects_are_named_in_code_point_order",
@@ -1247,7 +1247,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the root holds suspects in control-a (2), control-b (1)"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the root holds suspects in control-a (2), control-b (1)"}"#,
     },
     Row {
         name: "of_two_unconfirmed_suspects_the_first_is_the_reason",
@@ -1259,7 +1259,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` made no finding of violation: a in run 1 of smoke"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` made no finding of violation: a in run 1 of smoke"}"#,
     },
     Row {
         name: "of_two_differing_replays_the_first_is_the_reason",
@@ -1271,7 +1271,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":4,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the sweep's replay of violation: a in run 1 of smoke differs, so its seed does not determine the run"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":4,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the sweep's replay of violation: a in run 1 of smoke differs, so its seed does not determine the run"}"#,
     },
     Row {
         name: "of_two_unchecked_seeds_the_first_is_the_reason",
@@ -1283,7 +1283,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(2, r#"no result"#), (3, r#"none"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: exit 2 with no result"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: exit 2 with no result"}"#,
     },
     Row {
         name: "of_two_seeds_that_fail_on_the_head_the_first_is_the_reason",
@@ -1295,7 +1295,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, r#"{"class": "violation", "reason": "violation: one"}"#), (4, r#"{"class": "panic", "reason": "panic: two"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"violation: one","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: one"},{"profile":"smoke","run":2,"seed":12,"key":"violation: b","finding":"F-b","head":"panic: two","reason":"the seed of violation: b in run 2 of smoke does not pass on the unpatched head: panic: two"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: one"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"violation: one","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: one"},{"profile":"smoke","run":2,"seed":12,"key":"violation: b","finding":"F-b","head":"panic: two","reason":"the seed of violation: b in run 2 of smoke does not pass on the unpatched head: panic: two"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: one"}"#,
     },
     Row {
         name: "a_confirm_error_output_with_invalid_utf_8_still_names_its_omitted_refusals",
@@ -1307,7 +1307,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
     },
     Row {
         name: "a_suspect_list_linked_to_a_regular_file_is_read",
@@ -1319,7 +1319,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
     },
     // The tool's own reading, a stated difference: a line of `suspects.jsonl` is strict UTF-8.
     Row {
@@ -1332,7 +1332,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"suspects.jsonl line 2 is no suspect"}"#,
     },
     Row {
         name: "a_confirm_paused_at_its_backlog_leaves_no_verdict",
@@ -1344,7 +1344,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'paused'"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'paused'"}"#,
     },
     Row {
         name: "a_confirm_held_by_a_refusal_with_the_backlog_prefix_alone_leaves_no_verdict",
@@ -1356,7 +1356,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
     },
     Row {
         name: "a_confirm_held_by_a_refusal_with_the_backlog_suffix_alone_leaves_no_verdict",
@@ -1368,7 +1368,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'held'"}"#,
     },
     Row {
         name: "a_profile_keeps_its_replays_and_uncredited_counts_and_an_absent_one_is_null",
@@ -1380,7 +1380,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":3,"uncredited":{"rule-b":2,"rule-a":0}},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":null,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"missed","reason":"each expected profile reached 300 runs and the root holds no suspect","miss_cause":null}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":3,"uncredited":{"rule-b":2,"rule-a":0}},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":null,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"missed","reason":"each expected profile reached 300 runs and the root holds no suspect","miss_cause":null}"#,
     },
     Row {
         name: "a_differing_replay_of_one_run_leaves_another_run_of_its_seed_to_catch",
@@ -1392,7 +1392,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/2-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":3,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: b in run 2 of smoke","suspect":{"profile":"smoke","run":2,"seed":11,"key":"violation: b","finding":"F-b","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":3,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: b in run 2 of smoke","suspect":{"profile":"smoke","run":2,"seed":11,"key":"violation: b","finding":"F-b","head":"counts"}}"#,
     },
     Row {
         name: "a_last_record_cut_inside_its_text_is_not_read",
@@ -1404,7 +1404,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"missed","reason":"each expected profile reached 300 runs and the root holds no suspect","miss_cause":null}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"missed","reason":"each expected profile reached 300 runs and the root holds no suspect","miss_cause":null}"#,
     },
     Row {
         name: "each_confirmed_seed_is_checked_in_file_order_whatever_its_run",
@@ -1416,7 +1416,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, r#"{"class": "violation", "reason": "violation: z"}"#), (0, r#"{"class": "counts"}"#), (0, r#"{"class": "counts"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/3-13"#, "profile = smoke\nroot = 13\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":3,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":2,"seed":12,"key":"violation: b","finding":"F-b","head":"violation: z","reason":"the seed of violation: b in run 2 of smoke does not pass on the unpatched head: violation: z"}],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":3,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":2,"seed":12,"key":"violation: b","finding":"F-b","head":"violation: z","reason":"the seed of violation: b in run 2 of smoke does not pass on the unpatched head: violation: z"}],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
     },
     Row {
         name: "a_profile_that_passes_more_runs_than_it_ran_leaves_no_verdict",
@@ -1428,7 +1428,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{},"controls":null,"histories":null,"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives smoke counts out of order: pass 301, runs 300, next 400"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{},"controls":null,"histories":null,"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives smoke counts out of order: pass 301, runs 300, next 400"}"#,
     },
     Row {
         name: "a_root_holding_no_window_names_it_after_the_other_verdict_keys",
@@ -1440,7 +1440,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"unreached":0,"no_window":{"profile":"smoke"}},"head_failures":[],"result":"no verdict","reason":"the root holds unreached, no_window"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{"unreached":0,"no_window":{"profile":"smoke"}},"head_failures":[],"result":"no verdict","reason":"the root holds unreached, no_window"}"#,
     },
     Row {
         name: "a_confirm_that_did_not_run_leaves_its_reason",
@@ -1452,7 +1452,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` did not start"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` did not start"}"#,
     },
     Row {
         name: "a_seed_check_that_did_not_run_leaves_its_reason",
@@ -1464,7 +1464,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(REFUSED, r#"the base archive does not build"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: the base archive does not build"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: the base archive does not build"}"#,
     },
     Row {
         name: "a_seed_check_that_did_not_run_leaves_a_later_seed_to_catch",
@@ -1476,7 +1476,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(REFUSED, r#"its manifest cannot be written"#), (0, r#"{"class": "counts"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n"), (r#"smoke/2-12"#, "profile = smoke\nroot = 12\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: b in run 2 of smoke","suspect":{"profile":"smoke","run":2,"seed":12,"key":"violation: b","finding":"F-b","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: b in run 2 of smoke","suspect":{"profile":"smoke","run":2,"seed":12,"key":"violation: b","finding":"F-b","head":"counts"}}"#,
     },
     Row {
         name: "a_catch_outranks_a_status_profile_without_a_suspect_count",
@@ -1488,7 +1488,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
     },
     Row {
         name: "an_unconfirmed_suspect_is_named_before_its_replay_is_tested",
@@ -1500,7 +1500,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` made no finding of violation: a in run 1 of smoke"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` made no finding of violation: a in run 1 of smoke"}"#,
     },
     Row {
         name: "a_listed_differing_replay_is_named_before_a_replay_the_status_may_hide",
@@ -1512,7 +1512,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the sweep's replay of violation: a in run 1 of smoke differs, so its seed does not determine the run"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the sweep's replay of violation: a in run 1 of smoke differs, so its seed does not determine the run"}"#,
     },
     // The tool's own reading, a stated difference: the run fails in the tool's words.
     Row {
@@ -1525,7 +1525,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the run failed: the sum of the suspects by key has more digits than an integer holds"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the run failed: the sum of the suspects by key has more digits than an integer holds"}"#,
     },
     Row {
         name: "a_replay_key_under_another_class_passes_both_replay_tests",
@@ -1537,7 +1537,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
     },
     Row {
         name: "a_count_by_key_beside_zero_totals_is_a_miss",
@@ -1549,7 +1549,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 0,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"missed","reason":"each expected profile reached 300 runs and the root holds no suspect","miss_cause":null}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"missed","reason":"each expected profile reached 300 runs and the root holds no suspect","miss_cause":null}"#,
     },
     Row {
         name: "a_confirm_that_exits_0_with_rejections_keeps_its_findings",
@@ -1561,7 +1561,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(0, r#"{"class": "counts", "reason": null}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"caught","reason":"violation: a in run 1 of smoke","suspect":{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"counts"}}"#,
     },
     Row {
         name: "a_first_finding_without_a_digest_hides_a_later_one",
@@ -1573,7 +1573,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: its manifest differs from the job `confirm` ran"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the seed check of violation: a in run 1 of smoke did not run: its manifest differs from the job `confirm` ran"}"#,
     },
     Row {
         name: "a_seed_ending_naming_the_work_directory_keeps_it_beside_the_reason",
@@ -1585,7 +1585,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[(1, r#"{"class": "violation", "reason": "violation: lost write in {WORK}/plants/alpha/x"}"#)],
         confirms: 1,
         asked: &[(r#"smoke/1-11"#, "profile = smoke\nroot = 11\nbuild = b0\nexecutable = e0\nplatform = p0\ntoolchain = t0\nruns = 1\n")],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"violation: lost write in {WORK}/plants/alpha/x","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: lost write in {WORK}/plants/alpha/x"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: lost write in <work>/plants/alpha/x"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[{"profile":"smoke","run":1,"seed":11,"key":"violation: a","finding":"F-a","head":"violation: lost write in {WORK}/plants/alpha/x","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: lost write in {WORK}/plants/alpha/x"}],"result":"no verdict","reason":"the seed of violation: a in run 1 of smoke does not pass on the unpatched head: violation: lost write in <work>/plants/alpha/x"}"#,
     },
     Row {
         name: "a_confirm_exit_4_at_another_dispatch_is_refused_before_its_findings",
@@ -1597,7 +1597,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'running'"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` exited 4 at dispatch 'running'"}"#,
     },
     Row {
         name: "a_confirm_exit_0_at_another_dispatch_is_refused_before_its_findings",
@@ -1609,7 +1609,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` left its queue at dispatch 'running'"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` left its queue at dispatch 'running'"}"#,
     },
     Row {
         name: "an_unconfirmed_suspect_is_named_before_its_replays",
@@ -1621,7 +1621,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` made no finding of violation: a in run 1 of smoke"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` made no finding of violation: a in run 1 of smoke"}"#,
     },
     Row {
         name: "a_listed_differing_replay_is_named_before_a_hidden_one",
@@ -1633,7 +1633,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the sweep's replay of violation: a in run 1 of smoke differs, so its seed does not determine the run"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"the sweep's replay of violation: a in run 1 of smoke differs, so its seed does not determine the run"}"#,
     },
     Row {
         name: "a_status_profile_without_a_suspect_count_outranks_every_suspect_cause",
@@ -1645,7 +1645,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives control-a no suspect count"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":2,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign sweep-status` gives control-a no suspect count"}"#,
     },
     Row {
         name: "a_confirm_exit_4_is_read_before_its_error_output",
@@ -1657,7 +1657,7 @@ pub const ROWS: &[Row] = &[
         seeds: &[],
         confirms: 1,
         asked: &[],
-        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` printed no JSON object: repeated member dispatch"}"#,
+        entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":300,"runs":300,"pass":300,"suspects":1,"range":[0,299],"replays":0,"uncredited":null},"crash-loop":{"next":300,"runs":300,"pass":300,"suspects":0,"range":[0,299],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"`campaign confirm` printed no JSON object: repeated member dispatch"}"#,
     },
 ];
 
@@ -1679,7 +1679,7 @@ pub const WITH_OPTIONS: &[(&[&str], Row)] = &[
             seeds: &[],
             confirms: 0,
             asked: &[],
-            entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":600,"runs":600,"pass":600,"suspects":0,"range":[0,599],"replays":0,"uncredited":null},"crash-loop":{"next":600,"runs":600,"pass":600,"suspects":0,"range":[0,599],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"smoke, crash-loop stayed below 601 runs after 3 sweeps"}"#,
+            entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":600,"runs":600,"pass":600,"suspects":0,"range":[0,599],"replays":0,"uncredited":null},"crash-loop":{"next":600,"runs":600,"pass":600,"suspects":0,"range":[0,599],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"no verdict","reason":"smoke, crash-loop stayed below 601 runs after 3 sweeps"}"#,
         },
     ),
     (
@@ -1698,7 +1698,7 @@ pub const WITH_OPTIONS: &[(&[&str], Row)] = &[
             seeds: &[],
             confirms: 0,
             asked: &[],
-            entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":601,"runs":601,"pass":601,"suspects":0,"range":[0,600],"replays":0,"uncredited":null},"crash-loop":{"next":601,"runs":601,"pass":601,"suspects":0,"range":[0,600],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"missed","reason":"each expected profile reached 601 runs and the root holds no suspect","miss_cause":null}"#,
+            entry: r#"{"id":"alpha","row":7,"fix":{"pull_request":12,"commit":"0123abc"},"files":["src/lib.rs"],"proof":"tests::the_proof","campaign":"plant-alpha","profiles":["smoke","crash-loop"],"proof_exits":null,"proof_logs":null,"commit":"c0mmit","tree":"tr33","archive":"a1","counts":{},"runs":{"smoke":{"next":601,"runs":601,"pass":601,"suspects":0,"range":[0,600],"replays":0,"uncredited":null},"crash-loop":{"next":601,"runs":601,"pass":601,"suspects":0,"range":[0,600],"replays":0,"uncredited":null}},"controls":{"runs":1},"histories":{"runs":2},"keys":{},"head_failures":[],"result":"missed","reason":"each expected profile reached 601 runs and the root holds no suspect","miss_cause":null}"#,
         },
     ),
 ];

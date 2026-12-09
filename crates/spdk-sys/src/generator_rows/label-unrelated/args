@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT)$
+sh
+-c
+cat >/dev/null; printf '"OTHER" 1\n'

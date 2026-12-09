@@ -168,6 +168,10 @@ pub(crate) fn attach<'l>(
     SpdkDisk::attach_without_authority(&host.0, &lock.0, registration, config, own, limits)
 }
 
+pub(crate) fn authority_pair(authority: &crate::storage::ServingAuthority) -> Option<Pair> {
+    crate::storage::gate_fixture::token_pair(authority)
+}
+
 type Seal = (Crc32c, crate::storage::device::BlockWrite);
 
 pub(crate) fn seal(storage: &Storage<TestPlatform>) -> Option<Seal> {
@@ -1078,3 +1082,19 @@ pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -
         pci: held.pci,
     })
 }
+
+pub(crate) fn detached(disk: SpdkDisk<'_>, undone: &crate::native::Unregistered) -> bool {
+    disk.detach(undone).is_ok()
+}
+
+pub(crate) use crate::failover::records::Reach;
+pub(crate) use crate::soak::{
+    Draw, Records, Tenancy, begin_replay, draw, format, read_step, window_open,
+};
+
+macro_rules! head_form {
+    ($($tokens:tt)*) => {
+        $($tokens)*
+    };
+}
+pub(crate) use head_form;

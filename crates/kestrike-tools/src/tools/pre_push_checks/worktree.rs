@@ -87,7 +87,7 @@ use std::thread;
 
 use crate::environ::Environ;
 use crate::git::{self, GitError};
-use crate::hook::{Check, LAUNCHER, TOOLS_TARGET, argument, short};
+use crate::hook::{ADMIT_TARGET, Check, LAUNCHER, TOOLS_TARGET, argument, short};
 use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid};
 use crate::text::{Text, strip_str};
 
@@ -188,7 +188,10 @@ pub(super) enum Ended {
 }
 
 /// `run_checks` adds a detached worktree of `tip`, runs each of `checks` in it in order, and returns the
-/// failed checks' commands. Each check starts in `environ` with the worktree as its working directory and
+/// failed checks' entries. A check whose command ended other than with status 0 gives its command,
+/// followed by `: ` and the sentence of [`advice`] where the check has one; a row refused before its
+/// `cargo` starts gives its command, `: ` and the refusal's reason.
+/// Each check starts in `environ` with the worktree as its working directory and
 /// the tool's three streams, leading a process group of its own, and fails on any status but 0.
 /// Where `base` is `Some`, `--base` and that commit follow the words of `Check::Admit`.
 ///
@@ -220,6 +223,7 @@ pub(super) fn run_checks(
     tip: &Text,
     checks: &[Check],
     base: Option<&Text>,
+    admission_builds: bool,
 ) -> Result<Vec<String>, Exit> {
     let refused = |error: Unusable| match cancel::check() {
         Ok(()) => error.exit(),
@@ -230,7 +234,10 @@ pub(super) fn run_checks(
         let (remove, clear) = (|| remove(environ, tree), || fs::remove_dir_all(tree));
         cleared(ran, tree, tip, say, remove, clear, end)
     };
-    if !checks.iter().any(|check| placed(*check, linux)) {
+    if !checks
+        .iter()
+        .any(|check| placed(*check, linux, admission_builds))
+    {
         let tree = make_tree(None).map_err(refused)?;
         let ran = checks_in(environ, top, &tree, tip, checks, base, None);
         return cleanup(&tree, ran, &|| ());
@@ -240,6 +247,7 @@ pub(super) fn run_checks(
     let lock = row_lock(&target, tip)?;
     let mut unit = Unit {
         target,
+        admission_builds,
         lock: lock.as_ref().map_err(String::as_str),
         groups: Vec::new(),
     };
@@ -419,6 +427,7 @@ pub(super) fn settled(
 
 struct Unit<'a> {
     target: PathBuf,
+    admission_builds: bool,
     lock: Result<&'a Held, &'a str>,
     /// Each `cargo` the row started, kept unreaped, with the lock file of the resolved build
     /// directory that `cargo` was given.
@@ -569,36 +578,33 @@ fn checks_in(
             say(&format!("pre-push: {}: {line}", short(tip))).map_err(Ended::Stream)?;
             continue;
         }
-        let unit = if row.tools_target {
-            unit.as_deref_mut()
-        } else {
-            None
+        let builds = placed(
+            *check,
+            cfg!(target_os = "linux"),
+            unit.as_ref().is_some_and(|unit| unit.admission_builds),
+        );
+        let unit = if builds { unit.as_deref_mut() } else { None };
+        let set = |started: &mut Command| {
+            if row.image {
+                started.arg(tree);
+            }
+            started
+                .args(args)
+                .args(&based)
+                .current_dir(tree)
+                .process_group(0);
         };
-        // A check that holds the lock starts behind a hook, which searches the child's `PATH` itself.
-        let mut started = if unit.is_some() {
-            let mut locked = Command::new(program);
-            locked.env_clear();
-            crate::environ::give(&mut locked, environ);
-            locked
-        } else {
-            git::command(environ, program)
-        };
-        if row.image {
-            started.arg(tree);
-        }
-        started
-            .args(args)
-            .args(&based)
-            .current_dir(tree)
-            .process_group(0);
         let passed = match unit {
-            None if row.tools_target => {
+            None if builds => {
                 unreachable!("run_checks takes the lock for each tip whose row placed holds for")
             }
             None => {
-                let mut child = git::ready(&mut started)
-                    .and_then(|check| check.spawn())
-                    .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
+                let started = git::spawned(environ, program, |check| {
+                    set(check);
+                    Ok(())
+                });
+                let mut child =
+                    started.map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
                 cancel::wait(&mut child, || true).map(|status| status.success())
             }
             Some(unit) => {
@@ -626,6 +632,15 @@ fn checks_in(
                 }
                 copy_lock(top, tree)?;
                 configured(&place, tree, tip)?;
+                // A check that holds the lock starts behind a hook, which searches the child's
+                // `PATH` itself.
+                let mut started = Command::new(program);
+                started.env_clear();
+                crate::environ::give(&mut started, environ);
+                set(&mut started);
+                if *check == Check::Admit {
+                    started.env(ADMIT_TARGET, place.build());
+                }
                 started
                     .env("CARGO_TARGET_DIR", place.build())
                     .env("CARGO_BUILD_BUILD_DIR", place.build())
@@ -639,7 +654,10 @@ fn checks_in(
             }
         };
         if !passed.map_err(|unwaited| ended(program, unwaited))? {
-            failures.push(command);
+            failures.push(match advice(*check) {
+                Some(advice) => format!("{command}: {advice}"),
+                None => command,
+            });
         }
     }
     Ok(failures)
@@ -682,6 +700,9 @@ fn configured(place: &Place, tree: &Path, tip: &Text) -> Result<(), Ended> {
 fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
     match check {
         _ if linux => None,
+        Check::SelectTests => {
+            Some("the test selection's check runs on Linux alone, so this host does not run it")
+        }
         Check::HostStop => Some(
             "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
         ),
@@ -691,8 +712,14 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::Suite => {
             Some("the suite tool's cases run on Linux alone, so this host runs none of them")
         }
+        Check::TlaCheck => Some(
+            "the hook runs the TLC runner library's cases on Linux alone, so this host runs none of them",
+        ),
         Check::Replay => {
             Some("the chaos receipt replay runs on Linux alone, so this host does not run it")
+        }
+        Check::Reconcile => {
+            Some("the Verus reconciliation runs on Linux alone, so this host does not run it")
         }
         Check::Links => Some("the links check runs on Linux alone, so this host does not run it"),
         Check::LinksSelfTest => Some(
@@ -702,9 +729,21 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
     }
 }
 
+/// `advice` is what a failed run of `check` asks of the writer. Where the check's command exits other
+/// than 0, the sentence follows the command in the push's list of failures.
+fn advice(check: Check) -> Option<&'static str> {
+    match check {
+        Check::TlaCheck => Some(
+            "check the TLC registry, model inputs and recorded answers against the runner and judge",
+        ),
+        _ => None,
+    }
+}
+
 /// `placed` identifies rows that run Cargo on this host.
-fn placed(check: Check, linux: bool) -> bool {
-    check.row().tools_target && unrunnable(check, linux).is_none()
+fn placed(check: Check, linux: bool, admission_builds: bool) -> bool {
+    (check.row().tools_target || check == Check::Admit && admission_builds)
+        && unrunnable(check, linux).is_none()
 }
 
 /// Checkouts whose `target` paths resolve to the same directory contend for the same lock. A lock
@@ -903,15 +942,15 @@ fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
         tree.as_os_str(),
         &tip,
     ];
-    let mut git = git::git_command(environ);
-    git.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    let mut child = git::ready(&mut git)
-        .and_then(|git| git.spawn())
-        .map_err(|error| Ended::Fault(format!("git: {error}")))?;
+    let started = git::git_spawned(environ, |git| {
+        git.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        Ok(())
+    });
+    let mut child = started.map_err(|error| Ended::Fault(format!("git: {error}")))?;
     let readers = drain(child.stdout.take())
         .and_then(|stdout| drain(child.stderr.take()).map(|stderr| (stdout, stderr)));
     let (stdout, stderr) = match readers {
@@ -979,7 +1018,7 @@ fn drained(reader: Reader) -> Result<Vec<u8>, Ended> {
 }
 
 /// `remove` runs `git worktree remove --force --force` on `tree` in its own process group. It returns
-/// whether `output()` returned `Ok` and, when the removal fails, the line
+/// whether Git started and the wait for its output returned and, when the removal fails, the line
 /// `pre-push: could not remove worktree <tree>: <reason>`.
 /// `remove` converts CRLF and CR in Git's standard error to LF; for an error starting or waiting for Git it
 /// formats `GitError::Start(error)`. It trims either reason.
@@ -991,8 +1030,15 @@ fn remove(environ: &Environ, tree: &Path) -> (bool, Option<String>) {
         "--force".as_ref(),
         tree.as_os_str(),
     ];
-    let ran = git::ready(git::git_command(environ).args(args).process_group(0))
-        .and_then(|git| git.output());
+    let started = git::git_spawned(environ, |git| {
+        git.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        Ok(())
+    });
+    let ran = started.and_then(Child::wait_with_output);
     let (reason, started) = match ran {
         Ok(output) if output.status.success() => return (true, None),
         Ok(output) => (

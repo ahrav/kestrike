@@ -797,6 +797,63 @@ pub(crate) fn media(capacity: u64) -> Media {
     Rc::new(RefCell::new(vec![0; usize::try_from(capacity).unwrap()]))
 }
 
+/// Substitutes the medium under `media`'s name with a copy of `with`'s bytes: every device over `media` reads the
+/// substitute from then on. `devices` names every simulated device attached over `media`. Each named device with a
+/// write cache marks the entire replacement range as overwritten.
+///
+/// # Panics
+///
+/// When `media` and `with` share an allocation, `substitute` returns before checking `devices`. Otherwise,
+/// `substitute` panics if the lengths differ, if any named device uses a different medium, or if
+/// `Rc::strong_count(media) != 1 + devices.len()`.
+pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
+    if Rc::ptr_eq(media, with) {
+        return;
+    }
+    let len = with.borrow().len();
+    assert_eq!(
+        media.borrow().len(),
+        len,
+        "a substitute medium has the substituted medium's length"
+    );
+    assert!(
+        devices
+            .iter()
+            .all(|device| Rc::ptr_eq(&device.0.borrow().store, media)),
+        "a named device is attached over the substituted medium"
+    );
+    assert!(
+        devices.iter().enumerate().all(|(at, device)| {
+            devices[..at]
+                .iter()
+                .all(|prior| !Rc::ptr_eq(&prior.0, &device.0))
+        }),
+        "each device over the substituted medium is named once"
+    );
+    assert_eq!(
+        Rc::strong_count(media),
+        1 + devices.len(),
+        "every device over the substituted medium is named"
+    );
+    assert!(
+        devices.iter().all(|device| {
+            let core = device.0.borrow();
+            core.pending.is_empty() && core.posted.is_empty()
+        }),
+        "every named device has delivered each command it accepted"
+    );
+    media.borrow_mut().copy_from_slice(&with.borrow());
+    for device in devices {
+        let mut core = device.0.borrow_mut();
+        if let Reach::Admitted(own, reach) = core.reach {
+            core.reach = Reach::Withheld(own, reach);
+        }
+        if let Some(cache) = core.cache.as_mut() {
+            cache.overwrite(0, len);
+        }
+    }
+}
+
 pub(crate) fn sim(config: SimConfig) -> (SimDisk, SimControl) {
     sim_over(config, media(config.capacity))
 }
@@ -1465,6 +1522,17 @@ impl Core {
         self.gone = true;
     }
 
+    /// Drops every outstanding command and posted completion, writes the write cache back and logs
+    /// [`Event::Stopped`].
+    fn reset(&mut self) {
+        self.drop_all();
+        let written = self.cache.as_mut().map(Cache::write_back_all);
+        for token in written.into_iter().flatten() {
+            self.log(Event::WrittenBack(token));
+        }
+        self.log(Event::Stopped);
+    }
+
     fn covers(&self, posted: &Posted) -> bool {
         let covered = |number| (self.cache.as_ref()).is_none_or(|cache| cache.is_covered(number));
         posted.awaits_cover.is_none_or(covered)
@@ -1915,12 +1983,7 @@ unsafe impl Disk for SimDisk {
                 QuiesceStatus::Stopped
             }
             QuiesceMode::Reset => {
-                core.drop_all();
-                let written = core.cache.as_mut().map(Cache::write_back_all);
-                for token in written.into_iter().flatten() {
-                    core.log(Event::WrittenBack(token));
-                }
-                core.log(Event::Stopped);
+                core.reset();
                 QuiesceStatus::Stopped
             }
         }
@@ -2080,6 +2143,18 @@ impl SimControl {
     /// The returned media shares the device's backing store.
     pub(crate) fn shared_media(&self) -> Media {
         Rc::clone(&self.0.borrow().store)
+    }
+
+    /// `reattach` drops every pending or posted command on the old controller. Pending commands may already have
+    /// moved bytes. `reattach` flushes any write cache before returning a device under `config` over the same medium.
+    pub(crate) fn reattach(&self, config: SimConfig) -> (SimDisk, SimControl) {
+        let store = {
+            let mut core = self.0.borrow_mut();
+            core.reset();
+            core.quiesce = QuiesceMode::Reset;
+            Rc::clone(&core.store)
+        };
+        sim_over(config, store)
     }
 
     /// Pending commands whose bytes already moved.

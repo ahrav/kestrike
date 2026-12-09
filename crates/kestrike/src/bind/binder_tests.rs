@@ -15,7 +15,7 @@ use super::binder::{
 use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
-    RELEASE, SRCVERSION, VOLUME, group_of, neighbor_entry,
+    RELEASE, SRCVERSION, VOLUME, group_of, make_fifo, neighbor_entry,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -1271,6 +1271,9 @@ fn two_owner_directories_bind_and_release_independently() {
 /// A controller or ENI another owner's state directory records refuses
 /// before this bind writes anything, and so does a given directory that is
 /// missing, is not a directory, or holds an unreadable record.
+/// The binder returns `Mappings` when another owner's record path is a
+/// symbolic link, whether it names a record of the requested controller or
+/// nothing.
 #[test]
 fn a_device_another_owner_records_refuses() {
     let fixture = Fixture::new(4096);
@@ -1305,6 +1308,33 @@ fn a_device_another_owner_records_refuses() {
             file.write_all(line.as_bytes()).unwrap();
         }
     }
+    let linked = fixture.root.join("owner-7");
+    fs::create_dir_all(&linked).unwrap();
+    symlink(mappings_path(&other), mappings_path(&linked)).unwrap();
+    let dangling = fixture.root.join("owner-8");
+    fs::create_dir_all(&dangling).unwrap();
+    symlink(fixture.root.join("no-record"), mappings_path(&dangling)).unwrap();
+    let linked_elsewhere = fixture.root.join("owner-9");
+    fs::create_dir_all(&linked_elsewhere).unwrap();
+    symlink(mappings_path(&eni_owner), mappings_path(&linked_elsewhere)).unwrap();
+    let holds_a_directory = fixture.root.join("owner-10");
+    fs::create_dir_all(mappings_path(&holds_a_directory)).unwrap();
+    let holds_a_fifo = fixture.root.join("owner-11");
+    fs::create_dir_all(&holds_a_fifo).unwrap();
+    let _fifo_ends = held_fifo(&mappings_path(&holds_a_fifo));
+    let holds_no_utf8 = fixture.root.join("owner-12");
+    fs::create_dir_all(&holds_no_utf8).unwrap();
+    let record = bounded_record(&mappings_path(&other)).unwrap();
+    let no_utf8 = not_utf8(&record).expect("premise: the record holds an ENI's subnet line");
+    assert!(
+        record
+            .windows(BDF.len())
+            .any(|window| window == BDF.as_bytes())
+    );
+    fs::write(mappings_path(&holds_no_utf8), no_utf8).unwrap();
+    let any: fn(&MappingsError) -> bool = |_| true;
+    let at_the_link: fn(&MappingsError) -> bool = refused_at_the_link;
+    let as_invalid_data: fn(&MappingsError) -> bool = refused_as_invalid_data;
     let manifest = Fixture::manifest_of(&fixture.host);
     let writes = binder.kernel.writes.borrow().len();
     stale_gateway(&fixture);
@@ -1316,14 +1346,51 @@ fn a_device_another_owner_records_refuses() {
         metadata: &metadata,
     };
     let cases = [
-        (Some(VOLUME), None, vec![other.clone()], Some(BDF)),
-        (None, Some(eni), vec![other.clone()], Some(ENI_BDF)),
-        (Some(VOLUME), Some(eni), vec![eni_owner], Some(ENI_BDF)),
-        (Some(VOLUME), None, vec![fixture.root.join("owner-4")], None),
-        (Some(VOLUME), None, vec![garbled], None),
-        (Some(VOLUME), None, vec![mappings_path(&other)], None),
+        (Some(VOLUME), None, vec![other.clone()], Some(BDF), any),
+        (None, Some(eni), vec![other.clone()], Some(ENI_BDF), any),
+        (Some(VOLUME), Some(eni), vec![eni_owner], Some(ENI_BDF), any),
+        (
+            Some(VOLUME),
+            None,
+            vec![fixture.root.join("owner-4")],
+            None,
+            any,
+        ),
+        (Some(VOLUME), None, vec![garbled], None, any),
+        (Some(VOLUME), None, vec![mappings_path(&other)], None, any),
+        (Some(VOLUME), None, vec![linked], None, at_the_link),
+        (Some(VOLUME), None, vec![dangling], None, at_the_link),
+        (
+            Some(VOLUME),
+            None,
+            vec![linked_elsewhere],
+            None,
+            at_the_link,
+        ),
+        (
+            Some(VOLUME),
+            None,
+            vec![holds_a_directory],
+            None,
+            as_invalid_data,
+        ),
+        (
+            Some(VOLUME),
+            None,
+            vec![holds_a_fifo],
+            None,
+            as_invalid_data,
+        ),
+        (
+            Some(VOLUME),
+            None,
+            vec![holds_no_utf8],
+            None,
+            as_invalid_data,
+        ),
     ];
-    for (volume, eni, others, recorded) in cases {
+    let mut missed = Vec::new();
+    for (volume, eni, others, recorded, refusal) in cases {
         let refused = binder.bind(&BindRequest {
             device: volume.map(DeviceRequest::ebs),
             eni,
@@ -1331,15 +1398,20 @@ fn a_device_another_owner_records_refuses() {
             wc: &manifest,
             others: &others,
         });
+        let recorded_here = mappings_path(&fixture.state_dir()).exists();
         match (refused, recorded) {
-            (Err(BindError::OtherOwner { bdf, state_dir }), Some(expected)) => {
-                assert_eq!((bdf.as_str(), &state_dir), (expected, &others[0]));
+            (Err(BindError::OtherOwner { bdf, state_dir }), Some(expected))
+                if (bdf.as_str(), &state_dir) == (expected, &others[0]) && !recorded_here => {}
+            (Err(BindError::Mappings(ref error)), None) if !recorded_here && refusal(error) => {}
+            (unexpected, _) => {
+                missed.push(format!("{others:?}: {unexpected:?}"));
+                if recorded_here {
+                    missed.push(format!("{others:?}: release {:?}", binder.release(&[])));
+                }
             }
-            (Err(BindError::Mappings(_)), None) => {}
-            (unexpected, _) => panic!("{unexpected:?}"),
         }
-        assert!(!mappings_path(&fixture.state_dir()).exists());
     }
+    assert!(missed.is_empty(), "{missed:#?}");
     let refused = binder.bind(&BindRequest {
         device: Some(DeviceRequest::ebs(VOLUME)),
         eni: None,
@@ -1363,6 +1435,511 @@ fn a_device_another_owner_records_refuses() {
     );
     assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
     assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+}
+
+fn refused_at_the_link(error: &MappingsError) -> bool {
+    matches!(error, MappingsError::Io(error) if error.raw_os_error() == Some(libc::ELOOP))
+}
+
+fn refused_as_invalid_data(error: &MappingsError) -> bool {
+    matches!(error, MappingsError::Io(error) if error.kind() == io::ErrorKind::InvalidData)
+}
+
+/// Holding the returned file keeps a writer on the FIFO at `path`, so a blocking open of it for reading
+/// returns at once.
+fn held_fifo(path: &Path) -> fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    make_fifo(path);
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .unwrap()
+}
+
+pub(super) fn not_utf8(record: &[u8]) -> Option<Vec<u8>> {
+    let key = b"\neni.subnet=";
+    let line = record.windows(key.len()).position(|window| window == key)? + 1;
+    let end = line + record[line..].iter().position(|byte| *byte == b'\n')?;
+    let mut bytes = record.to_vec();
+    bytes.insert(end, 0xFF);
+    Some(bytes)
+}
+
+fn bounded_record(path: &Path) -> Option<Vec<u8>> {
+    Mappings::read_bytes(path, MAPPINGS_BYTES, |_| true).ok()
+}
+
+fn kernel_logs(binder: &Binder<FakeKernel>) -> [usize; 4] {
+    [
+        binder.kernel.writes.borrow().len(),
+        binder.kernel.runs.borrow().len(),
+        binder.kernel.solicits.borrow().len(),
+        binder.kernel.group_opens.borrow().len(),
+    ]
+}
+
+#[test]
+fn a_release_refuses_a_link_a_directory_a_fifo_and_a_non_utf8_file_at_another_owner_s_record_name_with_no_write()
+ {
+    use std::os::unix::fs::FileTypeExt;
+    enum Planted {
+        Link(std::path::PathBuf, bool),
+        Directory,
+        Fifo,
+        NotUtf8,
+    }
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+    let own = mappings_path(&fixture.state_dir());
+    let record = bounded_record(&own).expect("premise: the bind wrote a regular record");
+    let other = fixture.root.join("owner-2");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(mappings_path(&other), &record).unwrap();
+    let no_utf8 = not_utf8(&record).expect("premise: the record holds the ENI's subnet line");
+    let rows = [
+        ("owner-7", Planted::Link(mappings_path(&other), true)),
+        (
+            "owner-8",
+            Planted::Link(fixture.root.join("no-record"), false),
+        ),
+        ("owner-9", Planted::Directory),
+        ("owner-10", Planted::Fifo),
+        ("owner-11", Planted::NotUtf8),
+    ];
+    let before = kernel_logs(&binder);
+    let mut missed = Vec::new();
+    for (name, planted) in rows {
+        let others = fixture.root.join(name);
+        fs::create_dir_all(&others).unwrap();
+        let entry = mappings_path(&others);
+        let fifo_ends = match &planted {
+            Planted::Link(target, _) => symlink(target, &entry).map(|()| None),
+            Planted::Directory => fs::create_dir(&entry).map(|()| None),
+            Planted::Fifo => Ok(Some(held_fifo(&entry))),
+            Planted::NotUtf8 => fs::write(&entry, &no_utf8).map(|()| None),
+        }
+        .unwrap();
+        let refused = binder.release(std::slice::from_ref(&others));
+        drop(fifo_ends);
+        let as_expected = match (&refused, &planted) {
+            (Err(BindError::Mappings(error)), Planted::Link(..)) => refused_at_the_link(error),
+            (Err(BindError::Mappings(error)), _) => refused_as_invalid_data(error),
+            _ => false,
+        };
+        let kept = bounded_record(&own).as_deref() == Some(record.as_slice());
+        let logs = kernel_logs(&binder);
+        let driver = observed(&fixture, ENI_BDF).0;
+        let device_lock_free = DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).is_ok();
+        let owner_lock_free = OwnerLock::acquire(&fixture.state_dir()).is_ok();
+        let meta = fs::symlink_metadata(&entry);
+        let as_planted = match &planted {
+            Planted::Link(target, live) => {
+                let link_as_planted = fs::read_link(&entry)
+                    .is_ok_and(|planted| planted.as_os_str() == target.as_os_str());
+                let target_as_planted = if *live {
+                    fs::symlink_metadata(target).is_ok_and(|meta| meta.is_file())
+                        && bounded_record(target).as_deref() == Some(record.as_slice())
+                } else {
+                    fs::symlink_metadata(target)
+                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                };
+                link_as_planted && target_as_planted
+            }
+            Planted::Directory => meta.is_ok_and(|meta| meta.is_dir()),
+            Planted::Fifo => meta.is_ok_and(|meta| meta.file_type().is_fifo()),
+            Planted::NotUtf8 => {
+                meta.is_ok_and(|meta| meta.is_file())
+                    && bounded_record(&entry).as_deref() == Some(no_utf8.as_slice())
+            }
+        };
+        if !(as_expected
+            && kept
+            && logs == before
+            && driver.as_deref() == Some("vfio-pci")
+            && device_lock_free
+            && owner_lock_free
+            && as_planted)
+        {
+            missed.push(format!(
+                "{others:?}: {refused:?}, record kept {kept}, kernel logs {logs:?} against {before:?}, driver {driver:?}, device lock free {device_lock_free}, owner lock free {owner_lock_free}, entry and a link's target as planted {as_planted}"
+            ));
+        }
+        if !kept {
+            missed.push(format!(
+                "{others:?}: the release's own record is gone, so no later row runs"
+            ));
+            break;
+        }
+    }
+    assert!(
+        missed.is_empty(),
+        "a release refuses a link at another owner's record name with Mappings(Io(ELOOP)) and a directory, a FIFO and a file that is no UTF-8 there with Mappings(Io(InvalidData)), keeps its own record, the entry and a link's target, writes nothing and frees its locks: {missed:#?}"
+    );
+    binder.release(&[]).unwrap();
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+}
+
+#[test]
+fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let other = fixture.root.join("owner-2");
+    fs::create_dir_all(&other).unwrap();
+    let manifest = Fixture::manifest_of(&fixture.host);
+    let metadata = FakeMetadata::new();
+    let moved = fixture.root.join("owner-2-moved");
+    let mut seen = Vec::new();
+    for act in [
+        "nothing",
+        "entry",
+        "dangling link",
+        "not a directory",
+        "directory replaced",
+        "directory aside",
+    ] {
+        let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let (counted, dir, aside) = (std::rc::Rc::clone(&runs), other.clone(), moved.clone());
+        let ahead = super::replay_control::ahead_of("confirmAbsent", move || {
+            counted.set(counted.get() + 1);
+            match act {
+                "entry" => fs::write(mappings_path(&dir), "format=4\n").unwrap(),
+                "dangling link" => symlink(aside.join("no-record"), mappings_path(&dir)).unwrap(),
+                "not a directory" => {
+                    fs::rename(&dir, &aside).unwrap();
+                    fs::write(&dir, "a file\n").unwrap();
+                }
+                "directory replaced" => {
+                    fs::rename(&dir, dir.with_file_name("owner-2-replaced")).unwrap();
+                    fs::create_dir(&dir).unwrap();
+                }
+                "directory aside" => fs::rename(&dir, dir.with_file_name("owner-2-aside")).unwrap(),
+                _ => {}
+            }
+        });
+        let writes = binder.kernel.writes.borrow().len();
+        let result = binder.bind(&request(
+            false,
+            true,
+            &metadata,
+            &manifest,
+            std::slice::from_ref(&other),
+        ));
+        drop(ahead);
+        let wrote = binder.kernel.writes.borrow().len() != writes;
+        let recorded = mappings_path(&fixture.state_dir()).exists();
+        let driver = observed(&fixture, ENI_BDF).0;
+        seen.push((
+            act,
+            runs.get(),
+            refusal_of(&result),
+            wrote,
+            recorded,
+            driver,
+        ));
+        if recorded {
+            binder.release(&[]).unwrap();
+        }
+        match act {
+            "entry" | "dangling link" => fs::remove_file(mappings_path(&other)).unwrap(),
+            "not a directory" => {
+                fs::remove_file(&other).unwrap();
+                fs::rename(&moved, &other).unwrap();
+            }
+            _ => {}
+        }
+    }
+    let refused = |refusal: &str| (refusal.to_owned(), false, false, Some("ena".to_owned()));
+    let expected = [
+        (
+            "nothing",
+            ("Ok".to_owned(), true, true, Some("vfio-pci".to_owned())),
+        ),
+        ("entry", refused("Format(record changed)")),
+        ("dangling link", refused("Format(record changed)")),
+        (
+            "not a directory",
+            refused(&format!("Io(errno {})", libc::ENOTDIR)),
+        ),
+        ("directory replaced", refused("Format(state directory)")),
+        ("directory aside", refused("Io(NotFound)")),
+    ]
+    .map(|(act, (refusal, wrote, recorded, driver))| (act, 1, refusal, wrote, recorded, driver));
+    assert_eq!(
+        seen, expected,
+        "(act after the reader's NotFound, act runs, result, driver written, recorded, ENI driver): an absent record in the directory that was checked reads as one that records nothing; an entry or a link standing at the name, a failed lookup, or the directory replaced or moved away refuses the bind before any driver write or record"
+    );
+
+    fs::create_dir(&other).unwrap();
+    bind_eni(&binder, None, &metadata).unwrap();
+    let own = mappings_path(&fixture.state_dir());
+    let record = bounded_record(&own).expect("premise: the bind wrote a regular record");
+    let before = kernel_logs(&binder);
+    let dir = other.clone();
+    let ahead = super::replay_control::ahead_of("confirmAbsent", move || {
+        fs::write(mappings_path(&dir), "format=4\n").unwrap();
+    });
+    let released = binder.release(std::slice::from_ref(&other));
+    drop(ahead);
+    let observed_release = (
+        refusal_of(&released),
+        bounded_record(&own).as_deref() == Some(record.as_slice()),
+        kernel_logs(&binder) == before,
+        DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).is_ok(),
+        OwnerLock::acquire(&fixture.state_dir()).is_ok(),
+    );
+    fs::remove_file(mappings_path(&other)).unwrap();
+    binder.release(&[]).unwrap();
+    assert_eq!(
+        observed_release,
+        ("Format(record changed)".to_owned(), true, true, true, true),
+        "(result, own record kept, kernel logs unchanged, device lock free, owner lock free): a release refuses an entry standing where the reader found no other record before any restore"
+    );
+}
+
+fn refusal_of<T: std::fmt::Debug>(result: &Result<T, BindError>) -> String {
+    match result {
+        Ok(_) => "Ok".to_owned(),
+        Err(BindError::Mappings(MappingsError::Io(error)))
+            if error.kind() == io::ErrorKind::NotFound =>
+        {
+            "Io(NotFound)".to_owned()
+        }
+        Err(BindError::Mappings(MappingsError::Io(error))) if error.raw_os_error().is_some() => {
+            format!("Io(errno {})", error.raw_os_error().unwrap_or_default())
+        }
+        Err(BindError::Mappings(MappingsError::Format(name))) => format!("Format({name})"),
+        Err(other) => format!("unexpected: {other:?}"),
+    }
+}
+
+/// The binder returns `Mappings(Format("record changed"))` when another
+/// owner's record entry exists at the first lookup but disappears before
+/// the read.
+#[test]
+fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
+    let mut seen = Vec::new();
+    for entry in ["a regular file", "a dangling link"] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let other = fixture.root.join("owner-2");
+        fs::create_dir_all(&other).unwrap();
+        let record = mappings_path(&other);
+        let planted = match entry {
+            "a regular file" => fs::write(&record, "format=4\n").is_ok(),
+            _ => symlink(fixture.root.join("no-record"), &record).is_ok(),
+        };
+        let is_link = fs::symlink_metadata(&record).is_ok_and(|meta| meta.is_symlink());
+        let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let (counted, removed) = (std::rc::Rc::clone(&runs), record.clone());
+        let ahead = super::replay_control::ahead_of("consultRead", move || {
+            counted.set(counted.get() + 1);
+            drop(fs::remove_file(&removed));
+        });
+        let manifest = Fixture::manifest_of(&fixture.host);
+        let metadata = FakeMetadata::new();
+        let result = binder.bind(&BindRequest {
+            device: None,
+            eni: Some(EniRequest {
+                id: ENI,
+                peers: &PEERS,
+                metadata: &metadata,
+            }),
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: std::slice::from_ref(&other),
+        });
+        drop(ahead);
+        let refusal = refusal_of(&result);
+        let gone = matches!(fs::symlink_metadata(&record), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+        let wrote = !untouched(&binder);
+        let recorded = mappings_path(&fixture.state_dir()).exists();
+        let driver = observed(&fixture, ENI_BDF).0;
+        if recorded {
+            drop(binder.release(&[]));
+        }
+        seen.push((
+            entry,
+            (planted, is_link, runs.get(), gone),
+            (refusal, wrote, recorded, driver),
+        ));
+    }
+    let refused = || {
+        (
+            "Format(record changed)".to_owned(),
+            false,
+            false,
+            Some("ena".to_owned()),
+        )
+    };
+    assert_eq!(
+        seen,
+        [
+            ("a regular file", (true, false, 1, true), refused()),
+            ("a dangling link", (true, true, 1, true), refused()),
+        ],
+        "(entry at the first lookup, premise (planted, a link, act runs, gone behind the act), (result, driver written, recorded, ENI driver)): an entry that the first lookup finds without following it, a dangling link included, and whose read answers NotFound refuses with Mappings(Format(record changed)), ahead of any second lookup"
+    );
+}
+
+#[test]
+fn a_record_published_between_the_first_lookup_and_the_read_refuses_with_other_owner() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let metadata = FakeMetadata::new();
+    let other = fixture.root.join("owner-2");
+    fs::create_dir_all(&other).unwrap();
+    let record = mappings_path(&other);
+    let staged = fixture.root.join("staged-record");
+    let bound = bind_eni(&binder, None, &metadata).is_ok();
+    let copied = fs::copy(mappings_path(&fixture.state_dir()), &staged).is_ok();
+    let released = binder.release(&[]).is_ok();
+    let names_the_eni = bounded_record(&staged)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .is_some_and(|text| {
+            text.lines()
+                .any(|line| line == format!("eni.bdf={ENI_BDF}"))
+        });
+    let absent_ahead = matches!(fs::symlink_metadata(&record), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+    let writes = binder.kernel.writes.borrow().len();
+    let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false)));
+    let (seen, from, to) = (std::rc::Rc::clone(&acted), staged.clone(), record.clone());
+    let ahead = super::replay_control::ahead_of("consultRead", move || {
+        let (runs, _) = seen.get();
+        seen.set((runs + 1, fs::rename(&from, &to).is_ok()));
+    });
+    let manifest = Fixture::manifest_of(&fixture.host);
+    let result = binder.bind(&BindRequest {
+        device: None,
+        eni: Some(EniRequest {
+            id: ENI,
+            peers: &PEERS,
+            metadata: &metadata,
+        }),
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: std::slice::from_ref(&other),
+    });
+    drop(ahead);
+    let refused = matches!(
+        &result,
+        Err(BindError::OtherOwner { bdf, state_dir }) if bdf == ENI_BDF && *state_dir == other
+    );
+    let result = format!("{result:?}");
+    let wrote = binder.kernel.writes.borrow().len() != writes;
+    let recorded = mappings_path(&fixture.state_dir()).exists();
+    let driver = observed(&fixture, ENI_BDF).0;
+    let stands = fs::symlink_metadata(&record).is_ok_and(|meta| meta.is_file());
+    if recorded {
+        drop(binder.release(&[]));
+    }
+    assert_eq!(
+        (
+            bound,
+            copied,
+            released,
+            names_the_eni,
+            absent_ahead,
+            acted.get()
+        ),
+        (true, true, true, true, true, (1, true)),
+        "premise: a record that names the ENI is staged from a bind released again, the other owner's record name is absent at the first lookup, and the act ran once and renamed the staged record to that name ahead of the read"
+    );
+    assert_eq!(
+        (refused, wrote, recorded, driver.as_deref(), stands),
+        (true, false, false, Some("ena"), true),
+        "(OtherOwner naming the ENI and the other owner's directory, driver written, recorded, ENI driver, the published record stands): a record published behind an absent first lookup is read and compared: {result}"
+    );
+}
+
+/// If the first lookup of another owner's record returns an error other than
+/// `NotFound` and the reader then answers `NotFound`, the bind refuses with
+/// the lookup's error.
+#[test]
+fn a_first_lookup_that_fails_otherwise_refuses_where_the_reader_finds_no_record() {
+    use std::os::unix::fs::PermissionsExt;
+    // Root searches a directory of mode 0o000, so the case needs another user.
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        use std::io::Write;
+        let _written = writeln!(
+            io::stderr(),
+            "not run: root searches a directory of mode 0o000, so no first lookup fails"
+        );
+        return;
+    }
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let other = fixture.root.join("owner-2");
+    fs::create_dir_all(&other).unwrap();
+    let record = mappings_path(&other);
+    let closed = fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).is_ok();
+    let first = fs::symlink_metadata(&record)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let acted = std::rc::Rc::new(std::cell::Cell::new((false, false)));
+    let (counted, seen, dir, name) = (
+        std::rc::Rc::clone(&runs),
+        std::rc::Rc::clone(&acted),
+        other.clone(),
+        record.clone(),
+    );
+    let ahead = super::replay_control::ahead_of("consultRead", move || {
+        counted.set(counted.get() + 1);
+        let reopened = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).is_ok();
+        let absent = matches!(fs::symlink_metadata(&name), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+        seen.set((reopened, absent));
+    });
+    let manifest = Fixture::manifest_of(&fixture.host);
+    let metadata = FakeMetadata::new();
+    let result = binder.bind(&BindRequest {
+        device: None,
+        eni: Some(EniRequest {
+            id: ENI,
+            peers: &PEERS,
+            metadata: &metadata,
+        }),
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: std::slice::from_ref(&other),
+    });
+    drop(ahead);
+    drop(fs::set_permissions(
+        &other,
+        fs::Permissions::from_mode(0o700),
+    ));
+    let refused_denied = matches!(
+        result,
+        Err(BindError::Mappings(MappingsError::Io(ref error)))
+            if error.kind() == io::ErrorKind::PermissionDenied
+    );
+    let result = format!("{result:?}");
+    let absent = matches!(fs::symlink_metadata(&record), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+    let wrote = !untouched(&binder);
+    let recorded = mappings_path(&fixture.state_dir()).exists();
+    let driver = observed(&fixture, ENI_BDF).0;
+    if recorded {
+        drop(binder.release(&[]));
+    }
+    assert_eq!(
+        (closed, first, runs.get(), acted.get(), absent),
+        (
+            true,
+            Err(io::ErrorKind::PermissionDenied),
+            1,
+            (true, true),
+            true
+        ),
+        "premise: the first lookup fails with PermissionDenied, the act ran once, reopened the directory and found the name absent ahead of the read, and the directory holds no record"
+    );
+    assert_eq!(
+        (refused_denied, wrote, recorded, driver.as_deref()),
+        (true, false, false, Some("ena")),
+        "a first lookup that fails with another error than absence refuses with that error where the reader then answers NotFound: {result}"
+    );
 }
 
 /// A bind that finds a requested device's lock held by another bind moves
@@ -3371,23 +3948,25 @@ fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::Jo
     })
 }
 
-/// Names the scratch base of the release case's child in that child's environment. Only that child's command sets
-/// it.
+/// `RELEASE_BASE` names the scratch base of a child started by [`one_test_child_polled`].
 const RELEASE_BASE: &str = "KESTRIKE_RELEASE_CASE_BASE";
 
 /// [`REAP`] bounds how long [`one_test_child`] waits for the child's exit status after calling `kill`, even if
 /// `kill` returns an error.
 const REAP: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// `Ok(None)` means the poll found `child` running and the clock check after it reached or passed `until`.
+const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// `Ok(None)` means `poll` found `child` running and the clock check after it reached or passed `until`.
 fn wait_until(
     child: &mut std::process::Child,
+    poll: &mut impl FnMut(&mut std::process::Child) -> io::Result<Option<std::process::ExitStatus>>,
     until: std::time::Instant,
 ) -> io::Result<Option<std::process::ExitStatus>> {
     loop {
-        match child.try_wait()? {
+        match poll(child)? {
             None if std::time::Instant::now() < until => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(WAIT_POLL);
             }
             ended => return Ok(ended),
         }
@@ -3405,9 +3984,73 @@ fn wait_until(
 /// immediately and preserves `base`. The parent also panics and preserves `base` if the wait after `kill` returns
 /// an error or reaches its [`REAP`] deadline with the child still running.
 fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Result<(), String> {
+    let started = start_one_test(id, base, base, deadline)?;
+    if started.passed_one_test() && started.entered_by_its_base(id) {
+        return Ok(());
+    }
+    Err(started.text())
+}
+
+fn one_test_child_polled(
+    id: &str,
+    base: &Path,
+    deadline: std::time::Duration,
+    poll: impl FnMut(&mut std::process::Child) -> io::Result<Option<std::process::ExitStatus>>,
+    reap: std::time::Duration,
+) -> Result<(), String> {
+    let started = start_one_test_polled(id, base, base, deadline, poll, reap)?;
+    if started.passed_one_test() && started.entered_by_its_base(id) {
+        return Ok(());
+    }
+    Err(started.text())
+}
+
+struct Started {
+    ended: Result<std::process::ExitStatus, String>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Started {
+    fn passed_one_test(&self) -> bool {
+        let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ";
+        matches!(&self.ended, Ok(status) if status.success())
+            && self.stdout.lines().any(|line| line == "running 1 test")
+            && self.stdout.lines().any(|line| line.starts_with(summary))
+    }
+
+    fn entered_by_its_base(&self, id: &str) -> bool {
+        let entered = format!("entered {id}");
+        self.stdout.lines().any(|line| line.ends_with(&entered))
+    }
+
+    fn text(&self) -> String {
+        let end = (self.ended.as_ref()).map_or_else(Clone::clone, ToString::to_string);
+        format!("{end}\nstdout:\n{}\nstderr:\n{}", self.stdout, self.stderr)
+    }
+}
+
+fn start_one_test(
+    id: &str,
+    base: &Path,
+    outputs: &Path,
+    deadline: std::time::Duration,
+) -> Result<Started, String> {
+    let poll = std::process::Child::try_wait;
+    start_one_test_polled(id, base, outputs, deadline, poll, REAP)
+}
+
+fn start_one_test_polled(
+    id: &str,
+    base: &Path,
+    outputs: &Path,
+    deadline: std::time::Duration,
+    mut poll: impl FnMut(&mut std::process::Child) -> io::Result<Option<std::process::ExitStatus>>,
+    reap: std::time::Duration,
+) -> Result<Started, String> {
     use std::time::Instant;
     let output = |name: &str| {
-        fs::File::create_new(base.join(name)).map_err(|error| format!("create {name}: {error}"))
+        fs::File::create_new(outputs.join(name)).map_err(|error| format!("create {name}: {error}"))
     };
     let exe = std::env::current_exe().map_err(|error| format!("the test executable: {error}"))?;
     let mut command = std::process::Command::new(exe);
@@ -3421,52 +4064,38 @@ fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Resul
     let spawned = command.spawn();
     drop(quiet);
     let mut child = spawned.map_err(|error| format!("spawn: {error}"))?;
-    let ended = match wait_until(&mut child, Instant::now() + deadline) {
+    let ended = match wait_until(&mut child, &mut poll, Instant::now() + deadline) {
         Ok(Some(status)) => Ok(status),
         Ok(None) => {
             let killed = child.kill();
-            match wait_until(&mut child, Instant::now() + REAP) {
+            match wait_until(&mut child, &mut poll, Instant::now() + reap) {
                 Ok(Some(_)) => Err(format!(
                     "stalled: killed at its deadline of {deadline:?} and reaped"
                 )),
                 unreaped => panic!(
-                    "{id}: child {} is not reaped {REAP:?} after its kill ({killed:?}): {unreaped:?}; the cleanup could not be completed and {} stays",
+                    "{id}: child {} is not reaped: after its kill ({killed:?}) the wait bounded by {reap:?} returned {unreaped:?}; the cleanup could not be completed and {} stays",
                     child.id(),
-                    base.display()
+                    outputs.display()
                 ),
             }
         }
         Err(error) => panic!(
             "{id}: the wait for child {} failed ({error}) and no signal was sent; the cleanup could not be completed and {} stays",
             child.id(),
-            base.display()
+            outputs.display()
         ),
     };
     let text = |name: &str| {
-        fs::read_to_string(base.join(name)).unwrap_or_else(|error| format!("unread: {error}"))
+        fs::read_to_string(outputs.join(name)).unwrap_or_else(|error| format!("unread: {error}"))
     };
-    let (stdout, stderr) = (text("stdout"), text("stderr"));
-    let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ";
-    let passed = matches!(&ended, Ok(status) if status.success())
-        && stdout.lines().any(|line| line == "running 1 test")
-        && stdout
-            .lines()
-            .any(|line| line.ends_with(&format!("entered {id}")))
-        && stdout.lines().any(|line| line.starts_with(summary));
-    if passed {
-        return Ok(());
-    }
-    let end = ended.map_or_else(|killed| killed, |status| status.to_string());
-    Err(format!("{end}\nstdout:\n{stdout}\nstderr:\n{stderr}"))
+    Ok(Started {
+        ended,
+        stdout: text("stdout"),
+        stderr: text("stderr"),
+    })
 }
 
-/// In the child, where [`RELEASE_BASE`] is set, runs `body` on that base. In the parent, makes a scratch base, runs
-/// [`one_test_child`] on it and removes it once the child is reaped, whatever the child's verdict.
-fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
-    if let Some(base) = std::env::var_os(RELEASE_BASE) {
-        println!("entered {id}");
-        return body(Path::new(&base));
-    }
+fn assert_exited_children_wait() {
     // SAFETY: all-zero bytes are a valid `sigaction`, and a null new action makes the call only store the current
     // one in `current`.
     let current = unsafe {
@@ -3483,8 +4112,38 @@ fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl 
         !ignored && !unwaited,
         "premise: an exited child stays until this process waits; SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
     );
-    let base = crate::scratch::own_dir(&std::env::temp_dir(), "release-case", 0o700);
-    let verdict = one_test_child(id, &base, deadline);
+}
+
+/// In the child, where [`RELEASE_BASE`] is set, runs `body` on that base. In the parent, makes a scratch base, runs
+/// [`one_test_child`] on it and removes it once the child is reaped, whatever the child's verdict.
+fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
+    child_or_parent(id, "release-case", body, |base| {
+        one_test_child(id, base, deadline)
+    });
+}
+
+fn child_or_parent(
+    id: &str,
+    prefix: &str,
+    child: impl FnOnce(&Path),
+    parent: impl FnOnce(&Path) -> Result<(), String>,
+) {
+    if let Some(base) = std::env::var_os(RELEASE_BASE) {
+        println!("entered {id}");
+        return child(Path::new(&base));
+    }
+    assert_exited_children_wait();
+    let base = crate::scratch::own_dir(&std::env::temp_dir(), prefix, 0o700);
+    let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parent(&base)))
+        .unwrap_or_else(|payload| {
+            let kept = base.display();
+            // `eprintln!` uses libtest's capture and can panic on a write error. The inner `catch_unwind`
+            // preserves the parent's panic payload if reporting fails.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                eprintln!("{id}: the parent side panicked and {kept} stays");
+            }));
+            std::panic::resume_unwind(payload)
+        });
     let removed = fs::remove_dir_all(&base);
     if let Err(failure) = verdict {
         panic!(
@@ -3493,6 +4152,152 @@ fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl 
         )
     }
     removed.unwrap_or_else(|error| panic!("{id}: remove {}: {error}", base.display()));
+}
+
+#[test]
+fn child_or_parent_keeps_the_base_of_a_parent_side_that_panics() {
+    let id = "bind::binder_tests::child_or_parent_keeps_the_base_of_a_parent_side_that_panics";
+    let own = format!("{id}: the parent side's own panic");
+    let mut seen = None;
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        child_or_parent(
+            id,
+            "supervision-case",
+            |_| panic!("{id}: the child side ran in the parent"),
+            |base| {
+                seen = Some(base.to_path_buf());
+                panic!("{own}")
+            },
+        );
+    }));
+    let base = seen.expect("the parent side ran");
+    let kept = base.is_dir();
+    let removed = fs::remove_dir_all(&base);
+    assert_eq!(panic_text(caught), own);
+    assert!(kept, "child_or_parent removed {}", base.display());
+    removed.unwrap_or_else(|error| panic!("remove {}: {error}", base.display()));
+}
+
+#[test]
+fn child_or_parent_removes_the_base_of_a_parent_side_that_returns() {
+    let id = "bind::binder_tests::child_or_parent_removes_the_base_of_a_parent_side_that_returns";
+    for verdict in [Ok(()), Err("the parent side's own failure".to_owned())] {
+        let mut seen = None;
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            child_or_parent(
+                id,
+                "supervision-case",
+                |_| panic!("{id}: the child side ran in the parent"),
+                |base| {
+                    seen = Some((base.to_path_buf(), base.is_dir()));
+                    verdict.clone()
+                },
+            );
+        }));
+        let (base, made) = seen.expect("the parent side ran");
+        assert!(
+            made,
+            "the parent side found no directory at {}",
+            base.display()
+        );
+        let left = fs::symlink_metadata(&base).map(|meta| meta.file_type());
+        assert!(
+            matches!(&left, Err(error) if error.kind() == io::ErrorKind::NotFound),
+            "{verdict:?}: child_or_parent left {}: {left:?}",
+            base.display()
+        );
+        match verdict {
+            Ok(()) => assert!(caught.is_ok(), "child_or_parent {}", outcome_text(&caught)),
+            Err(failure) => {
+                assert!(
+                    caught.is_err(),
+                    "child_or_parent returned behind the parent side's failure: {failure}"
+                );
+                assert_eq!(
+                    panic_text(caught),
+                    format!(
+                        "{id} in a child under {}, removed Ok(()): {failure}",
+                        base.display()
+                    )
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn child_or_parent_refuses_a_process_whose_exited_children_do_not_wait() {
+    let id =
+        "bind::binder_tests::child_or_parent_refuses_a_process_whose_exited_children_do_not_wait";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        for (handler, flags) in [(libc::SIG_IGN, 0), (libc::SIG_DFL, libc::SA_NOCLDWAIT)] {
+            // SAFETY: all-zero bytes are a valid `sigaction`, and `action` is one initialized record. The changed
+            // disposition stays inside this one-case child, which starts no child of its own.
+            let set = unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = handler;
+                action.sa_flags = flags;
+                libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
+            };
+            assert_eq!(set, 0, "{}", io::Error::last_os_error());
+            let mut ran = false;
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                child_or_parent(
+                    id,
+                    "supervision-case",
+                    |_| panic!("{id}: the child side ran in the parent"),
+                    |_| {
+                        ran = true;
+                        Ok(())
+                    },
+                );
+            }));
+            let (ignored, unwaited) = (handler == libc::SIG_IGN, flags != 0);
+            assert!(
+                !ran,
+                "child_or_parent ran its parent side where SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
+            );
+            assert_eq!(
+                panic_text(caught),
+                format!(
+                    "premise: an exited child stays until this process waits; SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
+                )
+            );
+        }
+    });
+}
+
+#[test]
+fn a_stale_scratch_base_in_the_environment_leaves_the_teardown_case_to_run_in_its_child() {
+    use super::replay_control::{TEARDOWN_BODY, TEARDOWN_CASE};
+    let outputs = crate::scratch::own_dir(&std::env::temp_dir(), "stale-base-case", 0o700);
+    let stale = outputs.join("absent-base");
+    let absent = matches!(fs::symlink_metadata(&stale), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+    let started = start_one_test(
+        TEARDOWN_CASE,
+        &stale,
+        &outputs,
+        std::time::Duration::from_secs(120),
+    );
+    let still_absent = matches!(fs::symlink_metadata(&stale), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+    let removed = fs::remove_dir_all(&outputs);
+    let started = started.unwrap_or_else(|error| panic!("{TEARDOWN_CASE}: {error}"));
+    let entry = format!("entered {TEARDOWN_CASE}");
+    let own_lines = |holds: &dyn Fn(&str) -> bool| started.stdout.lines().any(holds);
+    let observed = (
+        absent && still_absent,
+        started.passed_one_test(),
+        own_lines(&|line| line.ends_with(&entry) && !line.ends_with(&format!(": {entry}"))),
+        own_lines(&|line| line.ends_with(&format!(": {entry}"))),
+        own_lines(&|line| line.contains(TEARDOWN_BODY)),
+    );
+    assert_eq!(
+        observed,
+        (true, true, false, false, false),
+        "(the exported scratch base names no entry, the started run passed one test, its own output holds an unprefixed entry line, a prefixed entry line, the body's line): the run's pass rests on its exact child, whose output goes to the pipe its supervisor reads, so the started process's own output holds none of the three lines; removed {removed:?}\n{}",
+        started.text()
+    );
+    removed.unwrap_or_else(|error| panic!("remove {}: {error}", outputs.display()));
 }
 
 #[test]
@@ -3524,15 +4329,311 @@ fn release_does_not_verify_an_override_it_could_not_read() {
             assert!(mappings_path(&fixture.state_dir()).exists(), "{first:?}");
             drop((binder, fixture));
             let feeder = feeder.recv().unwrap();
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let bound = std::time::Duration::from_secs(10);
+            let until = std::time::Instant::now() + bound;
             while !feeder.is_finished() {
                 assert!(
                     std::time::Instant::now() < until || feeder.is_finished(),
-                    "{first:?}: the feeder outlived its fixture"
+                    "{first:?}: the feeder's thread has not ended {bound:?} behind the first read"
                 );
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             feeder.join().unwrap();
+        }
+    });
+}
+
+/// The child's 60 s sleep exceeds the 200 ms stall deadline.
+const STALL: std::time::Duration = std::time::Duration::from_millis(200);
+
+const UNREAPED_CASE_REAP: std::time::Duration = std::time::Duration::from_millis(100);
+
+const LEFT_CHILD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+const LEFT_CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// The unreaped case runs in the test process, so its poll assertion enforces the same 60-second hang limit as the
+/// harness.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn supervision_case(id: &str, child: impl FnOnce(&Path), parent: impl FnOnce(&Path)) {
+    let parent = |base: &Path| {
+        parent(base);
+        Ok(())
+    };
+    child_or_parent(id, "supervision-case", child, parent);
+}
+
+fn sleep_past_the_deadline(_: &Path) {
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+/// The failed-wait case's child returns once its parent has made `released` under `base`, so a kill the supervision
+/// sent on its failed wait would reach a running child.
+fn return_once_released(base: &Path) {
+    let until = std::time::Instant::now() + LEFT_CHILD_WAIT;
+    loop {
+        // The clock reading precedes the look for `released`, so a release made ahead of the deadline is found
+        // before a late reading can fail the child.
+        let late = std::time::Instant::now() >= until;
+        if base.join("released").exists() {
+            return;
+        }
+        assert!(
+            !late,
+            "the parent made no release within {LEFT_CHILD_WAIT:?}"
+        );
+        std::thread::sleep(LEFT_CHILD_POLL);
+    }
+}
+
+fn outcome_text<T: std::fmt::Debug>(caught: &std::thread::Result<T>) -> String {
+    match caught {
+        Ok(returned) => format!("returned {returned:?}"),
+        Err(payload) => payload.downcast_ref::<String>().map_or_else(
+            || "panicked with no text".to_owned(),
+            |text| format!("panicked: {text}"),
+        ),
+    }
+}
+
+fn panic_text<T: std::fmt::Debug>(caught: std::thread::Result<T>) -> String {
+    match caught {
+        Ok(returned) => panic!("the supervision returned {returned:?}"),
+        Err(payload) => match payload.downcast::<String>() {
+            Ok(text) => *text,
+            Err(_) => panic!("the supervision panicked with no text"),
+        },
+    }
+}
+
+/// `pid` names an unreaped child of this process that no other code waits for.
+fn reap_left(pid: u32) -> std::process::ExitStatus {
+    use std::os::unix::process::ExitStatusExt;
+    let pid = libc::pid_t::try_from(pid).expect("a process ID fits pid_t");
+    let mut status = 0;
+    let mut poll = |until: std::time::Instant| loop {
+        // SAFETY: `status` is writable for one `int`.
+        let found = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if found == pid {
+            return Some(std::process::ExitStatus::from_raw(status));
+        }
+        assert_eq!(found, 0, "wait for {pid}: {}", io::Error::last_os_error());
+        if std::time::Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(LEFT_CHILD_POLL);
+    };
+    if let Some(ended) = poll(std::time::Instant::now() + LEFT_CHILD_WAIT) {
+        return ended;
+    }
+    // SAFETY: `kill` reads no memory.
+    let killed = unsafe { libc::kill(pid, libc::SIGKILL) };
+    let reaped = poll(std::time::Instant::now() + REAP);
+    panic!(
+        "child {pid} did not end within {LEFT_CHILD_WAIT:?}: kill returned {killed}, then the wait read {reaped:?} within {REAP:?}"
+    )
+}
+
+#[test]
+fn the_release_case_supervision_returns_a_stall_behind_a_kill_and_a_reap() {
+    use std::os::unix::process::ExitStatusExt;
+    let id =
+        "bind::binder_tests::the_release_case_supervision_returns_a_stall_behind_a_kill_and_a_reap";
+    supervision_case(id, sleep_past_the_deadline, |base| {
+        let mut polled = Vec::new();
+        let poll = |child: &mut std::process::Child| {
+            let status = child.try_wait();
+            let read = status.as_ref().copied().map_err(io::Error::kind);
+            polled.push((std::time::Instant::now(), read));
+            status
+        };
+        // The spawn guard waits for `holder` to drop `live`. The child's `STALL` interval starts after that wait.
+        let live = super::fixture::Live::enter();
+        let called = std::time::Instant::now();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(STALL * 2);
+            let released = std::time::Instant::now();
+            drop(live);
+            released
+        });
+        let ended = one_test_child_polled(id, base, STALL, poll, REAP);
+        let released = holder.join().unwrap();
+        let failure = ended.expect_err("a stalled child passed");
+        let stalled = format!("stalled: killed at its deadline of {STALL:?} and reaped");
+        assert!(failure.starts_with(&stalled), "{failure}");
+        assert!(base.is_dir(), "the supervision removed {}", base.display());
+        let reads: Vec<_> = polled.iter().map(|(_, read)| *read).collect();
+        let last = reads.last().copied();
+        assert!(
+            matches!(last, Some(Ok(Some(status))) if status.signal() == Some(libc::SIGKILL)),
+            "{reads:?}"
+        );
+        let first = polled.first().map(|(at, _)| *at).unwrap();
+        let held = first.duration_since(called);
+        assert!(
+            held >= STALL,
+            "premise: the spawn waits for the case's membership; the first poll came {held:?} after the call"
+        );
+        let ended_at = polled.iter().find(|(_, read)| matches!(read, Ok(Some(_))));
+        // `released` precedes the child spawn, which precedes the start of the `STALL` interval, so the
+        // kill follows `released` by at least `STALL`. `REAP / 2` from the first poll guards against a hang.
+        let ran = ended_at.map(|(at, _)| (at.duration_since(released), at.duration_since(first)));
+        assert!(
+            ran.is_some_and(
+                |(from_release, from_first)| from_release >= STALL && from_first < REAP / 2
+            ),
+            "the child ended {ran:?} after the membership's release and after the first poll; required at least {STALL:?} after the release and under {:?} after the first poll: {reads:?}",
+            REAP / 2
+        );
+    });
+}
+
+#[test]
+fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_first_wait() {
+    let id = "bind::binder_tests::the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_first_wait";
+    supervision_case(id, return_once_released, |base| {
+        let mut ids = Vec::new();
+        let poll = |child: &mut std::process::Child| {
+            ids.push(child.id());
+            Err(io::Error::other("a scripted failed wait"))
+        };
+        let deadline = std::time::Duration::from_secs(60);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            one_test_child_polled(id, base, deadline, poll, REAP)
+        }));
+        let Some(&pid) = ids.first() else {
+            panic!(
+                "the supervision polled no child; it {}",
+                outcome_text(&caught)
+            )
+        };
+        let entry = format!("entered {id}");
+        let until = std::time::Instant::now() + LEFT_CHILD_WAIT / 2;
+        let held = loop {
+            let stdout = fs::read_to_string(base.join("stdout"))
+                .unwrap_or_else(|error| format!("unread: {error}"));
+            if stdout.lines().any(|line| line.ends_with(&entry))
+                || std::time::Instant::now() >= until
+            {
+                break stdout;
+            }
+            std::thread::sleep(LEFT_CHILD_POLL);
+        };
+        let released = fs::File::create_new(base.join("released"));
+        let status = reap_left(pid);
+        assert!(base.is_dir(), "the supervision removed {}", base.display());
+        released.unwrap_or_else(|error| panic!("release child {pid}: {error}"));
+        let text = panic_text(caught);
+        assert_eq!(ids.len(), 1, "the supervision's polls: {text}");
+        for part in [
+            id.to_owned(),
+            format!("child {pid} "),
+            "a scripted failed wait".to_owned(),
+            base.display().to_string(),
+        ] {
+            assert!(text.contains(&part), "{text:?} names {part:?}");
+        }
+        assert!(status.success(), "child {pid} ended with {status}");
+        assert!(
+            held.lines().any(|line| line.ends_with(&entry)),
+            "child {pid} printed no entry line within {:?}, ahead of its release: {held}",
+            LEFT_CHILD_WAIT / 2
+        );
+    });
+}
+
+#[test]
+fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_unreaped_at_its_bound()
+ {
+    use std::os::unix::process::ExitStatusExt;
+    let id = "bind::binder_tests::the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_unreaped_at_its_bound";
+    supervision_case(id, sleep_past_the_deadline, |base| {
+        let zero = std::time::Duration::ZERO;
+        let arms = [
+            ("running", zero, false, "returned Ok(None);"),
+            (
+                "running-past-a-deadline",
+                UNREAPED_CASE_REAP,
+                false,
+                "returned Ok(None);",
+            ),
+            ("failing", zero, true, "a scripted failed wait"),
+        ];
+        for (arm, deadline, fails_from_second, unreaped) in arms {
+            let base = crate::scratch::own_dir(base, arm, 0o700);
+            let mut polls = Vec::new();
+            let mut before_the_kill = None;
+            let poll = |child: &mut std::process::Child| {
+                let now = std::time::Instant::now();
+                polls.push((child.id(), now));
+                let since = now.duration_since(polls[0].1);
+                assert!(
+                    since < HANG_GUARD,
+                    "{arm}: the supervision still polled {since:?} after its first poll"
+                );
+                if polls.len() == 1 {
+                    // The first poll outlasts the deadline, so the kill follows this poll's return, and
+                    // `before_the_kill` precedes the start of the reap interval.
+                    // The extra `UNREAPED_CASE_REAP * 2` puts the kill behind a reap cutoff counted from the deadline.
+                    std::thread::sleep(deadline + UNREAPED_CASE_REAP * 2);
+                    before_the_kill = Some(std::time::Instant::now());
+                }
+                if fails_from_second && polls.len() > 1 {
+                    Err(io::Error::other("a scripted failed wait"))
+                } else {
+                    Ok(None)
+                }
+            };
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                one_test_child_polled(id, &base, deadline, poll, UNREAPED_CASE_REAP)
+            }));
+            let (Some(&(pid, _)), Some(before_the_kill)) = (polls.first(), before_the_kill) else {
+                panic!(
+                    "{arm}: the supervision polled no child; it {}",
+                    outcome_text(&caught)
+                )
+            };
+            let status = reap_left(pid);
+            let text = panic_text(caught);
+            for part in [
+                id.to_owned(),
+                format!("child {pid} "),
+                format!("{UNREAPED_CASE_REAP:?}"),
+                "(Ok(()))".to_owned(),
+                unreaped.to_owned(),
+                base.display().to_string(),
+            ] {
+                assert!(text.contains(&part), "{arm}: {text:?} names {part:?}");
+            }
+            let polled_for = polls
+                .last()
+                .map(|&(_, at)| at.duration_since(before_the_kill));
+            let scheduling_slack = std::time::Duration::from_millis(10);
+            let least = UNREAPED_CASE_REAP - scheduling_slack;
+            assert!(
+                fails_from_second || polled_for.is_some_and(|polled| polled >= least),
+                "{arm}: the supervision made its last poll {polled_for:?} after the poll ahead of its kill; required at least {least:?}"
+            );
+            // Each poll of the reap wait after its first follows a sleep of at least `WAIT_POLL` and a clock check
+            // under the cutoff, and the first wait ends at its first poll, so the count holds on any host.
+            let most =
+                2 + usize::try_from(UNREAPED_CASE_REAP.as_nanos() / WAIT_POLL.as_nanos()).unwrap();
+            assert!(
+                polls.len() <= most,
+                "{arm}: the supervision polled {} times; its reap bound allows at most {most}",
+                polls.len()
+            );
+            assert!(
+                base.is_dir(),
+                "{arm}: the supervision removed {}",
+                base.display()
+            );
+            assert_eq!(
+                status.signal(),
+                Some(libc::SIGKILL),
+                "{arm}: child {pid} ended with {status}"
+            );
         }
     });
 }

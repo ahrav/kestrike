@@ -195,6 +195,16 @@ impl Watchdog {
         let state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
         !state.done && !state.expired
     }
+
+    /// `expired()` returns `false` for the watchdog's lifetime.
+    #[cfg(test)]
+    pub(crate) fn unthreaded() -> Self {
+        Self {
+            shared: Arc::new((Mutex::new(State::default()), Condvar::new())),
+            timer: Arc::new(Monotonic(Instant::now())),
+            thread: None,
+        }
+    }
 }
 
 /// One watchdog worker that every recovery episode reuses by rearming its

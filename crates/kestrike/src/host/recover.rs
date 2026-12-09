@@ -54,7 +54,7 @@ use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_stan
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
-    Execution, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
     Ended as Exited, Metadata, Phase, RecordedRole, RecoveryKind, RecoveryNext, RecoveryRefusal,
@@ -65,8 +65,9 @@ use crate::failover::retire::Target;
 use crate::failover::single_reach;
 use crate::failover::takeover::Next;
 use crate::net::ownership::Shard;
+use crate::storage::Labeled;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
-use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, Enrolled, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
     BufferArena, Disk, Platform, ServingAuthority, ServingClock, Session, contain,
 };
@@ -266,6 +267,29 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) disk: D,
     pub(super) arena: &'a BufferArena<P>,
     pub(super) lineage: bool,
+    pub(super) enrolled: Option<Enrollment>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Enrollment(Enrolled);
+
+impl Enrollment {
+    pub(crate) fn of(enrolled: Enrolled) -> Self {
+        Self(enrolled)
+    }
+
+    pub(crate) fn read(&self) -> &Read<ShardRecord> {
+        self.0.read()
+    }
+
+    pub(crate) fn into_enrolled(self) -> Enrolled {
+        self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {
+        Self(Enrolled::planted(read))
+    }
 }
 
 impl<P: Platform, D> Tenure<'_, P, D> {
@@ -391,23 +415,39 @@ where
         (Role::Restart, Some(single)) => contain(|| {
             inputs::single_restart(inputs, peers, single)
                 .run(client, &*local, &mut fencer)
-                .map(|(acquired, _label)| serving(inputs, clock, acquired.0))
+                .map(|(acquired, read)| {
+                    let (authority, fencing, lineage) = serving(inputs, clock, acquired.0);
+                    (
+                        enrolled(authority, read.read()),
+                        fencing,
+                        lineage,
+                        Some(Enrollment::of(read)),
+                    )
+                })
                 .map_err(|refused| single_exit(&refused, role))
         }),
         (Role::Fresh, Some(single)) => contain(|| {
             inputs::single_fresh(inputs, single)
                 .run(client, local, &mut fencer)
-                .map(|(acquired, _label)| {
+                .map(|(acquired, read)| {
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), clock, acquired.0);
-                    (authority, fencing, false)
+                    (
+                        enrolled(authority, read.read()),
+                        fencing,
+                        false,
+                        Some(Enrollment::of(read)),
+                    )
                 })
                 .map_err(|refused| single_exit(&refused, role))
         }),
         (Role::Restart, None) => contain(|| {
             inputs::restart(inputs, peers)
                 .run(client, &*local, &mut fencer)
-                .map(|restarted| serving(inputs, clock, restarted))
+                .map(|restarted| {
+                    let (authority, fencing, lineage) = serving(inputs, clock, restarted);
+                    (authority, fencing, lineage, None)
+                })
                 .map_err(|refused| {
                     (
                         restart_exit(&refused),
@@ -421,7 +461,7 @@ where
                 .map(|activated| {
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), clock, activated);
-                    (authority, fencing, false)
+                    (authority, fencing, false, None)
                 })
                 .map_err(|refused| {
                     let refusal = Some(RecoveryRefusal::from(&refused));
@@ -453,7 +493,7 @@ where
 /// refused with the refusal the exit carries. A success whose fencer keeps a command, and an exit with no refusal,
 /// leave `recovery` as it is.
 fn finish<'a, P, D, C>(
-    acquired: Result<(ServingAuthority, Fencing, bool), (Exit, Option<RecoveryRefusal>)>,
+    acquired: Result<Taken, (Exit, Option<RecoveryRefusal>)>,
     fencer: Fencer<'a, P, D, C>,
     recovery: &mut RecoveryStatus,
 ) -> Result<Box<Tenure<'a, P, D>>, Box<Ended<'a, D>>>
@@ -464,7 +504,7 @@ where
 {
     let arena = fencer.arena();
     let (exit, device, refusal) = match acquired {
-        Ok((authority, fencing, lineage)) => match fencer.release() {
+        Ok((authority, fencing, lineage, enrolled)) => match fencer.release() {
             Release::Driver(disk) => {
                 if lineage {
                     recovery.lineage();
@@ -476,6 +516,7 @@ where
                     disk,
                     arena,
                     lineage,
+                    enrolled,
                 }));
             }
             // DEVICE-FAILURE-HOLD: the tenure's driver stays in custody, so its session drops with a hold.
@@ -761,7 +802,10 @@ where
         &mut wait,
         act,
     ) {
-        Ok(Ok(restarted)) => Ok(serving(inputs, clock, restarted)),
+        Ok(Ok(restarted)) => {
+            let (authority, fencing, lineage) = serving(inputs, clock, restarted);
+            Ok((authority, fencing, lineage, None))
+        }
         Ok(Err(refused)) => Err(refused),
         Err(exit) => Err((exit, None)),
     };
@@ -947,6 +991,25 @@ impl Publisher<'_> {
             let published = self.cell.publish(status).then_some(now).or(published);
             self.last.set(Some((status, read_at, published)));
         }
+    }
+}
+
+/// The flag records whether the sequence used the restart's lineage arm ([`Restarted::lineage`]).
+type Taken = (ServingAuthority, Fencing, bool, Option<Enrollment>);
+
+pub(crate) fn enrolled(authority: ServingAuthority, read: &Read<ShardRecord>) -> ServingAuthority {
+    authority.labeled(labeled(read.value()))
+}
+
+/// The label state an open decides on for `record`: `Shared` for a record of shared reach, else the record's label.
+pub(crate) fn labeled(record: &ShardRecord) -> Labeled {
+    match (record.reach, record.label) {
+        (Reach::Shared, _) => Labeled::Shared,
+        (Reach::Instance | Reach::Attached, None) => Labeled::Unlabeled,
+        (Reach::Instance | Reach::Attached, Some(Label { state, id })) => match state {
+            LabelState::Pending => Labeled::Pending(id),
+            LabelState::Committed => Labeled::Committed(id),
+        },
     }
 }
 

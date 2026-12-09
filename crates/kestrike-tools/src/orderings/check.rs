@@ -79,8 +79,8 @@ use super::built::{Record, Refusal as Unrecorded};
 use super::check_guard::{self, Guard};
 use super::sites::{self, Kind, Op, Pin, Strength, body_open, is_rust_space, line_of};
 use super::sources::{
-    INCLUDE, PackageWalk, Reader, References, Unread, confined_text, diagnostics, include_defects,
-    mod_keywords, module_file, path_attributes, references, scope_files, stem,
+    INCLUDE, PackageWalk, Reader, References, Unread, confined_text, include_defects,
+    message_literals, mod_keywords, module_file, path_attributes, references, scope_files, stem,
 };
 use crate::classes::{bounded_iter, compiled};
 use crate::genmc::transcription::normalized_text;
@@ -752,9 +752,13 @@ fn check_failure(
     let wanted = failure.to_str();
     if lane == "loom" {
         let mut messages: Vec<Vec<String>> = Vec::new();
+        let mut unsplit: Vec<Vec<String>> = Vec::new();
         for (path, text) in &sources {
-            match diagnostics(text) {
-                Ok(held) => messages.push(held),
+            match message_literals(text) {
+                Ok((held, candidates)) => {
+                    messages.push(held.into_iter().map(|(content, _)| content).collect());
+                    unsplit.push(candidates);
+                }
                 Err(refusal) => {
                     refusals.refuse_source(path, refusal.line(), &refusal.reason().to_string());
                     unread = true;
@@ -777,8 +781,9 @@ fn check_failure(
                     " is no message literal of a model source of its tests"
                 ),
             );
-        } else if messages.iter().any(|held| {
+        } else if messages.iter().zip(&unsplit).any(|(held, candidates)| {
             held.iter()
+                .chain(candidates)
                 .filter(|content| wanted.is_some_and(|wanted| content.contains(wanted)))
                 .count()
                 > 1
@@ -1363,7 +1368,9 @@ pub(super) fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathB
 /// UTF-8, the check reads the file directly under `tree`, because `read` requires a text path. The
 /// kernel texts and the include
 /// defects are read on disk under `root`. A strength
-/// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
+/// constant with no `S::NAME` mention in its file reads the op of a pin in `pins` that names the
+/// constant, provided every pin of that file that names the constant or may name it has that op.
+/// Otherwise the constant's op is `unread`.
 ///
 /// `read` returns each file with its original line endings. The check reads `\r\n` and a lone `\r`
 /// of the catalog and the declarations as `\n`. It reports a `scope file` refusal with the line number for a

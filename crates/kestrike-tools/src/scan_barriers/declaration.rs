@@ -1,0 +1,182 @@
+//! Each [`Site`] retains the complete declared object. [`declared`] requires nonempty `site` and
+//! `symbol` strings and a valid [`Order`] for each site. Within a declaration, `site` values are
+//! unique, as are `symbol` values.
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read as _};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+use super::refusal::{Class, End, Fault, Refusal};
+use super::words::Order;
+use crate::fixtures;
+use crate::json::{self, DEPTH_REASON, Object, Value};
+use crate::paths::pure_bytes;
+use crate::python;
+use crate::text::{Text, text};
+
+/// [`declared`] uses this message for site validation refusals.
+pub const DECLARATION_REFUSAL: &str = "the declaration needs sites with unique symbols, unique names and an order of release or acquire";
+
+/// A declared site that [`declared`] admitted: its whole object, its nonempty `site` and `symbol`
+/// texts, and its order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Site {
+    object: Object,
+    site: Text,
+    symbol: Text,
+    order: Order,
+}
+
+impl Site {
+    /// `object` returns all members in declaration order.
+    pub fn object(&self) -> &Object {
+        &self.object
+    }
+
+    pub fn site(&self) -> &Text {
+        &self.site
+    }
+
+    pub fn symbol(&self) -> &Text {
+        &self.symbol
+    }
+
+    pub fn order(&self) -> Order {
+        self.order
+    }
+}
+
+/// `load_declaration` reads the `sites` member from the JSON object at `path` with its empty and `.`
+/// components dropped, as Python's `pathlib` reads a path.
+///
+/// # Errors
+///
+/// `load_declaration` returns [`End::Refused`] with `unreadable declaration <path>: <statement>` if
+/// reading the file fails, UTF-8 decoding fails, the JSON is malformed, or the root is not an object
+/// with a `sites` member. The function propagates errors from [`declared`]. JSON nesting beyond
+/// [`json::MAX_DEPTH`] causes `load_declaration` to return [`End::Fault`].
+pub fn load_declaration(path: &Path) -> Result<Vec<Site>, End> {
+    loaded(path, fixtures::close)
+}
+
+/// Like [`load_declaration`], `loaded` opens the file once and reads it to EOF through that
+/// descriptor. `loaded` calls `close` even if the read fails. If the close fails, `loaded` returns
+/// [`End::Refused`] with the close error.
+pub(super) fn loaded(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Vec<Site>, End> {
+    let shown = Text::from_os(path.as_os_str());
+    let unreadable = |statement: &dyn std::fmt::Display| {
+        End::from(Refusal::new(text!(
+            "unreadable declaration ",
+            shown,
+            ": ",
+            statement.to_string()
+        )))
+    };
+    let pure = PathBuf::from(OsString::from_vec(pure_bytes(path.as_os_str().as_bytes())));
+    let mut file = File::open(pure).map_err(|error| unreadable(&error))?;
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    close(file).map_err(|error| unreadable(&error))?;
+    read.map_err(|error| unreadable(&error))?;
+    let content = std::str::from_utf8(&bytes).map_err(|error| unreadable(&error))?;
+    let declaration = json::parse(content).map_err(|error| {
+        if error.reason() == DEPTH_REASON {
+            End::from(Fault::new(
+                Class::RecursionError,
+                text!(
+                    "the declaration ",
+                    shown.repr(),
+                    " nests deeper than ",
+                    json::MAX_DEPTH,
+                    " levels"
+                ),
+            ))
+        } else {
+            unreadable(&error)
+        }
+    })?;
+    let Value::Object(declaration) = declaration else {
+        return Err(unreadable(&format_args!(
+            "the declaration is a {}, not an object",
+            python::type_name(&declaration)
+        )));
+    };
+    let sites = declaration
+        .get("sites")
+        .ok_or_else(|| unreadable(&"the declaration holds no member sites"))?;
+    declared(sites)
+}
+
+fn named<'a>(site: &'a Object, key: &str) -> Option<&'a Text> {
+    match site.get(key) {
+        Some(Value::String(text)) if !text.is_empty() => Some(text),
+        _ => None,
+    }
+}
+
+/// `declared` checks sites in array order. `sites` nests within [`json::MAX_DEPTH`] levels, since
+/// `declared` copies each admitted object by recursion over its levels.
+///
+/// # Errors
+///
+/// `declared` returns [`End::Refused`] with [`DECLARATION_REFUSAL`] if `sites` is empty or has a type
+/// other than array. The same refusal applies if a site is not an object, either `symbol` or `site` is
+/// missing or is not a nonempty string, or `order` is missing, null, a boolean, a number, or a string
+/// other than `release` or `acquire`. After validating the entries, `declared` returns the same
+/// refusal if two sites share a `symbol` or a `site`. `declared` returns [`End::Fault`] if the first
+/// failing entry has nonempty strings for both `symbol` and `site` and an array or object for `order`.
+pub fn declared(sites: &Value) -> Result<Vec<Site>, End> {
+    let refused = || End::from(Refusal::new(DECLARATION_REFUSAL));
+    let Value::Array(items) = sites else {
+        return Err(refused());
+    };
+    if items.is_empty() {
+        return Err(refused());
+    }
+    let mut found = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::Object(object) = item else {
+            return Err(refused());
+        };
+        let (Some(symbol), Some(site)) = (named(object, "symbol"), named(object, "site")) else {
+            return Err(refused());
+        };
+        let order = match object.get("order") {
+            Some(Value::String(name)) => Order::named(name),
+            Some(kind @ (Value::Array(_) | Value::Object(_))) => {
+                return Err(End::from(Fault::new(
+                    Class::TypeError,
+                    text!(
+                        "the order of the declared site ",
+                        site.repr(),
+                        " is a ",
+                        python::type_name(kind),
+                        ", which names no order"
+                    ),
+                )));
+            }
+            _ => None,
+        };
+        let Some(order) = order else {
+            return Err(refused());
+        };
+        found.push(Site {
+            object: object.clone(),
+            site: site.clone(),
+            symbol: symbol.clone(),
+            order,
+        });
+    }
+    let symbols: HashSet<&Text> = found.iter().map(|site| &site.symbol).collect();
+    let names: HashSet<&Text> = found.iter().map(|site| &site.site).collect();
+    if symbols.len() != found.len() || names.len() != found.len() {
+        return Err(refused());
+    }
+    Ok(found)
+}

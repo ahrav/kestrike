@@ -430,7 +430,7 @@ fn a_git_that_cannot_start_is_its_own_error() {
     }
 }
 
-/// The given `PATH` differs from the test process's, so the child tries each candidate along it.
+/// The given `PATH` differs from the test process's, and the start tries each candidate along it.
 /// When the first is a script without an interpreter line, the kernel returns `ENOEXEC`, which is
 /// the start's error, and the script never runs, whatever `git` a later entry holds. The same
 /// script with `#!/bin/sh` writes the marker beside itself and its output is the revision.
@@ -462,7 +462,8 @@ fn marking(interpreter: bool) -> String {
     format!("{line}echo ran > \"${{0%/*}}/ran\"\necho revision\n")
 }
 
-/// The probe passes its own environment, so the standard library searches the process's `PATH`.
+/// The probe passes its own environment, so the start tries each candidate along the process's
+/// own `PATH`.
 #[test]
 fn own_path_probe() {
     let Some(directory) = chosen("hardware_host::launch::tests::own_path_probe") else {

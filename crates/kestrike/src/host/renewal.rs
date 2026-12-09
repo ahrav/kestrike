@@ -11,20 +11,43 @@
 //! at the `sent_at` of the read it answers, so a refresh answered at or after `sent_at + delta` sets an expiry at
 //! or before the answer time.
 
-use crate::failover::records::ShardRecord;
+use crate::failover::records::{LabelState, ShardRecord};
 use crate::failover::serving::{Cause, Event, State};
 use crate::net::ownership::Shard;
 use crate::net::{Datagrams, Owner};
-use crate::storage::store::{Client, Key, Naming, Read, Store, StoreError, WatermarkLog};
-use crate::storage::{Basis, Disk, Platform, Session, Volume};
+use crate::storage::store::{Client, Enrolled, Key, Naming, Read, Store, StoreError, WatermarkLog};
+use crate::storage::{Basis, Disk, FormatId, Platform, Session, Volume};
 
 trait ShardRead {
     fn read_shard(&mut self, shard: Shard, sent_at: u64) -> Result<Read<ShardRecord>, StoreError>;
+    fn current(&mut self, shard: Shard) -> Result<Read<ShardRecord>, StoreError>;
+    fn label(
+        &mut self,
+        enrolled: &Enrolled,
+        label: (&Session, FormatId),
+        state: LabelState,
+    ) -> Result<Enrolled, StoreError>;
 }
 
 impl<S: Store, L: WatermarkLog> ShardRead for Client<S, L> {
     fn read_shard(&mut self, shard: Shard, sent_at: u64) -> Result<Read<ShardRecord>, StoreError> {
         self.read_sent(Key::Shard(shard), sent_at)
+    }
+
+    fn current(&mut self, shard: Shard) -> Result<Read<ShardRecord>, StoreError> {
+        self.read(Key::Shard(shard))
+    }
+
+    fn label(
+        &mut self,
+        enrolled: &Enrolled,
+        (session, id): (&Session, FormatId),
+        state: LabelState,
+    ) -> Result<Enrolled, StoreError> {
+        match state {
+            LabelState::Pending => self.label_pending(enrolled, session, id),
+            LabelState::Committed => self.label_commit(enrolled, session, id),
+        }
     }
 }
 
@@ -91,9 +114,25 @@ impl<P: Platform, D: Disk> Tenancy for Volume<'_, '_, P, D> {
 
 /// `sent_at` records the serving-clock sample taken before the latest shard read. One handle serves one tenure: a
 /// fresh handle holds no `sent_at`, which makes the first read due at once after the tenure crosses the boundary.
+/// `own` records a successful equality check of the enrolled read against the handle's client read, or a label
+/// write through the handle.
 pub struct Renewal<'c> {
     client: &'c mut dyn ShardRead,
     sent_at: Option<u64>,
+    enrolled: Option<Enrolled>,
+    own: bool,
+}
+
+/// `Own` classifies the client's shard read relative to the handle's enrollment and the session's tenure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Own {
+    /// The client's record equals the enrolled read.
+    Matched,
+    /// The client's record names a tenure other than the session's.
+    Superseded,
+    /// The client's record names the session's tenure and differs from the enrolled read, or the handle holds no
+    /// enrolled read.
+    Foreign,
 }
 
 impl<'c> Renewal<'c> {
@@ -102,7 +141,65 @@ impl<'c> Renewal<'c> {
         Self {
             client,
             sent_at: None,
+            enrolled: None,
+            own: false,
         }
+    }
+
+    pub(crate) fn enroll(&mut self, enrollment: Option<super::recover::Enrollment>) {
+        self.enrolled = enrollment.map(super::recover::Enrollment::into_enrolled);
+        self.own = false;
+    }
+
+    pub(crate) fn enrolled(&self) -> Option<&Read<ShardRecord>> {
+        self.enrolled.as_ref().map(Enrolled::read)
+    }
+
+    /// `enrolled_own` compares the enrolled and client reads using `Read<ShardRecord>` equality. With an enrolled
+    /// read and `own == false`, each call reads the shard through the client. A match lets later calls reuse
+    /// [`Own::Matched`] for the same enrollment. A client read that differs answers [`Own::Foreign`] when it names
+    /// `session`'s tenure, else [`Own::Superseded`]; the next call rechecks the shard.
+    ///
+    /// # Errors
+    ///
+    /// A failed client read propagates, and the next call with the same enrollment reads again.
+    pub(crate) fn enrolled_own(&mut self, session: &Session) -> Result<Own, StoreError> {
+        let Some(enrolled) = self.enrolled.as_ref() else {
+            return Ok(Own::Foreign);
+        };
+        if self.own {
+            return Ok(Own::Matched);
+        }
+        let read = enrolled.read();
+        let current = self.client.current(read.value().shard)?;
+        self.own = current == *read;
+        Ok(if self.own {
+            Own::Matched
+        } else if current.names_tenure(session) || current.version() == read.version() {
+            Own::Foreign
+        } else {
+            Own::Superseded
+        })
+    }
+
+    pub(crate) fn enrolled_read(&mut self, session: &Session) -> Result<Own, StoreError> {
+        self.own = false;
+        self.enrolled_own(session)
+    }
+
+    pub(crate) fn write_label(
+        &mut self,
+        session: &Session,
+        id: FormatId,
+        state: LabelState,
+    ) -> Result<(), StoreError> {
+        let Some(enrolled) = self.enrolled.as_ref() else {
+            return Err(StoreError::Absent);
+        };
+        let written = self.client.label(enrolled, (session, id), state)?;
+        self.enrolled = Some(written);
+        self.own = true;
+        Ok(())
     }
 
     #[cfg(test)]

@@ -3,7 +3,12 @@
 //! starts this test executable in the role of [`standins`].
 #![cfg(target_os = "linux")]
 
+mod attempts;
+mod command;
+mod endings;
 mod fixture;
 mod recorded;
 mod signals;
 mod standins;
+mod started;
+mod support;

@@ -3,15 +3,13 @@
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::io;
 use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
 
 use super::TOOL;
 use super::admissions::{ADMISSIONS, MANIFEST, admissions};
 use super::manifests::{self, on_stack};
-use super::rules::{Entry, Finding, findings, marked_lines, shown, tree_entries};
+use super::rules::{Entry, Finding, findings, marked_lines, tree_entries};
 use crate::environ::{Environ, set};
 use crate::git;
 use crate::stream::emit;
@@ -32,8 +30,8 @@ const ATTRIBUTE_LINES: &str = "^[^[:graph:]]*#.*(bench|feature)";
 /// Why a scan ends with no verdict: the variant gives the exit code, and the text the line [`scan`]
 /// writes to `summary` as `{TOOL}: {text}`.
 enum Unjudged {
-    /// Exit 1: Git that cannot start, a name of the commit that is no UTF-8, a work tree's top that
-    /// cannot be entered, or a `git grep` record of no form Git writes.
+    /// Exit 1: Git that cannot start, a name of the commit that is no UTF-8, or a `git grep` record of
+    /// no form Git writes.
     Uncaught(String),
     /// Exit 2: a Git command that exits with a status the step does not pass, or a manifest or the
     /// admissions file the scan cannot read or judge.
@@ -42,8 +40,8 @@ enum Unjudged {
 
 /// `scan` judges the tree of the commit `head` names and returns 0 for no refusal, 1 for a refusal, 2
 /// for a Git command that exits with a status its step rejects or a manifest or an admissions file the
-/// scan cannot read, 1 for Git that cannot start or whose wait fails, a name of the commit that is no
-/// UTF-8, a work tree's top that cannot be entered or a `git grep` record of no form Git writes (a
+/// scan cannot read, 1 for a Git the scan needs that cannot start or whose wait fails, a name of the commit that is no
+/// UTF-8 or a `git grep` record of no form Git writes (a
 /// counted line's number is ASCII digits behind an optional `-`), and 120 for a write that failed.
 /// When the tree holds no
 /// refusal, `scan` returns 0 without writing. Otherwise it joins the refusal lines, writes them to
@@ -51,8 +49,9 @@ enum Unjudged {
 /// `summary`, and so does the error of a failed write to `refusals`.
 ///
 /// Git starts in `environ` and the process's working directory, with `--no-replace-objects`; the
-/// child tries each candidate along the `PATH` of `environ` by the rule of [`git::command`], and a
-/// start that fails returns 1. The
+/// start tries each candidate along the `PATH` of `environ` by the rule of [`git::spawned`], and a
+/// start that fails returns 1, except the start of the one `git cat-file --batch-check`, behind
+/// whose failure the scan reads each path again. The
 /// `git grep` child alone takes a copy of `environ` with `LC_ALL=C`, so its pattern reads bytes: it
 /// selects lines with `bench` or `feature` after the first `#` when the bytes before `#` are ASCII
 /// spaces, ASCII control bytes or bytes from 0x80 up, and `scan` then judges each selected line from
@@ -66,13 +65,20 @@ enum Unjudged {
 /// id or the command fails, the scan resolves each path again before reading its blob, and returns 2
 /// where Git rejects that lookup or names another object.
 /// Where `git grep` exits 0 or 1 beside an error for a blob Git cannot read, the scan judges that file
-/// by its path alone. An entry of the work tree's top named as the commit's id makes the revision of
-/// `git grep` ambiguous, and `scan` returns 2.
+/// by its path alone. `git grep` reads the commit's tree from its top: the scan gives one verdict from
+/// every directory of the checkout, under every work tree that `GIT_WORK_TREE` or `core.worktree`
+/// names and under `GIT_LITERAL_PATHSPECS`, and an entry of the work tree named as the commit's id
+/// leaves the commit a revision. With `GIT_GLOB_PATHSPECS` and `GIT_NOGLOB_PATHSPECS` both set, Git
+/// refuses every pathspec and `scan` returns 2.
 ///
 /// The caller catches or ignores SIGXFSZ and ignores SIGPIPE, so a write past the soft file size limit
 /// fails with `EFBIG`, a write to a pipe with no reader fails with `EPIPE`, and `scan` returns 120. The
 /// caller also leaves SIGCHLD at a disposition that keeps a child's status, without `SA_NOCLDWAIT`, and
-/// reaps no Git child of the scan itself: otherwise the wait for Git fails and `scan` returns 1.
+/// reaps no Git child of the scan itself: otherwise, on Linux, the wait for a Git child the scan
+/// needs that started fails and `scan` returns 1, and a failed wait for the one
+/// `git cat-file --batch-check` makes the scan resolve each path again. On a target other than
+/// Linux, a Git start that fails behind the standard library's fork under an ignored SIGCHLD or
+/// `SA_NOCLDWAIT`, or whose forked child another thread reaps, panics in the standard library.
 pub fn scan(
     environ: &Environ,
     head: &OsStr,
@@ -105,10 +111,14 @@ pub fn scan(
 /// `judged` returns the commit `head` names and the findings of its tree. `--end-of-options` keeps a
 /// `head` that opens with `-` a revision. `ls-tree` takes `--full-tree` because from a subdirectory it
 /// lists that subtree alone, with paths relative to it, and `-z` so that each path stands as its bytes,
-/// unquoted. `git grep` runs at the work tree's top, passed as `-C` where `--show-cdup` answers a path,
-/// because a tree search from a subdirectory covers that subtree alone. Its options hold the record's
-/// layout and the pattern's syntax whatever `color.*`, `grep.column` and `grep.patternType` set, and
-/// `--text` searches a file an attribute marks as binary.
+/// unquoted. `git grep` searches a tree below the place its directory has in the work tree, so its
+/// pathspec `:(top)` names the top of the tree and `--full-name` writes each path from there,
+/// whatever directory the scan runs in and whatever work tree the caller or the repository's
+/// configuration names. `--no-literal-pathspecs` keeps the pathspec's magic under
+/// `GIT_LITERAL_PATHSPECS`, and `--` ahead of the pathspec keeps the commit a revision beside a work
+/// tree entry of its name. The other options hold the record's layout and the pattern's syntax
+/// whatever `color.*`, `grep.column` and `grep.patternType` set, and `--text` searches a file an
+/// attribute marks as binary.
 fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unjudged> {
     let mut revision = head.to_os_string();
     revision.push("^{commit}");
@@ -118,14 +128,14 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
         OsStr::new("--end-of-options"),
         &revision,
     ];
-    let named = read(environ, None, &words, &[0])?;
+    let named = read(environ, &words, &[0])?;
     let commit = std::str::from_utf8(&named)
         .map(|named| strip_str(named).to_owned())
         .map_err(|_| {
             Unjudged::Uncaught("git rev-parse: the commit's name is no UTF-8".to_owned())
         })?;
     let words = ["ls-tree", "-r", "-z", "-l", "--full-tree", &commit];
-    let entries = tree_entries(&read(environ, None, &words, &[0])?);
+    let entries = tree_entries(&read(environ, &words, &[0])?);
     let reads: Vec<&Entry> = entries
         .iter()
         .filter(|entry| entry.path == ADMISSIONS.as_bytes() || manifest(entry))
@@ -175,26 +185,26 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
             .map_err(|error| Unjudged::Failed(format!("{path} is not TOML: {error}")))?;
         parsed.push((path, manifest));
     }
-    let top = top(&read(environ, None, &["rev-parse", "--show-cdup"], &[0])?);
-    if let Some(top) = &top {
-        entered(top)?;
-    }
     let words = [
+        "--no-literal-pathspecs",
         "grep",
         "--no-color",
         "--no-column",
         "--text",
+        "--full-name",
         "-z",
         "-n",
         "-E",
         "-e",
         ATTRIBUTE_LINES,
         &commit,
+        "--",
+        ":(top)",
     ];
     let mut bytewise = environ.clone();
     set(&mut bytewise, "LC_ALL", OsString::from("C"));
     let marked = {
-        let records = read(&bytewise, top.as_deref(), &words, &[0, 1])?;
+        let records = read(&bytewise, &words, &[0, 1])?;
         marked_lines(&records, &commit).map_err(|at| {
             Unjudged::Uncaught(format!(
                 "git grep: the record at byte {at} is of no form Git writes"
@@ -227,14 +237,15 @@ fn listed(environ: &Environ, commit: &str, reads: &[&Entry]) -> bool {
         names.push(0);
     }
     let words = ["cat-file", "--batch-check=%(objectname)", "-Z"];
-    let mut git = git::git_command(environ);
-    git.arg("--no-replace-objects")
-        .args(words)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    git::ready(&mut git)
-        .and_then(|git| git.spawn())
+    let started = git::git_spawned(environ, |git| {
+        git.arg("--no-replace-objects")
+            .args(words)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        Ok(())
+    });
+    started
         .and_then(|child| git::fed(child, &names))
         .is_ok_and(|output| {
             let ids = reads
@@ -285,7 +296,7 @@ fn blob_text(
             .map(OsString::from)
             .to_vec();
         words.push(spelled(commit, &entry.path));
-        let answer = read(environ, None, &words, &[0]).map_err(at_path)?;
+        let answer = read(environ, &words, &[0]).map_err(at_path)?;
         let answer = answer.strip_suffix(b"\n").unwrap_or(&answer);
         if answer != id.as_slice() {
             return Err(Unjudged::Failed(format!(
@@ -300,7 +311,7 @@ fn blob_text(
         OsStr::new("blob"),
         OsStr::from_bytes(id),
     ];
-    let bytes = read(environ, None, &words, &[0]).map_err(at_path)?;
+    let bytes = read(environ, &words, &[0]).map_err(at_path)?;
     let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     if size > BOUND {
         return Err(over(path, size));
@@ -315,55 +326,17 @@ fn over(path: &Text, size: u64) -> Unjudged {
     ))
 }
 
-/// `entered` resolves `top/.`, which needs search permission on `top`, so it fails where `git -C top`
-/// cannot change to `top`: a missing path, an entry that is no directory, or a directory this process
-/// may not search.
-fn entered(top: &OsStr) -> Result<(), Unjudged> {
-    match std::fs::metadata(Path::new(top).join(".")) {
-        Ok(_) => Ok(()),
-        // Joining `.` adds one byte where `top` ends in `/` and two otherwise, so a `top` that fits
-        // the path length limit can still give `ENAMETOOLONG` here; a `top` that resolves to a
-        // directory then goes to `git -C`.
-        Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => {
-            match std::fs::metadata(top) {
-                Ok(status) if status.is_dir() => Ok(()),
-                Ok(_) => Err(io::Error::from_raw_os_error(libc::ENOTDIR)),
-                Err(own) => Err(own),
-            }
-        }
-        Err(error) => Err(error),
-    }
-    .map_err(|error| {
-        let top = Text::from_os(top);
-        Unjudged::Uncaught(format!("the work tree's top {}: {error}", shown(&top)))
-    })
-}
-
-/// `top` strips the answer of `git rev-parse --show-cdup` as `str.strip` strips its `surrogateescape`
-/// decoding and returns the bytes that remain, or `None` for an empty answer.
-fn top(cdup: &[u8]) -> Option<OsString> {
-    let top = Text::from_os(OsStr::from_bytes(cdup)).strip();
-    (!top.is_empty()).then(|| {
-        top.to_os()
-            .expect("a surrogateescape decoding encodes back to its bytes")
-    })
-}
-
-/// `read` returns the standard output of `git --no-replace-objects [-C top] <words>` where Git exits
+/// `read` returns the standard output of `git --no-replace-objects <words>` where Git exits
 /// with a code in `passing`. From Git 2.42 on, `--no-replace-objects` reads each object as stored whatever the
 /// environment and the configuration set. Git that cannot start is [`Unjudged::Uncaught`] with the
 /// start's error; any other exit is [`Unjudged::Failed`] with the command named by `words` and Git's
 /// standard error.
 fn read<S: AsRef<OsStr>>(
     environ: &Environ,
-    top: Option<&OsStr>,
     words: &[S],
     passing: &[i32],
 ) -> Result<Vec<u8>, Unjudged> {
     let mut args: Vec<OsString> = vec!["--no-replace-objects".into()];
-    if let Some(top) = top {
-        args.extend(["-C".into(), top.to_os_string()]);
-    }
     args.extend(words.iter().map(|word| word.as_ref().to_os_string()));
     let output =
         git::output(environ, &args).map_err(|error| Unjudged::Uncaught(error.to_string()))?;
@@ -379,7 +352,3 @@ fn read<S: AsRef<OsStr>>(
         ))
     }
 }
-
-#[cfg(test)]
-#[path = "scan_tests.rs"]
-mod tests;

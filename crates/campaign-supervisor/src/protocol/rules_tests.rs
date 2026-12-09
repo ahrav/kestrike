@@ -7,6 +7,7 @@ const CATALOG: &str = "rules: 1\n\
     rule: boundary an unexpected binding\n\
     rule: world a refused read exposed bytes\n\
     rule: cluster a GET returned bytes no upload of its key wrote\n\
+    rule: fleet a standby's attach record returned its witness on a volume a flip displaced\n\
     rule: history the replacement never published\n\
     rule: oracle a refused read exposed bytes\n";
 
@@ -24,7 +25,7 @@ fn the_catalog_parses_each_rule_with_its_scope() {
             text: "an unexpected binding".into()
         }
     );
-    assert_eq!(catalog.rules[1].text, catalog.rules[4].text);
+    assert_eq!(catalog.rules[1].text, catalog.rules[5].text);
 }
 
 /// The parser refuses a catalog without its version or with another

@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-891-restart-crash-witness",
+  "kind": "contract-change",
+  "pull_request": 891,
+  "changed": "One sentence of the invariant of the obligation record b-restart-crash-table. It said that the witness of a late landing behind a warm open needs a bring-up that admits and stands in the label ticket's tests. It now says that the witness of a late landing behind a warm open under a stored committed label stands in host::serve::record_tests::label_tests::an_earlier_session_s_write_landing_in_a_restored_extent_under_a_stored_committed_label_reads_as_a_miss, which runs on a device enrolled under a committed label. No other clause, rule text or model changes. This row states what this stack changed against the record's text on main: the witness sentence that named the label ticket's tests as owed now names the case that stands there. The clauses main gained behind the stack's start (the page cap, the connect's mapped-entry check, the single-reach bump's witness, the six doctests of host::recover) are main's, and the take of the base joins them: the merged invariant is main's present text with this witness sentence in place of the owed one.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-restart-crash-table",
+    "reason": "The record named its witness as later work of the label ticket; the label ticket lands the warm open under a committed label and the witness with it, so the sentence names the test and the label it runs under in place of the promise. The test fails where an earlier session's write that lands in a restored extent after the warm open is served as a hit, and the record lists it among its tests."
+  }
+}

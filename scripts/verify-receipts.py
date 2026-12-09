@@ -37,8 +37,8 @@ under `if: always()`. A job the workflow lacks, or `rust-gate` itself, is
 `missing-job`; a job outside `rust-gate`'s needs or with a weaker structure is
 `gate-structure`; a job with a credit step, or a Loom module in the inventory,
 that no record names is `uncovered-lane`. The `admit` command also checks the
-atomic-site census against the catalog and inventory through
-scripts/classify-atomics.py, refuses each census refusal as `census` and
+atomic-site census against the catalog and inventory through the tool
+`bash scripts/tool.sh classify-atomics check`, refuses each census refusal as `census` and
 reports the census's needs-kernel obligations, which admission credits as nothing, under
 `census_needs_kernel`; the top-level `credited` speaks for catalog admission.
 The `admit` command also judges the intake register `verification/intake/`,
@@ -113,7 +113,9 @@ no pull request adds an entry, the rule of docs/agents/ci.md, are held in
 review. It prints the list's length under `control_less`.
 With `--base REF`, the `admit` command also compares each record's `invariant`
 with the same record's at the merge base of REF and `HEAD`, read from this
-checkout's own repository whatever `GIT_PLACES` variable the caller exports,
+checkout's own repository whatever `GIT_PLACES` variable the caller exports
+and from the root of that commit's tree whatever work tree the caller's
+`GIT_WORK_TREE` or the repository's `core.worktree` names,
 and refuses under the code `contract-change` a record whose `invariant`
 differs there unless a `contract-change` row of the register that the merge
 base lacks names the record: the row's `property_action` holds the record's
@@ -148,8 +150,9 @@ without `controls.txt` or a control's log is also `unbound-input`. The workspace
 lane writes `unheld.txt`, the output of its run, outside the hold, of the one
 case that mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, whether its suite ran
 held or not. A completed workspace receipt binds that file as an input, and
-credit reads it again, from the bytes whose digest the receipt names: their
-libtest outcome lines must be that case's `ok` and no other, or the lane is
+credit reads it again, from the bytes whose digest the receipt names: the one
+line they hold of a case, with a mode behind its name or without, with an
+outcome or without, must be that case's name with `ok`, or the lane is
 `missing-result`, as it is beside a file of another digest; a completed receipt
 without the file is also `unbound-input`, so no evidence credits by lacking it.
 The cargo lanes
@@ -163,7 +166,7 @@ checker lanes through `--receipt`, and the GenMC judge's `correspondence
 drift`, a kernel that no longer transcribes production, refuses credit as
 `correspondence-drift`. The RC11, GenMC, Verus, Kani, TLC and Quint
 lanes are checker lanes: `scripts/judge-rc11.py`, `scripts/judge-genmc.py`,
-`scripts/judge-verus.py`, `scripts/judge-kani.py`, `scripts/judge-tlc.py` and
+`scripts/judge-verus.py`, `scripts/judge-kani.py`, the tool `judge-tlc` and
 `scripts/judge-quint.py` write their receipts, and their tests are the litmus
 names, case names, verified items or harness names each declaration lists. A GenMC, Kani or TLC
 record and receipt name a profile as their module, as a Loom one names its module, and a record cites only its
@@ -190,12 +193,13 @@ from the bytes whose digest the receipt names: a run whose filter selects no
 case exits 0 and prints no such line, and a file without the line, a file
 of another digest or no file is `missing-result`. It needs as well the
 library's test process within the lane's bound, `LIBRARY_PEAK_MIB`, in the
-`peak-rss.txt` it binds, and `net_unit`'s, which runs the library's unit
-tests of `net`, each by a row of its own: the bytes whose digest the
+`peak-rss.txt` it binds, and `net_unit`'s and `failover_unit`'s, which run
+the library's unit tests of `net` and of `failover`, each by a row of its
+own: the bytes whose digest the
 receipt names go, once for each process of the lane's `UNIT_TEST_PROCESSES`,
-to the
-check the lane's `peak_bound` runs, `verdict` of `scripts/peak-rss.py`. A
-record that check fails for either process is `missing-result` under the check's line, and a
+to `verdict` of this file, which holds the rules of `peak-rss check`,
+the check the lane's `peak_bound` runs. A
+record that check fails for one of the processes is `missing-result` under the check's line, and a
 file of another digest or no file is `missing-result` as well. An
 admission refusal refuses credit under its own code before the receipt is
 judged, and a receipt whose provenance is empty or differs from `pins.txt` is
@@ -262,11 +266,11 @@ their digests, and the receipt adds the harness's `guest.json` record.
 Credit needs a readable envelope whose domain is the job, whose run and
 attempt are present and equal the receipt's when the receipt names them,
 whose fields are filled with each admissible value and record subfield,
-whose measurement and deadlines pass the rules `scripts/qualified-envelope.py`
-writes them under (a record of the job's domain with every figure a
-positive number below that script's `FIGURE_BOUND` and the peak within its
+whose measurement and deadlines pass the rules of the `qualified-envelope`
+tool (a record of the job's domain with every figure a
+positive number below `FIGURE_BOUND` and the peak within its
 memory, and each deadline a positive whole number of minutes at least the
-lane's own factor times the measured seconds), and, for asan, whose
+lane's factor times the measured seconds plus, for the qemu run alone, each namespace member's deadline and drain), and, for asan, whose
 selection report attributes at least one executed test to each module the
 inventory's `asan` entry requires. A qemu
 receipt further needs a measurement taken on the envelope's host machine that
@@ -321,37 +325,29 @@ receipt, the barrier report included, must record a nonempty revision, run
 and attempt equal to them, or the lane is incomplete with a reason naming
 the component, an advisory lane's gap staying advisory. The barrier report's
 embedded build identity must also equal the lane's `identity.json`.
-The credit of a lane whose `report.json` `select-tests.py run` writes is
-judged again in this process from its evidence, with no catalog admission: the
-receipt derived from the evidence, under the run identity the saved receipt
-records, must equal the saved one, or it is `unbound-input`; evidence that
-cannot be read or judged is that lane's `unbound-input`, and its saved
-`credit.json` is left unread. The barrier lane's credited flag and site
-verdicts come from `scan-barriers.py`'s `judge` run in this process on its
-`extents.json` and the committed declaration: a saved report that refused
-stays refused, a saved positive report that differs from the judgment is
-`raw-scan-mismatch`, a missing or malformed `extents.json` is
-`unbound-input`, and so is a `receipt.json` other than the receipt derived
-from the evidence. `credit --job barriers` writes and judges that receipt the
-same way, and `credit --job barriers --receipt R` judges an imported one.
-A checker lane's credit is judged again in this process by its judge with
-host false, as an imported checker receipt's is: the RC11, GenMC, Kani and
-TLC judges then check the toolchain identity from the record alone and take
-the lane's recorded command paths by their names. The lane's `report.json`
-must be the report that judgment produces and its receipt the derived one,
-or it is `unbound-input`, and the credit is `credit`'s over the derived
-receipt. A fuzz lane's receipt and credit are derived again from its
-`fuzz.json` and raw logs as a selection lane's are. Neither reads its saved
-`credit.json`. A quint lane is judged from the join's shard runs under
-`shards/` in its artifact; an artifact without them holds only the join's
-saved report and manifest and is `saved-join-only`. While the committed
-workflow's `evidence-quint` upload leaves out `shards/`, `admit` reports,
-under `saved-join-only`, the quint records whose lane aggregation therefore
-refuses. A lane of a job no judge here derives is `unbound-lane`.
-A saved receipt, report or scan field is the derived one only as `same_json`
-compares them: equal and of one type at every level, so `false` for a
-derived `0`, `1` for `true` or `1.0` for `1` differs, on import and at
-aggregation alike.
+The credit of a lane whose `report.json` `select-tests.py run` writes is judged again in this process from its
+evidence, with no catalog admission: the receipt derived from the evidence, under the run identity the saved receipt
+records, must equal the saved one, or it is `unbound-input`; evidence that cannot be read or judged is that lane's
+`unbound-input`, and its saved `credit.json` is left unread. The barrier lane's credited flag and site verdicts come
+from the tool `scan-barriers`' `judge` on its `extents.json` and the committed declaration, and the
+gaps of its declared callers' run from the tool scan-tag-compare's `callers-gaps`: a saved report that refused stays
+refused, a saved positive report that differs from the judgment is `raw-scan-mismatch`, a missing or malformed
+`extents.json` is `unbound-input`, and so is a `receipt.json` other than the receipt derived from the evidence.
+`credit --job barriers` writes and judges that receipt the same way, and `credit --job barriers --receipt R` judges
+an imported one. A checker lane's credit is judged again in this process by its judge with host false, or by the tool
+`judge-tlc`'s `derive` from the fresh binary for TLC, as an imported checker receipt's is: the RC11, GenMC, Kani and TLC judges then check
+the toolchain identity from the record alone and take the lane's recorded command paths by their names. A tag
+comparison lane's judge is the tool
+scan-tag-compare, whose `derive` prints the report and receipt the evidence supports. The lane's `report.json` must
+be the report that judgment produces and its receipt the derived one, or it is `unbound-input`, and the credit is
+`credit`'s over the derived receipt. A fuzz lane's receipt and credit are derived again from its `fuzz.json` and raw
+logs as a selection lane's are. Neither reads its saved `credit.json`. A quint lane is judged from the join's shard
+runs under `shards/` in its artifact; an artifact without them holds only the join's saved report and manifest and
+is `saved-join-only`. While the committed workflow's `evidence-quint` upload leaves out `shards/`, `admit` reports,
+under `saved-join-only`, the quint records whose lane aggregation therefore refuses. A lane of a job no judge here
+derives is `unbound-lane`. A saved receipt, report or scan field is the derived one only as `same_json` compares
+them: equal and of one type at every level, so `false` for a derived `0`, `1` for `true` or `1.0` for `1` differs,
+on import and at aggregation alike.
 Aggregation reads and judges each lane in a child process bounded
 by `REJUDGE_SECONDS` and `REJUDGE_BYTES`, and reads a lane's artifact only
 under the guard `scripts/acceptance.py` and credit read lane evidence under,
@@ -365,6 +361,15 @@ name is refused as `identity`. A saved receipt that is no JSON object,
 whose `RECEIPT_SHAPES` field has another type, or that names no job, is the
 incomplete entry of its artifact's lane, and the other lanes are judged; an
 imported receipt of that shape is `unbound-input`.
+A join of a host run's Quint shards writes a receipt that names the run under
+`host`, beside a `ci` of nulls. A receipt names one kind of run: a `host`
+member that is no mapping of strings, and one beside a `ci` member that holds
+a value, have no receipt's shape, since an import compares every member of a
+receipt but `ci` with the derived one. `credit --job quint --receipt` credits
+a host join as it credits a GitHub join, judged again from both shard
+directories under the run the environment names. The aggregate credits a
+lane from a receipt of the workflow's run alone: a host receipt leaves its
+lane incomplete with a reason that names the host run.
 Evidence from another run attempt is reported and left unread, so a rerun
 never replaces an earlier attempt's first failure; a rerun of only the
 failed jobs therefore leaves the gate incomplete, and a full rerun credits
@@ -379,20 +384,28 @@ without a report.
 """
 
 import argparse
+import atexit
 import collections
+import contextlib
 import hashlib
 import importlib.util
+import io
+import itertools
 import json
 import math
 import os
 import re
 import resource
 import selectors
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+import unicodedata
 from functools import cache, partial
 from pathlib import Path
 from types import MappingProxyType
@@ -414,7 +427,6 @@ REFUSALS = {
     "missing-result", "wrong-violation", "missing-provenance", "uncovered-lane", "incomplete", "unsupported-event", "lane-result", "unqualified", TIMEOUT, EXHAUSTED, UNSUPPORTED, SKIPPED, "tool-failure", "correspondence-drift", "census", "intake", "control-ratchet", "contract-change",
 }
 ADMITTED, REFUSED, CRASHED = 0, 1, 2
-# The guest lane's run record, written by scripts/guest-binder.py.
 GUEST_RECORD = "guest.json"
 # The output of the workspace lane's run, outside the hold, of the one case that mounts, as rust-lane.sh's
 # `unheld_case` writes it in every run of the lane.
@@ -425,7 +437,7 @@ COMMITTED = (ROOT / "scripts/test-inventory.json", ROOT / "scripts/test-registry
 LANES = json.loads(COMMITTED[0].read_text())["qualified"]
 QUALIFIED = tuple(lane for lane, declared in LANES.items() if "target" in declared)
 FUZZ = tuple(lane for lane, declared in LANES.items() if "target" not in declared)
-# The tag comparison inspection lanes, one per architecture, share one declaration and one inspection script.
+# The tag comparison inspection lanes, one per architecture, share one declaration, and the tool scan-tag-compare judges them.
 TAG_COMPARE = ("tag-compare-x86-64", "tag-compare-aarch64")
 # The raw files a selection judge reads: the two listings, the run and its exit code.
 SELECTED = ("list.txt", "ignored.txt", "run.txt", "exit.txt")
@@ -462,12 +474,12 @@ CHECKER_JOBS = {
     "tlc": ROOT / "verification/tlc/expected.json", "quint": ROOT / "verification/quint/expected.json",
 }
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
-CHECKER_JUDGES = {name: ROOT / ("scripts/scan-tag-compare.py" if name in TAG_COMPARE else f"scripts/judge-{name}.py")
-                  for name in CHECKER_JOBS}
+CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE and name != "tlc"}
+TLC_SHARED, TOOL_DEADLINE = True, None
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
 # takes `host` false to judge the evidence elsewhere.
-HOSTED = ("rc11", "genmc", "kani", "tlc")
+HOSTED = ("rc11", "genmc", "kani")
 
 
 def lane_evidence(job, module):
@@ -510,7 +522,7 @@ ENVELOPE = {
 # The run records a domain's receipt carries beside its envelope: the receipt field and the evidence file.
 DOMAIN_RECORDS = {"qemu": ("guest", GUEST_RECORD)}
 # The reports a guest run's qualified pass holds in order, and the harness's name for that outcome, as
-# scripts/guest-binder.py writes them.
+# `guest-binder` writes them.
 GUEST_REPORTS = ("default refused", "substituted file refused", "other block node refused", "holder refused", "claimed", "bound", "released")
 GUEST_PASS = "qualified pass"
 ASSUMPTIONS = {
@@ -570,6 +582,134 @@ def load_script(name, path):
     return module
 
 
+@cache
+def scan_tool_binary():
+    """Build the tools binary once, into a fresh directory of this process's own under the checkout's `target/` that
+    `atexit` removes, and return its path, or the `Crash` of a failed setup or build, with the last line of the
+    launcher's last 64 KiB of output for a build. The launcher runs in a session of its own, whose group this process
+    kills past 900 seconds and at a SIGTERM or SIGINT, which stay blocked, in this process alone, from ahead of the
+    start until the handlers that kill the group stand. In a fork of `contained` the call returns the parent's cached
+    result, a failure included, and a `Crash` where the parent built none."""
+    if getattr(contained, "forked", False): return Crash("the tools binary is built by the aggregate's parent, which built none")
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+    try:
+        built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-", dir=(ROOT / "target").mkdir(exist_ok=True) or ROOT / "target"))
+        atexit.register(lambda maker=os.getpid(): os.getpid() == maker and shutil.rmtree(built, ignore_errors=True))
+        with tempfile.TemporaryFile() as log, subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare",
+                                                                "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask)) as done:
+            group, maker = done.pid, os.getpid()
+
+            def stop():
+                if os.getpid() == maker and done.poll() is None:
+                    os.killpg(group, signal.SIGKILL)
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        done.wait(timeout=10)
+
+            def ended(number, frame):
+                stop()
+                signal.signal(number, held[number])
+                os.kill(os.getpid(), number)
+
+            atexit.register(stop)
+            held = {number: signal.signal(number, ended) or signal.SIG_DFL for number in (signal.SIGTERM, signal.SIGINT) if signal.getsignal(number) is not signal.SIG_IGN}
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            try:
+                seconds = getattr(scan_tool_binary, "seconds", 900)
+                done.wait(timeout=seconds if TOOL_DEADLINE is None else min(seconds, TOOL_DEADLINE - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                os.killpg(group, signal.SIGKILL)
+                done.wait()
+            finally:
+                for number, prior in held.items(): signal.signal(number, prior)
+            log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
+            tail = log.read()
+        binary = next(built.glob("*/debug/kestrike-tools"), None)
+    except OSError as error:
+        return Crash(f"the tools binary is not built: {error}")
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    if done.returncode or binary is None:
+        return Crash(f"the tools binary is not built: {(tail.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
+    return binary
+
+
+# The bounds of one start, far above a judgment's measured cost: under a second and about 10 KB of output.
+SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(64 << 20))
+
+
+def scan_tool_document(tool, words, accepted=(0,), decode=None):
+    """Return the exit and the one JSON document of TOOL WORDS, run by `bounded-start` under `SCAN_TOOL_LIMITS` from this
+    process's own build with standard input a pipe this process holds until the start ends; anything else is `Crash`.
+    Both output pipes are read together for at most twice the start's seconds; past that the pipe is closed, which
+    ends the start, and the start is killed where it runs 10 seconds more. `decode` reads the document, `strict_json`
+    where the caller names none."""
+    done, last, binary = None, "", scan_tool_binary()
+    if isinstance(binary, Crash): raise binary
+    try:
+        with subprocess.Popen([str(binary), str(ROOT), "bounded-start", *SCAN_TOOL_LIMITS, "--", tool, *words],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as done:
+            held, done.stdin = done.stdin, None
+            try:
+                out, err = done.communicate(timeout=2 * int(SCAN_TOOL_LIMITS[1]))
+            except subprocess.TimeoutExpired as error:
+                held.close()
+                try:
+                    done.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    done.kill()
+                raise Crash(f"{tool} ran past {error.timeout} s") from error
+            finally:
+                held.close()
+        last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
+        if done.returncode in accepted and not err:
+            return done.returncode, (decode or strict_json)(out.decode("utf-8"))
+    except (OSError, ValueError, RecursionError) as error:
+        raise Crash(f"{tool} gave no JSON document: {error}; {last}") from error
+    raise Crash(f"{tool} exited {done.returncode}: {last}")
+
+
+def tla_reply(words, seconds):
+    done, label = None, f"tla-check {' '.join(words)}"
+    if TLC_SHARED:
+        target = os.environ.get("KESTRIKE_ADMIT_TOOLS_TARGET")
+        start = ["bash", str(ROOT / "scripts/tool.sh"), *(("--guarded-build", target) if target else ())]
+    else:
+        binary = scan_tool_binary()
+        if isinstance(binary, Crash): raise binary
+        start = [str(binary), str(ROOT)]
+    try:
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors, subprocess.Popen(
+                [*start, "tla-check", *words], stdin=subprocess.DEVNULL, stdout=output, stderr=errors) as done:
+            try:
+                done.wait(timeout=seconds + 15 + (REJUDGE_SECONDS if TLC_SHARED else 0))
+            except subprocess.TimeoutExpired as error:
+                done.kill()
+                raise Crash(f"{label}: the start deadline elapsed, including launcher preparation") from error
+            output.seek(0)
+            out, err = output.read(RESULT_BYTES + 1), errors.seek(0, os.SEEK_END)
+            if len(out) > RESULT_BYTES:
+                raise Crash(f"{label} exited {done.returncode}: the document exceeded the byte limit")
+            if done.returncode == 0 and not err and out.endswith(b"\n") and b"\n" not in out[:-1]:
+                return strict_json(out.decode("utf-8"))
+            errors.seek(max(0, err - 4096))
+            last = (errors.read(4096).decode("utf-8", "replace").strip().splitlines() or [""])[-1]
+            raise Crash(f"{label} exited {done.returncode}: {last}")
+    except (OSError, ValueError, RecursionError) as error:
+        raise Crash(f"{label} gave no JSON document (exit {getattr(done, 'returncode', None)}): {error}") from error
+
+
+def tla_document(word, *args):
+    if (seconds := REJUDGE_SECONDS if TOOL_DEADLINE is None else int(TOOL_DEADLINE - time.monotonic()) - 15) <= 0:
+        raise Crash(f"tla-check {word} exited 125: the remaining deadline cannot start the tool")
+    doc = tla_reply([word, *args], seconds)
+    texts = lambda values: isinstance(values, list) and all(isinstance(value, str) for value in values)
+    if ((word == "profiles" and texts(doc)) or (word == "cases" and isinstance(doc, dict) and all(isinstance(v, str) for v in doc.values()))
+            or (word == "properties" and isinstance(doc, dict) and (doc.keys() == {"unreadable"} and isinstance(doc["unreadable"], str)
+                or doc.keys() == {"properties", "sha256"} and texts(doc["properties"]) and isinstance(doc["sha256"], str) and re.fullmatch(r"[a-f0-9]{64}", doc["sha256"])))):
+        return doc
+    raise Crash(f"tla-check {word} exited 0: the document has the wrong shape")
+
+
 def judge_call(job, call):
     """Return `call(judge)` for the loaded judge of checker lane `job`.
 
@@ -581,6 +721,19 @@ def judge_call(job, call):
         return call(judge)
     except judge.Refusal as error:
         raise Crash(str(error)) from error
+
+
+def judge_tlc(*words):
+    """Return the JSON document the tool `judge-tlc` prints for `words`, started by `scan_tool_document`."""
+    return scan_tool_document("judge-tlc", [str(word) for word in words])[1]
+
+
+def judge_tlc_names(*words):
+    """Return the strings of the JSON array `judge_tlc(*words)` prints; any other document is a `Crash`."""
+    names = judge_tlc(*words)
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise Crash(f"judge-tlc {words[0]} printed no array of strings")
+    return names
 
 
 def load_select_tests():
@@ -596,35 +749,40 @@ def checker_declaration(job):
 
 def derive_checker_receipt(job, module, evidence, revision, ci=None):
     """Return the receipt the checker lane's judge derives from the evidence directory, and whether the lane's
-    `report.json` is the report that judgment produces.
+    `report.json` is the report that judgment produces; the tool scan-tag-compare derives a tag comparison lane's.
 
-    A profiled (GenMC, Kani or TLC) judgment is derived under `module`, the credited profile. The judgment runs away
-    from the lane's host on import and at aggregation alike: a `HOSTED` judge runs no tool and reads no file that
-    the evidence's identity names (Kani's judgment runs the judging checkout's Git to list its tracked sources), and takes the lane's recorded paths by their names under its checkout and evidence
-    directory. The toolchain files are checked by the lane's own judge step, on the host that ran them. The quint join
-    judges the shard runs of `ci`, the run and attempt the caller expects.
+    A profiled (GenMC, Kani or TLC) judgment is derived under `module`, the credited profile. The judgment runs away from the
+    lane's host on import and at aggregation alike: a `HOSTED` judge runs no tool and reads no file that the evidence's
+    identity names (Kani's judgment runs the judging checkout's Git to list its tracked sources), and takes the lane's
+    recorded paths by their names under its checkout and evidence directory. The toolchain files are checked by the lane's
+    own judge step, on the host that ran them. The quint join judges the shard runs of `ci`, the run and attempt the caller
+    expects, and with no `ci` those of the run the environment names, a GitHub run and attempt or a host run.
     """
-    judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
-    report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
-                                   **({"host": False} if job in HOSTED else {"ci": ci} if job == "quint" else {}))
+    if job in TAG_COMPARE:
+        return (document := scan_tool_document("scan-tag-compare", ["derive", f"--evidence={evidence}", *([f"--revision={revision}"] if revision is not None else [])])[1])["receipt"], \
+            same_json(document["report"], read_json(Path(evidence) / "report.json"))
+    if job == "tlc":
+        pair = judge_tlc("derive", "--profile", module, f"--evidence={evidence}", f"--revision={revision}")
+        if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
+            raise Crash("judge-tlc derive printed no report and receipt pair")
+        report, derived = pair["report"], pair["receipt"]
+    else:
+        judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
+        report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
+                                       **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
     return derived, same_json(report, read_json(Path(evidence) / "report.json"))
 
 
 def credited_modules(job, module):
-    """Return the modules whose records a receipt for `module` credits.
-
-    A GenMC, Kani or TLC run judges every test of `profile_cases(module)`, so its receipt also credits each profile
-    whose declared tests that run judges: a `scheduled` receipt credits the `pr` records, and a `pr` receipt
-    never credits the scheduled domain. A TLC profile that the runner defines and the declaration omits credits the
-    declared tiers whose cases that run judges. Every other lane credits its own module.
-    """
+    """Credit each declared tier whose cases the profiled run covers; other lanes credit their own module."""
     if job not in PROFILED:
         return {module}
     expected = checker_declaration(job)
     if module not in expected["profiles"] and not (
-            job == "tlc" and module in judge_call("tlc", lambda judge: judge.runner().PROFILES)):
+            job == "tlc" and module in tla_document("profiles")):
         return {module}
-    judged = set(judge_call(job, lambda judge: judge.profile_cases(expected, module)))
+    judged = (set(judge_tlc_names("profile-cases", "--profile", module)) if job == "tlc" else
+              set(judge_call(job, lambda judge: judge.profile_cases(expected, module))))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
 
 
@@ -666,29 +824,25 @@ def committed_inputs():
 def checker_inputs(job):
     """Return the repository paths of a checker lane's declaration and every input it binds.
 
-    An RC11 declaration lists litmus tests beside it. A GenMC declaration's cases
-    name RC11 litmus tests, so its inputs include `verification/rc11/expected.json`,
-    and it names the kernel package it builds under the recipe and patches beside
-    it; the sources are the ones `judge-genmc.py` digests: the package's, the
-    production sources its `#[path]` attributes include, and the production
-    sources the declaration lists as transcribed. A Verus lane's judge names
-    its inputs: the declaration, the trust inventory, the package sources and
-    the production sources the declaration lists. A Kani lane's judge names
-    its inputs: the declaration, the Verus declaration and trust inventory its
-    gap closures are checked against, the workspace and package manifests, which
-    can configure Kani, and every tracked file of `kestrike` and its path
-    dependency `spdk-sys`, which the harness build compiles. A TLC lane binds
-    its declaration and every model, configuration and the runner under `tla/`,
+    An RC11 declaration lists litmus tests beside it. A GenMC declaration's cases name RC11 litmus tests, so its inputs
+    include `verification/rc11/expected.json`, and it names the kernel package it builds under the recipe and patches beside
+    it; the sources are the ones `judge-genmc.py` digests: the package's, the production sources its `#[path]` attributes
+    include, and the production sources the declaration lists as transcribed. A Verus lane's judge names its inputs: the
+    declaration, the trust inventory, the package sources and the production sources the declaration lists. A Kani lane's
+    judge names its inputs: the declaration, the Verus declaration and trust inventory its gap closures are checked against,
+    the workspace and package manifests, which can configure Kani, and every tracked file of `kestrike` and its path
+    dependency `spdk-sys`, which the harness build compiles.
+    A TLC lane binds its declaration and every model, configuration and the runner's hashed Rust sources,
     and a Quint lane its declaration, the model and the runner under `quint/`,
-    and the manifests and tracked package files the Kani judge lists, which its
-    replay cases compile.
-    """
+    the manifests and tracked package files the Kani judge lists, which its replay cases compile, and the build inputs
+    of the binder replay's writer. A tag comparison lane binds its declaration and `scripts/scan-barriers.py`."""
     if job in ("verus", "kani"):
         return judge_call(job, lambda judge: judge.committed())
     if job in ("tlc", "quint"):
-        return [CHECKER_JOBS[job], *judge_call(job, lambda judge: judge.model_files())]
+        return [CHECKER_JOBS[job], *(map(ROOT.joinpath, judge_tlc_names("model-files")) if job == "tlc" else
+                                     judge_call(job, lambda judge: judge.model_files()))]
     if job in TAG_COMPARE:
-        return [CHECKER_JOBS[job], CHECKER_JUDGES[job], ROOT / "scripts/scan-barriers.py"]
+        return [CHECKER_JOBS[job]]
     declaration = CHECKER_JOBS[job]
     declared = read_json(declaration)
     if "tests" in declared:
@@ -805,8 +959,20 @@ def module_file(test, crate="*"):
 def crate_roots(source):
     """Return each crate root of the package whose sources are `source`, `lib.rs` then `main.rs`: the root file's
     text with each `include!` of a sibling file in its code replaced by that file's text, beside the directory its
-    modules resolve under. An `include!` line inside a comment or a literal stays as written. A package with a
-    library and a binary has both roots, and a directory with neither has none."""
+    modules resolve under. An `include!` line inside a comment or a literal stays as written, and so does the line
+    of a file that cannot be read: rustc refuses a build that compiles such a call, so a tree that builds holds it
+    behind a condition. The file is read by `crate_source`, the reader of the shared walk, which passes over the
+    same call, so what cannot be read is one thing in both: a file that is absent, no regular file of the crate,
+    no UTF-8, over the byte bound or cut inside a block comment, which would take each item behind the call
+    with it. A package with a library and a binary has both roots, and a directory with neither has none."""
+    def spliced(found, code):
+        if code[found.end() - 1] != ";":
+            return found[0]
+        try:
+            return crate_source(source / found[1], source.parent)[1]
+        except Unreadable:
+            return found[0]
+
     roots = []
     for name in ("lib.rs", "main.rs"):
         path = source / name
@@ -814,10 +980,7 @@ def crate_roots(source):
             text = path.read_text(encoding="utf-8")
             code = masked(text)
             include = r'^[ \t]*(?:::)?(?:core::|std::)?include!\("([^"/]+)"\);'
-            text = re.sub(
-                include,
-                lambda m, code=code: (source / m.group(1)).read_text(encoding="utf-8") if code[m.end() - 1] == ";" else m.group(0),
-                text, flags=re.M)
+            text = re.sub(include, lambda found, code=code: spliced(found, code), text, flags=re.M)
             roots.append((text, source))
     return roots
 
@@ -1080,8 +1243,8 @@ def control_text(test, job=None, crate="*"):
     one per line.
     A TLC control is a runner case, and its text is the outcome the case
     declares; a Quint control's is its declared outcome and the property
-    it checks, which the control's violation text must equal. Either judge refuses a runner it cannot load, and
-    that refusal is a crash. The text comes from committed sources, so one process reads
+    it checks, which the control's violation text must equal. A TLC runner whose load raises an `Exception`, or a
+    Quint runner its judge refuses, is a crash. The text comes from committed sources, so one process reads
     each control once however many records cite it.
     """
     if job in ("tlc", "quint"):
@@ -1101,35 +1264,31 @@ def control_text(test, job=None, crate="*"):
     return texts.pop()
 
 
-# The cases of each checker runner that the running `admit` pass has read, keyed by job, or None outside a pass.
-# The sources stay unchanged for the length of a pass, so a pass loads each runner at most once. A later pass loads
-# a runner only for a control that the process-wide `control_text` cache has yet to answer.
 PASS_CASES = None
 
 
 def runner_cases(job):
-    """Return the cases of checker lane `job`'s runner keyed by name, read at most once per `admit` pass and on
-    every call outside one. Callers read the map and its cases. A judge refusal to load the runner is a `Crash`."""
     if PASS_CASES is not None and job in PASS_CASES:
         return PASS_CASES[job]
-    cases = judge_call(job, lambda judge: {case.name: case for case in judge.runner().cases()})
+    cases = ({name: argparse.Namespace(expected=outcome) for name, outcome in tla_document("cases").items()} if job == "tlc" else
+             judge_call(job, lambda judge: {case.name: case for case in judge.runner().cases()}))
     if PASS_CASES is not None:
         PASS_CASES[job] = cases
     return cases
 
 
-def admit(catalog, inventory, jobs):
+def admit(catalog, inventory, jobs, check_tlc=True):
     """Return the catalog's refusals against the inventory and the workflow jobs. For the length of this call,
     `PASS_CASES` holds each checker runner's cases once loaded; it is None again when the call returns or raises."""
     global PASS_CASES
     PASS_CASES = {}
     try:
-        return catalog_refusals(catalog, inventory, jobs)
+        return catalog_refusals(catalog, inventory, jobs, check_tlc)
     finally:
         PASS_CASES = None
 
 
-def catalog_refusals(catalog, inventory, jobs):
+def catalog_refusals(catalog, inventory, jobs, check_tlc=True):
     """Return the refusals `admit` reports, census refusals excluded."""
     refusals, seen, covered = [], set(), set()
 
@@ -1171,10 +1330,10 @@ def catalog_refusals(catalog, inventory, jobs):
         for control in record["controls"]:
             if not isinstance(control["violation"], str) or not control["violation"].strip():
                 refuse("missing-violation", name, f"control {control['test']} names no violation text")
-            elif control["test"] in declared and (control["violation"] != control_text(control["test"], record["job"])
-                                                  if record["job"] == "quint"
-                                                  else control["violation"] not in control_text(
-                                                      control["test"], record["job"], derived.get(control["test"], "*"))):
+            elif control["test"] in declared and (control["violation"] != control_text(control["test"], "quint")
+                    if record["job"] == "quint" else control["violation"] not in (
+                        checker_declaration("tlc")["cases"].get(control["test"], {}).get("outcome", "") if not check_tlc and record["job"] == "tlc"
+                        else control_text(control["test"], record["job"], derived.get(control["test"], "*")))):
                 refuse("missing-violation", name, f"{control['violation']!r} differs from the outcome of {control['test']}"
                        if record["job"] == "quint" else
                        f"{control['violation']!r} is absent from the attributes and body of {control['test']}")
@@ -1197,11 +1356,99 @@ def catalog_refusals(catalog, inventory, jobs):
 
 def census_judgment(catalog, inventory):
     """Return the atomic-site census's refusals against this catalog's shape-valid records and the inventory, each
-    under the code `census`, and the needs-kernel obligations it reports. `admit` reports the malformed records."""
-    classify = load_script("classify_atomics", ROOT / "scripts/classify-atomics.py")
-    admitted = {**catalog, "records": [r for r in catalog.get("records", []) if check_shape(r) is None]}
-    refusals, _, reported = classify.Census(admitted, inventory, control_text).judge(read_json(classify.CENSUS))
-    return [{"code": "census", "record": r["surface"], "reason": f"{r['code']}: {r['reason']}"} for r in refusals], reported
+    under the code `census`, and the needs-kernel obligations it reports, as the tool `classify-atomics` judges them.
+    `admit` reports the malformed records."""
+    admitted = {"records": [{"id": r["id"], "job": r["job"], "tests": r["tests"], "controls": [{"test": c["test"]} for c in r["controls"]]}
+                            for r in catalog.get("records", []) if check_shape(r) is None]}
+    document = tool_document("classify-atomics", ["check"], {"catalog": admitted, "inventory": inventory})
+    refusals = [{"code": "census", "record": r["surface"], "reason": f"{r['code']}: {r['reason']}"} for r in document["refusals"]]
+    return refusals, document["reported"]
+
+
+TOOL_SECONDS = 60
+TOOL_BYTES = 1 << 20
+
+
+def tool_document(tool, words, inputs):
+    """Return the JSON object that `bash scripts/tool.sh <tool> <words>` of this checkout writes on standard output,
+    with `--<name> FILE` for each member of `inputs`, FILE a new file of a new private directory that holds the
+    member's value as JSON. The object holds the lists `refusals` and `reported`, and the tool exits 1 exactly where
+    `refusals` holds an entry. Any other end raises `Crash` with the command and the tool's error: the error text of
+    the document an exit 2 writes, else the last line of standard error. The directory and its files are removed
+    on every return and every raise; a SIGTERM or SIGHUP that reaches the main thread while the call runs stops
+    and reaps the child, removes the directory and then ends the process by that signal."""
+    shown = " ".join(["bash scripts/tool.sh", tool, *words])
+    with terminations_raised():
+        directory = None
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGHUP})
+        try:
+            try:
+                directory = tempfile.mkdtemp(prefix=f"{tool}-")
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            arguments = []
+            for name, value in inputs.items():
+                path = os.path.join(directory, f"{name}.json")
+                with open(path, "x", encoding="utf-8") as file:
+                    file.write(json.dumps(value))
+                arguments += [f"--{name}", path]
+            command = ["bash", str(ROOT / "scripts/tool.sh"), "bounded-start", "--seconds", str(TOOL_SECONDS),
+                       "--bytes", str(TOOL_BYTES), "--", tool, *words, *arguments]
+            requester, held = os.pipe()
+            try:
+                run = subprocess.run(command, stdin=requester, capture_output=True, check=False)
+            except OSError as error:
+                raise Crash(f"{shown} cannot start: {error}") from error
+            finally:
+                os.close(requester)
+                os.close(held)
+        finally:
+            if directory is not None:
+                shutil.rmtree(directory, ignore_errors=True)
+    try:
+        document = json.loads(run.stdout.decode("utf-8"))
+    except ValueError:
+        document = None
+    lines = run.stderr.decode("utf-8", "replace").splitlines()
+    last = lines[-1] if lines else ""
+    if run.returncode in (0, 1) and isinstance(document, dict) and all(
+            isinstance(document.get(key), list) for key in ("refusals", "reported")) \
+            and (run.returncode == 1) == bool(document["refusals"]):
+        return document
+    if run.returncode == 2 and isinstance(document, dict) and isinstance(document.get("error"), str):
+        raise Crash(f"{shown} exited 2: {document['error']}")
+    raise Crash(f"{shown} exited {run.returncode}: {last}")
+
+
+class Terminated(BaseException):
+    """A termination signal raised in the main thread; no handler of `LANE_FAULTS` catches it."""
+
+
+@contextlib.contextmanager
+def terminations_raised():
+    """Raise `Terminated` for a SIGTERM or SIGHUP inside the block, and behind the block's cleanup restore the
+    previous handlers and send the signal again, so the process ends with the status the signal gives. Off the main
+    thread, where no handler can be installed, the block runs under the dispositions it has."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def terminated(number, _frame):
+        raise Terminated(number)
+    previous = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGHUP)}
+    caught = [number for number, handler in previous.items() if handler not in (signal.SIG_IGN, None)]
+    for number in caught:
+        signal.signal(number, terminated)
+    try:
+        yield
+    except Terminated as ending:
+        for number in caught:
+            signal.signal(number, previous[number])
+        signal.raise_signal(ending.args[0])
+        raise
+    finally:
+        for number in caught:
+            signal.signal(number, previous[number])
 
 
 SOURCE_BYTES = 8 << 20
@@ -1239,16 +1486,19 @@ def bounded_text(path, under, limit=SOURCE_BYTES):
         raise Unreadable(f"{path} cannot be read: {error}") from error
 
 
-def rust_views(source, path):
+def rust_views(source, path, cut=False):
     """Return the code of the Rust `source`, with each comment blanked to spaces, its masked code, with each string
     and char literal also blanked after its first character, and the value of each string literal by its offset:
     the text between its quotes, escapes as written. Newlines stay, so offsets and lines index `source`. Comments
-    nest as rustc nests them; a block comment that never closes raises Unreadable for `path`."""
+    nest as rustc nests them; a block comment that never closes raises Unreadable for `path`, or with `cut` is a
+    comment to the end of `source`."""
     code, masked, strings, start = [], [], {}, 0
     for kind, begin, end in rust_lexer()(source):
+        if kind == "unclosed" and cut:
+            kind = "comment"
         if kind == "unclosed":
             raise Unreadable(f"{path}:{source.count(chr(10), 0, begin) + 1} opens a block comment that never closes")
-        blank = re.sub(r"[^\n]", " ", source[begin:end])
+        blank = re.sub(r"[^\n]", " ", source[begin:end]) if "\n" in source[begin:end] else " " * (end - begin)
         if kind == "comment":
             code += [source[start:begin], blank]
             masked += [source[start:begin], blank]
@@ -1256,7 +1506,7 @@ def rust_views(source, path):
             code.append(source[start:end])
             masked += [source[start:begin + 1], blank[1:]]
             if kind == "string":
-                raw = re.fullmatch(r'r(#*)"(.*)"\1', source[begin:end], re.S)
+                raw = source[begin] == "r" and re.fullmatch(r'r(#*)"(.*)"\1', source[begin:end], re.S)
                 strings[begin] = raw[2] if raw else source[begin + 1:end - 1]
         start = end
     return "".join([*code, source[start:]]), "".join([*masked, source[start:]]), strings
@@ -1265,8 +1515,12 @@ def rust_views(source, path):
 @cache
 def crate_source(path, under):
     """Return the resolved path, text, code, masked code and string values of the Rust file `path` under the
-    directory `under`, read once by `bounded_text`."""
+    directory `under`, read once by `bounded_text`. The text is the file's as rustc gives it to its lexer:
+    without a byte-order mark at its first character, and with a line feed for each carriage return that a line
+    feed follows. So an attribute behind the mark is the file's first, a line that ends with the pair is a
+    line, and a string written across such a line's end holds a line feed. Offsets and lines index that text."""
     text, file = bounded_text(path, under)
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
     return (file, text, *rust_views(text, file))
 
 
@@ -1275,31 +1529,76 @@ VISIBILITY = r"(?:pub(?:\([^)]*\))?\s+)?"
 
 
 BRACE = re.compile(r"[{}]")
+PARENTHESIS = re.compile(r"[()]")
 
 
-def closing(masked, opened):
-    """Return the offset past the brace that closes the one at `opened` in masked code, or None."""
+def closing(masked, opened, pair=BRACE):
+    """Return the offset past the brace that closes the one at `opened` in masked code, or None; with `pair` as
+    `PARENTHESIS`, past the parenthesis that closes the one at `opened`."""
     depth = 0
-    for brace in BRACE.finditer(masked, opened):
-        depth += 1 if brace[0] == "{" else -1
+    for brace in pair.finditer(masked, opened):
+        depth += 1 if brace[0] in "{(" else -1
         if depth == 0:
             return brace.end()
     return None
 
 
-ITEM = re.compile(rf"^((?:[ \t]*(?:{ATTRIBUTE}[ \t]*)*\n)*)[ \t]*{VISIBILITY}(?:(?:async\s+)?(fn)|(mod))\s+(\w+)\b"
-                  r"\s*([;{]?)", re.M)
+# A character of a name in masked code, as rustc reads an identifier: a letter, a digit, `_`, and each character
+# outside ASCII that is no blank, so a combining mark ends no name. Masked code holds no comment and no literal
+# content, and rustc accepts a character outside ASCII in code only in a name or as a blank.
+NAME_CHARACTER = r"[^\x00-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7f\s\u200e\u200f]"
+ITEM = re.compile(rf"^((?:[ \t]*(?:{ATTRIBUTE}[ \t]*)*\n)*)[ \t]*{VISIBILITY}(?:(?:async\s+)?(fn)|(mod))\s+"
+                  rf"((?:r#)?{NAME_CHARACTER}+)\s*([;{{]?)", re.M)
+
+
+def name_of(written):
+    """Return the name that rustc gives an identifier written `written`: its NFC form, in which rustc compares
+    two names. A raw identifier keeps its `r#`, as cargo prints it in a test ID."""
+    return unicodedata.normalize("NFC", written)
+
+
+def word_of(name):
+    """Return the word of a name, which is the stem of its module's file: a raw identifier without its `r#`."""
+    return name[2:] if name.startswith("r#") else name
 
 
 @cache
 def item_index(masked):
-    """Return the fn and `mod` items of masked code by kind and name, each the match of its header: its attribute
-    lines, captured as group 1, among which blank lines may stand, then its signature, and for a `mod` the `;` or
-    `{` that ends its header as group 5."""
+    """Return the fn and `mod` items of masked code by kind and name, the name as `name_of` gives it, each the
+    match of its header: its attribute lines, captured as group 1, among which blank lines may stand, then its
+    signature, and for a `mod` the `;` or `{` that ends its header as group 5."""
     index = {}
-    for match in ITEM.finditer(masked):
-        index.setdefault((match[2] or match[3], match[4]), []).append(match)
+    for match in item_matches(masked):
+        index.setdefault((match[2] or match[3], name_of(match[4])), []).append(match)
     return index
+
+
+BLANK_LINES = re.compile(r"(?:[ \t]*\n)+")
+# The end of a line ahead of one at which `ITEM` can match: a blank line or one that opens with an attribute,
+# which its attribute lines take, or one that opens with the first word of a signature.
+ITEM_LINE = re.compile(r"\n(?=[ \t]*(?:#|pub\b|async\b|fn\b|mod\b|\n))")
+
+
+def item_matches(masked):
+    """Yield each match that `ITEM.finditer(masked)` yields, in its order. `ITEM` matches at a line's start, and
+    only at a line that `ITEM_LINE` leads to, so those lines are tried in turn. Where it fails at a blank line it
+    fails at each line of the run of blank lines there and at the line behind the run: read from the blank line,
+    `ITEM` passes the run as attribute lines and then tries what it tries from each of those lines. Those starts
+    are passed over, which keeps the scan linear over the blank lines that masked comments leave."""
+    at = 0
+    while at < len(masked):
+        found = ITEM.match(masked, at)
+        if found:
+            yield found
+            at = found.end()
+            if masked[at - 1] == "\n":
+                continue
+        elif blank := BLANK_LINES.match(masked, at):
+            at = blank.end()
+        line = ITEM_LINE.search(masked, at)
+        if not line:
+            return
+        at = line.end()
 
 
 @cache
@@ -1311,81 +1610,427 @@ def inline_modules(masked):
                  for match in matches if match[5] == "{")
 
 
+@cache
+def brace_blocks(masked):
+    """Return the span of each brace block of masked code, from its opening brace through the brace that closes
+    it, or through the code's end where none does."""
+    blocks, opened = [], []
+    for brace in BRACE.finditer(masked):
+        if brace[0] == "{":
+            opened.append(brace.start())
+        elif opened:
+            blocks.append((opened.pop(), brace.end()))
+    return tuple(sorted(blocks + [(start, len(masked)) for start in opened]))
+
+
 UNBUILT = re.compile(r"#\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|false)\s*\)\s*\]")
+# Over masked code: one inner attribute and the blank ahead of it, its bracket captured, and the bracket of a
+# condition that no build meets.
+INNER_ATTRIBUTE = re.compile(r"\s*#\s*!\s*(" + ATTRIBUTE[1:] + ")")
+UNBUILT_INNER = re.compile(r"\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|false)\s*\)\s*\]")
+# Over masked code: a file's first line where it is a shebang, `#!` with no `[` behind it, next to it or
+# behind blank and comments, where the `[` makes the line an inner attribute.
+SHEBANG = re.compile(r"#!(?!\s*\[)[^\n]*")
 
 
-def direct_matches(masked, scope, kind, name):
+def unbuilt_scope(masked, scope):
+    """Whether the scope `(start, end)` of masked code, a file's whole code or an inline `mod` block from its
+    opening brace, opens with an inner attribute `#![cfg(any())]` or `#![cfg(false)]`, alone or among its other
+    inner attributes: no build compiles such a module, so it declares nothing. The words of such a condition
+    inside a `cfg_attr` are an attribute only where its condition holds, which is not weighed. A shebang at a
+    file's first byte is passed over, as rustc passes it over, and the file's inner attributes open behind its
+    line."""
+    return any(UNBUILT_INNER.fullmatch(found[1]) for found in scope_opening(masked, scope))
+
+
+def scope_opening(masked, scope):
+    """Yield the match of each inner attribute that opens the scope `(start, end)` of masked code, in order."""
+    at = scope[0] + masked.startswith("{", scope[0])
+    if not at and (shebang := SHEBANG.match(masked)):
+        at = shebang.end()
+    while found := INNER_ATTRIBUTE.match(masked, at, scope[1]):
+        yield found
+        at = found.end()
+
+
+# Over masked code, from the bracket of an attribute: the name `cfg`, and the whole of a `cfg` attribute with
+# the span of its predicate. Masked code holds no content of a literal, so the last parenthesis of the bracket
+# closes the predicate.
+CFG_NAMED = re.compile(r"\[\s*cfg\b")
+CFG_WHOLE = re.compile(r"\[\s*cfg\s*\((.*)\)\s*\]", re.S)
+# One token of a predicate: a string, a raw string, a name, which may be a raw identifier, or a mark. And one
+# escape of a string as rustc reads it: a character by its letter, by two hexadecimal digits below 0x80 or by its
+# code point, and a line's end with the ASCII blank behind it, which stands for nothing. Its last group is a
+# carriage return outside an escape, which rustc refuses in a string: the reader has made a line feed of each
+# that a line feed follows.
+CFG_TOKEN = re.compile(rf'"(?:[^"\\]|\\.)*"|r(#*)".*?"\1|(?:r#)?{NAME_CHARACTER}+|\S', re.S)
+CFG_ESCAPE = re.compile(r"""\\(?:([nrt0\\'"])|x([0-7][0-9A-Fa-f])|u\{([0-9A-Fa-f][0-9A-Fa-f_]*)\}|\n[ \t\r\n]*|(.))|(\r)""",
+                        re.S)
+# The words that rustc 1.99.0 refuses as the name of an option in edition 2024, the workspace's: its keywords and
+# reserved words, without `true` and `false`, which are constants. And the words that no raw identifier names.
+CFG_KEYWORDS = frozenset(
+    "Self abstract as async await become box break const continue crate do dyn else enum extern final fn for gen if "
+    "impl in let loop macro match mod move mut override priv pub ref return self static struct super trait try type "
+    "typeof unsafe unsized use virtual where while yield _".split())
+NEVER_RAW = frozenset(("Self", "crate", "self", "super", "_"))
+# The key-value options of which a build holds one value, so that two values of one hold in no build: a target
+# gives one of each but `panic`, and a build one panic strategy.
+SINGLE_VALUED = ("panic", "target_abi", "target_arch", "target_endian", "target_env", "target_os",
+                 "target_pointer_width", "target_vendor")
+# The most options and key-value pairs that `cfg_met` weighs together.
+CFG_ATOMS = 16
+# The deepest nesting of parentheses that `cfg_formula` reads in a predicate. rustc reads thousands, and the
+# recursion of this reader ends the program near a thousand, so a deeper predicate is refused by its text.
+CFG_DEPTH = 64
+
+
+class Unparsed(ValueError):
+    """A cfg predicate that rustc refuses, so that no build compiles the file that holds it."""
+
+
+def cfg_predicates(code, masked, brackets):
+    """Return the predicate of each `cfg` attribute among the attributes whose brackets span `brackets`, offsets
+    of `code` and of its masked code: the code between the parentheses of the attribute, as written. The
+    attribute is found in masked code, so the words of a `cfg` in a string of another attribute are none, and a
+    parenthesis in a value ends no predicate. A `cfg` that holds no predicate between parentheses gives the
+    empty text, which no parser reads. The words of a `cfg` inside a `cfg_attr` are an attribute only where its
+    condition holds, which is not weighed, so they give none."""
+    predicates = []
+    for start, end in brackets:
+        if CFG_NAMED.match(masked, start, end):
+            whole = CFG_WHOLE.fullmatch(masked, start, end)
+            predicates.append(code[whole.start(1):whole.end(1)] if whole else "")
+    return predicates
+
+
+def item_conditions(code, masked, match):
+    """Return the predicate of each `cfg` attribute on the attribute lines of the item `match` of masked code."""
+    lines = match.start(1)
+    return cfg_predicates(code, masked, [(lines + found.start() + 1, lines + found.end())
+                                         for found in re.finditer(ATTRIBUTE, masked[lines:match.end(1)])])
+
+
+def cfg_value(token):
+    """Return the value of the string token `token` of a predicate, as rustc reads it: the text of a raw string,
+    and of a string its text with each escape taken for the character it names, so two spellings of one value
+    are one. ValueError for a token that is no string, for an escape that rustc refuses, and for a carriage
+    return that stands alone in the token, outside the blank behind a backslash at a line's end. A carriage
+    return that a line feed follows is that line feed, as in the text `crate_source` gives."""
+    token = token.replace("\r\n", "\n")
+    if raw := re.fullmatch(r'r(#*)"(.*)"\1', token, re.S):
+        if "\r" in raw[2]:
+            raise ValueError
+        return raw[2]
+    if len(token) < 2 or token[0] != '"':
+        raise ValueError
+
+    def character(escape):
+        letter, pair, point, other, bare = escape.groups()
+        if other or bare or point and (len(digits := point.replace("_", "")) > 6 or 0xd7ff < int(digits, 16) < 0xe000):
+            raise ValueError
+        if letter:
+            return {"n": "\n", "r": "\r", "t": "\t", "0": "\0"}.get(letter, letter)
+        return chr(int(pair or digits, 16)) if pair or point else ""
+
+    return CFG_ESCAPE.sub(character, token[1:-1])
+
+
+def cfg_formula(predicate):
+    """Return the cfg predicate `predicate` as a formula: `("all", formulas)`, `("any", formulas)`,
+    `("not", formula)`, or `("is", name, value)` for an option, whose value is None, and for a key-value pair,
+    whose value is as `cfg_value` gives it. `true` is the `all` of no formula and `false` the `any` of none. A
+    name is an identifier as `name_of` and `word_of` give it, so a raw identifier names the option of its word,
+    and `r#true` an option and no constant. A word of `CFG_KEYWORDS` names none, and neither does the raw
+    identifier of a word of `NEVER_RAW`. A comma may end the list of an `all`, an `any` and a `not` and the
+    predicate itself, as rustc reads them. Unparsed for a predicate that does not parse, which rustc refuses,
+    and ValueError for one that nests its parentheses deeper than `CFG_DEPTH`, which this reader does not
+    follow."""
+    tokens = [found[0] for found in CFG_TOKEN.finditer(predicate)]
+    if max(itertools.accumulate((token == "(") - (token == ")") for token in tokens), default=0) > CFG_DEPTH:
+        raise ValueError(f"cfg({' '.join(predicate.split())}) nests deeper than {CFG_DEPTH} parentheses")
+
+    def parse(at):
+        name = tokens[at]
+        if name in ("all", "any", "not") and tokens[at + 1:at + 2] == ["("]:
+            parts, at = [], at + 2
+            while tokens[at] != ")":
+                part, at = parse(at)
+                parts.append(part)
+                if tokens[at] not in (",", ")"):
+                    raise ValueError
+                at += tokens[at] == ","
+            if name == "not" and len(parts) != 1:
+                raise ValueError
+            return ((name, parts[0]) if name == "not" else (name, tuple(parts))), at + 1
+        if name in ("true", "false"):
+            return ("all" if name == "true" else "any", ()), at + 1
+        word = word_of(name_of(name))
+        if not word.isidentifier() or word in (NEVER_RAW if name.startswith("r#") else CFG_KEYWORDS):
+            raise ValueError
+        if tokens[at + 1:at + 2] == ["="]:
+            return ("is", word, cfg_value(tokens[at + 2])), at + 3
+        return ("is", word, None), at + 1
+
+    try:
+        formula, at = parse(0)
+        if tokens[at:] not in ([], [","]):
+            raise ValueError
+    except (IndexError, ValueError):
+        raise Unparsed(f"cfg({' '.join(predicate.split())}) does not parse") from None
+    return formula
+
+
+def cfg_truth(formula, held):
+    """Whether the formula of `cfg_formula` holds in a build in which `held` says whether each option and each
+    key-value pair, given as `(name, value)`, holds. Each part of an `all` and of an `any` is asked for, so a
+    `held` that refuses a name refuses it wherever it stands."""
+    if formula[0] == "is":
+        return held(formula[1:])
+    if formula[0] == "not":
+        return not cfg_truth(formula[1], held)
+    return (all if formula[0] == "all" else any)([cfg_truth(part, held) for part in formula[1]])
+
+
+def cfg_met(predicates, given=()):
+    """Whether some build that holds each option and key-value pair of `given`, as `(name, value)`, meets every
+    cfg predicate of `predicates` together: some choice of the other options and pairs they name makes each
+    hold, with one value at most of a key of `SINGLE_VALUED`. The choice is free otherwise: a feature that no
+    manifest declares, or a pair that no target holds, counts as one a build may set. ValueError for a predicate
+    that does not parse and for more than `CFG_ATOMS` names to choose."""
+    formulas = [cfg_formula(predicate) for predicate in predicates]
+
+    def names(formula):
+        if formula[0] == "is":
+            yield formula[1:]
+        else:
+            for part in ((formula[1],) if formula[0] == "not" else formula[1]):
+                yield from names(part)
+
+    named = dict.fromkeys(atom for formula in formulas for atom in names(formula))
+    atoms = [atom for atom in named if atom not in given]
+    if len(atoms) > CFG_ATOMS:
+        raise ValueError(f"{len(atoms)} options and key-value pairs stand in the conditions, more than {CFG_ATOMS}")
+    for choice in itertools.product((False, True), repeat=len(atoms)):
+        held = {**dict.fromkeys(given, True), **dict(zip(atoms, choice))}
+        if all(sum(held[atom] for atom in held if atom[0] == key and atom[1] is not None) <= 1
+               for key in SINGLE_VALUED) and all(cfg_truth(formula, held.__getitem__) for formula in formulas):
+            return True
+    return False
+
+
+def direct_matches(masked, scope, kind, name, unbuilt=False):
     """Yield the header match of each `kind` item `name`, `fn` or `mod`, that the scope `(start, end)` of masked
-    code declares directly: inside the scope and outside every inline `mod` block nested in it. An item under
-    `#[cfg(any())]` or `#[cfg(false)]` is compiled by no build, so cargo lists no test under it and it is skipped."""
+    code declares directly: inside the scope and outside every inline `mod` block nested in it. A `mod` item is
+    direct only outside every brace block nested in the scope: a module that a fn body, a `macro_rules!` arm or
+    any other block holds is one that no path from the crate's root names, and so is a `mod` item that a macro
+    call passes through, which this reader does not expand. A fn inside a block that is no module stays direct,
+    since a macro call that wraps a test, as `proptest!` does, gives cargo a test of that name. An item under
+    `#[cfg(any())]` or `#[cfg(false)]` is compiled by no build, so cargo lists no test under it and it is skipped,
+    and so is every item of a scope that `unbuilt_scope` holds. With `unbuilt`, the items under such an
+    attribute are yielded in place of the others, for a reader of their other attributes."""
     start, end = scope
-    modules = inline_modules(masked)
-    for match in item_index(masked).get((kind, name), ()):
+    if unbuilt_scope(masked, scope):
+        return
+    blocks = inline_modules(masked) if kind == "fn" else brace_blocks(masked)
+    for match in item_index(masked).get((kind, name_of(name)), ()):
         at = match.start()
-        if start <= at < end and not any(start <= opened < at < closed for opened, closed in modules) \
-                and not UNBUILT.search(match[1]):
+        if start <= at < end and bool(UNBUILT.search(match[1])) == unbuilt \
+                and not any(start <= opened < at < closed and (opened, closed) != scope for opened, closed in blocks):
             yield match
 
 
 INCLUDE = r'^[ \t]*(?:(?:::)?(?:core|std)::)?include!\(\s*(?=")'
+# Over masked code: what stands between an attribute and the call it is an attribute of, blank and the call's
+# other attributes.
+ATTRIBUTES_BELOW = re.compile(rf"\s*(?:{ATTRIBUTE}\s*)*")
+# Over masked code, the word `path` and its `=` ahead of a string: a string's first character, its quote or the `r`
+# of a raw string, stays in masked code.
+PATH_VALUE = re.compile(r'\bpath\s*=\s*(?=r|")')
+PLAIN_VALUE = re.compile(r"#\[\s*path\s*=\s*")
 
 
-def declaration(state, name, under, depth=0):
-    """Return the state of the walk at the `mod` item `name` that the scope of `state` declares directly, or that a
-    file it textually includes with `include!` declares, and that item's match; None when neither does."""
-    file, code, masked, scope, directory, base = state
-    match = next((match for match in direct_matches(masked, scope, "mod", name) if match[5]), None)
-    if match is not None:
-        return state, match
+@cache
+def include_sites(masked):
+    """Return the span of each `include!(` of masked code that stands at a line's start, up to the quote of its
+    file's name."""
+    return tuple(found.span() for found in re.compile(INCLUDE, re.M).finditer(masked)) if "include!" in masked else ()
+
+
+def file_scope(path, under, owner):
+    """Return the state of the walk at the top of the file `path`, read under `under`: the file, its code, its
+    masked code, the scope `(start, end)` of the walk in it, the directory in which a `mod` item without a `path`
+    value has its file, the directory that a `path` value is relative to, and the file's string values by offset.
+    An `owner`, a crate root, a `mod.rs` or a file that a `path` value names, has its modules' files beside it;
+    any other file has them in the directory of its stem."""
+    file, _, code, masked, strings = crate_source(path, under)
+    return file, code, masked, (0, len(masked)), file.parent if owner else file.parent / file.stem, file.parent, strings
+
+
+def included(state, under, depth=0):
+    """Yield the state of the walk in each file that the scope of `state` includes textually with `include!`,
+    outside every inline `mod` block nested in the scope, and in each file such a file includes in turn, four
+    deep at most. An included file's items are items of the scope that includes it, and the file owns its
+    directory, as rustc reads it: an item without a `path` value has its file there, a block its directory
+    there, and a `path` value is relative to it, whatever the directory of the scope that includes. A scope
+    that `unbuilt_scope` holds includes nothing, and neither does a call with `#[cfg(any())]` or
+    `#[cfg(false)]` among the attributes above it, which rustc takes out of every build as it takes an item. A
+    file that cannot be read adds nothing, and the items beside the call stay those of their scope: rustc
+    refuses a build that compiles an `include!` of a file that is absent, no UTF-8 or cut inside a block
+    comment, so a tree that builds holds such a call behind a condition. A file over the byte bound or outside
+    `under` is passed over the same way, and a name that only it declares is then the name of no module."""
+    file, code, masked, scope = state[:4]
+    if unbuilt_scope(masked, scope):
+        return
     modules = inline_modules(masked)
-    for included in re.compile(INCLUDE, re.M).finditer(masked, *scope):
-        if any(scope[0] <= opened < included.start() < closed for opened, closed in modules):
+    for start, end in include_sites(masked):
+        if not scope[0] <= start < scope[1] or any(scope[0] <= opened < start < closed for opened, closed in modules):
             continue
-        named = re.compile(r'"([^"]+)"\s*\)\s*;').match(code, included.end())
+        if any(ATTRIBUTES_BELOW.fullmatch(masked, gate.end(), start) for gate in UNBUILT.finditer(masked, 0, start)):
+            continue
+        named = re.compile(r'"([^"]+)"\s*\)\s*;').match(code, end)
         if named and depth < 4:
-            other, _, other_code, other_masked, _ = crate_source(file.parent / named[1], under)
-            found = declaration((other, other_code, other_masked, (0, len(other_masked)), directory, base), name,
-                                under, depth + 1)
-            if found:
-                return found
-    return None
+            try:
+                other, _, other_code, other_masked, strings = crate_source(file.parent / named[1], under)
+            except Unreadable:
+                continue
+            inner = (other, other_code, other_masked, (0, len(other_masked)), other.parent, other.parent, strings)
+            yield inner
+            yield from included(inner, under, depth + 1)
+
+
+def declarations(state, name, under, unbuilt=False):
+    """Yield the state of the walk at each `mod` item `name` that the scope of `state` declares directly, and then
+    at each that a file it textually includes with `include!` declares, beside that item's match. With
+    `unbuilt`, the items under `#[cfg(any())]` or `#[cfg(false)]` in place of the others."""
+    for held in (state, *included(state, under)):
+        for match in direct_matches(held[2], held[3], "mod", name, unbuilt):
+            if match[5]:
+                yield held, match
+
+
+def unparsed_conditions(state, name, under):
+    """Return each predicate that `cfg_formula` does not parse among the `cfg` attributes of the `mod` items
+    `name` that the scope of `state` declares under `#[cfg(any())]` or `#[cfg(false)]`. The walk refuses an ID
+    where a predicate on its way fails its own reader, wherever the attribute stands, so each way through the
+    scope takes such a predicate as a condition. rustc refuses the file for a fault of its lexer anywhere, as a
+    delimiter that does not match, and for a malformed predicate that it evaluates. It evaluates an item's `cfg`
+    attributes in source order and reads none behind the first that is false, so behind such an attribute the
+    refusal of a predicate with matched delimiters, as `not(a, b)`, is the walk's own rule, stricter than the
+    compiler."""
+    torn = []
+    for held, match in declarations(state, name, under, True):
+        for predicate in item_conditions(held[1], held[2], match):
+            try:
+                cfg_formula(predicate)
+            except Unparsed:
+                torn.append(predicate)
+            except ValueError:
+                pass
+    return torn
+
+
+def module_names(state, under):
+    """Return the name of each `mod` item that the scope of `state` declares directly, itself or through a file it
+    includes with `include!`, in the order of their first items."""
+    names = {}
+    for held in (state, *included(state, under)):
+        for (kind, name), matches in item_index(held[2]).items():
+            if kind == "mod" and any(match[5] for match in direct_matches(held[2], held[3], "mod", name)):
+                names.setdefault(name)
+    return list(names)
+
+
+def path_values(state, match):
+    """Return the values of the `path` attributes above the `mod` item `match` of the walk's `state`, and whether
+    one of them is plain: `#[path = "file"]` itself, where a value inside `cfg_attr` holds only in the builds that
+    meet its condition. A value is the text between the quotes of a string or a raw string, escapes as written;
+    one that a macro builds is not read."""
+    masked, strings = state[2], state[6]
+    values, plain = [], False
+    for attribute in re.finditer(ATTRIBUTE, masked[match.start(1):match.end(1)]):
+        start, end = match.start(1) + attribute.start(), match.start(1) + attribute.end()
+        for found in PATH_VALUE.finditer(masked, start, end):
+            if found.end() in strings:
+                values.append(strings[found.end()])
+                opened = PLAIN_VALUE.match(masked, start)
+                plain = plain or bool(opened and opened.end() == found.end())
+    return values, plain
+
+
+def module_steps(state, name, under):
+    """Yield one step for each `mod` item `name` that the scope of `state` declares directly, itself or through a
+    file it includes with `include!`, in source order: where the item leads in each build that compiles it.
+
+    An inline block gives `("block", places, conditions)`, each place the state of the walk in the block beside
+    whether a `path` value of the block names its directory. An item that ends in `;` gives
+    `("file", places, conditions)`, each place a path at which rustc looks for the module's file, whether that
+    file owns its directory, and whether a `path` value of the item names it. The conditions are the predicate
+    of each `cfg` attribute on the item's attribute lines, as `cfg_predicates` gives them. A `path` value on an
+    item outside every inline block is relative to its
+    file's directory, and inside one to the directory that the blocks name; a value on a block names the
+    directory of the block's items. The default place of an item is `<name>.rs` or `<name>/mod.rs` in the
+    scope's directory, and of a block the directory of its name there, the name as `word_of` gives it, so a raw
+    identifier's file has the stem of its word. An item or a block has its default place
+    where it has no `path` value and where each of its values stands inside a `cfg_attr`, beside the places of
+    those values, since a build that meets no condition takes it."""
+    word = word_of(name_of(name))
+    for held, match in declarations(state, name, under):
+        file, code, masked, _, directory, base, strings = held
+        values, plain = path_values(held, match)
+        if match[5] == "{":
+            scope = (match.end(5) - 1, closing(masked, match.end(5) - 1) or len(masked))
+            places = [(base / value, True) for value in values] + ([] if plain else [(directory / word, False)])
+            yield "block", [((file, code, masked, scope, place, place, strings), named)
+                            for place, named in places], item_conditions(code, masked, match)
+        else:
+            places = [(base / value, True, True) for value in values]
+            if not plain:
+                places += [(directory / f"{word}.rs", False, False), (directory / word / "mod.rs", True, False)]
+            yield "file", places, item_conditions(code, masked, match)
+
+
+def module_walks(root, names, under, owner=True):
+    """Yield the file and the scope `(start, end)` of its masked code that the module path `names` names from the
+    file `root`, with the inline modules the walk entered in that file and the conditions on the way, once for
+    each way that the `mod` items on the path lead there, the items in source order. The conditions are the
+    predicates of the `cfg` attributes, as `cfg_predicates` gives them, among the inner attributes that open each
+    scope from the root's on and on the attribute lines of each item passed, and each predicate that
+    `unparsed_conditions` gives for a name on the way, which no build meets.
+
+    Each name is a `mod` item the scope before declares directly, itself or through a file it includes with
+    `include!`: an inline block, or a file at a place that `module_steps` gives, looked up as rustc looks it up.
+    The file of a plain `path` value is read whether or not it exists. The file of a value inside `cfg_attr` is
+    read where it exists, and the default place where one of its two files exists and not the other. Each place
+    is walked under its own ownership: a file that a value inside `cfg_attr` names and that is the item's
+    default place as well is walked once as an owner of its directory and once as none. Every file read lies
+    under `under`."""
+    def walk(state, names, inline, way):
+        opening = [found.span(1) for found in scope_opening(state[2], state[3])]
+        way = [*way, *cfg_predicates(state[1], state[2], opening)]
+        if not names:
+            yield state[0], state[3], tuple(inline), tuple(way)
+            return
+        way = [*way, *unparsed_conditions(state, names[0], under)]
+        for kind, places, conditions in module_steps(state, names[0], under):
+            if kind == "block":
+                for inner, _ in places:
+                    yield from walk(inner, names[1:], [*inline, names[0]], [*way, *conditions])
+                continue
+            values = [(path, owns) for path, owns, named in places if named]
+            default = [(path, owns) for path, owns, named in places if not named]
+            if default:
+                values = [place for place in values if os.path.lexists(place[0])]
+                default = [place for place in default if os.path.lexists(place[0])]
+            for path, owns in (*values, *(default if len(default) == 1 else ())):
+                yield from walk(file_scope(path, under, owns), names[1:], [], [*way, *conditions])
+
+    yield from walk(file_scope(root, under, owner), list(names), [], [])
 
 
 def module_walk(root, names, under, owner=True):
-    """Return the file and the scope `(start, end)` of its masked code that the module path `names` names from the
-    file `root`, with the inline modules the walk entered in that file; None when a module is undeclared.
-
-    Each name is a `mod` item the scope before declares directly, itself or through a file it includes with
-    `include!`: an inline block, the file `#[path]` names, or its `<name>.rs` or `<name>/mod.rs`, looked up as
-    rustc looks it up. A file module of a crate root, a `mod.rs` or a `#[path]` file (an `owner`) lies beside it;
-    one of any other file lies in the directory of that file's stem. A `#[path]` outside an inline block is
-    relative to its file's directory, and inside one to the module directory the blocks name. Every file read lies
-    under `under`.
-    """
-    file, _, code, masked, _ = crate_source(root, under)
-    state = (file, code, masked, (0, len(masked)), file.parent if owner else file.parent / file.stem, file.parent)
-    inline = []
-    for name in names:
-        found = declaration(state, name, under)
-        if found is None:
-            return None
-        (file, code, masked, _, directory, base), match = found
-        if match[5] == "{":
-            directory = directory / name
-            state = (file, code, masked, (match.end(5) - 1, closing(masked, match.end(5) - 1) or len(masked)),
-                     directory, directory)
-            inline.append(name)
-            continue
-        moved = re.search(r'#\[path\s*=\s*"([^"]+)"\s*\]', code[match.start(1):match.end(1)])
-        candidates = [base / moved[1]] if moved else [
-            path for path in (directory / f"{name}.rs", directory / name / "mod.rs") if os.path.lexists(path)]
-        if len(candidates) != 1:
-            return None
-        file, _, code, masked, _ = crate_source(candidates[0], under)
-        owner = bool(moved) or file.name == "mod.rs"
-        state = (file, code, masked, (0, len(masked)), file.parent if owner else file.parent / file.stem, file.parent)
-        inline = []
-    return state[0], state[3], tuple(inline)
+    """Return the first result of `module_walks` for the module path `names` from the file `root`; None when a
+    module on the path is undeclared or no item's file exists."""
+    return next(module_walks(root, names, under, owner), None)
 
 
 def target_roots(crate_dir):
@@ -1393,11 +2038,13 @@ def target_roots(crate_dir):
     return [path for path in (crate_dir / "src/lib.rs", crate_dir / "src/main.rs") if path.is_file()]
 
 
-def scope_declares_test(found, leaf, under):
-    """Whether the scope `found` of `module_walk` declares a `#[test]` fn `leaf` directly, read in its masked code."""
-    masked = crate_source(found[0], under)[3]
-    return any(re.search(r"^[ \t]*#\[test\][ \t]*$", match[1], re.M)
-               for match in direct_matches(masked, found[1], "fn", leaf))
+def scope_tests(found, leaf, under, unbuilt=False):
+    """Return the conditions of each `#[test]` fn `leaf` that the scope `found` of `module_walks` declares
+    directly, read in its masked code: the predicate of each `cfg` attribute on its attribute lines. With
+    `unbuilt`, those of each such fn under `#[cfg(any())]` or `#[cfg(false)]`, which no build compiles."""
+    _, _, code, masked, _ = crate_source(found[0], under)
+    return [item_conditions(code, masked, match) for match in direct_matches(masked, found[1], "fn", leaf, unbuilt)
+            if re.search(r"^[ \t]*#\[test\][ \t]*$", match[1], re.M)]
 
 
 INTAKE = ROOT / "verification/intake"
@@ -1412,7 +2059,6 @@ CATCH_FIELDS = ("history", "rule", "tally")
 FIX_STATES = ("merged", "not-delivered")
 ACTION_PLACES = ("obligation", "rule", "model")
 MODEL_SUFFIXES = {"tla": ".tla", "quint": ".qnt"}
-MODEL_JOBS = {"tla": "tlc", "quint": "quint"}
 WORLD_TESTS = ROOT / "crates/kestrike/src/net/world_tests"
 TEST_ID = re.compile(r"[A-Za-z_]\w{0,199}(?:::[A-Za-z_]\w{0,199})*")
 DIGEST = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{64}(?![0-9A-Za-z])")
@@ -1477,13 +2123,24 @@ def rule_texts():
                      if any(arrays[name][0] <= at < arrays[name][1] for name in listed))
 
 
+# Over masked code, which holds no word of a comment or a literal: the header of a fn whose first parameter is a
+# history's name, with the fn's name as group 1 and the parenthesis that opens its parameter list behind that
+# name, and the return type of a constructor behind the parenthesis that closes the list.
+CONSTRUCTOR = re.compile(r"\bfn ((?:r#)?\w+)\(\s*name: &'static str")
+RETURNS_HISTORY = re.compile(r"\s*->\s*History\b")
+
+
 @cache
 def history_names():
     """Return the quoted history names, so a history resolves by its name without a build: the string literal each
     constructor call passes first inside a `[History; N]` array that `every` or `scenarios` of `histories.rs`
     chains, read from the file its module path declares. A constructor is a fn of `histories.rs` or of a chained
-    file whose first parameter is `name: &'static str` and that returns a `History`. Text inside comments is
-    skipped, and a chained source that cannot be read is a crash."""
+    file whose first parameter is `name: &'static str` and that returns a `History`. Its parameter list runs to
+    the parenthesis that closes it, so the parentheses of a tuple parameter or of a fn pointer's type stand
+    inside it, and `History` is what follows that parenthesis and the arrow. Text inside comments and literals
+    is skipped, so the words of a header in a string are none, and a chained source that cannot be read is a
+    crash. A name is read with its `r#` where it is a raw identifier, in the header and in a call, and a name
+    with and without it is one name, as rustc takes it."""
     root = WORLD_TESTS / "histories.rs"
     masked = crate_source(root, WORLD_TESTS)[3]
     chained = {}
@@ -1494,11 +2151,15 @@ def history_names():
             raise Crash(f"histories.rs chains {path}{name}, whose module it does not declare")
         chained.setdefault(found[0], set()).add(name)
     sources = {file: crate_source(file, WORLD_TESTS) for file in [root.resolve(), *chained]}
-    constructors = {name for source in sources.values() for name in re.findall(
-        r"\bfn (\w+)\(\s*name: &'static str[^)]*\)\s*->\s*History\b", source[2])}
+    constructors = set()
+    for _, _, _, masked, _ in sources.values():
+        for header in CONSTRUCTOR.finditer(masked):
+            closed = closing(masked, header.end(1), PARENTHESIS)
+            if closed and RETURNS_HISTORY.match(masked, closed):
+                constructors.add(word_of(header[1]))
     if not constructors:
         return frozenset()
-    call = re.compile(rf"\b(?:{'|'.join(sorted(constructors))})\(\s*(?=\")")
+    call = re.compile(rf"\b(?:r#)?(?:{'|'.join(sorted(constructors))})\(\s*(?=\")")
     names = set()
     for file, arrays in chained.items():
         _, _, _, masked, strings = sources[file]
@@ -1512,17 +2173,13 @@ def history_names():
 
 
 @cache
-def model_runner(root):
-    """Return the runner `root/check.py` of the models under `root`, `tla` or `quint`, as the judge of its lane loads
-    it, once; a runner that cannot load is a crash."""
-    job = MODEL_JOBS[root]
+def model_runner():
     try:
-        judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
-        return judge.runner()
+        return load_script("judge_quint", CHECKER_JUDGES["quint"]).runner()
     except Crash:
         raise
     except (Exception, SystemExit) as error:
-        raise Crash(f"{root}/check.py cannot be loaded: {error}") from error
+        raise Crash(f"quint/check.py cannot be loaded: {error}") from error
 
 
 QUINT_LEXEME = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
@@ -1606,7 +2263,7 @@ def quint_properties(file, text):
     """Return the properties the Quint runner checks in a passing `tlc` or `simulate` case on committed text, each a
     definition of the model `file`: the case's invariant or temporal property and the conjuncts it reaches. A case of
     family F checks `F.qnt`, and a `join` case its projection's module of `joins.qnt`."""
-    runner, source, code = model_runner("quint"), file.parent, quint_code(text)
+    runner, source, code = model_runner(), file.parent, quint_code(text)
     found = set()
     for case in runner.cases():
         if case.command not in ("tlc", "simulate") or case.expected != "ok" or not (
@@ -1621,38 +2278,8 @@ def quint_properties(file, text):
     return found
 
 
-def tla_properties(file, text):
-    """Return the properties the TLC runner checks in a completing case on committed text whose target or root
-    module is the model `file`, each a definition of `file` as the runner reads them: the invariants and
-    properties of the case's configuration, with the conjuncts of the file's `Safety` when the case checks it, less
-    every name a `<-` of that configuration rebinds."""
-    runner, source = model_runner("tla"), file.parent
-    defined = runner.definitions(text)
-    found, conjuncts = set(), None
-    for case in runner.cases():
-        if case.mutation or not runner.completes(case) or file.name not in (case.target, f"{case.module}.tla"):
-            continue
-        bounded_text(source / case.base, source)
-        config = runner.configuration(case, source)
-        checked = runner.checked(config)
-        rebound = {operands[at - 1] for keyword, operands in runner.statements(config)
-                   if keyword in ("CONSTANT", "CONSTANTS") for at, word in enumerate(operands) if word == "<-" and at}
-        names = {*checked["invariants"], *checked["properties"]} - rebound
-        if "Safety" in names and "Safety" in defined:
-            if conjuncts is None:
-                conjuncts = set(runner.safety(text) or ())
-            names |= conjuncts - rebound
-        found |= names
-    return {name for name in found if name in defined}
-
-
 @cache
 def model_properties(model):
-    """Return the properties the runner checks for the model file `model`, a path `<root>/<file>` of a `.tla` file
-    of `tla/` or a `.qnt` file of `quint/`, in a case that passes on the committed text; None when `model` names no
-    such file. A definition a case adds, a reachability witness a case expects to be violated, a property only a
-    mutated or reduced copy is checked against, and a definition no passing case checks are no properties. A cited
-    file that cannot be read as UTF-8 text raises Unreadable; a runner that cannot list its cases is a crash."""
     parts = Path(model).parts if repo_relative(model) else ()
     if len(parts) != 2 or parts[0] not in MODEL_SUFFIXES or Path(parts[1]).suffix != MODEL_SUFFIXES[parts[0]]:
         return None
@@ -1662,8 +2289,15 @@ def model_properties(model):
     text, file = bounded_text(root / parts[1], root)
     if file.parent != root.resolve():
         return None
+    if parts[0] == "tla":
+        answer = tla_document("properties", parts[1])
+        if "unreadable" in answer:
+            raise Unreadable(answer["unreadable"])
+        if answer["sha256"] != hashlib.sha256(text.encode("utf-8")).hexdigest():
+            raise Unreadable(f"{model} changed between the verifier and runner reads")
+        return frozenset(answer["properties"])
     try:
-        return frozenset((tla_properties if parts[0] == "tla" else quint_properties)(file, text))
+        return frozenset(quint_properties(file, text))
     except Crash:
         raise
     except (Exception, SystemExit) as error:
@@ -1706,20 +2340,54 @@ def regression_target(path):
 
 def regression_gap(target, test):
     """Return why the test ID `test` names no `#[test]` fn of the regression file of `target`, a value of
-    `regression_target`: an ID that is no path of names, a module path that no root of the target declares or whose
-    declarations lead to another file, no `#[test]` fn under that module path, or a source on the way that cannot
-    be read; None when it names one."""
+    `regression_target`: an ID that is no path of names, a module path that no root of the target declares or none
+    of whose declarations leads to the file, no `#[test]` fn under that module path, a test that stands under
+    conditions no build meets together, or a source on the way that cannot be read; None when it names one. The
+    conditions of a test are the `cfg` attributes on one way to it: those that open each scope from the root's
+    on, those of each `mod` item passed and its own, as `cfg_met` weighs them beside the option `test`, which
+    every build that compiles a `#[test]` fn holds. The ways are those of each root of the target, since cargo
+    builds each with its harness and prints the ID for the root that leads to the test. A predicate that does
+    not parse on a way to a declaration of the test refuses the ID beside a declaration that a build meets,
+    also where it stands on a declaration under `#[cfg(any())]` or `#[cfg(false)]`, which gives no way to the
+    test: the walk refuses an ID where a predicate on its way fails its own reader, wherever the attribute
+    stands. rustc refuses the file for a fault of its lexer anywhere and for a malformed predicate that it
+    evaluates; behind a `cfg` that is false it reads no predicate, so there the refusal is the walk's own rule,
+    as `unparsed_conditions` states it. A way that `cfg_met` cannot weigh for its bound refuses the ID only
+    where no build meets another."""
     if not (isinstance(test, str) and TEST_ID.fullmatch(test)):
         return f"fix.regression test {test!r} is no test ID"
     file, crate_dir, roots = target
     names, leaf = test.split("::")[:-1], test.rsplit("::", 1)[-1]
     try:
-        found = next((walked for root in roots if (walked := module_walk(root, names, crate_dir))), None)
-        if found is None or found[0] != file or not scope_declares_test(found, leaf, crate_dir):
-            return f"fix.regression {str(file.relative_to(ROOT.resolve()))!r} declares no #[test] fn {test!r}"
+        met, unmet, torn = False, None, None
+        for walked in (walked for root in roots for walked in module_walks(root, names, crate_dir)):
+            for predicate in (predicate for own in scope_tests(walked, leaf, crate_dir, True) for predicate in own) \
+                    if walked[0] == file else ():
+                try:
+                    cfg_formula(predicate)
+                except Unparsed as error:
+                    torn = torn or f"stands under conditions that cannot be weighed: {error}"
+                except ValueError:
+                    pass
+            for own in scope_tests(walked, leaf, crate_dir) if walked[0] == file else ():
+                conditions = [*walked[3], *own]
+                try:
+                    if cfg_met(conditions, (("test", None),)):
+                        met = True
+                    else:
+                        unmet = unmet or "stands under conditions that no build meets together: " \
+                            + ", ".join(f"cfg({' '.join(predicate.split())})" for predicate in conditions)
+                except Unparsed as error:
+                    torn = torn or f"stands under conditions that cannot be weighed: {error}"
+                except ValueError as error:
+                    unmet = unmet or f"stands under conditions that cannot be weighed: {error}"
+        if torn or unmet and not met:
+            return f"fix.regression test {test!r} {torn or unmet}"
+        if met:
+            return None
+        return f"fix.regression {str(file.relative_to(ROOT.resolve()))!r} declares no #[test] fn {test!r}"
     except Unreadable as error:
         return f"fix.regression test {test!r} cannot be resolved: {error}"
-    return None
 
 
 def place_gap(place, reference, records, model=None):
@@ -2211,6 +2879,8 @@ def ratchet_judgment(catalog, path):
 
 
 # The variables that name another repository than the one Git finds from the directory `-C` names.
+# `GIT_WORK_TREE` names none and reaches Git: each call of `git_read` names a commit or a path from the root of
+# a commit's tree, and neither reads the work tree.
 GIT_PLACES = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 
 
@@ -2241,7 +2911,9 @@ def base_contract(base):
         raise Crash(f"--base {base!r} shares no history with HEAD")
     commit = fork.decode().strip()
     catalog, register = (str(path.relative_to(ROOT)) for path in (CATALOG, INTAKE))
-    listed = git_read("ls-tree", "-z", "--name-only", commit, "--", catalog, f"{register}/")
+    # Without `--full-tree` Git reads each pathspec below the checkout's place in the work tree, so under a
+    # work tree above the checkout the list is empty and Git exits 0.
+    listed = git_read("ls-tree", "-z", "--full-tree", "--name-only", commit, "--", catalog, f"{register}/")
     if listed is None:
         raise Crash(f"unreadable tree of {commit}")
     names = os.fsdecode(listed).split("\0")
@@ -2551,10 +3223,13 @@ def control_runs(evidence):
 def unheld_gap(evidence, inputs):
     """Why the bytes of the workspace lane's `unheld.txt` that the receipt's `inputs` bind do not show the case that
     mounts run and pass outside the hold, or None. The case is the one `scripts/rust-lane.sh` names as `MOUNT_CASE`.
-    The bytes must hold that case's libtest outcome line with `ok` and no other outcome line: none, another case's, a
-    second line of the case, or an outcome other than `ok` is a gap, and so are bytes that are no UTF-8 text and a
-    file the receipt does not bind, for which `bound_bytes` yields none. A line ends at a newline alone, as the
-    lane's `grep -qxF` reads it, so an outcome ahead of a carriage return is not `ok`."""
+    The bytes must hold one line that libtest writes for a case, and that line the case's name with `ok`. A case's
+    line is one that `STARTED` of `scripts/select-tests.py` matches, the pattern the selection judge reads a run by:
+    a name, with the mode libtest appends to some names or without one, and an outcome on the line or none, as
+    libtest leaves it for a case that prints. No such line, another case's, a second line of the case, a mode behind
+    the case's name, an outcome other than `ok` or one on a later line is a gap, and so are bytes that are no UTF-8
+    text and a file the receipt does not bind, for which `bound_bytes` yields none. A line ends at a newline alone,
+    as the lane's `grep -qxF` reads it, so an outcome ahead of a carriage return is not `ok`."""
     declared = re.search(r"^MOUNT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(encoding="utf-8"), re.M)
     if declared is None:
         return "scripts/rust-lane.sh names no MOUNT_CASE, the case unheld.txt holds the run of"
@@ -2567,10 +3242,10 @@ def unheld_gap(evidence, inputs):
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
         return f"{UNHELD} cannot be read for the run of {case} outside the hold: {error}"
-    outcomes = re.findall(r"^test (\S+) \.\.\. (.*)$", text, re.M)
-    if outcomes != [(case, "ok")]:
-        return (f"{UNHELD} holds the outcome lines {[' ... '.join(outcome) for outcome in outcomes]}, not the one passing "
-                f"run of {case} outside the hold")
+    started = load_select_tests().STARTED
+    lines = [line[len("test "):] for line in text.split("\n") if started.match(line)]
+    if lines != [f"{case} ... ok"]:
+        return f"{UNHELD} holds the case lines {lines}, not the one passing run of {case} outside the hold"
     return None
 
 
@@ -2693,6 +3368,8 @@ def build_receipt(select, job, module, evidence, revision):
         **({"controls": control_runs(evidence)} if job == "miri" else {}),
         "job": job, "module": module, "lane": lane, "revision": revision,
         "inputs": inputs,
+        # Stored qemu receipts name scripts/guest-binder.py, and aggregation and a saved receipt's import compare
+        # every field, `tool.name` included.
         "tool": {"name": "cargo fuzz" if job in FUZZ else {"miri": "cargo miri test", "sweep": "cargo miri test", "asan": "cargo test -Zbuild-std -Zsanitizer=address", "qemu": "scripts/guest-binder.py"}.get(job, "cargo test"), "provenance": pins},
         "assumptions": assumptions,
         "bounds": {"targets": basis.get("targets", {}), "exit": exit_code},
@@ -2822,32 +3499,130 @@ def credit(catalog, receipt, job, module, revision, evidence, inventory):
     return records, refusals
 
 
+PREFIX = "guest-binder: "
+GUEST_EXIT_CODE = re.compile(r"-?[0-9]{1,3}")
+CONSOLE_BYTES = 64 << 20
+LINE_CHARS = 64 << 10
+REPORT_BOUND = 256
+NAMESPACE_CASES = json.loads((Path(__file__).resolve().with_name("test-inventory.json")).read_text())["qemu"]["namespace_cases"]
+NAMESPACE_REPORTS = [f"namespace {case['id']} passed" for case in NAMESPACE_CASES]
+PASSING = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;"
+
+
+def namespace_gaps(reports):
+    """Require the tools and every exact namespace result once after binder release."""
+    members = [report for report in reports if report.startswith("namespace ")]
+    expected = ["namespace tools ready", *NAMESPACE_REPORTS]
+    if collections.Counter(members) != collections.Counter(expected):
+        return [f"namespace witnesses differ: expected {expected}, got {members}"]
+    if "released" not in reports or reports.index("released") > min(reports.index(report) for report in expected):
+        return ["namespace witnesses must follow binder release"]
+    return []
+
+
+def kind(report, ready):
+    """Classify `report`, a console line's text after `PREFIX`: `"ready"` for the handshake, which is the first
+    `ready` report alone (`ready` tells whether one came before), `"exit"` for the guest's exit report, and
+    `"report"` for every other, which counts toward `REPORT_BOUND`; the record keeps the first `REPORT_BOUND`
+    of them."""
+    word = report.split()[:1]
+    if word == ["ready"] and not ready:
+        return "ready"
+    return "exit" if word == ["exit"] else "report"
+
+
+def console_lines(text):
+    """The console lines the tool `guest-binder`'s reader reads from logged console `text`: the pieces `readline(LINE_CHARS)` returns,
+    each ending at a newline or after `LINE_CHARS` characters, without its newline."""
+    stream = io.StringIO(text, newline="\n")
+    return [piece.removesuffix("\n") for piece in iter(lambda: stream.readline(LINE_CHARS), "")]
+
+
+def console_entries(lines):
+    """Each report console `lines` hold with its `kind`, in order, as the tool `guest-binder`'s reader classifies them."""
+    ready = False
+    for line in lines:
+        if PREFIX in line:
+            report = line.split(PREFIX, 1)[1]
+            found = kind(report, ready)
+            ready = ready or found == "ready"
+            yield found, report
+
+
+def exit_code(report):
+    """The code an `exit` report states, or "" when it holds other than one word after `exit`."""
+    words = report.split()
+    return words[1] if len(words) == 2 else ""
+
+
+def summary_line(line):
+    """Whether the tool `guest-binder`'s reader keeps console `line` in the run's summary."""
+    return line.startswith("test result: ") or line == "running 1 test"
+
+
+def passing_summary(summary):
+    """Whether `summary`, the kept summary lines, is one passing test."""
+    return len(summary) == 2 and summary[0] == "running 1 test" and summary[1].startswith(PASSING)
+
+
+def console_reports(lines):
+    """The reports console `lines` hold that count toward `REPORT_BOUND`, in order: every report but the
+    handshake and the exit reports. A record keeps the first `REPORT_BOUND` of them, and
+    `verify-receipts.py credit` compares the two on the lane's copy of the logged console."""
+    return [report for found, report in console_entries(lines) if found == "report"]
+
+
+def console_ready(lines):
+    """The facts of the console's handshake, the first `ready` report, as the tool `guest-binder`'s reader records them, or None."""
+    return next((report[len("ready"):].strip() for found, report in console_entries(lines) if found == "ready"), None)
+
+
+def console_exit(lines):
+    """The guest's exit code as console `lines` report it, by the rule the tool `guest-binder`'s reader records it: the code of the one
+    `exit` report when it is well formed, or None when the console holds none, several or a malformed one.
+    `verify-receipts.py credit` reads the guest's exit from the lane's copy of the logged console with it."""
+    codes = [exit_code(report) for found, report in console_entries(lines) if found == "exit"]
+    return int(codes[0]) if len(codes) == 1 and GUEST_EXIT_CODE.fullmatch(codes[0]) else None
+
+
+def console_summary(lines):
+    """The libtest lines console `lines` hold that the tool `guest-binder`'s reader keeps as the run's summary: the first four that
+    `summary_line` admits."""
+    return [line for line in lines if summary_line(line)][:4]
+
+
+def overflowed(lines):
+    """Whether console `lines` hold more reports than `REPORT_BOUND`, the count a record keeps.
+    `verify-receipts.py credit` calls this on the lane's copy of the logged console, so the overflow it
+    refuses is the console's own."""
+    return len(console_reports(lines)) > REPORT_BOUND
+
+
 def console_gaps(receipt, evidence):
-    """Why the QEMU lane's bound console, run.txt after its Cargo header line, framed by guest-binder.py's
-    `console_lines` as the live harness reads it, does not support the guest record: namespace witnesses out of
+    """Why the QEMU lane's bound console, run.txt after its Cargo header line, framed by `console_lines` as the tool
+    `guest-binder` reads it, does not support the guest record: namespace witnesses out of
     order, more reports than the record keeps, a log at its byte bound, reports other than the record's, a handshake
     missing or other than the record's ready facts, other than one exit 0 report or a guest_exit other than the
     integer 0, or a summary other than one passing test. A missing console is an empty one."""
-    harness = load_script("guest_binder", ROOT / "scripts/guest-binder.py")
     console = Path(evidence) / "run.txt"
     log = (console.read_text() if console.exists() else "").partition("\n")[2]
-    lines = harness.console_lines(log)
+    lines = console_lines(log)
     guest = dict_of(receipt.get("guest"))
-    gaps = harness.namespace_gaps([report for _, report in harness.console_entries(lines)])
-    if harness.overflowed(lines):
-        gaps.append(f"the report count exceeded its bound of {harness.REPORT_BOUND}")
-    if len(log) >= harness.CONSOLE_BYTES:
-        gaps.append(f"the log reached its bound of {harness.CONSOLE_BYTES} characters")
-    if harness.console_reports(lines)[:harness.REPORT_BOUND] != (guest.get("reports") or []):
+    gaps = namespace_gaps([report for _, report in console_entries(lines)])
+    if overflowed(lines):
+        gaps.append(f"the report count exceeded its bound of {REPORT_BOUND}")
+    if len(log) >= CONSOLE_BYTES:
+        gaps.append(f"the log reached its bound of {CONSOLE_BYTES} characters")
+    if console_reports(lines)[:REPORT_BOUND] != (guest.get("reports") or []):
         gaps.append("the console's reports differ from the guest record")
-    if (ready := harness.console_ready(lines)) is None or ready != guest.get("ready"):
+    if (ready := console_ready(lines)) is None or ready != guest.get("ready"):
         gaps.append(f"the console's handshake {ready!r} differs from the guest record's ready facts")
-    exited = harness.console_exit(lines)
+    exited = console_exit(lines)
     if exited != 0:
         gaps.append(f"the guest reports exit {exited!r}, not one exit 0")
     elif type(guest.get("guest_exit")) is not int or guest["guest_exit"] != exited:
         gaps.append("the guest record's exit differs from the console's")
-    if not harness.passing_summary(ran := harness.console_summary(lines)):
+    if not passing_summary(ran := console_summary(lines)):
         gaps.append(f"the guest's test summary {ran} is not one passing test")
     return gaps
 
@@ -2873,18 +3648,53 @@ def contract_passed(evidence, inputs):
     return output is not None and f"test {CONTRACT_CASE} ... ok".encode() in output.split(b"\n")
 
 
+def verdict(data, record, name, bound_mib, what="the library's test process"):
+    """Returns the exit status and the one line of `check` for `data`, the bytes of the record whose file name is
+    `record`, with the process named as `what`. The credit of a workspace receipt, `peak_gap` below, judges a
+    record's bytes here, and the lane starts `peak-rss check`, which holds the same rules,
+    so one record has one verdict. A row ends at a newline and nowhere else: a carriage
+    return is a character of the field it stands in, and one at a row's end leaves the last field no peak."""
+    pattern = re.compile(name)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return 1, f"{record} is not UTF-8 text: {error}"
+    # The runner ends each row with a newline, so the text behind the last newline is a row cut short.
+    *lines, cut = text.split("\n")
+    if cut:
+        return 1, f"{record} line {len(lines) + 1} ends with no newline, as a row cut short does: {cut!r}"
+    peaks = []
+    for number, line in enumerate(lines, 1):
+        # The peak is 1 to 19 ASCII digits, the most the kernel's figure, a C long, has, as the runner writes it.
+        # `int` would also read a sign, an underscore, padding and digits beyond ASCII, and a negative peak as
+        # within any bound, and it raises on more digits than the interpreter's limit on integer text.
+        row = re.fullmatch(r"([^\t]*)\t([^\t]*)\t([0-9]{1,19})", line)
+        if not row:
+            return 1, f"{record} line {number} is not a file name, an end and a peak in KiB parted by tabs: {line!r}"
+        binary, end, peak = row.groups()
+        if pattern.fullmatch(binary):
+            peaks.append((int(peak), binary, end))
+    if not peaks:
+        return 1, f"no peak resident memory recorded for a test process named {name} in {record}"
+    peak, binary, end = max(peaks)
+    # Whole MiB, rounded up: a peak above the bound by less than one MiB prints as the bound plus one.
+    mib = -(-peak // 1024)
+    if mib > bound_mib:
+        return 1, f"{what} {binary} ({end}) peaked at {mib} MiB resident, above its bound of {bound_mib} MiB"
+    return 0, f"{what} {binary} ({end}) peaked at {mib} MiB resident, within its bound of {bound_mib} MiB"
+
+
 def peak_gap(evidence, inputs):
     """Why the bytes of the workspace lane's `peak-rss.txt` that the receipt's `inputs` bind do not hold the library's
-    test process and `net_unit`'s, each by a row of its own, within the lane's bound, or None where they do. The bytes
-    go to the check the lane's `peak_bound` runs, `verdict` of scripts/peak-rss.py, under each pattern of
-    LIBRARY_PROCESSES in the lane's order and under LIBRARY_PEAK_MIB: a record that check fails for a process is a gap
-    under the check's own line for the first such process, and so is a file the receipt does not bind, for which
-    `bound_bytes` yields none."""
+    test process, `net_unit`'s and `failover_unit`'s, each by a row of its own, within the lane's bound, or None where
+    they do. The bytes go to `verdict` above, which holds the rules of the lane's `peak-rss check`, under each
+    pattern of LIBRARY_PROCESSES in the lane's order and under LIBRARY_PEAK_MIB: a record that check fails for a
+    process is a gap under the check's own line for the first such process, and so is a file the receipt does not
+    bind, for which `bound_bytes` yields none."""
     gap = f"the library's test process has no peak within its bound of {LIBRARY_PEAK_MIB} MiB in the peak-rss.txt the receipt binds"
     record = bound_bytes(evidence, inputs, "peak-rss.txt")
     if record is None:
         return gap
-    verdict = load_script("peak_rss", ROOT / "scripts/peak-rss.py").verdict
     for process in LIBRARY_PROCESSES:
         code, line = verdict(record, "peak-rss.txt", process, LIBRARY_PEAK_MIB)
         if code:
@@ -2930,10 +3740,129 @@ def qualification_gaps(job, receipt, inventory):
     return refusals
 
 
-@cache
-def envelope_rules():
-    """The measurement and deadline rules `scripts/qualified-envelope.py` writes an envelope under."""
-    return load_script("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
+# Deadline factors scale measured seconds.
+FACTORS = {"build": 4, "handshake": 4, "run": 10}
+# Deadline order determines gap order.
+DEADLINES = {"asan": ("build", "run"), "qemu": ("handshake", "run")}
+ACCELERATORS = ("kvm", "tcg")
+GUEST_RESOURCES = ("cpus", "memory_mib", "backing_mib")
+# Below this bound, scaling a measured figure by its deadline factor gives a finite float.
+FIGURE_BOUND = 1 << 53
+
+
+def figures(domain):
+    """The measured figures `domain`'s deadlines and memory bounds read: each lane builds before it runs."""
+    return (*(f"{name}_seconds" for name in DEADLINES[domain]), "build_peak_rss_mib", "peak_rss_mib", "cpus", "memory_mib")
+
+
+def positive_figure(value, kinds=(int, float)):
+    return not isinstance(value, bool) and isinstance(value, kinds) and value > 0
+
+
+def measurement_gaps(measured, domain):
+    """Return why `measured` is no basis for `domain`'s deadlines: not a record, a missing field, another
+    domain, a figure that is not a positive number below `FIGURE_BOUND`, a build or run peak over the measured
+    memory, or, for the guest lane, a host that is not a record of a machine, a nonempty list of runner
+    registrations and an accelerator, or a guest record without positive integer cpus, memory_mib and
+    backing_mib. The writer refuses the first gap and `scripts/verify-receipts.py` refuses every gap of the
+    envelope it credits."""
+    if not isinstance(measured, dict):
+        return ["the measurement is not a record"]
+    missing = [key for key in ("domain", *figures(domain), "host", "date") if key not in measured]
+    if missing:
+        return [f"the measurement lacks {missing}"]
+    gaps = []
+    if measured["domain"] != domain:
+        gaps.append(f"the measurement is of domain {measured['domain']!r}, expected {domain!r}")
+    unmeasured = [key for key in figures(domain) if not positive_figure(measured[key])]
+    gaps += [f"the measurement records {key} as {measured[key]!r}; a positive number is required" for key in unmeasured]
+    unbounded = [key for key in figures(domain) if key not in unmeasured and not measured[key] < FIGURE_BOUND]
+    gaps += [f"the measurement records {key} as {measured[key]!r}; a figure below {FIGURE_BOUND} is required" for key in unbounded]
+    if not unmeasured and not unbounded:
+        for key, phase in (("build_peak_rss_mib", "build"), ("peak_rss_mib", "run")):
+            if measured[key] > measured["memory_mib"]:
+                gaps.append(f"the measured {phase} peak {measured[key]} MiB exceeds the measured memory {measured['memory_mib']} MiB")
+    if domain == "qemu":
+        guest = measured.get("guest")
+        if not isinstance(guest, dict) or any(not positive_figure(guest.get(key), int) for key in GUEST_RESOURCES):
+            gaps.append("the measurement needs positive integer guest cpus, memory_mib and backing_mib")
+    host = measured["host"]
+    if domain == "qemu" and not measured_host(host):
+        gaps.append(f"the measurement names its host as {host!r}; the guest lane needs a record of its machine, "
+                    "its runner registrations and its accelerator")
+    return gaps
+
+
+def measured_host(host):
+    """Whether `host` names a machine, a nonempty list of named runner registrations and one of the accelerators."""
+    if not isinstance(host, dict):
+        return False
+    machine, runners = host.get("machine"), host.get("runners")
+    return (
+        isinstance(machine, str) and bool(machine)
+        and isinstance(runners, list) and bool(runners) and all(isinstance(name, str) and name for name in runners)
+        and host.get("accel") in ACCELERATORS
+    )
+
+
+def unmeasured_seconds(domain, name):
+    """The seconds `domain`'s `name` deadline adds to its factor times the measured seconds: for the guest lane's
+    run, each QEMU inventory namespace member's declared deadline plus the inventory's `member_drain_seconds`. The
+    guest binder case runs each member in a child after the measured binder checks. `ExactChild::finish` kills a
+    child still running at its deadline, and once the child has ended it waits up to `member_drain_seconds` for
+    the child's two output pipes to close."""
+    if (domain, name) != ("qemu", "run"):
+        return 0
+    qemu = json.loads((ROOT / "scripts/test-inventory.json").read_text(encoding="utf-8"))["qemu"]
+    return sum(case["deadline_seconds"] + qemu["member_drain_seconds"] for case in qemu["namespace_cases"])
+
+
+def deadline_gaps(measured, deadlines, domain):
+    """Return why `deadlines` fall short of a valid measurement `measured` for `domain`: not a record, a factor
+    other than the lane's, a deadline that is not a positive whole number of minutes, or one under its factor
+    times the measured seconds plus its `unmeasured_seconds`."""
+    if not isinstance(deadlines, dict):
+        return ["the deadlines are not a record"]
+    gaps = []
+    for name in DEADLINES[domain]:
+        factor = FACTORS[name]
+        written, minutes, seconds = deadlines.get(f"{name}_factor"), deadlines.get(f"{name}_minutes"), measured[f"{name}_seconds"]
+        if written != factor:
+            gaps.append(f"the {name} factor {written!r} is not the lane's factor {factor}")
+        if not positive_figure(minutes, int):
+            gaps.append(f"the {name} deadline {minutes}m is no positive bound")
+            continue
+        added = unmeasured_seconds(domain, name)
+        least = math.ceil((seconds * factor + added) / 60)
+        if minutes < least:
+            members = f" plus the namespace members' {added} s" if added else ""
+            gaps.append(f"the {name} deadline {minutes}m is below {factor} times the measured {seconds} s{members} ({least}m)")
+    return gaps
+
+
+def host_gaps(measured, host):
+    """Return why the guest lane's `host` is not the machine its measurement was taken on, not one of the runner
+    registrations the measurement names, or not under the accelerator it was measured under."""
+    taken = measured["host"]
+    gaps = []
+    if taken["machine"] != host.get("machine"):
+        gaps.append(f"the measurement was taken on machine {taken['machine']!r}, this run is on {host.get('machine')!r}")
+    if host.get("runner") not in taken["runners"]:
+        gaps.append(f"the measurement was taken on runners {taken['runners']!r}, this run is on {host.get('runner')!r}")
+    if taken["accel"] != host.get("accel"):
+        gaps.append(f"the measurement was taken under accelerator {taken['accel']!r}, this run is under {host.get('accel')!r}")
+    return gaps
+
+
+
+def guest_resource_gaps(measured, resources):
+    """Refuse guest settings outside the configuration whose runtime and memory were measured."""
+    expected = measured.get("guest") if isinstance(measured, dict) else None
+    if not isinstance(expected, dict) or not isinstance(resources, dict):
+        return ["the measured or actual guest resources are missing"]
+    return [f"guest {key} {resources.get(key)!r} differs from measured {expected.get(key)!r}"
+            for key in GUEST_RESOURCES
+            if not positive_figure(resources.get(key), int) or resources.get(key) != expected.get(key)]
 
 
 def basis_gaps(job, envelope, missing):
@@ -2942,16 +3871,15 @@ def basis_gaps(job, envelope, missing):
     guest settings must equal the measured `guest` record."""
     if "measured" in missing:
         return []
-    rules = envelope_rules()
-    gaps = rules.measurement_gaps(envelope["measured"], job)
+    gaps = measurement_gaps(envelope["measured"], job)
     if gaps:
         return gaps
     if job == "qemu":
-        gaps += rules.host_gaps(envelope["measured"], dict_of(envelope.get("host")))
-        gaps += rules.guest_resource_gaps(envelope["measured"], envelope.get("guest"))
+        gaps += host_gaps(envelope["measured"], dict_of(envelope.get("host")))
+        gaps += guest_resource_gaps(envelope["measured"], envelope.get("guest"))
     if "deadlines" in missing:
         return gaps
-    return gaps + rules.deadline_gaps(envelope["measured"], envelope["deadlines"], job)
+    return gaps + deadline_gaps(envelope["measured"], envelope["deadlines"], job)
 
 
 def required_controls(job, inventory):
@@ -3000,7 +3928,7 @@ def guest_gaps(receipt, envelope):
     found = [reports.index(report) for report in GUEST_REPORTS if report in reports]
     if len(found) != len(GUEST_REPORTS) or found != sorted(found):
         gaps.append(f"the guest reports {reports} lack the ordered witnesses {list(GUEST_REPORTS)}")
-    gaps += load_script("guest_binder", ROOT / "scripts/guest-binder.py").namespace_gaps(reports)
+    gaps += namespace_gaps(reports)
     overflow = guest.get("reports_overflow")
     if overflow is not False:
         gaps.append("the guest report count exceeded its bound" if overflow is True
@@ -3023,7 +3951,7 @@ def guest_gaps(receipt, envelope):
     if not any("intel-iommu" in word for word in argv) or not any("intel_iommu=on" in word for word in argv):
         gaps.append("the guest ran without the IOMMU settings (an intel-iommu device and intel_iommu=on)")
     bounds = dict_of(guest.get("bounds"))
-    gaps += envelope_rules().guest_resource_gaps(envelope.get("measured"), bounds)
+    gaps += guest_resource_gaps(envelope.get("measured"), bounds)
     short = [name for name in ("memory_mib", "cpus", "backing_mib", "handshake_seconds", "deadline_seconds", "accel") if not bounds.get(name)]
     if short:
         gaps.append(f"the guest bounds lack {short}")
@@ -3185,29 +4113,17 @@ def lane_domains(event, inventory):
     return domains
 
 
-# The barrier lane's raw files: the scan's report, the build identity it embeds, its extents record and its pins.
+# The barrier lane's raw files (the scan's report, the build identity it embeds, its extents record and its pins), and the scan report fields the tool `scan-barriers` derives from the extents record.
 BARRIER_EVIDENCE = ("report.json", "identity.json", "extents.json", "pins.txt", "callers.txt", "exit.txt")
-# The scan report fields `scan-barriers.py`'s judgment derives from the extents record.
 SCAN_FIELDS = ("credited", "sha256", "sites", "machine")
 
 
 def judged_scan(evidence):
-    """Return the scan fields `scan-barriers.py`'s `judge` derives in this process from the lane's `extents.json` and
-    the committed declaration, or None with the reason no judgment ran: an extents record that is missing, is no
-    JSON or holds a malformed extent."""
-    scan = load_script("scan_barriers", ROOT / "scripts/scan-barriers.py")
-    try:
-        sites = scan.load_declaration(BARRIERS)
-    except scan.Refusal as error:
-        raise Crash(str(error)) from error
-    try:
-        extents = read_json(evidence / "extents.json")
-        _, judged, credited = scan.judge(extents, sites)
-        return {"credited": credited, "sha256": extents["sha256"], "sites": judged, "machine": extents["machine"]}, None
-    except Crash as error:
-        return None, f"the lane holds no extents.json to judge its scan from: {error}"
-    except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError) as error:
-        return None, f"extents.json is malformed: {error!r}"
+    """Return the scan fields the tool's `judge` derives from the lane's `extents.json` and the committed declaration, or None with the reason no judgment ran: an extents record that is missing, is no JSON or holds a malformed extent."""
+    _, document = scan_tool_document("scan-barriers", ["judge", f"--extents={evidence / 'extents.json'}"], accepted=(0, 1, 2), decode=json.loads)
+    if not isinstance(document, dict) or "refused" in document:
+        raise Crash(str(document["refused"] if isinstance(document, dict) else "scan-barriers judge printed no JSON object"))
+    return (None, f"the lane holds no extents.json to judge its scan from: {document['unread']}" if "unread" in document else "extents.json is malformed: " + (f"{shape['class']}({shape['sentence']!r})" if "sentence" in shape else f"{shape['class']}: {shape['statement']}")) if "unread" in document or (shape := document.get("malformed")) else (document, None)
 
 
 def barrier_receipt(evidence):
@@ -3220,7 +4136,7 @@ def barrier_receipt(evidence):
     from the lane's `identity.json`, or that has none to read: the scan embeds the file the build step wrote. So is a
     build identity that records no SHA-256 of the executable, another one than the judged extents record, or another
     executable path than the report: the identity step hashes the executable the scan reads. A run of the declared
-    callers that `scan-tag-compare.py`'s `callers_gaps` does not show passing each caller once is `raw-failed`: the
+    callers that the tool scan-tag-compare's `callers-gaps` does not show passing each caller once is `raw-failed`: the
     lane scans only after that run passes."""
     report = read_json(evidence / "report.json")
     if not isinstance(report, dict):
@@ -3229,7 +4145,7 @@ def barrier_receipt(evidence):
     judged, unbound = judged_scan(evidence)
     passed = [site.get("site") for site in (judged or {}).get("sites", []) if site.get("verdict") == "pass"]
     refusals = []
-    callers = load_script("scan_tag_compare", ROOT / "scripts/scan-tag-compare.py").callers_gaps(evidence, read_json(BARRIERS)["callers"])
+    callers = scan_tool_document("scan-tag-compare", ["callers-gaps", f"--evidence={evidence}", "--", *read_json(BARRIERS)["callers"]])[1]
     if callers:
         refusals.append({"code": "raw-failed", "record": None, "reason": f"the declared callers' run: {'; '.join(callers)}"})
     if not report.get("credited"):
@@ -3279,7 +4195,11 @@ def barrier_judgment(evidence, revision, saved=None):
 
 def identity_gap(receipt, expected):
     """The first identity component a lane receipt records empty or other than `expected`, the revision, run and
-    attempt the workflow passed, as a reason, or None when all three match."""
+    attempt the workflow passed, as a reason, or None when all three match. A receipt with a `host` member is of a
+    host run, which is no run of the workflow, and the reason names it."""
+    if "host" in receipt:
+        return (f"the receipt is of the host run {dict_of(receipt.get('host')).get('QUINT_HOST_RUN')!r}; "
+                "the aggregate credits a receipt of the workflow's run alone")
     ci = receipt.get("ci") or {}
     recorded = {"revision": receipt.get("revision"), "run": ci.get("GITHUB_RUN_ID"),
                 "attempt": ci.get("GITHUB_RUN_ATTEMPT")}
@@ -3356,15 +4276,17 @@ def recredit(select, catalog, inventory, receipt, evidence, expected):
 
 
 # The top-level receipt fields aggregation reads from a saved receipt before it judges the lane, each with the types its
-# value may have.
-RECEIPT_SHAPES = {"job": (str,), "module": (str, type(None)), "ci": (dict,), "completion": (str,), "revision": (str, type(None)),
-                  "executed": (list,), "executions": (int,)}
+# value may have. `host` is the member a join of a host run's Quint shards holds in the place of a CI run.
+RECEIPT_SHAPES = {"job": (str,), "module": (str, type(None)), "ci": (dict,), "host": (dict,), "completion": (str,),
+                  "revision": (str, type(None)), "executed": (list,), "executions": (int,)}
 
 
 def receipt_shape_gap(receipt):
     """Why a saved receipt has no shape aggregation and import read, or None: no JSON object, a `RECEIPT_SHAPES`
     field of another type (a boolean count included), no `job` or an empty one, which names no lane to list the
-    receipt under, an executed name or a `ci` member that is no string or null."""
+    receipt under, an executed name or a `ci` member that is no string or null, a `host` member that is no string,
+    or a `host` member beside a `ci` that holds a value: a receipt names one kind of run, and import leaves `ci`
+    out of its comparison with the derived receipt."""
     if not isinstance(receipt, dict):
         return f"receipt.json holds {type(receipt).__name__}, no JSON object"
     for field, kinds in RECEIPT_SHAPES.items():
@@ -3377,6 +4299,10 @@ def receipt_shape_gap(receipt):
         return "the receipt's executed names hold a value that is no string"
     if not all(value is None or isinstance(value, str) for value in receipt.get("ci", {}).values()):
         return "the receipt's ci holds a value that is no string or null"
+    if not all(isinstance(value, str) for value in receipt.get("host", {}).values()):
+        return "the receipt's host holds a value that is no string"
+    if "host" in receipt and any(value is not None for value in receipt.get("ci", {}).values()):
+        return "the receipt names a host run beside a CI run, attempt or job"
     return None
 
 
@@ -3406,28 +4332,32 @@ def contained(call, what, seconds=None):
     `REJUDGE_BYTES` of address space beyond this process's, or raise `Crash` with the reason it returned none: an
     exception of any class, a child that ran past the deadline or wrote more than `RESULT_BYTES` and was killed, or
     one that ended without a result."""
+    global TOOL_DEADLINE
+    seconds = REJUDGE_SECONDS if seconds is None else seconds
+    deadline = time.monotonic() + seconds
     reader, writer = os.pipe()
     pid = os.fork()
     if pid == 0:
-        os.close(reader)
+        TOOL_DEADLINE = deadline
         code = 1
         try:
-            pages = int(Path("/proc/self/statm").read_text().split()[0])
-            hard = resource.getrlimit(resource.RLIMIT_AS)[1]
-            soft = pages * os.sysconf("SC_PAGE_SIZE") + REJUDGE_BYTES
-            resource.setrlimit(resource.RLIMIT_AS, (soft if hard == resource.RLIM_INFINITY else min(soft, hard), hard))
-            payload = json.dumps({"value": call()})
-            code = 0
-        except BaseException as error:
-            payload = json.dumps({"fault": f"{type(error).__name__}: {str(error)[:2000]}"})
-        try:
+            os.close(reader)
+            contained.forked = True
+            try:
+                pages = int(Path("/proc/self/statm").read_text().split()[0])
+                hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+                soft = pages * os.sysconf("SC_PAGE_SIZE") + REJUDGE_BYTES
+                resource.setrlimit(resource.RLIMIT_AS, (soft if hard == resource.RLIM_INFINITY else min(soft, hard), hard))
+                payload = json.dumps({"value": call()})
+                code = 0
+            except BaseException as error:
+                payload = json.dumps({"fault": f"{type(error).__name__}: {str(error)[:2000]}"})
             with os.fdopen(writer, "w", encoding="utf-8") as pipe:
                 pipe.write(payload)
         finally:
             os._exit(code)
     os.close(writer)
-    seconds = REJUDGE_SECONDS if seconds is None else seconds
-    chunks, read, deadline = [], 0, time.monotonic() + seconds
+    chunks, read = [], 0
     with os.fdopen(reader, "rb") as pipe, selectors.DefaultSelector() as waiting:
         waiting.register(pipe, selectors.EVENT_READ)
         while True:
@@ -3455,9 +4385,9 @@ def contained(call, what, seconds=None):
     return result["value"]
 
 
-def ingest(evidence, expected):
-    """Read one lane artifact for aggregation: the artifact under `lane_guards`' checks, then the barrier lane's
-    judgment, which derives its receipt, or the saved receipt, whose refusals `recredit` gives later. Return
+def ingest(evidence, expected, selected, judge=True):
+    """Read one lane artifact for aggregation: the artifact under `lane_guards`' checks, then the judgment of a `selected`
+    barrier lane, which derives its receipt, or the saved receipt, whose refusals `recredit` gives later. Return
     `{"refused": reason}` for an artifact left unread, `{"unread": True}` for one without a receipt, or the receipt
     and its refusals, None until judged."""
     guards = lane_guards()
@@ -3468,32 +4398,46 @@ def ingest(evidence, expected):
     present = (evidence / "receipt.json").is_file()
     saved = read_json(evidence / "receipt.json") if present else None
     barrier = evidence.name.startswith("evidence-barriers-") or dict_of(saved).get("job") == "barriers"
-    if barrier and (evidence / "report.json").is_file():
+    try:
+        reported = stat.S_ISREG(os.lstat(evidence / "report.json").st_mode)
+    except FileNotFoundError:
+        reported = False
+    if barrier and selected and reported and not judge:
+        return {"scan": True}
+    if barrier and selected and reported:
         receipt, refusals = barrier_judgment(evidence, expected["revision"], saved)
         if (gap := receipt_shape_gap(receipt)) is not None:
             return {"refused": f"the receipt derived from the barrier lane's evidence: {gap}"}
         if present and saved is None:
             refusals.append({"code": "unbound-input", "record": None, "reason": "the lane's receipt.json holds null"})
         return {"receipt": receipt, "refusals": refusals}
+    if barrier and not selected and (evidence / "report.json").is_file():
+        try:
+            ci = dict_of(dict_of(read_json(evidence / "report.json")).get("identity")).get("ci")
+        except Crash as error:
+            return {"refused": str(error), "barrier": True}
+        receipt = {"job": "barriers", "module": None, "ci": {} if ci is None else ci}
+        return {"refused": gap, "barrier": True} if (gap := receipt_shape_gap(receipt)) is not None else {"receipt": receipt, "refusals": None}
+    if saved is None and barrier and not selected:
+        return {"refused": "the barrier lane's artifact holds no report.json and no receipt.json", "barrier": True}
     if saved is None:
         return {"unread": True}
     if (gap := receipt_shape_gap(saved)) is not None:
-        return {"refused": gap}
+        return {"refused": gap, "barrier": barrier}
     if barrier:
-        return {"receipt": saved, "refusals": [{"code": "unbound-input", "record": None,
+        return {"receipt": {**saved, "job": "barriers", "module": None}, "refusals": [{"code": "unbound-input", "record": None,
                                                 "reason": "the barrier lane's artifact holds no report.json to judge its scan from"}]}
     return {"receipt": saved, "refusals": None}
 
 
 def rejudged(select, catalog, inventory, receipt, evidence, expected, seconds=None):
-    """`recredit`'s refusals for one lane, run under `contained`'s bounds for at most `seconds`; a judgment that
-    returns none, or no time left to judge, is the lane's own `unbound-input`."""
+    """Recredit one lane in a bounded child; a missing result is the lane's own `unbound-input`."""
     if seconds is not None and seconds <= 0:
         return [{"code": "unbound-input", "record": None, "reason": f"the aggregate's {AGGREGATE_SECONDS} s ran out before the lane was judged"}]
     try:
         return contained(lambda: recredit(select, catalog, inventory, receipt, evidence, expected), f"judging {evidence.name}",
                          None if seconds is None else min(REJUDGE_SECONDS, seconds))
-    except Crash as error:
+    except (Crash, OSError) as error:
         return [{"code": "unbound-input", "record": None, "reason": f"the lane's evidence cannot be judged again: {error}"}]
 
 
@@ -3509,24 +4453,45 @@ def aggregate(lanes, event, expected, inventory):
     attempt = expected["attempt"]
     domains = lane_domains(event, inventory)
     select, catalog = load_select_tests(), read_catalog()
-    found, other, unread, refused = {}, [], [], {}
+    found, other, unread, refused, marked = {}, [], [], {}, set()
     ends = time.monotonic() + AGGREGATE_SECONDS
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
-    for evidence in sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else []:
+    tools = ("tlc", *TAG_COMPARE)
+
+    def built(ends):
+        """Build the tools binary once in this process, cached, within the seconds left before `ends`, ahead of the
+        fork that judges a lane of `tools` again; return True."""
+        scan_tool_binary.seconds = min(900, ends - time.monotonic())
+        return scan_tool_binary() is not None
+
+    queue = [(path, False) for path in (sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else [])]
+    while queue:
+        evidence, judge = queue.pop(0)
         left = ends - time.monotonic()
         if left <= 0:
             refused[evidence.name] = f"the aggregate's {AGGREGATE_SECONDS} s ran out before the artifact was read"
             continue
         try:
-            read = contained(lambda evidence=evidence: ingest(evidence, expected), f"reading {evidence.name}",
-                             min(REJUDGE_SECONDS, left))
+            if judge:
+                built(ends)
+                left = ends - time.monotonic()
+                if left <= 0:
+                    refused[evidence.name] = f"the aggregate's {AGGREGATE_SECONDS} s ran out before the artifact was read"
+                    continue
+            read = contained(lambda evidence=evidence, judge=judge: ingest(evidence, expected, ("barriers", None) in domains, judge),
+                             f"reading {evidence.name}", min(REJUDGE_SECONDS, left))
         except Crash as error:
             refused[evidence.name] = str(error)
             continue
+        if "scan" in read:
+            queue.append((evidence, True))
+            continue
         if "refused" in read:
             refused[evidence.name] = read["refused"]
+            if read.get("barrier"):
+                marked.add(evidence.name)
             continue
         if "unread" in read:
             unread.append(evidence.name)
@@ -3542,14 +4507,16 @@ def aggregate(lanes, event, expected, inventory):
         key = (receipt.get("job"), receipt.get("module"))
         found.setdefault(key, []).append((evidence, receipt, refusals))
     lanes_out, complete = [], True
-    for key in sorted(set(domains) | set(found), key=lambda key: (key[0] or "", key[1] or "")):
+    barred = [] if ("barriers", None) in domains else [name for name in refused if name in marked or name.startswith("evidence-barriers-")]
+    for key in sorted(set(domains) | set(found) | {("barriers", None) for _ in barred[:1]}, key=lambda key: (key[0] in tools, key[0] or "", key[1] or "")):
         job, module = key
         name = f"{job} {module}" if module else job
         entries = found.get(key, [])
         names, count = domains.get(key, (None, None))
         reason = None
         if key not in domains:
-            reason = f"a receipt for {name}, which the {event} event does not select"
+            reason = (f"a receipt for {name}, which the {event} event does not select" if entries else
+                      f"an artifact for {name}, which the {event} event does not select, is left unread: {barred[0]}: {refused[barred[0]]}")
         elif not entries:
             prefix = f"evidence-{job}-{module}-" if job == "loom" else f"evidence-{job}-"
             held = [artifact for artifact in unread if artifact.startswith(prefix)]
@@ -3567,7 +4534,7 @@ def aggregate(lanes, event, expected, inventory):
             elif receipt.get("completion") != COMPLETED:
                 reason = f"completion {receipt.get('completion')}"
             elif (refusals := rejudged(select, catalog, inventory, receipt, evidence, expected, ends - time.monotonic())
-                  if refusals is None else refusals):
+                  if refusals is None and (job not in tools or built(ends)) else refusals):
                 reason = f"credit refused: {sorted({refusal['code'] for refusal in refusals})}"
             elif not receipt.get("executions"):
                 reason = "zero executions"
@@ -3586,9 +4553,11 @@ def aggregate(lanes, event, expected, inventory):
         if advisory:
             entry["advisory"] = True
         complete &= reason is None or advisory
-        lanes_out.append(entry)
+        lanes_out.append((key, entry))
+    lanes_out = [entry for key, entry in sorted(lanes_out, key=lambda pair: (pair[0][0] or "", pair[0][1] or ""))]
+    other.sort(key=lambda entry: entry["lane"])
     for job, reason in PENDING_JOBS.items():
-        if not any(key[0] == job for key in found):
+        if not any(key[0] == job for key in found) and not (job == "barriers" and barred):
             lanes_out.append({"lane": job, "complete": False, "pending": True, "reason": reason})
     return complete, lanes_out, other
 
@@ -3627,6 +4596,7 @@ def emit(command, refusals, extra=None):
 
 
 def main(argv=None):
+    global TLC_SHARED
     parser = argparse.ArgumentParser(
         description="Admit obligation records and credit them from lane receipts.",
         formatter_class=partial(argparse.HelpFormatter, width=78),
@@ -3645,6 +4615,7 @@ def main(argv=None):
     parser.add_argument("--read-only", action="store_true")
     parser.add_argument("--base")
     args = parser.parse_args(argv)
+    TLC_SHARED = not (args.command == "aggregate" or args.command == "credit" and args.job == "tlc")
     if args.base is not None and args.command != "admit":
         parser.error("--base names the commit admit compares the catalog with")
     if args.command == "gate":
@@ -3676,7 +4647,7 @@ def main(argv=None):
         inventory = select.load_inventory(select.INVENTORY)
         admission, reported = [], []
         if args.command != "receipt":
-            admission = admit(catalog, inventory, workflow_jobs(WORKFLOW.read_text()))
+            admission = admit(catalog, inventory, workflow_jobs(WORKFLOW.read_text()), args.command != "credit" or args.job == "tlc")
             census, reported = census_judgment(catalog, inventory)
             admission += census
         if args.command == "admit":

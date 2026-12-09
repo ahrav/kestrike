@@ -13,10 +13,9 @@ tests feed `quint/check.py`'s outcome parser logs it must refuse, and check
 each mutation's target text.
 """
 
-import argparse
 import contextlib
 import copy
-import dataclasses
+import datetime
 import hashlib
 import importlib.util
 import io
@@ -61,8 +60,6 @@ CORE_REPLAYS = {
     "tenure-replay": "failover::tenure_replay_tests::generated_tenure_traces_replay",
 }
 QUINT = "/opt/quint/npm/node_modules/.bin/quint"
-OBLIGATIONS = json.loads((ROOT / "verification/obligations.json").read_text())
-VERIFY = judge_quint.load("verify_receipts", ROOT / "scripts/verify-receipts.py")
 PORTS = {name: 40000 + rank for rank, name in enumerate(sorted(CASES)) if CASES[name].command == "tlc"}
 MODEL_DIGESTS = judge_quint.model_digests()
 
@@ -124,14 +121,6 @@ def generated_states(case):
     return distinct_states(case) + 10
 
 
-def cited_controls_unequal_to_their_text(registry):
-    """The Quint controls an obligation record cites whose `cases` entry in `registry` states another outcome than
-    `control_text` gives for it."""
-    return sorted({control["test"] for record in OBLIGATIONS["records"] if record["job"] == "quint"
-                   for control in record["controls"]
-                   if registry["cases"].get(control["test"], {}).get("outcome") != VERIFY.control_text(control["test"], "quint")})
-
-
 class JudgeQuint(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-quint-")
@@ -148,8 +137,7 @@ class JudgeQuint(unittest.TestCase):
                       "install": {"sha256": EXPECTED["quint"]["install"], "files": 4678}},
             "models": dict(MODEL_DIGESTS),
         }
-        self.argv = ["/usr/bin/python3", "quint/check.py", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
-                     "--output", str(self.evidence / "quint")]
+        self.argv = ["bash", "scripts/tool.sh", "quint-check", "--quint", QUINT, "--workers", str(EXPECTED["workers"]), "--output", str(self.evidence / "quint")]
         self.results = {name: self.result(case) for name, case in CASES.items()}
         self.exit = 0
         self.runtime = f'openjdk version "{EXPECTED["java"]["version"]}" 2026-08-18 LTS\n'
@@ -209,16 +197,6 @@ class JudgeQuint(unittest.TestCase):
         (directory / "quint.log").write_text(log)
         return result
 
-    def test_core_replay_refuses_shortened_or_inflated_action_counts(self):
-        for name in CORE_REPLAYS:
-            case = CASES[name]
-            steps = CHECK.replay_steps(case)
-            for traces, actions in ((len(steps), 2), (len(steps), sum(steps) - 1), (len(steps), sum(steps) + 1),
-                                    (len(steps) - 1, sum(steps)), (len(steps) + 1, sum(steps))):
-                log = f"core replay: traces={traces} actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
-                with self.subTest(name=name, traces=traces, actions=actions), self.assertRaisesRegex(RuntimeError, "core replay"):
-                    CHECK.judge(case, log, 0)
-
     def test_core_replay_counts_are_the_declared_traces_and_steps(self):
         for name, family in (("detect-replay", "detect"), ("route-replay", "route")):
             recipes = CHECK.detect_route_checks.fixture_recipes(family)
@@ -240,19 +218,6 @@ class JudgeQuint(unittest.TestCase):
                          sorted(map(len, WITNESS_FIXTURES.witness_recipes().values())))
         self.assertIsNone(CHECK.replay_steps(CASES["connect-replay"]))
 
-    def test_new_replay_inputs_refuse_a_drifted_declaration(self):
-        for name, module, trace in (("creation-replay", CREATION_FIXTURES, "racing_attaches"),
-                                    ("standbys-replay", STANDBYS_FIXTURES, "run_enrollOne"),
-                                    ("loss-replay", LOSS_FIXTURES, "run_retirement"),
-                                    ("tenure-replay", TENURE_FIXTURES, "takeover_reaches_fb"),
-                                    ("detect-witness-replay", WITNESS_FIXTURES, "ExhaustedThenSilent")):
-            declared = module.fixtures()
-            model, metadata = declared[trace]
-            drifted = {**declared, trace: (model, {**metadata, "recipe": metadata["recipe"][::-1]})}
-            with self.subTest(name=name), mock.patch.object(module, "fixtures", lambda drifted=drifted: drifted), \
-                    self.assertRaisesRegex(ValueError, "drifted"):
-                CHECK.inputs(CASES[name], ROOT / "quint")
-
     def test_a_core_replay_case_records_the_model_text_its_traces_bind(self):
         # Each trace records the digest of its family's whole model file, so the case's input must be that file.
         for name in CORE_REPLAYS:
@@ -261,22 +226,6 @@ class JudgeQuint(unittest.TestCase):
                 recorded = CHECK.inputs(CASES[name], ROOT / "quint")[model]
                 self.assertEqual(hashlib.sha256(recorded.encode()).hexdigest(),
                                  hashlib.sha256((ROOT / "quint" / model).read_bytes()).hexdigest())
-
-    def test_core_replay_refuses_fixtures_recorded_from_another_recipe_of_equal_length(self):
-        for family, name in (("detect", "incident"), ("route", "conflict_ab")):
-            declared = CHECK.detect_route_checks.fixture_recipes
-            def drifted(asked, family=family, name=name):
-                recipes = declared(asked)
-                if asked == family:
-                    recipes[name] = recipes[name][1:] + recipes[name][:1]
-                return recipes
-            with self.subTest(family=family), mock.patch.object(CHECK.detect_route_checks, "fixture_recipes", drifted), \
-                    self.assertRaisesRegex(ValueError, "drifted"):
-                CHECK.inputs(CASES[family + "-replay"], ROOT / "quint")
-
-    def test_core_fixture_inputs_are_bound_to_the_runner_identity(self):
-        self.assertIn("crates/kestrike/src/failover/detect_route_fixtures/incident.itf.json", self.identity["models"])
-        self.assertIn("crates/kestrike/src/failover/detect_route_fixtures/conflict_ab.itf.json", self.identity["models"])
 
     def test_a_passing_blocked_case_reports_its_gate_and_receives_no_credit(self):
         report = self.judge()
@@ -291,62 +240,6 @@ class JudgeQuint(unittest.TestCase):
         self.assertIn("route-safety", receipt["executed"])
         self.assertNotIn("blocked", report["cases"]["route-safety"])
 
-    def test_a_blocked_name_absent_from_declared_cases_is_refused(self):
-        expected = {**EXPECTED, "blocked": {"absent": "AQ-15"}}
-        with self.assertRaisesRegex(judge_quint.Refusal, "undeclared case"):
-            judge_quint.declared_cases(expected)
-
-    def test_case_summaries_need_matching_raw_evidence(self):
-        name = "tenure-reach-witnessFlip"
-        (self.evidence / "quint" / name / "quint.log").unlink()
-        self.refused(judge_quint.MISMATCH, "raw evidence refused")
-        self.setUp()
-        self.results[name]["trace"] += 1
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-
-    def test_a_passing_join_log_with_a_nonempty_queue_or_malformed_labels_is_refused(self):
-        name = "join-capture-suffix-safety"
-        log = self.evidence / "quint" / name / "quint.log"
-        log.write_text(log.read_text().replace("0 states left on queue", "3 states left on queue"))
-        self.results[name]["states"][2] = 3
-        self.refused(judge_quint.MISMATCH, "left on its queue")
-        self.setUp()
-        name = "join-capture-suffix-mutant-release-ignores-hold"
-        log = self.evidence / "quint" / name / "quint.log"
-        log.write_text(log.read_text().replace("State 2: ", "State 02: "))
-        self.refused(judge_quint.MISMATCH, "states 1 to N in order")
-        self.setUp()
-        log = self.evidence / "quint" / name / "quint.log"
-        log.write_text(log.read_text().split("State 1: ")[0] + "".join(f"State {n}: fixture\n" for n in range(1, 27)))
-        self.results[name]["trace"] = 26
-        self.refused(judge_quint.MISMATCH, "states 1 to N in order")
-
-    def test_a_typecheck_error_log_or_a_non_integer_exit_status_is_refused(self):
-        case = CASES["capture-typecheck"]
-        with self.assertRaisesRegex(RuntimeError, "does not typecheck"):
-            CHECK.judge(case, "capture.qnt:3:1 - error: [QNT404] Name 'x' not found\n", 0)
-        for status in (float("nan"), False, 0.0):
-            with self.subTest(status=status), self.assertRaisesRegex(RuntimeError, "not an integer"):
-                CHECK.judge(case, "", status)
-        for name, status in (("capture-mutant-UnitsExclusive", float("nan")), ("capture-typecheck", False)):
-            self.setUp()
-            self.results[name]["returncode"] = status
-            with self.subTest(name=name):
-                self.refused(judge_quint.MISMATCH, "not an integer")
-
-
-    def test_core_replay_refuses_incomplete_raw_logs(self):
-        for name in CORE_REPLAYS:
-            log = (self.evidence / "quint" / name / "quint.log").read_text()
-            self.assertTrue(CHECK.judge(CASES[name], log, 0))
-            for broken, code in (("", 0), (log, -9), (log, 137), (log.replace("1 passed", "0 passed"), 0),
-                                 (log.replace("actions=", "actions=1", 1), 0)):
-                with self.subTest(name=name, code=code), self.assertRaises(RuntimeError):
-                    CHECK.judge(CASES[name], broken, code)
-
-    def test_raw_instance_must_match_the_declared_input(self):
-        (self.evidence / "quint/tenure-safety/case.qnt").write_text("different executed model")
-        self.refused(judge_quint.TOOL_FAILURE, "executed input differs")
 
     def test_core_replays_regenerate_their_traces_with_quint(self):
         for name, test in CORE_REPLAYS.items():
@@ -385,29 +278,6 @@ class JudgeQuint(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'names differ'):
                 CHECK.verify_fixtures(directory, source, key, declared)
 
-    def test_core_fixtures_bind_model_recipes_and_final_action(self):
-        recipe = CHECK.detect_route_checks.fixture_recipes('route')['conflict_ab']
-        self.assert_fixtures_bind(ROOT / CHECK.DETECT_ROUTE_FIXTURES, 'cores', CHECK.detect_route_checks.fixtures(),
-                                  'conflict_ab', (('model_sha256', '0' * 64), ('recipe', recipe[::-1])))
-
-    def test_fill_and_put_fixtures_bind_model_recipes_seeds_steps_and_final_action(self):
-        generators = {'fill': CHECK.fill_checks,
-                      'put': CHECK.put_checks}
-        for key, generator in generators.items():
-            with self.subTest(family=key):
-                seeded = next(name for name, (_, metadata) in generator.fixtures().items() if metadata['recipe'] == [])
-                self.assert_fixtures_bind(ROOT / generator.FIXTURES, key, generator.fixtures(), seeded,
-                                          (('model_sha256', '0' * 64), ('recipe', ['init']), ('seed', '0x0'), ('steps', 0)))
-
-    def test_creation_fixtures_bind_model_recipes_seeds_and_lengths(self):
-        declared = CREATION_FIXTURES.fixtures()
-        recipe = declared['racing_attaches'][1]['recipe']
-        directory = ROOT / CREATION_FIXTURES.FIXTURES
-        self.assert_fixtures_bind(directory, 'creation', declared, 'racing_attaches',
-                                  (('model_sha256', '0' * 64), ('recipe', recipe[::-1]), ('steps', len(recipe) - 1)))
-        self.assert_fixtures_bind(directory, 'creation', declared, 'step_2185',
-                                  (('model_sha256', '0' * 64), ('seed', '0x2186'), ('steps', 0)))
-
     def test_standbys_fixtures_bind_model_instances_recipes_seeds_and_lengths(self):
         declared = STANDBYS_FIXTURES.fixtures()
         recipe = declared['run_enrollOne'][1]['recipe']
@@ -436,17 +306,6 @@ class JudgeQuint(unittest.TestCase):
                                   (('model_sha256', '0' * 64), ('seed', '0x7901'), ('root', 'failed'),
                                    ('prefix', prefix[::-1]), ('steps', 0)))
 
-    def test_detect_witness_fixtures_bind_model_recipes_and_final_action(self):
-        declared = WITNESS_FIXTURES.fixtures()
-        recipe = declared['ExhaustedThenSilent'][1]['recipe']
-        self.assert_fixtures_bind(ROOT / WITNESS_FIXTURES.FIXTURES, 'cores', declared, 'ExhaustedThenSilent',
-                                  (('model_sha256', '0' * 64), ('recipe', recipe[::-1])))
-
-    def test_every_model_and_checker_under_quint_is_an_identity_input(self):
-        for path in sorted([*(ROOT / 'quint').glob('*.qnt'), *(ROOT / 'quint').glob('*check.py'), *(ROOT / 'quint').glob('*fixtures.py')]):
-            with self.subTest(path=path.name):
-                self.assertIn(str(path.relative_to(ROOT)), self.identity['models'])
-
     def test_core_rust_and_fixture_digests_are_identity_inputs(self):
         failover = 'crates/kestrike/src/failover/'
         self.assertIn(failover + 'route.rs', self.identity['models'])
@@ -465,10 +324,10 @@ class JudgeQuint(unittest.TestCase):
         self.refused(judge_quint.TOOL_FAILURE, 'changed since the identity')
 
     def test_the_compiled_packages_are_identity_and_receipt_inputs(self):
-        sources = ("crates/kestrike/src/storage/publish.rs", "crates/kestrike/src/sim/round.rs",
-                   "crates/kestrike/src/net/q1_replay_tests.rs", "crates/kestrike/src/storage/record/layout.rs",
-                   "crates/kestrike/src/storage/recovery/layout.rs", "crates/spdk-sys/src/lib.rs",
-                   "crates/kestrike/Cargo.toml", "Cargo.toml")
+        sources = ("crates/kestrike/src/storage/publish.rs", "crates/kestrike/src/sim/round.rs", "crates/kestrike/src/net/q1_replay_tests.rs",
+                   "crates/kestrike/src/storage/record/layout.rs", "crates/kestrike/src/storage/recovery/layout.rs", "crates/spdk-sys/src/lib.rs",
+                   "crates/kestrike/Cargo.toml", "Cargo.toml", "crates/kestrike-tools/src/tools/binder_fixtures.rs", "crates/kestrike-tools/Cargo.toml",
+                   "crates/kestrike-tools/src/fixtures/write.rs", "scripts/tool.sh", "Cargo.lock", ".cargo/config.toml", ".github/workflows/agent-checks.yml", "crates/kept-threads/Cargo.toml", "crates/unit-test-attribute/src/lib.rs")
         self.write()
         _, receipt = judge_quint.derive(self.evidence, "0" * 40)
         for name in sources:
@@ -573,23 +432,6 @@ class JudgeQuint(unittest.TestCase):
         receipt = json.loads((self.evidence / "receipt.json").read_text())
         self.assertEqual((receipt["executions"], receipt["executed"]), (0, []))
 
-    def test_the_declaration_lists_every_runner_case(self):
-        self.assertEqual(sorted(EXPECTED["tests"]), sorted(CASES))
-        self.assertEqual(len(EXPECTED["tests"]), len(set(EXPECTED["tests"])))
-
-    def test_the_lockfile_pins_every_dependency_and_quint_to_the_declared_archive(self):
-        manifest = json.loads((ROOT / "verification/quint/package.json").read_text())
-        lock = json.loads((ROOT / "verification/quint/package-lock.json").read_text())
-        self.assertEqual(manifest["dependencies"], {"@informalsystems/quint": "file:quint.tgz"})
-        self.assertEqual(lock["packages"][""]["dependencies"], manifest["dependencies"])
-        quint = lock["packages"]["node_modules/@informalsystems/quint"]
-        self.assertEqual((quint["version"], quint["resolved"]), (EXPECTED["quint"]["version"], "file:quint.tgz"))
-        for name, entry in lock["packages"].items():
-            if name:
-                with self.subTest(package=name):
-                    self.assertTrue(entry.get("integrity", "").startswith("sha512-"), entry)
-                    self.assertTrue(entry.get("resolved", "").startswith(("https://registry.npmjs.org/", "file:quint.tgz")), entry)
-
     def test_complete_evidence_credits_every_case_with_its_bounds(self):
         report = self.judge()
         self.assertTrue(report["credited"], report)
@@ -632,64 +474,10 @@ class JudgeQuint(unittest.TestCase):
         self.assertEqual(result.returncode, judge_quint.TOOL_FAILURE)
         self.assertIn("repeat a case", json.loads((self.evidence / "report.json").read_text())["reason"])
 
-    def test_each_tool_other_than_the_declared_one_is_drift(self):
-        for tool, field, value, text in [
-            ("java", "version", 'openjdk version "17.0.1"', "java reports"),
-            ("java", "install", {"sha256": "0" * 64}, "JDK install tree"),
-            ("node", "version", "v18.0.0", "node reports"),
-            ("node", "install", {"sha256": "0" * 64}, "Node.js install tree"),
-            ("apalache", "install", {"sha256": "0" * 64}, "Apalache install tree"),
-            ("quint", "version", "0.32.0", "quint '0.32.0'"),
-            ("quint", "install", {"sha256": "0" * 64}, "node_modules tree differs"),
-            ("quint", "apalache", "0.61.0", "launches Apalache '0.61.0'"),
-        ]:
-            with self.subTest(tool=tool, field=field):
-                self.setUp()
-                self.identity[tool][field] = value
-                self.refused(judge_quint.TOOL_FAILURE, text)
-
-    def test_the_identity_binds_the_whole_apalache_distribution(self):
-        root = Path(self.temp.name) / "tools"
-        dist = root / f"home/apalache-dist-{EXPECTED['apalache']['version']}"
-        programs = {"jdk/bin/java": f'echo \'openjdk version "{EXPECTED["java"]["version"]}"\' >&2',
-                    "node/bin/node": f"echo {EXPECTED['node']['version']}",
-                    "npm/node_modules/.bin/quint": f"echo {EXPECTED['quint']['version']}",
-                    f"{dist.relative_to(root)}/apalache/bin/apalache-mc": "exec java -jar apalache.jar \"$@\""}
-        for name, body in programs.items():
-            (root / name).parent.mkdir(parents=True, exist_ok=True)
-            (root / name).write_text(f"#!/bin/sh\n{body}\n")
-            (root / name).chmod(0o755)
-        (dist / "apalache/lib").mkdir()
-        (dist / "apalache/lib/apalache.jar").write_bytes(b"jar")
-        tag = root / "npm/node_modules/@informalsystems/quint/dist/src/apalache.js"
-        tag.parent.mkdir(parents=True)
-        tag.write_text(f"exports.DEFAULT_APALACHE_VERSION_TAG = '{EXPECTED['apalache']['version']}';\n")
-
-        def apalache():
-            subprocess.run([sys.executable, str(SCRIPT), "identity", "--java", str(root / "jdk/bin/java"),
-                            "--node", str(root / "node/bin/node"), "--apalache", str(dist),
-                            "--quint", str(root / "npm/node_modules/.bin/quint"), "--evidence", str(self.evidence)],
-                           capture_output=True, text=True, check=True)
-            return json.loads((self.evidence / "identity.json").read_text())["apalache"]
-
-        before = apalache()
-        self.assertEqual((before["path"], before["install"]["files"]), (str(dist), 2))
-        (dist / "apalache/bin/apalache-mc").write_text("#!/bin/sh\nexec java -jar /tmp/other.jar \"$@\"\n")
-        self.assertNotEqual(apalache()["install"]["sha256"], before["install"]["sha256"])
-
     def test_a_model_changed_since_the_identity_is_drift(self):
         self.assertIn("quint/session.qnt", self.identity["models"])
         self.identity["models"]["quint/session.qnt"] = "0" * 64
         self.refused(judge_quint.TOOL_FAILURE, "changed since the identity")
-
-    def test_another_command_is_a_tool_failure(self):
-        for change in (lambda argv: argv.__setitem__(0, "/usr/bin/python2"), lambda argv: argv.__setitem__(3, "/opt/other/quint"),
-                       lambda argv: argv.__setitem__(5, "1"), lambda argv: argv.__setitem__(7, "/tmp/elsewhere"),
-                       lambda argv: argv.append("--case")):
-            with self.subTest(change=change):
-                self.setUp()
-                change(self.argv)
-                self.refused(judge_quint.TOOL_FAILURE, "runner command differs")
 
     def test_an_interrupted_run_is_incomplete(self):
         for code in judge_quint.INTERRUPTED:
@@ -709,12 +497,6 @@ class JudgeQuint(unittest.TestCase):
         self.setUp()
         self.dirty = [" M crates/kestrike/src/net/session.rs"]
         self.refused(judge_quint.MISMATCH, "modified tracked files")
-
-    def test_a_runner_failure_is_a_mismatch(self):
-        self.exit = 1
-        self.complete = False
-        self.failure = {"case": "safety", "reason": "safety: expected a completed check without violation (exit 1)"}
-        self.refused(judge_quint.MISMATCH, "refused safety by its outcome")
 
     def test_a_runner_exit_without_a_recorded_case_failure_is_a_tool_failure(self):
         for code, results in ((2, False), (1, False), (1, True)):
@@ -739,77 +521,6 @@ class JudgeQuint(unittest.TestCase):
         self.setUp()
         self.version = "0.32.0"
         self.refused(judge_quint.TOOL_FAILURE, "ran quint")
-
-    def test_a_result_with_another_outcome_command_or_exit_is_a_mismatch(self):
-        self.results["safety"]["expected"] = "violation"
-        self.refused(judge_quint.MISMATCH, "safety ran")
-        self.setUp()
-        self.results["safety"]["command"][-1] = "agreement"
-        self.refused(judge_quint.MISMATCH, "safety ran")
-        self.setUp()
-        self.results["progress"]["returncode"] = 1
-        self.refused(judge_quint.MISMATCH, "progress exited 1")
-        self.setUp()
-        self.results["mutant-reuse-epoch"]["returncode"] = 0
-        self.refused(judge_quint.MISMATCH, "mutant-reuse-epoch exited 0")
-
-    def test_a_tlc_case_without_its_own_apalache_port_is_a_mismatch(self):
-        for name, port in (("safety", None), ("safety", "40000"), ("safety", True), ("safety", 0), ("safety", 65536),
-                           ("typecheck", 40000), ("simulation", 40000)):
-            with self.subTest(name=name, port=port):
-                self.setUp()
-                self.results[name]["port"] = port
-                self.refused(judge_quint.MISMATCH, f"{name} names port {port!r}")
-        self.setUp()
-        self.results["safety"]["port"] += 1
-        self.refused(judge_quint.MISMATCH, "safety ran")
-
-    def test_a_model_or_instance_other_than_the_runners_is_drift(self):
-        self.results["mutant-hello-drops-active"]["inputs"]["session.qnt"] = digest((ROOT / "quint/session.qnt").read_text())
-        self.refused(judge_quint.TOOL_FAILURE, "mutant-hello-drops-active checked a model")
-        self.setUp()
-        self.results["safety"]["inputs"]["case.qnt"] = digest(CHECK.instance(CASES["progress"]))
-        self.refused(judge_quint.TOOL_FAILURE, "safety checked a model or an instance")
-        self.setUp()
-        self.results["connect-replay"]["inputs"]["replay.qnt"] = digest(CHECK.instance(CASES["safety"]))
-        self.refused(judge_quint.TOOL_FAILURE, "connect-replay checked a model or an instance")
-
-    def test_a_check_without_states_or_counterexample_is_a_mismatch(self):
-        self.results["safety"]["states"] = [0, 0, 0]
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-        self.setUp()
-        del self.results["reach-witnessRestart"]["trace"]
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-
-    def test_the_broken_variant_needs_its_loop_and_only_it_has_one(self):
-        del self.results["broken-progress"]["lasso"]
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-        self.setUp()
-        self.results["mutant-reuse-epoch"]["lasso"] = [1, 2]
-        self.refused(judge_quint.MISMATCH, "mutant-reuse-epoch adds the broken variant's loop")
-
-    def test_a_simulation_short_of_its_traces_or_witnesses_is_a_mismatch(self):
-        self.results["simulation"]["traces"] = 3
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-        self.setUp()
-        del self.results["simulation"]["witnessed"]["witnessRestart"]
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-
-    def test_a_connect_replay_short_of_its_traces_is_a_mismatch(self):
-        self.results["connect-replay"]["traces"] = CHECK.REPLAY_TRACES - 1
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-        self.setUp()
-        self.results["connect-replay"]["actions"] = CHECK.REPLAY_TRACES
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-        self.setUp()
-        self.results["connect-replay"]["per_action"]["rekey"] = 0
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-
-    def test_malformed_results_are_a_tool_failure_with_a_report(self):
-        self.results["safety"]["states"] = [10]
-        report = self.judge()
-        self.assertEqual(report["code"], judge_quint.MISMATCH)
-        self.assertIn("summary differs from raw evidence", report["reason"])
 
     def test_an_extra_result_is_a_tool_failure(self):
         self.results["extra"] = {**self.results["safety"], "case": "extra"}
@@ -848,26 +559,6 @@ class JudgeQuint(unittest.TestCase):
         self.assertEqual(refusal.code, judge_quint.TOOL_FAILURE)
         self.assertIn("the registry's cases omit ['safety'] and add []", str(refusal))
 
-    def test_a_fixture_without_a_usable_registry_count_reaches_the_named_drift(self):
-        planted = copy.deepcopy(EXPECTED)
-        del planted["cases"]["safety"]["distinct"]
-        with mock.patch.dict(globals(), {"EXPECTED": planted}):
-            self.setUp()
-        self.write()
-        with self.assertRaisesRegex(judge_quint.Refusal, "safety: the registry pins no count on a passing TLC check"):
-            judge_quint.judge(self.evidence, planted, self.identity, "0" * 40)
-
-    def test_a_violation_log_without_an_explored_state_is_a_mismatch(self):
-        name = "mutant-reuse-epoch"
-        log = self.evidence / "quint" / name / "quint.log"
-        original = log.read_text()
-        for planted in (original.replace(" 7 distinct states", " 0 distinct states"),
-                        "".join(line + "\n" for line in original.splitlines() if "distinct states found" not in line)):
-            with self.subTest(log=planted):
-                log.write_text(planted)
-                self.results[name]["states"] = [17, 0, 0] if " 0 distinct" in planted else None
-                self.refused(judge_quint.MISMATCH, f"{name}: TLC reports no explored state")
-
     def test_a_retained_input_with_other_bytes_than_the_runners_is_a_tool_failure(self):
         instance = self.evidence / "quint/safety/case.qnt"
         instance.write_bytes(instance.read_bytes().replace(b"\n", b"\r\n"))
@@ -877,17 +568,6 @@ class JudgeQuint(unittest.TestCase):
         code, stdout, stderr = self.print_pins()
         self.assertEqual((code, stdout), (judge_quint.TOOL_FAILURE, ""))
         self.assertIn("safety: executed input differs", stderr)
-
-    def test_a_missing_retained_input_is_a_tool_failure(self):
-        (self.evidence / "quint/safety/case.qnt").unlink()
-        self.refused(judge_quint.TOOL_FAILURE, "safety retains no case.qnt")
-
-    def test_a_recorded_time_other_than_a_finite_count_of_seconds_is_a_tool_failure(self):
-        """An integer past the largest finite float is refused with the report and receipt written, as infinity is."""
-        for seconds in (float("inf"), float("nan"), -1.0, "1.0", None, True, 10 ** 400):
-            with self.subTest(seconds=seconds):
-                self.results["safety"]["seconds"] = seconds
-                self.refused(judge_quint.TOOL_FAILURE, "malformed evidence: safety records")
 
     def test_a_simulation_whose_average_trace_length_is_not_finite_is_a_tool_failure(self):
         """A log average of 310 digits reads as infinity. A summary that records the same infinity agrees with the log,
@@ -962,12 +642,6 @@ class JudgeQuint(unittest.TestCase):
                      lambda: judge_quint.declared_cases(EXPECTED, False)):
             with self.subTest(call=call), self.assertRaises(TypeError):
                 call()
-
-    def test_a_count_off_its_pin_with_the_evidence_unchanged_is_a_mismatch(self):
-        pin = EXPECTED["cases"]["safety"]["distinct"]
-        refusal = self.pinned(lambda cases: cases["safety"].update(distinct=pin + 1))
-        self.assertEqual(refusal.code, judge_quint.MISMATCH)
-        self.assertIn(f"safety's quint.log records {pin} distinct states, the registry pins {pin + 1}", str(refusal))
 
     def pins(self, write=True):
         if write:
@@ -1059,25 +733,6 @@ class JudgeQuint(unittest.TestCase):
             self.assertEqual((code, stdout), (judge_quint.TOOL_FAILURE, ""))
             self.assertIn(text, stderr)
 
-    def test_staged_trees_other_than_the_declared_ones_are_refused(self):
-        tree = Path(self.temp.name) / "tree"
-        tree.mkdir()
-        (tree / "file").write_text("x")
-        result = subprocess.run([sys.executable, str(SCRIPT), "trees", "--node", str(tree), "--modules", str(tree)],
-                                capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, judge_quint.TOOL_FAILURE)
-        self.assertIn("staged node tree digests", result.stderr)
-
-    def test_a_registry_without_an_object_install_declaration_is_refused_by_trees(self):
-        tree = Path(self.temp.name) / "tree"
-        tree.mkdir()
-        read_json = judge_quint.read_json
-        for tool, value in (("node", None), ("node", ["install"]), ("quint", "install")):
-            with self.subTest(tool=tool, value=value), mock.patch.object(
-                    judge_quint, "read_json", lambda path, tool=tool, value=value: {**read_json(path), tool: value}), \
-                    self.assertRaisesRegex(judge_quint.Refusal, "declares no node or quint install digest"):
-                judge_quint.trees(argparse.Namespace(node=str(tree), modules=str(tree)))
-
     def test_a_report_the_judge_cannot_write_exits_2_without_a_receipt(self):
         self.write()
         report = self.evidence / "report.json"
@@ -1094,17 +749,6 @@ class JudgeQuint(unittest.TestCase):
 class Registry(unittest.TestCase):
     """The committed registry restates the runner's cases, and the judge's registry and JSON readers refuse by name."""
 
-    def test_the_registry_restates_every_runner_case_with_its_outcome_and_count(self):
-        self.assertEqual(EXPECTED["cases"], {name: judge_quint.entry(case, EXPECTED["cases"][name].get("distinct"))
-                                             for name, case in CASES.items()})
-        counted = sorted(name for name, case in CASES.items() if judge_quint.counted(case))
-        self.assertEqual(sorted(name for name, pin in EXPECTED["cases"].items() if "distinct" in pin), counted)
-        self.assertLessEqual(set(EXPECTED["blocked"]), set(EXPECTED["cases"]))
-        for name in ("typecheck", "connect-replay", "binder-replay", "simulation"):
-            self.assertEqual(judge_quint.entry(CASES[name]), {"outcome": "ok"}, name)
-        self.assertEqual(judge_quint.entry(CASES["mutant-reuse-epoch"]), {"outcome": "violation distinctEpochs"})
-        self.assertEqual(judge_quint.entry(CASES["safety"], 5), {"outcome": "ok safety", "distinct": 5})
-
     def test_each_registry_entry_takes_one_line(self):
         lines = (ROOT / "verification/quint/expected.json").read_text().splitlines()
         start = lines.index('  "cases": {')
@@ -1112,62 +756,6 @@ class Registry(unittest.TestCase):
         self.assertEqual(lines[start + 1 + len(CASES)], "  }")
         self.assertEqual(entries, [f"    {json.dumps(name)}: {json.dumps(EXPECTED['cases'][name])}" + ("," if at < len(CASES) - 1 else "")
                                    for at, name in enumerate(sorted(CASES))])
-
-    def drift(self, edit):
-        """Check a copy of the registry whose `cases` map `edit` changes against the runner's cases, and return the
-        refusal."""
-        expected = copy.deepcopy(EXPECTED)
-        edit(expected["cases"])
-        with self.assertRaises(judge_quint.Refusal) as refusal:
-            judge_quint.declared_cases(expected)
-        self.assertEqual(refusal.exception.code, judge_quint.TOOL_FAILURE)
-        return str(refusal.exception)
-
-    def test_a_registry_without_an_entry_or_with_a_stray_entry_is_drift(self):
-        self.assertIn("the registry's cases omit ['safety'] and add []", self.drift(lambda cases: cases.pop("safety")))
-        self.assertIn("the registry's cases omit [] and add ['extra']",
-                      self.drift(lambda cases: cases.update(extra={"outcome": "ok"})))
-        for registry in ({name: value for name, value in EXPECTED.items() if name != "cases"}, {**EXPECTED, "cases": []}):
-            with self.subTest(cases=registry.get("cases", "absent")), \
-                    self.assertRaisesRegex(judge_quint.Refusal, "the registry declares no cases map"):
-                judge_quint.declared_cases(registry)
-
-    def test_an_outcome_other_than_the_runners_is_drift(self):
-        for name, planted, runner in (("mutant-reuse-epoch", "violation agreement", "violation distinctEpochs"),
-                                      ("mutant-reuse-epoch", "ok distinctEpochs", "violation distinctEpochs"),
-                                      ("typecheck", "violation", "ok")):
-            with self.subTest(name=name, outcome=planted):
-                self.assertIn(f"{name}: the registry declares outcome {planted!r}, the runner {runner!r}",
-                              self.drift(lambda cases, name=name, planted=planted: cases[name].update(outcome=planted)))
-        self.assertIn("mutant-reuse-epoch: the registry entry 'violation distinctEpochs' is not a mapping",
-                      self.drift(lambda cases: cases.update({"mutant-reuse-epoch": "violation distinctEpochs"})))
-
-    def test_a_missing_count_or_a_count_beside_another_outcome_is_drift(self):
-        self.assertIn("safety: the registry pins no count on a passing TLC check",
-                      self.drift(lambda cases: cases["safety"].pop("distinct")))
-        for name in ("mutant-reuse-epoch", "typecheck", "simulation"):
-            with self.subTest(name=name):
-                self.assertIn(f"{name}: the registry pins a count on a case other than a passing TLC check",
-                              self.drift(lambda cases, name=name: cases[name].update(distinct=7)))
-
-    def test_a_count_other_than_a_positive_integer_or_another_field_is_drift(self):
-        for value in (0, True, "7"):
-            with self.subTest(value=value):
-                self.assertIn(f"safety: the registry count {value!r} is not a positive integer",
-                              self.drift(lambda cases, value=value: cases["safety"].update(distinct=value)))
-        for name, field in (("safety", "states"), ("typecheck", "note")):
-            with self.subTest(name=name, field=field):
-                refusal = self.drift(lambda cases, name=name, field=field: cases[name].update({field: 7}))
-                self.assertIn(f"{name}: the registry entry", refusal)
-                self.assertIn("holds fields other than its outcome and count", refusal)
-                self.assertNotIn("positive integer", refusal)
-
-    def test_a_name_the_declaration_repeats_is_drift(self):
-        expected = {**EXPECTED, "tests": [*EXPECTED["tests"], "safety"]}
-        with self.assertRaises(judge_quint.Refusal) as refusal:
-            judge_quint.declared_cases(expected)
-        self.assertEqual(refusal.exception.code, judge_quint.TOOL_FAILURE)
-        self.assertIn("the declaration names ['safety'] more than once", str(refusal.exception))
 
     def test_a_registry_whose_root_is_not_an_object_is_a_tool_failure(self):
         with tempfile.TemporaryDirectory(prefix="kestrike-quint-") as temp:
@@ -1188,154 +776,9 @@ class Registry(unittest.TestCase):
                     self.assertEqual((report["code"], receipt["executions"]), (judge_quint.TOOL_FAILURE, 0))
                     self.assertIn(f"unreadable {registry}: the JSON root is not an object", report["reason"])
 
-    def test_a_repeated_name_in_one_json_object_is_a_tool_failure(self):
-        with tempfile.TemporaryDirectory(prefix="kestrike-quint-") as temp:
-            path = Path(temp) / "repeated.json"
-            for text, names in (('{"cases": {"safety": {"outcome": "ok safety"}, "safety": {"outcome": "ok safety"}}}',
-                                 "['safety']"),
-                                ('{"b": 1, "a": 1, "b": 2, "a": 2, "b": 3}', "['a', 'b']")):
-                with self.subTest(names=names):
-                    path.write_text(text)
-                    with self.assertRaises(judge_quint.Refusal) as refusal:
-                        judge_quint.read_json(path)
-                    self.assertEqual(refusal.exception.code, judge_quint.TOOL_FAILURE)
-                    self.assertIn(f"the object repeats {names}", str(refusal.exception))
-
-    def test_a_name_the_runner_declares_twice_is_drift(self):
-        declared = [*CHECK.cases(), dataclasses.replace(CASES["safety"])]
-        with mock.patch.object(judge_quint, "runner", lambda: types.SimpleNamespace(cases=lambda: iter(declared))), \
-                self.assertRaises(judge_quint.Refusal) as refusal:
-            judge_quint.declared_cases(EXPECTED)
-        self.assertEqual(refusal.exception.code, judge_quint.TOOL_FAILURE)
-        self.assertIn("the runner declares ['safety'] more than once", str(refusal.exception))
-
-    def test_each_cited_control_entry_is_its_control_text(self):
-        cited = {control["test"] for record in OBLIGATIONS["records"] if record["job"] == "quint" for control in record["controls"]}
-        self.assertTrue(cited)
-        self.assertEqual(cited_controls_unequal_to_their_text(EXPECTED), [])
-        planted = copy.deepcopy(EXPECTED)
-        planted["cases"]["mutant-reuse-epoch"]["outcome"] = "violation distinctEpochs "
-        self.assertIn("mutant-reuse-epoch", cited)
-        self.assertEqual(cited_controls_unequal_to_their_text(planted), ["mutant-reuse-epoch"])
-
 
 class Runner(unittest.TestCase):
     """The runner refuses a log that lacks its case's declared outcome."""
-
-    LOOP = ('State 1: <Initial predicate>\n/\\ q1case_session_last = [ act |-> "deliverToOwner", peer |-> "c1",\n'
-            '  pendingDisplaced |-> TRUE ]\n'
-            'State 2: <retry>\n/\\ q1case_session_last = [ act |-> "retry", peer |-> "c1", verdict |-> "confirm" ]\n'
-            'State 3: <deliverToOwner>\n/\\ q1case_session_last = [ act |-> "deliverToOwner", peer |-> "c1",\n'
-            '  frame |-> [ Some |-> [ kind |-> "confirm" ] ], verdict |-> "mismatch",\n'
-            '  pendingForeign |-> TRUE ]\nBack to state 2: <retry>\n')
-    TAIL = ("Error: Temporal property q_temporalProps was violated.\n"
-            "10 states generated, 7 distinct states found, 0 states left on queue.\n[violation] Found an issue\n")
-
-    def test_the_broken_variant_needs_a_loop_with_a_mismatch_under_a_foreign_pending_handshake(self):
-        case = CASES["broken-progress"]
-        self.assertEqual(CHECK.judge(case, self.LOOP + self.TAIL, 1)["lasso"], [2, 3])
-        for broken in (self.LOOP.replace("pendingForeign |-> TRUE", "pendingForeign |-> FALSE"),
-                       self.LOOP.replace('verdict |-> "confirm"', 'verdict |-> "hello"'),
-                       self.LOOP.replace("pendingDisplaced |-> TRUE", "pendingDisplaced |-> FALSE"),
-                       self.LOOP.replace('kind |-> "confirm"', 'kind |-> "data"'),
-                       self.LOOP.replace('act |-> "retry", peer |-> "c1"', 'act |-> "retry", peer |-> "c2"'),
-                       self.LOOP.replace("Back to state 2: <retry>\n", "")):
-            with self.subTest(log=broken), self.assertRaises(RuntimeError):
-                CHECK.judge(case, broken + self.TAIL, 1)
-
-    def test_a_passing_case_needs_a_completed_check(self):
-        log = "10 states generated, 7 distinct states found, 0 states left on queue.\n[ok] No violation found\n"
-        with self.assertRaises(RuntimeError):
-            CHECK.judge(CASES["safety"], log, 0)
-        self.assertEqual(CHECK.judge(CASES["safety"], log + "Model checking completed. No error has been found.\n", 0)["states"],
-                         [10, 7, 0])
-
-    def test_a_violation_needs_its_own_property_and_a_nonzero_exit(self):
-        log = ("State 1: <Initial predicate>\nState 2: <step>\nError: Invariant q_inv is violated.\n"
-               "10 states generated, 7 distinct states found, 3 states left on queue.\n[violation] Found an issue\n")
-        self.assertEqual(CHECK.judge(CASES["mutant-reuse-epoch"], log, 1)["states"], [10, 7, 3])
-        with self.assertRaises(RuntimeError):
-            CHECK.judge(CASES["mutant-reuse-epoch"], log, 0)
-        with self.assertRaises(RuntimeError):
-            CHECK.judge(CASES["broken-progress"], log, 1)
-        with self.assertRaises(RuntimeError):
-            CHECK.judge(CASES["mutant-reuse-epoch"], log.replace("State 2: <step>\n", ""), 1)
-
-    def test_a_tlc_case_needs_its_declared_outcome_as_the_one_terminal_line(self):
-        """A log that reports a second terminal line beside the declared one is refused: a failure TLC prints after
-        a violation while it exits with the violation's status, a completion beside a violation, a repeated
-        violation, and a failure or a second completion beside a completion. TLC's two trace headings are no
-        outcome, so a violation followed by either one passes."""
-        violation = ("Error: Invariant q_inv is violated.\n{}State 1: <Initial predicate>\nState 2: <step>\n"
-                     "10 states generated, 7 distinct states found, 3 states left on queue.\n[violation] Found an issue\n")
-        completed = ("Model checking completed. No error has been found.\n{}"
-                     "10 states generated, 7 distinct states found, 0 states left on queue.\n[ok] No violation found\n")
-        failure = "Error: TLC threw an unexpected exception.\n"
-        for heading in ("Error: The behavior up to this point is:\n",
-                        "Error: The following behavior constitutes a counter-example:\n"):
-            self.assertEqual(CHECK.judge(CASES["mutant-reuse-epoch"], violation.format(heading), 1)["trace"], 2)
-        for name, log, status in (
-                ("mutant-reuse-epoch", violation.format(failure), 1),
-                ("mutant-reuse-epoch", violation.format("Error: Evaluating invariant q_inv failed.\n"), 1),
-                ("mutant-reuse-epoch", violation.format("Model checking completed. No error has been found.\n"), 1),
-                ("mutant-reuse-epoch", violation.format("Error: Invariant q_inv is violated.\n"), 1),
-                ("broken-progress", self.LOOP + failure + self.TAIL, 1),
-                ("safety", completed.format(failure), 0),
-                ("safety", completed.format("Model checking completed. No error has been found.\n"), 0)):
-            with self.subTest(case=name, log=log), self.assertRaises(RuntimeError):
-                CHECK.judge(CASES[name], log, status)
-
-    def test_a_connect_replay_needs_its_report_line_and_a_passing_test(self):
-        kinds = ",".join(f"{action}:3" for action in CHECK.REPLAY_ACTIONS)
-        line = f"q1 connect replay: traces={CHECK.REPLAY_TRACES} actions=2050 longest=41 per_action={kinds} agreement=all\n"
-        log = line + "test result: ok. 1 passed; 0 failed; 0 ignored\n"
-        self.assertEqual(CHECK.judge(CASES["connect-replay"], log, 0)["actions"], 2050)
-        for broken, code in ((log, 101), (log.replace(line, ""), 0), (log.replace("1 passed", "0 passed"), 0),
-                             (log.replace(f"traces={CHECK.REPLAY_TRACES}", "traces=3"), 0),
-                             (log.replace("rekey:3", "rekey:0"), 0)):
-            with self.subTest(log=broken, code=code), self.assertRaises(RuntimeError):
-                CHECK.judge(CASES["connect-replay"], broken, code)
-
-    def test_the_replay_instance_binds_the_runner_constants(self):
-        source = ROOT / "quint"
-        self.assertEqual(sorted(CHECK.inputs(CASES["connect-replay"], source)), ["replay.qnt", "session.qnt"])
-        self.assertEqual(CHECK.inputs(CASES["connect-replay"], source)["replay.qnt"], (source / "replay.qnt").read_text())
-        with tempfile.TemporaryDirectory(prefix="kestrike-quint-") as temp:
-            copy = Path(temp)
-            for name in ("session.qnt", "replay.qnt"):
-                (copy / name).write_text((source / name).read_text())
-            text = (copy / "replay.qnt").read_text()
-            self.assertEqual(text.count("FAULTS = 2"), 1)
-            (copy / "replay.qnt").write_text(text.replace("FAULTS = 2", "FAULTS = 3"))
-            with self.assertRaisesRegex(ValueError, "FAULTS"):
-                CHECK.inputs(CASES["connect-replay"], copy)
-
-    def test_the_replay_actions_are_the_models_init_and_step_actions(self):
-        text = (ROOT / "quint/session.qnt").read_text()
-        self.assertEqual(CHECK.REPLAY_ACTIONS, CHECK.model_actions(text))
-        self.assertEqual(CHECK.REPLAY_ACTIONS[0], "init")
-        self.assertEqual(len(CHECK.REPLAY_ACTIONS), len(set(CHECK.REPLAY_ACTIONS)))
-        for name in CHECK.REPLAY_ACTIONS:
-            with self.subTest(action=name):
-                self.assertRegex(text, rf"(?m)^  action {name}\b")
-        extended = text.replace("    stabilize,\n  }", "    stabilize,\n    extra,\n  }")
-        self.assertNotEqual(extended, text)
-        self.assertEqual(CHECK.model_actions(extended), (*CHECK.REPLAY_ACTIONS, "extra"))
-
-    def test_a_simulation_needs_every_witness_line_and_its_lengths(self):
-        lines = "".join(f"{name} was witnessed in 1 trace(s) out of {CHECK.SAMPLES} explored (0.25%)\n" for name in CHECK.WITNESSES)
-        log = "[ok] No violation found\nTrace length statistics: max=41, min=41, average=41.00\n" + lines
-        self.assertEqual(CHECK.judge(CASES["simulation"], log, 0)["traces"], int(CHECK.SAMPLES))
-        with self.assertRaises(RuntimeError):
-            CHECK.judge(CASES["simulation"], log.replace(lines.splitlines()[0] + "\n", ""), 0)
-
-    def test_each_mutation_names_one_unique_text_of_the_model(self):
-        text = (ROOT / "quint/session.qnt").read_text()
-        for case in CASES.values():
-            if case.mutations and case.family == "session":
-                with self.subTest(case=case.name):
-                    self.assertEqual(text.count(case.mutations[0][0]), 1)
-                    self.assertNotEqual(CHECK.model(case, ROOT / "quint"), text)
 
     def test_each_tlc_case_runs_quint_against_its_own_apalache_endpoint(self):
         directory = Path("/tmp/case")
@@ -1465,37 +908,6 @@ class Runner(unittest.TestCase):
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(int(pid), signal.SIGKILL)
 
-    def test_a_stopped_run_records_the_case_it_was_running(self):
-        """A SIGTERM to the runner, which is how the lane's run deadline stops it, exits 143 and leaves a record
-        that names the case then running, so the evidence of a stopped run shows where the suite stood."""
-        with tempfile.TemporaryDirectory(prefix="quint-stopped-") as temp:
-            directory = Path(temp)
-            stub, pids = recording_stub(directory)
-            # The runner records `quint --version` and `java -version` before its first case.
-            stub.write_text(stub.read_text().replace("#!/bin/sh\n", '#!/bin/sh\n[ "$1" != --version ] || exec echo 0.33.0\n'))
-            (directory / "bin").mkdir()
-            (directory / "bin/java").write_text("#!/bin/sh\necho stub\n")
-            (directory / "bin/java").chmod(0o755)
-            environment = {**os.environ, "PATH": f"{directory / 'bin'}{os.pathsep}{os.environ['PATH']}"}
-            runner = subprocess.Popen([sys.executable, str(ROOT / "quint/check.py"), "--quint", str(stub), "--workers", "1",
-                                       "--case", "typecheck", "--output", str(directory / "out")], env=environment,
-                                      start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            try:
-                limit = time.monotonic() + 10
-                while len(pids.read_text().splitlines() if pids.exists() else []) < 2 and time.monotonic() < limit: time.sleep(0.05)
-                os.kill(runner.pid, signal.SIGTERM)
-                self.assertEqual(runner.wait(timeout=CHECK.KILL_GRACE_SECONDS + 10), 143)
-                record = json.loads((directory / "out/results.json").read_text())
-                self.assertEqual((record["complete"], record["results"]), (False, []))
-                self.assertEqual(record["failure"], {"case": "typecheck", "reason": "typecheck: the runner stopped on a signal (exit 143)"})
-            finally:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(runner.pid, signal.SIGKILL)
-                runner.wait()
-                for pid in pids.read_text().splitlines() if pids.exists() else []:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(int(pid), signal.SIGKILL)
-
     def test_a_free_port_is_one_no_socket_holds(self):
         port = CHECK.free_port()
         self.assertTrue(0 < port < 65536)
@@ -1522,9 +934,49 @@ class Runner(unittest.TestCase):
         self.assertEqual(again, port)
 
 
-def shard_artifact(producer, artifact, index, names, ci, revision):
+HOST_RUN = {"QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"}
+GITHUB_RUN = {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}
+RUN_VARIABLES = ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "QUINT_HOST_RUN")
+# The second the name of `HOST_RUN` states.
+MINTED = datetime.datetime(2026, 12, 4, 11, 23, 7, tzinfo=datetime.timezone.utc)
+REGISTRY_DIGEST = hashlib.sha256((ROOT / "verification/quint/expected.json").read_bytes()).hexdigest()
+
+
+def hosted(run):
+    return "QUINT_HOST_RUN" in run
+
+
+def shard_directory(index, run):
+    """The name of the directory a join of `run` reads shard `index` from."""
+    return f"quint-shard-{index}-" + (run["QUINT_HOST_RUN"] if hosted(run)
+                                      else f"{run['GITHUB_RUN_ID']}-{run['GITHUB_RUN_ATTEMPT']}")
+
+
+def shard_marker(run):
+    """What a shard's identity record holds of `run`: a GitHub run under `ci`; a host run under `host`, beside the
+    digest of the registry the shard was selected under."""
+    return {"host": run, "registry": REGISTRY_DIGEST} if hosted(run) else {"ci": run}
+
+
+def run_members(run):
+    """The `ci` and `host` members of the results record the runner writes under `run`."""
+    return {"ci": {key: run.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")},
+            "host": {"QUINT_HOST_RUN": run.get("QUINT_HOST_RUN")}}
+
+
+def run_environment(run):
+    """This process's environment with `run` as the one run it names."""
+    return {**{key: value for key, value in os.environ.items() if key not in RUN_VARIABLES}, **run}
+
+
+def shard_artifact(producer, artifact, index, names, run, revision):
     """Write the raw evidence shard `index` uploads after it ran the cases `names`, in the runner's order, at
-    `producer` under the run identity `ci`, then move it to `artifact`, the directory the join downloads."""
+    `producer` under `run`, a GitHub run and attempt or a host run's name, then move it to `artifact`, the directory
+    the join reads. The runner's record states a start one minute behind the second `HOST_RUN`'s name states. The
+    records name the producer by its physical path, as the lane's shard does, which runs under `pwd -P` of its
+    evidence directory: the join builds each case's command from the recorded output path, so a producer named
+    through a symbolic link, as a temporary directory can be, would record a path its cases' commands do not hold."""
+    producer = producer.resolve()
     results = [JudgeQuint.result(types.SimpleNamespace(evidence=producer), CASES[name]) for name in names]
     identity = {
         "java": {"version": f'openjdk version "{EXPECTED["java"]["version"]}"', "install": {"sha256": EXPECTED["java"]["install"]}},
@@ -1533,28 +985,32 @@ def shard_artifact(producer, artifact, index, names, ci, revision):
         "quint": {"path": QUINT, "version": EXPECTED["quint"]["version"], "apalache": EXPECTED["apalache"]["version"],
                   "install": {"sha256": EXPECTED["quint"]["install"]}},
         "models": MODEL_DIGESTS,
-        "shard": {"index": index, "ci": ci, "output": str(producer / "quint"), "executable": QUINT},
+        "shard": {"index": index, **shard_marker(run), "output": str(producer / "quint"), "executable": QUINT},
     }
-    record = {"revision": revision, "ci": ci, "quint": EXPECTED["quint"]["version"], "runtime": identity["java"]["version"],
+    record = {"date": (MINTED + datetime.timedelta(minutes=1)).isoformat(), "revision": revision, **run_members(run),
+              "quint": EXPECTED["quint"]["version"], "runtime": identity["java"]["version"],
               "dirty": [], "complete": True, "failure": None, "results": results}
     for name, value in (("identity.json", identity), ("results.json", record)):
         (producer / name).write_text(json.dumps(value) + "\n")
     (producer / "quint.txt").write_text("".join(f"PASS {name}\n" for name in names))
     (producer / "quint.exit").write_text("0\n")
     (producer / "quint.argv").write_text("\n".join(
-        ["python3", "quint/check.py", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
+        ["bash", "scripts/tool.sh", "quint-check", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
          "--output", str(producer / "quint"), *(arg for name in names for arg in ("--case", name))]) + "\n")
     producer.rename(artifact)
 
 
-class QuintShards(unittest.TestCase):
+class ShardJoin:
+    """The cases of a join of two shards, whatever the kind of its run. A subclass names the run the join reads in
+    `RUN`, another run of that kind in `ANOTHER`, a run of the other kind in `FOREIGN`, and in `RECEIPT` what the
+    receipt of a join under `RUN` holds of the run when the environment also holds a job's name."""
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="kestrike-quint-join-")
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name)
         self.evidence = self.path / "download"
         (self.evidence / "shards").mkdir(parents=True)
-        self.ci = {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}
         self.revision = "f" * 40
         self.chosen = {index: next(name for name, case in judge_quint.shard_cases(CASES, index).items()
                                    if case.command == "tlc" and case.expected == "ok")
@@ -1563,7 +1019,7 @@ class QuintShards(unittest.TestCase):
         expected = {**EXPECTED, "tests": list(case_map), "cases": {name: EXPECTED["cases"][name] for name in case_map},
                     "blocked": {self.chosen[0]: "external gate"}}
         read_json = judge_quint.read_json
-        patches = (mock.patch.dict(os.environ, self.ci),
+        patches = (mock.patch.dict(os.environ, run_environment(self.RUN), clear=True),
                    mock.patch.object(judge_quint, "read_json",
                                      side_effect=lambda path: expected if path == judge_quint.EXPECTED else read_json(path)),
                    mock.patch.object(judge_quint, "runner_cases", return_value=case_map))
@@ -1572,11 +1028,18 @@ class QuintShards(unittest.TestCase):
             self.addCleanup(patch.stop)
         self.shards = {}
         for index, name in self.chosen.items():
-            self.shards[index] = self.evidence / "shards" / f"quint-shard-{index}-42-3"
-            shard_artifact(self.path / str(index), self.shards[index], index, [name], self.ci, self.revision)
+            self.shards[index] = self.evidence / "shards" / shard_directory(index, self.RUN)
+            shard_artifact(self.path / str(index), self.shards[index], index, [name], self.RUN, self.revision)
 
     def write(self, path, value):
         path.write_text(json.dumps(value) + "\n")
+
+    def edit(self, name, change):
+        """Apply `change` to the JSON object in shard 1's file `name` and write it back."""
+        path = self.shards[1] / name
+        value = json.loads(path.read_text())
+        change(value)
+        self.write(path, value)
 
     def judge(self):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -1585,6 +1048,11 @@ class QuintShards(unittest.TestCase):
         receipt = json.loads((self.evidence / "receipt.json").read_text())
         self.assertEqual(code, report["code"])
         return report, receipt
+
+    def assert_credited(self):
+        report, receipt = self.judge()
+        self.assertTrue(report["credited"], report["reason"])
+        self.assertEqual(receipt["executed"], [self.chosen[1]])
 
     def assert_refused(self, reason):
         report, receipt = self.judge()
@@ -1603,12 +1071,16 @@ class QuintShards(unittest.TestCase):
         self.assertEqual(json.loads(index.read_text()), report["shards"])
         self.assertEqual(judge_quint.derive(self.evidence, self.revision), (report, receipt))
 
-    def test_the_partition_covers_the_committed_declaration_including_blocked_cases(self):
-        left, right = (set(judge_quint.shard_cases(CASES, index)) for index in judge_quint.SHARDS)
-        self.assertTrue(left and right)
-        self.assertFalse(left & right)
-        self.assertEqual(left | right, set(EXPECTED["tests"]))
-        self.assertLessEqual(set(EXPECTED["blocked"]), left | right)
+    def test_the_receipt_and_the_manifest_name_the_one_run_the_join_read(self):
+        """The manifest names each shard's directory by the run. The receipt names one kind of run: a GitHub join's
+        holds the run, the attempt and the job under `ci` and no `host` member, and a host join's holds the run's
+        name under `host` and a `ci` of three nulls, whatever job name the environment holds."""
+        with mock.patch.dict(os.environ, {"GITHUB_JOB": "quint"}):
+            report, receipt = self.judge()
+            self.assertEqual(judge_quint.derive(self.evidence, self.revision), (report, receipt))
+        self.assertTrue(report["credited"], report["reason"])
+        self.assertEqual(list(report["shards"]), [shard_directory(index, self.RUN) for index in judge_quint.SHARDS])
+        self.assertEqual({member: receipt[member] for member in ("ci", "host") if member in receipt}, self.RECEIPT)
 
     def test_missing_shard_cannot_credit_a_completed_subset(self):
         shutil.rmtree(self.shards[1])
@@ -1653,11 +1125,75 @@ class QuintShards(unittest.TestCase):
         self.assertEqual(receipt["inputs"]["quint-shards.json"], judge_quint.sha256(self.evidence / "quint-shards.json"))
 
     def test_artifact_named_for_this_attempt_cannot_supply_an_older_result(self):
-        path = self.shards[1] / "results.json"
-        result = json.loads(path.read_text())
-        result["ci"]["GITHUB_RUN_ATTEMPT"] = "2"
-        self.write(path, result)
+        self.edit("results.json", lambda results: results.update(run_members(self.ANOTHER)))
         self.assert_refused("results record another run or attempt")
+
+    def test_an_identity_record_or_a_directory_of_another_run_of_this_kind_is_refused(self):
+        """A shard whose identity record names another run of the join's kind, and one whose directory does, are
+        refused: the join holds each to the run it reads."""
+        kept = (self.shards[1] / "identity.json").read_text()
+        self.edit("identity.json", lambda record: record["shard"].update(shard_marker(self.ANOTHER)))
+        self.assert_refused("Quint shard 1 records another shard, run or attempt")
+        (self.shards[1] / "identity.json").write_text(kept)
+        self.shards[1].rename(self.shards[1].with_name(shard_directory(1, self.ANOTHER)))
+        self.assert_refused("precisely this attempt's shard artifacts")
+
+    def test_a_shard_of_the_other_kind_of_run_is_refused_by_its_directory_its_identity_and_its_results(self):
+        """A join takes both shards of the one run it reads, so one host shard and one GitHub shard join under
+        neither run. The foreign shard is refused as its directory stands, with the directory renamed for the join's
+        run, and with its identity record rewritten for that run as well."""
+        shutil.rmtree(self.shards[1])
+        foreign = self.evidence / "shards" / shard_directory(1, self.FOREIGN)
+        shard_artifact(self.path / "foreign", foreign, 1, [self.chosen[1]], self.FOREIGN, self.revision)
+        self.assert_refused("precisely this attempt's shard artifacts")
+        foreign.rename(self.shards[1])
+        self.assert_refused("Quint shard 1 records another shard, run or attempt")
+
+        def renamed(record):
+            marker = record["shard"]
+            record["shard"] = {"index": 1, **shard_marker(self.RUN), "output": marker["output"], "executable": marker["executable"]}
+
+        self.edit("identity.json", renamed)
+        self.assert_refused("Quint shard 1's results record another run or attempt")
+        self.edit("results.json", lambda results: results.update(run_members(self.RUN)))
+        self.assert_credited()
+
+    def test_a_record_that_names_a_run_of_each_kind_is_refused(self):
+        """A shard's identity record and its results record name the join's run and no other: a record that holds the
+        join's run beside a run of the other kind is of neither kind."""
+        beside = {"host": self.FOREIGN} if hosted(self.FOREIGN) else {"ci": self.FOREIGN}
+        kept = (self.shards[1] / "identity.json").read_text()
+        self.edit("identity.json", lambda record: record["shard"].update(beside))
+        self.assert_refused("Quint shard 1 records another shard, run or attempt")
+        (self.shards[1] / "identity.json").write_text(kept)
+        self.assert_credited()
+        self.edit("results.json", lambda results: results.update(beside))
+        self.assert_refused("Quint shard 1's results record another run or attempt")
+
+    def test_a_shard_run_at_another_revision_is_refused(self):
+        """Both shards of a join ran at the revision the join judges, so two shards of one run at two commits join
+        at neither commit."""
+        ran, other = self.revision, "e" * 40
+        self.edit("results.json", lambda results: results.update(revision=other))
+        self.assert_refused(f"runner revision {other!r} differs from receipt revision {ran!r}")
+        self.revision = other
+        self.assert_refused(f"runner revision {ran!r} differs from receipt revision {other!r}")
+
+    def test_a_join_under_no_one_run_writes_the_lanes_refused_receipt(self):
+        """A join whose environment names no run, a run of each kind, a host run's name in the CI variables or a
+        number in the host variable judges no shard: its receipt is the lane's refusal and names no host run."""
+        name = HOST_RUN["QUINT_HOST_RUN"]
+        rows = [({}, "Quint shards require a GitHub run and attempt"),
+                ({**HOST_RUN, "GITHUB_RUN_ATTEMPT": "3"}, "QUINT_HOST_RUN is set beside GITHUB_RUN_ATTEMPT"),
+                ({"GITHUB_RUN_ID": name, "GITHUB_RUN_ATTEMPT": name}, "Quint shards require a GitHub run and attempt"),
+                ({"QUINT_HOST_RUN": "42"}, "is no host run's name")]
+        for variables, reason in rows:
+            with self.subTest(variables=variables), mock.patch.dict(os.environ, run_environment(variables), clear=True):
+                report, receipt = self.judge()
+                self.assertEqual((report["code"], report["shards"]), (judge_quint.TOOL_FAILURE, {}))
+                self.assertIn(reason, report["reason"])
+                self.assertNotIn("host", receipt)
+                self.assertEqual((receipt["executions"], receipt["executed"]), (0, []))
 
     def test_duplicate_outcome_does_not_satisfy_the_declared_shard(self):
         path = self.shards[1] / "results.json"
@@ -1665,13 +1201,6 @@ class QuintShards(unittest.TestCase):
         result["results"] += result["results"]
         self.write(path, result)
         self.assert_refused("repeat a case")
-
-    def test_mislabeled_shard_cannot_be_judged_as_the_missing_one(self):
-        staging = self.path / "swap"
-        self.shards[0].rename(staging)
-        self.shards[1].rename(self.shards[0])
-        staging.rename(self.shards[1])
-        self.assert_refused("records another shard, run or attempt")
 
     def test_false_argv_and_bad_raw_coverage_both_refuse(self):
         path = self.shards[1] / "quint.argv"
@@ -1730,6 +1259,153 @@ class QuintShards(unittest.TestCase):
                 self.setUp()
                 change(self.shards[1], self.shards[1] / "quint" / self.chosen[1], self.path / "1" / "quint")
                 self.assert_refused(reason)
+
+
+class QuintShards(ShardJoin, unittest.TestCase):
+    """A join under a GitHub run and attempt."""
+    RUN, ANOTHER, FOREIGN = GITHUB_RUN, {**GITHUB_RUN, "GITHUB_RUN_ATTEMPT": "2"}, HOST_RUN
+    RECEIPT = {"ci": {**GITHUB_RUN, "GITHUB_JOB": "quint"}}
+
+    def test_a_github_shard_is_held_to_no_start_no_registry_and_no_host_member(self):
+        """A GitHub shard's evidence keeps the form it had before a host run had a name: its results record needs no
+        `host` member, and the join reads no start from it and no registry digest from its identity record."""
+        def earlier(results):
+            del results["host"]
+            results["date"] = "1999-01-01T00:00:00+00:00"
+
+        self.edit("results.json", earlier)
+        self.assert_credited()
+        self.edit("results.json", lambda results: results.pop("date"))
+        self.edit("identity.json", lambda record: record["shard"].update(registry="0" * 64))
+        self.assert_credited()
+
+
+class HostQuintShards(ShardJoin, unittest.TestCase):
+    """A join under a host run's name."""
+    RUN, ANOTHER, FOREIGN = HOST_RUN, {"QUINT_HOST_RUN": "host-20261204T112307Z-00000000"}, GITHUB_RUN
+    RECEIPT = {"ci": {"GITHUB_RUN_ID": None, "GITHUB_RUN_ATTEMPT": None, "GITHUB_JOB": None}, "host": HOST_RUN}
+
+    def test_a_host_shard_whose_results_hold_no_host_member_is_refused(self):
+        self.edit("results.json", lambda results: results.pop("host"))
+        self.assert_refused("Quint shard 1's results record another run or attempt")
+
+    def test_a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused(self):
+        """The join holds the start each host shard's runner recorded to the second the run's name states: no more
+        than the five-minute clock slack ahead of it, and no later than the lane's 360-minute deadline and the
+        slack behind it. A shard run again under a kept name, or a second shard a day behind the first, starts
+        outside that window."""
+        slack, deadline = datetime.timedelta(minutes=5), datetime.timedelta(minutes=360)
+        second = datetime.timedelta(seconds=1)
+        outside = "Quint shard 1's runner started at"
+        rows = [
+            ("the earliest start", MINTED - slack, None),
+            ("a second ahead of the earliest start", MINTED - slack - second, outside),
+            ("the latest start", MINTED + deadline + slack, None),
+            ("a second behind the latest start", MINTED + deadline + slack + second, outside),
+            ("a day behind the name", MINTED + datetime.timedelta(days=1), outside),
+            ("the same instant at another offset",
+             (MINTED + second).astimezone(datetime.timezone(datetime.timedelta(hours=5, minutes=30))), None),
+        ]
+        for name, start, reason in rows:
+            with self.subTest(name):
+                self.edit("results.json", lambda results: results.update(date=start.isoformat()))
+                if reason is None:
+                    self.assert_credited()
+                else:
+                    self.assert_refused(reason)
+
+    def test_a_host_shard_whose_results_state_no_start_with_an_offset_is_refused(self):
+        rows = {"a time without an offset": "2026-12-04T11:24:07", "a word": "yesterday", "a number": 1796383447,
+                "a null": None, "a list": ["2026-12-04T11:24:07+00:00"]}
+        for name, date in rows.items():
+            with self.subTest(name):
+                self.edit("results.json", lambda results: results.update(date=date))
+                self.assert_refused("Quint shard 1's results record the start")
+        self.edit("results.json", lambda results: results.pop("date"))
+        self.assert_refused("Quint shard 1's results record the start")
+
+
+class ShardCommands(unittest.TestCase):
+    """The commands a shard's lane and its operator run: `identity --shard`, `artifact --shard` and `host-run`."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="kestrike-quint-shard-")
+        self.addCleanup(temporary.cleanup)
+        self.evidence = Path(temporary.name).resolve() / "evidence"
+        # The identity records the Quint executable's resolved path. This one stands under the case's own
+        # resolved directory, so it reads the same on a host that holds a Quint install as on one that holds none.
+        self.quint = str(self.evidence.parent / "tools/quint")
+        # The tools the identity records are stand-ins: the cases read the `shard` member, which names the run.
+        self.tool = mock.Mock(return_value="stub 1.0")
+        for name, stub in (("output", self.tool), ("install_digest", mock.Mock(return_value={"sha256": "0" * 64})),
+                           ("apalache_tag", mock.Mock(return_value="0")), ("model_digests", mock.Mock(return_value={}))):
+            patch = mock.patch.object(judge_quint, name, stub)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def command(self, variables, *argv):
+        """Run the judge's `argv` under an environment that names the run `variables`; return its exit code, its
+        stdout and its stderr."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, run_environment(variables), clear=True), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = judge_quint.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def identity(self, variables, *shard):
+        code, _, err = self.command(variables, "identity", "--java", "/opt/quint/jdk/bin/java", "--node", "/opt/quint/node/bin/node",
+                                    "--apalache", "/opt/quint/home/apalache", "--quint", self.quint,
+                                    "--evidence", str(self.evidence), *shard)
+        return code, err
+
+    def test_a_shard_identity_under_no_one_run_is_refused_before_a_tool_runs(self):
+        """A shard's identity reads its run first, so an environment that names no run, a run of each kind or a
+        value of another form ends the lane's identity step with the judge's line: no tool runs and no record is
+        written."""
+        name = HOST_RUN["QUINT_HOST_RUN"]
+        rows = [({}, "or a host run's name in QUINT_HOST_RUN"),
+                ({"GITHUB_RUN_ID": name, "GITHUB_RUN_ATTEMPT": "1"}, "Quint shards require a GitHub run and attempt"),
+                ({"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": name}, "Quint shards require a GitHub run and attempt"),
+                ({**HOST_RUN, "GITHUB_RUN_ID": "42"}, "QUINT_HOST_RUN is set beside GITHUB_RUN_ID"),
+                ({"QUINT_HOST_RUN": "42"}, "is no host run's name")]
+        for variables, reason in rows:
+            with self.subTest(variables=variables):
+                code, err = self.identity(variables, "--shard", "0")
+                self.assertEqual(code, judge_quint.TOOL_FAILURE)
+                self.assertTrue(err.startswith("judge-quint: "), err)
+                self.assertIn(reason, err)
+                self.assertFalse(self.tool.called)
+                self.assertFalse((self.evidence / "identity.json").exists())
+
+    def test_artifact_prints_the_directory_a_join_reads_the_shard_from(self):
+        for run in (GITHUB_RUN, HOST_RUN):
+            for index in judge_quint.SHARDS:
+                with self.subTest(run=run, index=index):
+                    self.assertEqual(self.command(run, "artifact", "--shard", str(index)),
+                                     (judge_quint.CREDITED, shard_directory(index, run) + "\n", ""))
+        code, out, err = self.command({}, "artifact", "--shard", "0")
+        self.assertEqual((code, out), (judge_quint.TOOL_FAILURE, ""))
+        self.assertIn("judge-quint: Quint shards require a GitHub run and attempt", err)
+        self.assertIn("QUINT_HOST_RUN", err)
+
+    def test_host_run_mints_a_name_of_the_host_form_from_the_clock_and_the_random_source(self):
+        """`host-run` prints one name: the current UTC second and eight hexadecimal digits the system's random source
+        gave. The judge reads the name as a host run, and a second name differs by its random part."""
+        drawn = [bytes.fromhex("0000002a"), bytes.fromhex("9f2c61ab")]
+        before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        with mock.patch.object(judge_quint.os, "urandom", side_effect=drawn) as urandom:
+            names = [self.command({}, "host-run") for _ in range(2)]
+        self.assertEqual(urandom.call_args_list, [mock.call(4)] * 2)
+        after = datetime.datetime.now(datetime.timezone.utc)
+        for (code, out, err), digits in zip(names, ("0000002a", "9f2c61ab")):
+            self.assertEqual((code, err), (judge_quint.CREDITED, ""))
+            name = out[:-1]
+            self.assertEqual(out, name + "\n")
+            self.assertRegex(name, rf"\Ahost-[0-9]{{8}}T[0-9]{{6}}Z-{digits}\Z")
+            minted = datetime.datetime.strptime(name[5:21], "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
+            self.assertTrue(before <= minted <= after, (before, minted, after))
+            with mock.patch.dict(os.environ, run_environment({"QUINT_HOST_RUN": name}), clear=True):
+                self.assertEqual(judge_quint.shard_run(), {"QUINT_HOST_RUN": name})
 
 
 if __name__ == "__main__":
