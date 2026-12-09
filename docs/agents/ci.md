@@ -770,7 +770,7 @@ when the step's test selection or the nightly pin changes.
   is the default one.
   The launcher's own failures exit 127. `identity`, `judge`, `derive` and
   `declared-sources` are served on Linux alone.
-  `scripts/judge-kani.py` starts `config`, and `scripts/verify-receipts.py`
+  `scripts/judge-kani.py` starts `config`, and the tool `verify-receipts`
   starts `cases`, `derive` and `declared-sources`, each through the tool
   `bounded-start` with each value attached to its option by `=`. That tool
   passes on one line of standard error of at most 4,096 bytes, so a refusal
