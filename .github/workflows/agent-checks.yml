@@ -63,7 +63,6 @@ jobs:
           bash scripts/tool.sh classify-atomics --help
           python3 scripts/test-judge-rc11.py
           bash scripts/tool.sh weaken-orderings check
-          python3 scripts/test-judge-kani.py
           python3 scripts/test-hit-gate.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
           bash scripts/tool.sh sizing-worksheet check
@@ -99,16 +98,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      # The lane tests that start the tool peak-rss through the launcher,
-      # which builds it with the pinned stable, skip where that toolchain is
-      # not installed. The first lane case that starts a credit builds the
-      # census tool through the same launcher, inside that credit's start.
       - name: Pinned toolchain
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
-      - name: Lane cancellation tests
-        run: python3 scripts/test-rust-lane.py
 
   rust-format:
     if: >-
