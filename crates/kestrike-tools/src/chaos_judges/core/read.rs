@@ -6,11 +6,14 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
+use crate::chaos_contract::locale;
 use crate::fixtures::close;
 use crate::json::Text;
 use crate::python_errors::{os_error_class, os_error_text};
 use crate::text::text;
 use crate::tools::chaos_validate_contract::fallible;
+
+use super::interpreter::{self, Point};
 
 #[derive(Debug)]
 pub enum ReadError {
@@ -339,13 +342,26 @@ pub fn read_regular(
     path: &Path,
     bound: u64,
 ) -> Result<Vec<u8>, ReadError> {
+    read_regular_at(directory, path, bound, None)
+}
+
+/// `read_regular_at` is [`read_regular`] for a read at the stage `point` of a script's run:
+/// when [`interpreter::refused`] holds for `point`, `read_regular_at` skips the capacity
+/// reservation and returns [`ReadError::Memory`] after confirming the opened file is regular,
+/// as the script's interpreter raises `MemoryError` at `file.read(bound + 1)`.
+pub(super) fn read_regular_at(
+    directory: Option<BorrowedFd<'_>>,
+    path: &Path,
+    bound: u64,
+    point: Option<Point>,
+) -> Result<Vec<u8>, ReadError> {
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
     let opened = match directory {
         Some(directory) => opened_under(directory, path, flags),
         None => File::options().read(true).custom_flags(flags).open(path),
     };
     let file = opened.map_err(ReadError::System)?;
-    let named = || Text::from_os(path.as_os_str());
+    let named = || locale::decode(path.as_os_str());
     let read = (|| {
         let kind = file.metadata().map_err(ReadError::Opened)?.file_type();
         if kind.is_dir() {
@@ -357,6 +373,9 @@ pub fn read_regular(
         let mut data = Vec::new();
         let most = bound.saturating_add(1);
         let reserved = usize::try_from(most).map_err(|_| ReadError::Memory)?;
+        if point.is_some_and(interpreter::refused) {
+            return Err(ReadError::Memory);
+        }
         fallible(|| data.try_reserve_exact(reserved)).map_err(|_| ReadError::Memory)?;
         let mut bounded = (&file).take(most);
         let mut block = [0u8; 1 << 16];

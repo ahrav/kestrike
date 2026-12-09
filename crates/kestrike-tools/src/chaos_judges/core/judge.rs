@@ -19,6 +19,7 @@ use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::Path;
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer};
+use crate::chaos_contract::locale;
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
 use crate::judges;
@@ -27,10 +28,10 @@ use crate::text::text;
 
 use super::evidence::{Evidence, FRAMES, Frames};
 use super::interpreter::{self, Footprint, Point};
-use super::read::{class_of, created_under, removed_under, words_of};
+use super::read::{class_of, created_under, read_regular_at, removed_under, words_of};
 use super::receipt::{Judged, KEY, LIBRARY, Start, receipt_for, receipt_place, stamp_now};
 use super::values::{cut, fault, held, named, object, quoted, shown, string};
-use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, ReadError, Verdict, parse, read_regular};
+use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, ReadError, Verdict, parse};
 
 /// The ledger section a judge's row stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,7 +204,9 @@ fn unreadable(class: &str, words: &Text) -> Verdict {
 /// `rows_of` returns `INVALID` for a ledger that is unreadable or of another form, an id that two rows
 /// share, and a `row_id` that `section` lacks. `rows_of` reads the sections in order: `fences`,
 /// `invariants`, `scenarios`. In a section the first row at fault decides the error class: `TypeError`
-/// for a non-object row, `KeyError` for a missing `id`.
+/// for a non-object row, `KeyError` for a missing `id`. Where [`interpreter::refused`] holds for
+/// [`Point::Ledger`], `rows_of` returns the `INVALID` verdict of a judge fault,
+/// `judge fault: MemoryError: `, once the ledger has opened as a regular file.
 pub fn rows_of(
     top: &Path,
     section: Section,
@@ -237,13 +240,11 @@ fn rows_under(
     descriptor: usize,
 ) -> Result<(Object, Vec<Object>), Verdict> {
     let path = top.join("chaos").join("ledger.json");
-    if interpreter::refused(Point::Ledger) {
-        return Err(fault("MemoryError: "));
-    }
-    let data = read_regular(None, &path, LEDGER_BYTES).map_err(|error| match error {
+    let read = read_regular_at(None, &path, LEDGER_BYTES, Some(Point::Ledger));
+    let data = read.map_err(|error| match error {
         ReadError::Memory => fault("MemoryError: "),
         error => {
-            let (class, words) = error.raised(&Text::from_os(path.as_os_str()), descriptor);
+            let (class, words) = error.raised(&locale::decode(path.as_os_str()), descriptor);
             unreadable(class, &words)
         }
     })?;
@@ -542,6 +543,11 @@ const UNCAUGHT: &str = "MemoryError\n";
 /// `out`. If any step fails after receipt creation, `judge` tries once to remove the receipt's name
 /// from the opened receipt directory and returns 2 whether or not the removal succeeds.
 ///
+/// In a process where a footprint is installed ([`interpreter::install`]), `judge` returns 1
+/// with `MemoryError` on `err` once the sources' digest is read where [`interpreter::refused`]
+/// holds for [`Point::Sources`], and the ledger's read and each evidence read end as a refused
+/// reservation where it holds for their stage.
+///
 /// The caller sets the disposition of `SIGXFSZ` as the module states, so that a write past the soft
 /// file size limit fails with `EFBIG` and reaches this removal.
 ///
@@ -607,7 +613,7 @@ fn judged_on(
             }
             judges::TreeError::Io { path, error } => Unhashed {
                 class: class_of(&error),
-                words: words_of(&error, Some(&Text::from_os(path.as_os_str()))),
+                words: words_of(&error, Some(&locale::decode(path.as_os_str()))),
             },
             other => Unhashed {
                 class: "ValueError",
@@ -733,14 +739,17 @@ fn judged(
         }
     };
     let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
-    let row_id = Text::from_os(values.get("row").expect("the row is required"));
+    let row_id = locale::argument(values.get("row").expect("the row is required"));
     armed(arming, libc::STDERR_FILENO, UNCAUGHT, 1);
-    if interpreter::refused(Point::Sources) {
+    let compiled = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
+    let hashed_first = hashed();
+    // The script's `sources` raises for a judge directory it cannot list ahead of its first
+    // reservation, and compares the digests behind its last one.
+    if hashed_first.is_ok() && interpreter::refused(Point::Sources) {
         warn(Text::from(MEMORY));
         return 1;
     }
-    let compiled = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
-    let loaded = match hashed() {
+    let loaded = match hashed_first {
         Ok(loaded) if loaded == compiled => loaded,
         Ok(_) => {
             let words = ": cannot read the judge: ValueError: the judge was not built from the \
@@ -759,7 +768,7 @@ fn judged(
         }
     };
     let directory = values.get("--evidence").expect("--evidence is required");
-    let asked = values.get("--receipt").map(Text::from_os);
+    let asked = values.get("--receipt").map(locale::argument);
     // The script's parser reads `--receipt=--` as an empty list, which asks for no receipt.
     let folder = match asked.filter(|path| !path.is_empty() && *path != "--") {
         None => None,

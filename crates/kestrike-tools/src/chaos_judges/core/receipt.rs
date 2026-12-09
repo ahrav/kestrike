@@ -12,6 +12,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::chaos_contract::locale;
 use crate::json::{Object, Text, Value};
 use crate::judges;
 use crate::paths::{join, normalize, realpath, split};
@@ -184,7 +185,7 @@ pub(super) fn receipt_place(top: &Path, path: &Text) -> Result<(File, OsString, 
         class: "ValueError",
         words: text!("the receipt ", quoted(path), " names a path through a link"),
     };
-    let spelled = path.to_os().ok_or_else(linked)?;
+    let spelled = locale::encode(path).ok().ok_or_else(linked)?;
     let here = std::env::current_dir()?;
     let target = normalize(&join(here.as_os_str().as_bytes(), spelled.as_bytes()));
     let (parent, name) = split(&target);
@@ -222,10 +223,10 @@ fn descended(base: &Path, below: &Path) -> Result<File, Refused> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let opened = File::options().read(true).custom_flags(flags).open(base);
     let mut held =
-        opened.map_err(|error| Refused::named(&error, Some(&Text::from_os(base.as_os_str()))))?;
+        opened.map_err(|error| Refused::named(&error, Some(&locale::decode(base.as_os_str()))))?;
     for part in below {
         held = opened_under(held.as_fd(), Path::new(part), flags)
-            .map_err(|error| Refused::named(&error, Some(&Text::from_os(part))))?;
+            .map_err(|error| Refused::named(&error, Some(&locale::decode(part))))?;
     }
     Ok(held)
 }

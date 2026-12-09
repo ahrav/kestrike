@@ -166,9 +166,23 @@ fn limit() -> Option<u64> {
     (read == 0 && held.rlim_cur != libc::RLIM_INFINITY).then_some(held.rlim_cur / 1024)
 }
 
+/// The C library looks a locale up in its archive while `LOCPATH` is unset or empty, so
+/// `archive` gives `None` under a nonempty `LOCPATH`.
 fn archive() -> Option<u64> {
+    if std::env::var_os("LOCPATH").is_some_and(|path| !path.is_empty()) {
+        return None;
+    }
     let held = std::fs::metadata(interpreter::ARCHIVE).ok()?;
     Some(held.len())
+}
+
+/// `Installed` calls `interpreter::clear` on drop.
+struct Installed;
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        interpreter::clear();
+    }
 }
 
 /// `run` judges the row `args` name with `family`, under the receipt command word `tool`, and returns
@@ -227,6 +241,7 @@ pub fn run(tool: &str, top: &Path, args: &[OsString], family: &mut dyn Family) -
     let asked = localized();
     let prepared = Cell::new(None);
     let arming = |stage: Stage<'_>| arm(stage, &prepared);
+    let _installed = Installed;
     if let Some(limit) = limit() {
         arming(Stage::Fault {
             descriptor: libc::STDERR_FILENO,

@@ -23,12 +23,11 @@ use crate::python::hexdigest;
 use crate::text::text;
 use crate::tools::chaos_validate_contract::fallible;
 
-use super::interpreter::{self, Point};
-use super::read::{Kind, class_of, listed_under, words_of};
+use super::interpreter::Point;
+use super::read::{Kind, class_of, listed_under, read_regular_at, words_of};
 use super::values::{cut, fault, quoted};
 use super::{
     Code, EVIDENCE_BYTES, INCOMPLETE, INVALID, ParseError, ReadError, Verdict, parse_within,
-    read_regular,
 };
 
 const NO_RECORD: &str = "the run wrote no run.json, so it stopped before campaign started";
@@ -171,7 +170,7 @@ fn run_name(pure: &[u8], here: impl FnOnce() -> io::Result<PathBuf>) -> Result<T
         })?;
         normalize(&join(here.as_os_str().as_bytes(), pure))
     };
-    Ok(Text::from_os(&OsString::from_vec(split(&absolute).1)))
+    Ok(locale::decode(&OsString::from_vec(split(&absolute).1)))
 }
 
 impl Evidence {
@@ -297,9 +296,8 @@ impl Evidence {
     }
 
     /// A `read_regular` error other than [`ReadError::Memory`] marks `name` as refused. The first
-    /// successful read fixes its digest. Where [`interpreter::refused`] holds for the read, at
-    /// [`Point::First`] until a read has succeeded and at [`Point::Later`] from then on, `read`
-    /// returns `Err(Unread::Refused(ReadError::Memory))` before opening the file.
+    /// successful read fixes its digest. The read stands at [`Point::First`] until a read has
+    /// succeeded and at [`Point::Later`] from then on ([`read_regular_at`]).
     pub(super) fn read(&mut self, name: &Text) -> Result<Vec<u8>, Unread> {
         let listed = |_: &_| self.regular.binary_search(name).is_ok();
         let path = locale::encode(name).ok().filter(listed);
@@ -310,13 +308,11 @@ impl Evidence {
             true => Point::First,
             false => Point::Later,
         };
-        if interpreter::refused(point) {
-            return Err(Unread::Refused(ReadError::Memory));
-        }
-        match read_regular(
+        match read_regular_at(
             Some(self.directory.as_fd()),
             Path::new(&path),
             EVIDENCE_BYTES,
+            Some(point),
         ) {
             Ok(data) => {
                 let digest = || hexdigest(&data);

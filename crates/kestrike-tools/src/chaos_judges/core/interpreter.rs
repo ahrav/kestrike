@@ -11,12 +11,22 @@
 //! script under `ulimit -v` in steps of 50 or 100 KiB. A limit within one step of a footprint's
 //! value can give the neighbouring stage's result.
 //!
-//! [`refused`] gives `false` in a process where [`install`] did not run.
+//! The figures are those of the recorder's interpreter and C library, with the stored runs'
+//! evidence. Those measurements set each stage's threshold on every host; the tool computes
+//! the available room using the size of the host's own locale archive ([`room`]). Below a
+//! script's load stage the interpreter's result changes with the limit, between a traceback,
+//! an `ImportError` and a fatal error of its own; the tool gives `MemoryError` and exit 1 for
+//! that whole stage.
+//!
+//! [`refused`] gives `false` in a process where no footprint is installed: before the first
+//! [`install`] and after [`clear`].
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::{LEDGER_BYTES, SOURCE_BYTES};
+/// The kibibytes by which the lowest limit past the ledger's read stood above the lowest limit
+/// past the sources' hash on each script the recorder measured it for. The two reservations
+/// differ by 12,288 KiB.
+const LEDGER_ABOVE_SOURCES: u64 = 12_200;
 
 /// The locale archive the C library maps whole, where the address space has room for it, for a
 /// locale other than `C` and `POSIX`.
@@ -79,14 +89,13 @@ impl Footprint {
     }
 
     /// `least` gives the lowest limit, in kibibytes, at which the script got past `point`. The
-    /// ledger's reservation follows the sources' at the same share of the interpreter, so its
-    /// limit is the sources' plus the difference of the two bounds.
+    /// ledger's limit is the sources' plus [`LEDGER_ABOVE_SOURCES`].
     pub const fn least(&self, point: Point) -> u64 {
         match point {
             Point::Start => self.start,
             Point::Load => self.load,
             Point::Sources => self.sources,
-            Point::Ledger => self.sources + (LEDGER_BYTES - SOURCE_BYTES) / 1024,
+            Point::Ledger => self.sources + LEDGER_ABOVE_SOURCES,
             Point::First => self.first,
             Point::Later => self.later,
         }
@@ -125,26 +134,29 @@ pub fn room(limit: u64, archive: Option<u64>) -> u64 {
     }
 }
 
-/// The footprint [`install`] stored.
-static HELD: OnceLock<Footprint> = OnceLock::new();
+/// The footprint and the room, in kibibytes, that [`install`] stored.
+static HELD: Mutex<Option<(Footprint, u64)>> = Mutex::new(None);
 
-/// The room [`install`] stored, in kibibytes.
-static ROOM: AtomicU64 = AtomicU64::new(u64::MAX);
+fn held() -> MutexGuard<'static, Option<(Footprint, u64)>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// `install` stores `footprint` and `room`, the kibibytes [`room`] gives for the process's
-/// address space limit, for [`refused`]. The first call's footprint stays for the rest of the
-/// process.
+/// address space limit, for [`refused`], in place of what an earlier call stored.
 pub fn install(footprint: Footprint, room: u64) {
-    let _ = HELD.set(footprint);
-    ROOM.store(room, Ordering::Release);
+    *held() = Some((footprint, room));
+}
+
+/// `clear` removes what [`install`] stored, so [`refused`] gives `false` again.
+pub fn clear() {
+    *held() = None;
 }
 
 /// `refused` holds where the installed room is below the installed footprint's limit past
 /// `point`: the script's interpreter was refused a reservation at that stage under the same
 /// limit.
 pub fn refused(point: Point) -> bool {
-    HELD.get()
-        .is_some_and(|held| ROOM.load(Ordering::Acquire) < held.least(point))
+    held().is_some_and(|(footprint, room)| room < footprint.least(point))
 }
 
 #[cfg(test)]

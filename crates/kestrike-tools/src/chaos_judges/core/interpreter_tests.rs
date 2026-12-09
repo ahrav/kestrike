@@ -4,9 +4,9 @@ use super::{Footprint, Point, VALIDITY, room};
 const ARCHIVE_BYTES: u64 = 223_542_144;
 
 #[test]
-fn the_ledger_s_limit_stands_the_difference_of_the_bounds_above_the_sources() {
+fn the_ledger_s_limit_stands_12200_kibibytes_above_the_sources() {
     assert_eq!(VALIDITY.least(Point::Sources), 28_500);
-    assert_eq!(VALIDITY.least(Point::Ledger), 28_500 + 12_288);
+    assert_eq!(VALIDITY.least(Point::Ledger), 28_500 + 12_200);
     assert_eq!(VALIDITY.least(Point::Start), 17_850);
     assert_eq!(VALIDITY.least(Point::Load), 22_650);
     assert_eq!(VALIDITY.least(Point::First), 286_500);
