@@ -36,7 +36,7 @@ use kestrike_tools::chaos_contract::tools::judge_tools;
 use kestrike_tools::chaos_harness::judging::tree_sources;
 use kestrike_tools::chaos_harness::run::run_under;
 use kestrike_tools::chaos_harness::{Judge, Root, Start, on_cgroup2};
-use kestrike_tools::chaos_judges::core::forms::row_digest;
+use kestrike_tools::chaos_judges::core::forms::{row_digest, stamp};
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judges::digest;
@@ -49,6 +49,7 @@ use super::support::{
     Document, Outcome, Part, Tree, array, document, items_of, object, snapshot, string, text_of,
     with_exit, with_text,
 };
+use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::fresh;
 use crate::restart::{Start as Token, started_again};
 use crate::scratch_support::{executable_on, scratch_root};
@@ -161,7 +162,10 @@ impl Owed<'_> {
             let (before, behind) = rest.split_at(at);
             let end = behind.find('>').ok_or("a digest's place has no end")?;
             let path = &behind[LEAD.len()..end];
-            let data = fs::read(self.tree.root.join(path))
+            if !Tree::plain(path) {
+                return Err(format!("{path} names no entry below the tree"));
+            }
+            let data = fs::read(self.tree.below(path))
                 .map_err(|error| format!("{path} has no digest: {error}"))?;
             out.push_str(before);
             out.push_str(&hexdigest(&data));
@@ -215,7 +219,8 @@ impl Owed<'_> {
             } else if let Some((lead, end)) = line.split_once("<time>") {
                 let time = value_at(&gave, lead, end.trim_end_matches('\n'))
                     .ok_or_else(|| format!("no line gives the time of {lead}"))?;
-                if time.len() != 20 || time < self.since || time > now.as_str() {
+                let formed = stamp(&Value::String(time.into()));
+                if !formed || time < self.since || time > now.as_str() {
                     return Err(format!("{lead}{time} lies outside the replay's time"));
                 }
                 owed.push_str(&format!("{lead}{time}{end}"));
@@ -345,15 +350,24 @@ enum Arm<'a> {
     Process,
 }
 
-/// `program` inherits ignored signal dispositions for the signals in `numbers`.
+/// The signals that stop a run. A started harness takes each at its default action, whatever the
+/// test process holds for it.
+const STOPS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
+/// `program` inherits ignored signal dispositions for the signals in `numbers`, and the default
+/// disposition, unblocked, for each other signal of [`STOPS`]: the child takes the defaults ahead
+/// of the shell that sets the ignored ones.
 fn ignoring(numbers: &[String], program: &Path) -> Command {
-    if numbers.is_empty() {
-        return Command::new(program);
-    }
-    let search = std::env::var_os("PATH").expect("the test process has a search path");
-    let mut command = Command::new(executable_on("sh", &search));
-    let script = format!("trap '' {} && exec \"$@\"", numbers.join(" "));
-    command.args(["-c", &script, "sh"]).arg(program);
+    let mut command = if numbers.is_empty() {
+        Command::new(program)
+    } else {
+        let search = std::env::var_os("PATH").expect("the test process has a search path");
+        let mut command = Command::new(executable_on("sh", &search));
+        let script = format!("trap '' {} && exec \"$@\"", numbers.join(" "));
+        command.args(["-c", &script, "sh"]).arg(program);
+        command
+    };
+    defaulted(&mut command, &STOPS);
     command
 }
 
@@ -379,7 +393,7 @@ fn waited(mut child: Child, tree: &Tree, row: &Object) -> (std::process::ExitSta
             Some(Value::Integer(number)) => number.to_string().parse::<i32>(),
             other => panic!("a signal's number is an integer: {other:?}"),
         };
-        let when = tree.root.join(text_of(signal, "when"));
+        let when = tree.below(text_of(signal, "when"));
         (number.expect("a signal's number fits"), when)
     });
     let begun = Instant::now();
@@ -530,10 +544,17 @@ fn process(tree: &Tree, row: &Object, places: &Places) -> Ran {
         faults.push(format!("start: the row's process left the exit {exit:?}"));
         u8::MAX
     });
+    let mut stream = |name: &str| {
+        fs::read(place.join(name)).unwrap_or_else(|error| {
+            faults.push(format!("start: the row's process left no {name}: {error}"));
+            Vec::new()
+        })
+    };
+    let (stdout, stderr) = (stream("stdout"), stream("stderr"));
     Ran {
         outcome: Outcome {
-            stdout: fs::read(place.join("stdout")).unwrap_or_default(),
-            stderr: fs::read(place.join("stderr")).unwrap_or_default(),
+            stdout,
+            stderr,
             exit,
         },
         sent,
@@ -649,6 +670,9 @@ fn differences(
         runtime: kept.join("runtime"),
     };
     fs::create_dir(&places.runtime).expect("the runtime directory is made");
+    if let Some(signal) = row.get("signal").and_then(object) {
+        let _ = tree.below(text_of(signal, "when"));
+    }
     let before = snapshot(&tree.root);
     let ran = match &stand_ins {
         Some(stand_ins) => tool(&tree, row, &places, stand_ins),

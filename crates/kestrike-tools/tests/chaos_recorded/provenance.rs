@@ -15,6 +15,60 @@ use super::support::{
     DOCUMENTS, Document, SCRIPTS, Tree, array, document, from_checkout, object, string, text_of,
     top,
 };
+use crate::pre_push_checks::push::fresh;
+use crate::scratch_support::scratch_root;
+
+#[test]
+fn an_edit_through_a_link_or_a_parent_component_is_refused() {
+    let (document, _) = document("harness_reach_recorded.json");
+    let row = document
+        .rows()
+        .next()
+        .expect("the probe's file holds a row");
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let outside = fresh(&parent, "chaos-recorded-outside-");
+    let sentinel = outside.join("sentinel");
+    fs::write(&sentinel, "kept").expect("the sentinel is written");
+    let with = |edits: String| {
+        let mut altered = row.clone();
+        altered.insert("edits", json::parse(&edits).expect("the edits are JSON"));
+        altered
+    };
+    let link = format!(r#"{{"path": "leak", "link": "{}"}}"#, outside.display());
+    let cases = [
+        (
+            with(format!(
+                r#"[{link}, {{"path": "leak/sentinel", "text": "changed"}}]"#
+            )),
+            "passes through a link below the tree",
+        ),
+        (
+            with(format!(
+                r#"[{link}, {{"path": "leak/sentinel", "remove": true}}]"#
+            )),
+            "passes through a link below the tree",
+        ),
+        (
+            with(String::from(
+                r#"[{"path": "../beside", "text": "changed"}]"#,
+            )),
+            "names no entry below the tree",
+        ),
+    ];
+    for (altered, message) in cases {
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Tree::build(&document, &altered).root.clone()
+        }));
+        let payload = built.expect_err("the edit is refused");
+        let said = payload
+            .downcast_ref::<String>()
+            .expect("a formatted message");
+        assert!(said.contains(message), "{said}");
+        let kept = fs::read_to_string(&sentinel).expect("the sentinel reads");
+        assert_eq!(kept, "kept", "{message}");
+    }
+    fs::remove_dir_all(&outside).expect("the outside directory is removed");
+}
 
 #[test]
 fn a_path_that_names_no_entry_below_the_tree_is_refused() {
