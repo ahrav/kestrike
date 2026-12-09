@@ -23,7 +23,7 @@ use super::ingest::{Reading, ingest};
 use super::rejudge::{Expectation, LaneJudges, recredit};
 use super::shapes::Expected;
 use super::shared::{Crash, read_json};
-use super::starts::{Limit, SLACK, Starts};
+use super::starts::{AT_CLOSE, Limit, SLACK, Starts};
 use crate::json::{self, Object, Text, Value};
 use crate::text::text;
 use crate::tools::verify_receipts_child::NAME as CHILD_TOOL;
@@ -111,7 +111,7 @@ fn stopped(what: &Text, limit: Limit, crash: &Crash) -> Crash {
     if ends(format!(
         " was stopped: the limit of {seconds} seconds passed"
     )) || ends(format!(
-        " ran past its {seconds} s and its supervisor past {} s more",
+        " ran past its {seconds} s and its supervisor past {} s more{AT_CLOSE}",
         SLACK.as_secs()
     )) {
         return ran_past(what, limit);

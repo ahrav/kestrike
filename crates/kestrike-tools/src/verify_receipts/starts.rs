@@ -15,8 +15,10 @@
 //!
 //! [`Starts::run`] ends a start early at a signal that [`Terminations::recorded`] returns and at
 //! the end of that wait. It then closes the write end of the supervisor's standard input, waits
-//! up to [`SLACK`] for the supervisor's exit, and only then sends the supervisor SIGKILL and
-//! waits up to [`GRACE`] for its exit.
+//! up to [`SLACK`] for the supervisor's exit. A supervisor that still runs then has not stopped
+//! its tool, so the start sends SIGKILL to the process group of each child of the supervisor,
+//! the tool's session among them, then to the supervisor, and waits up to [`GRACE`] for the
+//! supervisor's exit.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -156,8 +158,9 @@ impl Starts {
     ///   and stops its tool at that close.
     ///
     /// When `followed` returns `Cut::Signal`, `Cut::Late`, or `Cut::Readers`, `run`
-    /// calls `stopped`, and the crash also says where `stopped` left the supervisor unreaped
-    /// or failed.
+    /// calls `stopped`, and the crash ends with where `stopped` left the supervisor: reaped at
+    /// the close of its standard input ([`AT_CLOSE`]), reaped behind a SIGKILL, unreaped, or
+    /// the error of the stop.
     pub fn run(
         &self,
         tool: &str,
@@ -199,8 +202,12 @@ impl Starts {
             Err(cut @ Cut::Poll(_)) => return Err(crash(&cut.reason(limit))),
             Err(cut) => {
                 let left = match stopped(&mut supervisor) {
-                    Ok(true) => String::new(),
-                    Ok(false) => format!(
+                    Ok(Left::AtClose) => AT_CLOSE.to_owned(),
+                    Ok(Left::AtKill) => format!(
+                        "; its supervisor ended at a SIGKILL {} s behind that close",
+                        SLACK.as_secs()
+                    ),
+                    Ok(Left::Unreaped) => format!(
                         "; its supervisor is unreaped {} s behind a SIGKILL",
                         GRACE.as_secs()
                     ),
@@ -269,6 +276,18 @@ fn crash(tool: &str, words: &[OsString], reason: &str) -> Crash {
         shown = text!(shown, " ", **word);
     }
     Crash::new(text!(shown, " ", *reason))
+}
+
+/// The tail of a crash whose supervisor exited at the close of its standard input, so it stopped
+/// its tool.
+pub const AT_CLOSE: &str = "; its supervisor ended at the close of its standard input";
+
+/// Where [`stopped`] left the supervisor: reaped at the close of its standard input, reaped
+/// behind the SIGKILL, or unreaped [`GRACE`] behind the SIGKILL.
+enum Left {
+    AtClose,
+    AtKill,
+    Unreaped,
 }
 
 /// Why [`followed`] returned without the supervisor's output.
@@ -349,22 +368,60 @@ fn followed(supervisor: &mut Child, wait: Duration) -> Result<Output, Cut> {
 }
 
 /// `stopped` closes the write end of `supervisor`'s standard input and polls for its exit for up
-/// to [`SLACK`]. If the supervisor still runs then, `stopped` sends it SIGKILL and polls for up
-/// to [`GRACE`] more. It returns whether a poll reaped the supervisor. A supervisor that an
-/// earlier poll reaped makes `stopped` return `true` at the first check because `try_wait`
-/// returns the stored status.
+/// to [`SLACK`]. If the supervisor still runs then, `stopped` calls [`kill_tools`], sends the
+/// supervisor SIGKILL and polls for up to [`GRACE`] more. It returns which poll reaped the
+/// supervisor, or that none did. A supervisor that an earlier poll reaped makes `stopped` return
+/// [`Left::AtClose`] at the first check because `try_wait` returns the stored status.
 ///
 /// The caller must be the supervisor's only waiter, so the id that `kill` signals names the
 /// supervisor until a poll of `stopped` reaps it.
 ///
 /// # Errors
 ///
-/// `stopped` returns the error of a failed poll or of the kill.
-fn stopped(supervisor: &mut Child) -> io::Result<bool> {
+/// `stopped` returns the error of a failed poll or of the kill, and behind the supervisor's kill
+/// and the poll for its exit the error of [`kill_tools`].
+fn stopped(supervisor: &mut Child) -> io::Result<Left> {
     drop(supervisor.stdin.take());
     if process::exited_within(supervisor, SLACK, None)?.is_some() {
-        return Ok(true);
+        return Ok(Left::AtClose);
     }
+    let tools = kill_tools(supervisor.id());
     supervisor.kill()?;
-    Ok(process::exited_within(supervisor, GRACE, None)?.is_some())
+    let reaped = process::exited_within(supervisor, GRACE, None)?.is_some();
+    tools.map_err(|error| io::Error::other(format!("its children may run on: {error}")))?;
+    Ok(if reaped { Left::AtKill } else { Left::Unreaped })
+}
+
+/// `kill_tools` sends SIGKILL to the process group of each child of the running `supervisor`,
+/// which the caller holds unreaped. The supervisor starts its tool as the leader of a session,
+/// and so of a process group, of its own, which a SIGKILL to the supervisor alone leaves
+/// running. `kill_tools` first sends the supervisor SIGSTOP, so the supervisor reaps no child
+/// and each id read from `/proc/<supervisor>/task/<thread>/children` names that child at the
+/// kill. A child that leads no group is left to the end of the supervisor.
+///
+/// # Errors
+///
+/// `kill_tools` returns the error of the SIGSTOP, of a read under `/proc` and of a kill other
+/// than `ESRCH`.
+fn kill_tools(supervisor: u32) -> io::Result<()> {
+    let sent = |id: libc::pid_t, signal: libc::c_int| {
+        // SAFETY: `kill` takes two integers and reads no memory of this process.
+        match unsafe { libc::kill(id, signal) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    };
+    let id = libc::pid_t::try_from(supervisor).map_err(io::Error::other)?;
+    sent(id, libc::SIGSTOP)?;
+    for thread in std::fs::read_dir(format!("/proc/{supervisor}/task"))? {
+        let children = std::fs::read_to_string(thread?.path().join("children"))?;
+        for child in children.split_ascii_whitespace() {
+            let child: libc::pid_t = child.parse().map_err(io::Error::other)?;
+            match sent(-child, libc::SIGKILL) {
+                Err(error) if error.raw_os_error() != Some(libc::ESRCH) => return Err(error),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }

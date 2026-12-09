@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::starts::{Limit, SLACK, Starts};
+use super::starts::{AT_CLOSE, Limit, SLACK, Starts};
 use crate::paths::tests::Scratch;
 
 const BRIEF: Limit = Limit::new(NonZeroU32::new(5).unwrap(), 1 << 10);
@@ -125,13 +125,47 @@ fn a_supervisor_that_outlives_the_limit_and_the_slack_is_killed_and_reaped() {
     assert_eq!(
         refusal(&starts, second),
         format!(
-            "judge-x derive ran past its 1 s and its supervisor past {} s more",
-            SLACK.as_secs()
+            "judge-x derive ran past its 1 s and its supervisor past {slack} s more; its \
+             supervisor ended at a SIGKILL {slack} s behind that close",
+            slack = SLACK.as_secs()
         )
     );
     let recorded = fs::read_to_string(scratch.0.join("supervisor.pid")).expect("the id");
     let process = Path::new("/proc").join(recorded.trim());
     assert!(recorded.trim().parse::<u32>().is_ok() && !process.exists());
+}
+
+/// This supervisor starts a tool as the leader of a session of its own and then stops itself, so
+/// it reads no close of its standard input. The start kills the tool's group ahead of the
+/// supervisor, so within [`SLACK`] of the start's end the tool's `/proc/<pid>/stat` is gone or
+/// names a zombie, and the crash says that the supervisor ended at the SIGKILL.
+#[test]
+fn a_supervisor_killed_past_the_slack_leaves_no_tool_running() {
+    let scratch = Scratch::new("starts-tool");
+    let script = "setsid sleep 600 &\necho $! > \"$0.tool\"\nkill -STOP $$\n";
+    let starts = stand_in(&scratch, script);
+    let second = Limit::new(NonZeroU32::new(1).unwrap(), 1 << 10);
+    assert_eq!(
+        refusal(&starts, second),
+        format!(
+            "judge-x derive ran past its 1 s and its supervisor past {slack} s more; its \
+             supervisor ended at a SIGKILL {slack} s behind that close",
+            slack = SLACK.as_secs()
+        )
+    );
+    let tool = fs::read_to_string(scratch.0.join("supervisor.tool")).expect("the tool's id");
+    let stat = Path::new("/proc").join(tool.trim()).join("stat");
+    let runs = || {
+        fs::read_to_string(&stat).is_ok_and(|stat| {
+            let state = stat.rsplit_once(") ").map(|(_, rest)| &rest[..1]);
+            state != Some("Z")
+        })
+    };
+    let began = Instant::now();
+    while runs() && began.elapsed() < SLACK {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(tool.trim().parse::<u32>().is_ok() && !runs(), "{tool}");
 }
 
 /// At the end of the wait the start closes the supervisor's standard input and waits for the
@@ -147,7 +181,7 @@ fn a_supervisor_past_the_slack_gets_the_close_of_its_standard_input_before_any_k
     assert_eq!(
         refusal(&starts, second),
         format!(
-            "judge-x derive ran past its 1 s and its supervisor past {} s more",
+            "judge-x derive ran past its 1 s and its supervisor past {} s more{AT_CLOSE}",
             SLACK.as_secs()
         )
     );

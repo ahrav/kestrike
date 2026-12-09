@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::census::{CENSUS, judged};
-use super::starts::Starts;
+use super::starts::{AT_CLOSE, Starts};
 use super::starts_tests::stand_in;
 use crate::json;
 use crate::paths::tests::{Scratch, names_in};
@@ -534,7 +534,7 @@ fn the_census_restores_a_handler_with_its_flags_and_mask_and_hands_it_the_signal
     let crash = &result[0];
     assert!(
         crash.starts_with("Err(\"Crash: classify-atomics check --catalog=")
-            && crash.ends_with(" was interrupted by signal 1\")"),
+            && crash.ends_with(&format!(" was interrupted by signal 1{AT_CLOSE}\")")),
         "{crash}"
     );
     assert_eq!(
