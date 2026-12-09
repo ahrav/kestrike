@@ -32,7 +32,27 @@ fn record(name: &str) -> &'static [Value] {
     }
 }
 
-fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
+/// `FILES` holds the head, generated input rows, and the registry's files by blob.
+pub(super) static FILES: LazyLock<Value> = LazyLock::new(|| {
+    let text = fs::read_to_string(here().join("files_recorded.json")).expect("the rows read");
+    json::parse_unique(&text).unwrap_or_else(|error| panic!("files_recorded.json: {error}"))
+});
+
+pub(super) fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    match member(value, key) {
+        Value::Array(items) => items,
+        _ => panic!("{key} is a list"),
+    }
+}
+
+pub(super) fn os(value: &Value) -> std::ffi::OsString {
+    match value {
+        Value::String(text) => text.to_os().expect("a recorded text names bytes"),
+        _ => panic!("a recorded text"),
+    }
+}
+
+pub(super) fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
     match value {
         Value::Object(object) => object.get(key).unwrap_or_else(|| panic!("no member {key}")),
         _ => panic!("{key} of a value that is no object"),
@@ -69,7 +89,7 @@ fn runner_definitions_and_identifiers_match_the_recorded_answers() {
         "braces",
         "step-only",
     ] {
-        for entry in record(name) {
+        for entry in &record(name)[1..] {
             let request = member(entry, "request");
             let expected = member(member(entry, "answer"), "ok");
             match read(member(request, "ask")) {
@@ -106,6 +126,9 @@ pub(crate) fn string(text: &str) -> Value {
 }
 
 pub(crate) const ALL: [&str; 3] = ["Lifecycle", "Identity", "Recovery"];
+
+/// `MODEL_PROBES` counts probe calls for all three models with zero cited Rust paths.
+pub(super) const MODEL_PROBES: usize = 1 + 3 * ALL.len();
 
 pub(crate) fn object(value: &mut Value) -> &mut Object {
     match value {
@@ -272,7 +295,7 @@ impl Tree {
     }
 
     pub(crate) fn declared(label: &str) -> Self {
-        let tree = Self::new(label);
+        let mut tree = Self::new(label);
         let (models, registry) = declared_models("crates/planted/item.rs", "fn braces(");
         for (path, model) in models {
             fs::write(tree.path(&path), model).expect("the model is written");
@@ -324,30 +347,72 @@ impl Tree {
         self.runner_cases.extend(made_cases(runner, name));
     }
 
-    pub(super) fn file(&self, name: &str) {
-        let entry = RECORDED.get(name).expect("a recorded source");
-        let os = |value: &Value| match value {
-            Value::String(text) => text.to_os().expect("a recorded text names bytes"),
-            _ => panic!("a recorded text"),
-        };
-        let resolved = os(member(entry, "path"));
+    pub(super) fn file(&mut self, name: &str) {
+        let row = list(&FILES, "rows")
+            .iter()
+            .find(|row| *member(row, "name") == string(name))
+            .unwrap_or_else(|| panic!("no row {name}"));
+        self.plant(row);
+    }
+
+    /// `plant` writes the row's `planted` bytes at its `resolved` path under the root. For each
+    /// invalid UTF-8 byte, the row stores a surrogate that `Text::to_os` decodes into that byte. An
+    /// existing file at that path must hold the planted bytes.
+    pub(super) fn plant(&mut self, row: &Value) {
+        let name = member(row, "name");
+        let resolved = os(member(row, "resolved"));
         assert!(
             Path::new(&resolved)
                 .components()
                 .all(|part| matches!(part, std::path::Component::Normal(_))),
-            "{name} plants its file under the tree's root"
+            "{name:?} plants its file under the tree's root"
         );
         let path = self.root.join(resolved);
         let parent = path.parent().expect("a planted file has a directory");
         fs::create_dir_all(parent).expect("the planted file's directory is made");
-        let planted = os(member(entry, "text"));
-        let mut file = fs::OpenOptions::new()
+        let planted = os(member(row, "planted"));
+        match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
-            .expect("the source is created");
-        std::io::Write::write_all(&mut file, planted.as_encoded_bytes())
-            .expect("the source bytes are written");
+        {
+            Ok(mut file) => std::io::Write::write_all(&mut file, planted.as_encoded_bytes())
+                .expect("the planted file is written"),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => assert_eq!(
+                fs::read(&path).expect("the planted file reads"),
+                planted.as_encoded_bytes(),
+                "{name:?} plants other bytes over {}",
+                path.display()
+            ),
+            Err(error) => panic!("{}: {error}", path.display()),
+        }
+    }
+
+    pub(super) fn check(&self) -> Outcome {
+        self.check_with(&mut || false)
+    }
+
+    pub(super) fn check_with(&self, stop: &mut (dyn FnMut() -> bool + Send)) -> Outcome {
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn_scoped(scope, || check(&self.root, &self.runner_cases, stop))
+                .expect("the check's thread starts")
+                .join()
+                .expect("the check returns")
+        })
+    }
+
+    /// `probed` returns the outcome and the probe's call count. The probe returns `false` on each
+    /// call. The check calls the probe once after reading the registry, three times per model it reads,
+    /// and once before reading each cited Rust path.
+    pub(super) fn probed(&self) -> (Outcome, usize) {
+        let mut asks = 0_usize;
+        let outcome = self.check_with(&mut || {
+            asks += 1;
+            false
+        });
+        (outcome, asks)
     }
 
     pub(super) fn enroll(&self, path: Value, first: bool) {
@@ -393,21 +458,9 @@ pub(super) fn ended(line: &str) -> Outcome {
     Outcome::Ended(Text::from(line))
 }
 
-impl Tree {
-    pub(super) fn check(&self) -> Outcome {
-        self.check_with(&mut || false)
-    }
-
-    pub(super) fn check_with(&self, stop: &mut (dyn FnMut() -> bool + Send)) -> Outcome {
-        std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .stack_size(64 << 20)
-                .spawn_scoped(scope, || check(&self.root, &self.runner_cases, stop))
-                .expect("the check's thread starts")
-                .join()
-                .expect("the check returns")
-        })
-    }
+pub(super) fn passing_control(label: &str) {
+    let control = Tree::new(label);
+    assert_eq!(control.check(), lines(&[]));
 }
 
 pub(super) fn text(pieces: &[&str], code: u32) -> Text {

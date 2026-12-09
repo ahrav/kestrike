@@ -1,4 +1,5 @@
-//! File opens and verdicts for cited anchors.
+//! The anchor path and quote tests run in memory. The file-system tests use scratch directories and
+//! exercise swaps, links and write leases at the name of a cited file.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -18,6 +19,8 @@ fn mkfifo(path: &std::path::Path) {
     assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
 }
 
+/// The path rule refuses an empty path, which normalizes to `.`, and passes `.` itself, which a
+/// pure POSIX path keeps as its own normal form.
 #[test]
 fn the_anchor_path_rule_refuses_the_empty_path_and_passes_one_dot() {
     let spelled = |path: &str| super::anchor::spelled(&Text::from(path));
@@ -115,7 +118,7 @@ fn a_fifo_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
         let expected = if swapped {
             Opened::NoFile
         } else {
-            Opened::Text("one\n".to_owned())
+            Opened::Bytes(b"one\n".to_vec())
         };
         assert_eq!(read, expected, "{swapped}");
     }
@@ -129,41 +132,37 @@ fn text_of(path: &std::path::Path) -> super::anchor::Opened {
 /// distinguishes a read from the open file from a second lookup by name.
 #[test]
 fn the_read_is_of_the_tested_file_whatever_takes_its_name() {
-    use super::anchor::{Opened, Step, opened, opened_rust};
-    for read_file in [opened, opened_rust] {
-        for (taken_by_fifo, at) in [
-            (true, Step::Opened),
-            (false, Step::Opened),
-            (true, Step::Tested),
-            (false, Step::Tested),
-        ] {
-            let arm = format!("FIFO {taken_by_fifo}, at {at:?}");
-            let (scratch, path) = cited_text("links-pin");
-            let other = scratch.0.join("other");
-            if taken_by_fifo {
-                mkfifo(&other);
-            } else {
-                fs::write(&other, "two\n").expect("the second file is written");
-            }
-            let mut swap = |step: Step, _: Option<&fs::File>| {
-                if step == at {
-                    fs::rename(&other, &path).expect("the other entry takes the name");
-                }
-            };
-            let (read, released) =
-                deadline::within(&path, || read_file(&path, &mut || false, &mut swap));
-            assert!(!released, "{arm}: the read opens no FIFO");
-            assert_eq!(read, Opened::Text("one\n".to_owned()), "{arm}");
-            let (anew, released) =
-                deadline::within(&path, || read_file(&path, &mut || false, &mut |_, _| {}));
-            assert!(!released, "{arm}: the new open waits on no FIFO");
-            let named = if taken_by_fifo {
-                Opened::NoFile
-            } else {
-                Opened::Text("two\n".to_owned())
-            };
-            assert_eq!(anew, named, "{arm}");
+    use super::anchor::{Opened, Step, opened};
+    for (taken_by_fifo, at) in [
+        (true, Step::Opened),
+        (false, Step::Opened),
+        (true, Step::Tested),
+        (false, Step::Tested),
+    ] {
+        let arm = format!("FIFO {taken_by_fifo}, at {at:?}");
+        let (scratch, path) = cited_text("links-pin");
+        let other = scratch.0.join("other");
+        if taken_by_fifo {
+            mkfifo(&other);
+        } else {
+            fs::write(&other, "two\n").expect("the second file is written");
         }
+        let mut swap = |step: Step, _: Option<&fs::File>| {
+            if step == at {
+                fs::rename(&other, &path).expect("the other entry takes the name");
+            }
+        };
+        let (read, released) = deadline::within(&path, || opened(&path, &mut || false, &mut swap));
+        assert!(!released, "{arm}: the read opens no FIFO");
+        assert_eq!(read, Opened::Bytes(b"one\n".to_vec()), "{arm}");
+        let (anew, released) = deadline::within(&path, || text_of(&path));
+        assert!(!released, "{arm}: the new open waits on no FIFO");
+        let named = if taken_by_fifo {
+            Opened::NoFile
+        } else {
+            Opened::Bytes(b"two\n".to_vec())
+        };
+        assert_eq!(anew, named, "{arm}");
     }
 }
 
@@ -191,10 +190,10 @@ fn a_link_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
         let expected = if linked {
             Opened::NoFile
         } else {
-            Opened::Text("two\n".to_owned())
+            Opened::Bytes(b"two\n".to_vec())
         };
         assert_eq!(read, expected, "{linked}");
-        assert_eq!(text_of(&outside), Opened::Text("two\n".to_owned()));
+        assert_eq!(text_of(&outside), Opened::Bytes(b"two\n".to_vec()));
     }
 }
 
@@ -209,7 +208,7 @@ fn a_link_at_the_name_of_a_text_file_is_no_file() {
         std::os::unix::fs::symlink(to, &link).expect("the link is made");
         assert!(link.is_file(), "{name}: the link names a regular file");
         assert_eq!(text_of(&link), Opened::NoFile, "{name}");
-        assert_eq!(text_of(to), Opened::Text("one\n".to_owned()), "{name}");
+        assert_eq!(text_of(to), Opened::Bytes(b"one\n".to_vec()), "{name}");
     }
     drop(away);
 }
@@ -410,7 +409,7 @@ fn a_text_file_under_a_write_lease_is_read_once_the_lease_breaks() {
         false
     };
     let read = opened(&path, &mut probe, &mut |_, _| {});
-    assert_eq!(read, Opened::Text("one\n".to_owned()));
+    assert_eq!(read, Opened::Bytes(b"one\n".to_vec()));
     assert_eq!(
         broken,
         [true],
@@ -439,7 +438,7 @@ fn a_write_lease_that_stands_across_two_retries_is_waited_out() {
         }
     };
     let read = opened(&path, &mut probe, &mut count);
-    assert_eq!(read, Opened::Text("one\n".to_owned()));
+    assert_eq!(read, Opened::Bytes(b"one\n".to_vec()));
     assert_eq!(
         broken,
         [(1, true), (2, true), (3, true)],
@@ -486,6 +485,8 @@ fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
     for (stopping, ahead) in [(true, false), (false, false), (true, true), (false, true)] {
         let scratch = Scratch::new("links-lease-check");
         let root = scratch.0.join("root");
+        fs::create_dir(&root).expect("the root is made");
+        let root = fs::canonicalize(root).expect("the root resolves");
         for dir in ["verification/models", "tla", "docs"] {
             fs::create_dir_all(root.join(dir)).expect("a directory of the tree is made");
         }
@@ -554,49 +555,10 @@ fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
         );
         assert_eq!(
             asked, READINGS,
-            "{stopping} {ahead}: four checkpoints before the lease and one while it breaks"
+            "{stopping} {ahead}: one ask after the registry's read, three ahead of the model's \
+             steps, and one under the breaking lease"
         );
     }
-}
-
-#[test]
-fn a_rust_anchor_checks_the_stop_probe_while_its_lease_breaks() {
-    let scratch = Scratch::new("links-rust-lease");
-    let root = scratch.0.join("root");
-    for dir in ["verification/models", "tla", "docs"] {
-        fs::create_dir_all(root.join(dir)).expect("a directory of the tree is made");
-    }
-    fs::write(
-        root.join("verification/models/links.json"),
-        CITING.replace("cited.txt", "cited.rs"),
-    )
-    .expect("the registry is written");
-    fs::write(
-        root.join("tla/Lifecycle.tla"),
-        "---- MODULE Lifecycle ----\nA == TRUE\nNext == A\n====\n",
-    )
-    .expect("the model is written");
-    let cited = root.join("docs/cited.rs");
-    let Some(lease) = Lease::take(&cited, "fn one() {}\n") else {
-        eprintln!("the filesystem refuses a write lease, so the property is not exercised");
-        return;
-    };
-    let case = crate::tla_check::Case::new("lease", "M.cfg", "M.tla", "Lifecycle.tla", &["A"]);
-    let mut calls = 0;
-    let stopped = super::check(&root, std::slice::from_ref(&case), &mut || {
-        calls += 1;
-        calls == 5
-    });
-    assert_eq!((stopped, calls), (super::Outcome::Stopped, 5));
-    assert!(!lease.breaking(), "the source checkpoint precedes the open");
-    let outcome = super::check(&root, std::slice::from_ref(&case), &mut || lease.breaking());
-    assert_eq!(outcome, super::Outcome::Stopped);
-    assert!(lease.breaking(), "the stop follows a conflicting open");
-    lease.give_up();
-    assert_eq!(
-        super::check(&root, &[case], &mut || false),
-        super::Outcome::Refused(Vec::new())
-    );
 }
 
 /// A writerless FIFO takes the name at the probe's first call, while the lease is held. The name
@@ -741,7 +703,7 @@ fn the_read_of_a_text_file_is_a_blocking_one() {
         }
     };
     let read = opened(&path, &mut || false, &mut see);
-    assert_eq!(read, Opened::Text("one\n".to_owned()));
+    assert_eq!(read, Opened::Bytes(b"one\n".to_vec()));
     assert_eq!(at_the_read, Some(false), "the flag is clear at the read");
     let control = fs::OpenOptions::new()
         .read(true)
@@ -749,73 +711,4 @@ fn the_read_of_a_text_file_is_a_blocking_one() {
         .open(&path)
         .expect("the cited file opens");
     assert!(nonblocking(&control), "the open sets the flag");
-}
-
-#[test]
-fn a_cache_hit_reads_no_source_and_an_alias_reads_the_replacement() {
-    use super::anchor::{Across, anchor};
-    use crate::json::{Object, Value};
-    use crate::measurement_frame::test_support::Opens;
-    let scratch = Scratch::new("links-cache");
-    let path = scratch.0.join("item.rs");
-    fs::write(&path, "fn one() {}\nfn two() {}\n").expect("the first source is written");
-    std::os::unix::fs::symlink("item.rs", scratch.0.join("alias.rs")).expect("the alias is made");
-    let mut cache = Across::default();
-    let mut cite = |name: &str, quote: &str| {
-        let mut row = Object::new();
-        row.insert("path", Value::String(name.into()));
-        row.insert("quote", Value::String(quote.into()));
-        anchor(
-            &mut || false,
-            &mut cache,
-            &scratch.0,
-            &Text::from("label"),
-            &row,
-        )
-    };
-    assert!(matches!(cite("item.rs", "fn one("), Ok(None)));
-    fs::write(&path, "fn new() {}\n").expect("the replacement is written");
-    let mut watch = Opens::of(&scratch.0);
-    assert!(matches!(cite("item.rs", "fn two("), Ok(None)));
-    assert!(watch.opened().is_empty());
-    assert!(matches!(cite("alias.rs", "fn new("), Ok(None)));
-    assert_eq!(watch.opened(), ["item.rs"]);
-    fs::remove_file(path).expect("the source is removed");
-    assert!(
-        matches!(cite("item.rs", "fn two("), Ok(Some(refusal)) if refusal == "label: item.rs is no file of the tree")
-    );
-}
-
-#[test]
-fn a_rust_decode_error_keeps_the_filename_bytes_in_the_outcome() {
-    use super::anchor::{Across, anchor};
-    use super::check::End;
-    use crate::json::{Object, Value};
-    use crate::text::text;
-    let scratch = Scratch::new("links-invalid-bytes");
-    let resolved = scratch.0.join(OsStr::from_bytes(b"x\xff.rs"));
-    fs::write(&resolved, b"\xff").expect("the invalid byte is written");
-    std::os::unix::fs::symlink(OsStr::from_bytes(b"x\xff.rs"), scratch.0.join("item.rs"))
-        .expect("the citation link is made");
-    let mut row = Object::new();
-    row.insert("path", Value::String("item.rs".into()));
-    row.insert("quote", Value::String("fn one(".into()));
-    let result = anchor(
-        &mut || false,
-        &mut Across::default(),
-        &scratch.0,
-        &Text::from("label"),
-        &row,
-    );
-    let Err(End::Line(line)) = result else {
-        panic!("the read ends the check");
-    };
-    assert_eq!(
-        line,
-        text!(
-            "label: item.rs cannot be read: ",
-            Text::from_os(resolved.as_os_str()),
-            " is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"
-        )
-    );
 }

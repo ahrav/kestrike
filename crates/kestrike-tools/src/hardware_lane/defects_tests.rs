@@ -1,14 +1,19 @@
 //! These tests check which defects `recorded_defects` reports for a single role's receipt. The first
-//! member of `defects_recorded.json` names the commit and the interpreter's release. A receipt test row
-//! names a base in `bases` and lists the edits to apply to it, and a row of `passing_summary` holds its
-//! arguments; each row records the return value or exception class for its inputs. One test checks the
-//! library's result against every recorded outcome. Other tests isolate individual defect messages with
-//! single edits, and cover inputs that yield an empty defect list, the order of reported defects, and
-//! each fault site.
+//! member of `defects_recorded.json` names the commit, the interpreter's release, the machine, the
+//! recording command, the blob ID of each loaded file and the recorder's program text. A receipt test
+//! row names a base in `bases` and lists the edits to apply to it, and a row of `passing_summary` holds
+//! its arguments; each row records the return value, or the exception's class and message, for its
+//! inputs. One test checks the library's result against every recorded outcome. Other tests isolate
+//! individual defect messages with single edits, and cover inputs that yield an empty defect list, the
+//! order of reported defects, and each fault site.
+//!
+//! A change that departs by intent from a rule these rows decide retires those rows in the same pull
+//! request and names them there with the reason. The retired rows stay in the repository's history.
 
 use std::sync::LazyLock;
 
 use super::POLL;
+use crate::hardware_lane::recorded::{fault_words, provenance};
 use crate::hardware_lane::{OBSERVER_SECONDS, passing_summary, recorded_defects};
 use crate::json::{self, Object, Value};
 use crate::text::Text;
@@ -131,40 +136,18 @@ fn texts(items: &[Text]) -> Value {
     Value::Array(items.iter().cloned().map(Value::String).collect())
 }
 
-/// `assert_fault` requires a `KeyError` fault to end with `` holds no `<key>` `` for the row's `key`,
-/// and a `ValueError` fault to contain "digits". For other classes it requires " stand" and no
-/// `KeyError` marker.
-fn assert_fault(fault: &Text, class: &Text, row: &Object) {
-    let fault = fault.to_string();
-    match class.to_string().as_str() {
-        "KeyError" => {
-            let key = match row.get("key") {
-                Some(Value::String(key)) => key.to_string(),
-                Some(Value::Integer(index)) => index.to_string(),
-                other => panic!("a KeyError row records its key, not {other:?}"),
-            };
-            assert!(
-                fault.ends_with(&format!(" holds no `{key}`")),
-                "{row:?}: {fault}"
-            );
-        }
-        "ValueError" => assert!(fault.contains("digits"), "{row:?}: {fault}"),
-        _ => assert!(
-            fault.contains(" stand") && !fault.contains(" holds no `"),
-            "{row:?}: {fault}"
-        ),
-    }
-}
-
-/// The test compares `json::text` output, so list order and defect wording must match the recording.
+/// The test compares `json::text` output, so list order and defect wording must match the recording. A
+/// raised row's fault ends with the words [`fault_words`] gives for the recorded class and message. The
+/// count of each function's returned and raised rows is pinned, so a removed row fails the test.
 #[test]
 fn every_row_returns_its_recorded_defects_or_a_fault_where_the_script_raised() {
     let Some(Value::Array(rows)) = RECORDED.get("rows") else {
         panic!("the recorded file holds its rows");
     };
-    let (mut returned, mut raised) = (0, 0);
+    let mut counts = [[0_usize; 2]; 2];
     for row in rows {
         let row = object(row);
+        let passing = matches!(row.get("function"), Some(Value::String(function)) if *function == "passing_summary");
         let result = match row.get("function") {
             Some(Value::String(function)) if *function == "recorded_defects" => {
                 let Some(Value::String(base)) = row.get("base") else {
@@ -186,16 +169,22 @@ fn every_row_returns_its_recorded_defects_or_a_fault_where_the_script_raised() {
         match (row.get("returned"), row.get("raised"), &result) {
             (Some(expected), None, Ok(value)) => {
                 assert_eq!(json::text(value), json::text(expected), "{row:?}");
-                returned += 1;
+                counts[usize::from(passing)][0] += 1;
             }
-            (None, Some(Value::String(class)), Err(fault)) => {
-                assert_fault(fault, class, row);
-                raised += 1;
+            (None, Some(Value::String(_)), Err(fault)) => {
+                let words = fault_words(row);
+                assert!(fault.to_string().ends_with(&words), "{row:?}: {fault}");
+                counts[usize::from(passing)][1] += 1;
             }
             _ => panic!("{row:?} gives {result:?}"),
         }
     }
-    assert_eq!((returned, raised), (257, 80));
+    assert_eq!(counts, [[235, 75], [22, 5]]);
+}
+
+#[test]
+fn the_recorded_file_names_the_commit_and_the_blobs_of_its_recording() {
+    assert_eq!(provenance(&RECORDED, "defects_recorded.json", &[]), Ok(()));
 }
 
 #[test]

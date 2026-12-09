@@ -5,6 +5,8 @@ use std::collections::HashSet;
 use crate::json::{self, Value};
 use crate::text::Text;
 
+use super::table::LINKS_SCRIPTS;
+
 /// The texts of a set of the values a document names; a number, a Boolean or `null` in the set equals no
 /// path, so the set keeps none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -82,6 +84,8 @@ pub(super) fn verus_sources(bytes: &[u8]) -> Option<Members> {
 pub(super) fn link_inputs(bytes: &[u8]) -> Option<Members> {
     let paths = crate::links::input_paths(bytes).ok()?;
     Some(Members {
-        texts: paths.collect(),
+        texts: paths
+            .chain(LINKS_SCRIPTS.into_iter().map(Text::from))
+            .collect(),
     })
 }

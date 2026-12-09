@@ -1,6 +1,5 @@
-use std::fs;
-
 use kestrike_tools::json::Value;
+use kestrike_tools::links::Outcome;
 
 use super::support::{MODEL, OUTSIDE, Tree, ended, lines, models_of, object, rows, string};
 
@@ -363,8 +362,6 @@ fn only_a_completing_unmodified_case_covers_an_action() {
 
 #[test]
 fn coverage_filters_by_target_before_reading_status_in_case_order() {
-    use kestrike_tools::links::Outcome;
-
     let foreign = |label| {
         let mut tree = Tree::new(label);
         let mut case = tree.runner_cases[0].clone();
@@ -399,8 +396,6 @@ fn coverage_filters_by_target_before_reading_status_in_case_order() {
 
 #[test]
 fn a_definition_refusal_can_be_preempted_and_missing_next_skips_two_probes() {
-    use kestrike_tools::links::Outcome;
-
     for stop in [false, true] {
         let tree = Tree::new("stop-before-definitions");
         std::fs::write(tree.path(MODEL), b"Next == A\n").unwrap();
@@ -445,6 +440,7 @@ fn empty_anchor_list() {
         );
         assert_eq!(tree.check(), ended(&refusal), "{name}");
     }
+    super::support::passing_control("empty-control");
 }
 
 #[test]
@@ -468,41 +464,37 @@ fn registry_that_drops_the_lifecycle_enrollment() {
             )
         );
     }
+    super::support::passing_control("dropped-control");
 }
 
 #[test]
-fn a_registry_breach_ends_at_the_row_shape() {
+fn a_registry_breach_ends_the_check_before_the_probe_is_asked() {
     let tree = Tree::new("breach");
     let at = tree.index("Done");
     tree.change_row("Done", |rows, at| {
         object(&mut rows[at]).remove("note");
     });
-    let expected = ended(&format!(
+    let line = format!(
         "verification/models/links.json: row {at} is not an object with ['kind', 'model', 'name', \
          'note'] among ['abstraction', 'anchors', 'kind', 'model', 'name', 'note']"
-    ));
-    let mut calls = 0;
-    let mut stop = || {
-        calls += 1;
-        true
-    };
-    assert_eq!(tree.check_with(&mut stop), expected);
-    assert_eq!(calls, 0);
-    let control = Tree::new("shape-stop-control");
-    let mut stop = || {
-        calls += 1;
-        true
-    };
-    assert_eq!(
-        control.check_with(&mut stop),
-        kestrike_tools::links::Outcome::Stopped
     );
-    assert_eq!(calls, 1);
+    let mut calls = 0_usize;
+    let outcome = tree.check_with(&mut || {
+        calls += 1;
+        true
+    });
+    assert_eq!((outcome, calls), (ended(&line), 0));
+    let control = Tree::new("breach-control");
+    let mut calls = 0_usize;
+    let outcome = control.check_with(&mut || {
+        calls += 1;
+        true
+    });
+    assert_eq!((outcome, calls), (Outcome::Stopped, 1));
 }
 
 #[test]
 fn the_path_rule_reads_dots_and_surrogates_as_the_name_test_and_the_encoding_give_them() {
-    use kestrike_tools::links::Outcome;
     use kestrike_tools::text::Text;
     let outside = |path: &Text| {
         Outcome::Refused(vec![kestrike_tools::text::Text::join(
@@ -707,6 +699,7 @@ fn a_registry_with_two_breaches_ends_at_the_first_rule() {
         tree.check(),
         ended("verification/models/links.json: tla/Lifecycle.tla is not enrolled for action rows")
     );
+    super::support::passing_control("two-breaches-control");
 }
 
 #[test]
@@ -767,6 +760,7 @@ fn a_root_spelled_with_two_slashes_or_a_dot_dot_part_reads_every_path_as_outside
         };
         assert_eq!(tree.check(), lines(&expected), "{spelling}");
     }
+    super::support::passing_control("root-spelling-control");
 }
 
 /// The link's target names a missing directory and then `..`. Its resolved path names
@@ -793,30 +787,4 @@ fn a_model_that_links_to_itself_is_outside_the_tree() {
     std::os::unix::fs::symlink("Loop.tla", tree.path("tla/Loop.tla")).expect("the link is made");
     tree.enroll(string("tla/Loop.tla"), true);
     assert_eq!(tree.check(), lines(&[&format!("tla/Loop.tla{OUTSIDE}")]));
-}
-
-#[test]
-fn a_model_path_with_a_nul_reads_as_outside_the_tree() {
-    let tree = Tree::new("nul");
-    tree.enroll(string("tla/\u{0}.tla"), false);
-    let refusal = "tla/\u{0}.tla: an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
-                   the TLC runner reads its models";
-    assert_eq!(tree.check(), lines(&[refusal]));
-    let control = Tree::new("nul-control");
-    control.enroll(string("tla/Absent.tla"), false);
-    assert_eq!(
-        control.check(),
-        ended("tla/Absent.tla cannot be read: No such file or directory (os error 2)")
-    );
-}
-
-#[test]
-fn a_model_without_next_before_one_that_is_no_utf8_gives_the_second_line_alone() {
-    let tree = Tree::new("two-faults");
-    tree.edit(MODEL, "\nNext ==\n", "\nStep ==\n");
-    fs::write(tree.path("tla/Identity.tla"), b"\xff").expect("the model is written");
-    assert_eq!(
-        tree.check(),
-        ended("tla/Identity.tla cannot be read: invalid utf-8 sequence of 1 bytes from index 0")
-    );
 }

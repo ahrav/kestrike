@@ -16,7 +16,7 @@ use crate::text::Text;
 fn the_rows_hold_the_hooks_checks_in_run_order() {
     let argvs: Vec<&[&str]> = ORDER.iter().map(|row| row.argv).collect();
     let expected: [&[&str]; 12] = [
-        &["python3", "scripts/test-select-tests.py"],
+        &["bash", "scripts/tool.sh", "select-tests", "check"],
         &["python3", "scripts/verify-receipts.py", "admit"],
         &["bash", "scripts/tool.sh", "judge-verus", "reconcile"],
         &["bash", "scripts/tool.sh", "model-links", "check"],
@@ -107,7 +107,10 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
         assert_eq!(row.check as usize, at);
         assert_eq!(
             row.image,
-            matches!(row.check, Check::Reconcile | Check::Links | Check::Replay),
+            matches!(
+                row.check,
+                Check::SelectTests | Check::Reconcile | Check::Links | Check::Replay
+            ),
             "{:?}",
             row.check
         );
@@ -116,6 +119,20 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             assert!(tool.is_some_and(|tool| !tool.is_empty()), "{:?}", row.argv);
         }
     }
+}
+
+#[test]
+fn a_tip_without_the_inventory_skips_the_selection_check() {
+    let none = Members::default();
+    let path = ["verification/control-less.json"];
+    let unheld = Held {
+        select_tests: false,
+        ..Held::default()
+    };
+    let skipped = checks_for(&path, Some(&none), Some(&none), false, unheld);
+    assert_eq!(skipped, [Check::Admit]);
+    let held = checks_for(&path, Some(&none), Some(&none), false, Held::default());
+    assert_eq!(held, [Check::SelectTests, Check::Admit]);
 }
 
 /// A judge script or a checker's `expected.json` selects the test selection: a name part is word
@@ -270,7 +287,9 @@ fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
         Some(members(&[
             "verification/models/links.json",
             "tla/Lifecycle.tla",
-            "c"
+            "c",
+            "scripts/judge-verus.py",
+            "scripts/judge-rc11.py",
         ]))
     );
     for (text, expected) in [
@@ -279,7 +298,6 @@ fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
         (r#"{"models": "", "rows": {}}"#, None),
         (r#"{"models": [], "rows": [{}]}"#, None),
         (r#"{"models": [], "rows": [{"anchors": ""}]}"#, None),
-        (r#"{"models": [{"path": 1}], "rows": []}"#, None),
         (r#"{"models": "x", "rows": []}"#, None),
         (r#"{"models": {"k": 1}, "rows": []}"#, None),
         (r#"{"models": [{}], "rows": []}"#, None),
@@ -295,6 +313,10 @@ fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
     ] {
         assert_eq!(link_inputs(text.as_bytes()), expected, "{text}");
     }
+    assert_eq!(
+        link_inputs(br#"{"models": [{"path": 1}], "rows": []}"#),
+        None
+    );
 }
 
 #[test]
@@ -306,8 +328,16 @@ fn a_repeated_link_path_runs_the_links_check() {
         1,
     );
     assert_ne!(duplicate, valid);
-    assert!(link_inputs(valid.as_bytes()).is_some());
-    assert_eq!(link_inputs(duplicate.as_bytes()), None);
+    let none = Members::default();
+    let path = ["crates/uncited.rs"];
+    let inputs = link_inputs(valid.as_bytes()).expect("valid registry");
+    assert!(selected(&path, Some(&none), Some(&inputs)).is_empty());
+    let inputs = link_inputs(duplicate.as_bytes());
+    assert!(inputs.is_none());
+    assert_eq!(
+        selected(&path, Some(&none), inputs.as_ref()),
+        [Check::Links]
+    );
 }
 
 /// The two samples a chaos test keeps, a run of 12 digits between spaces and three groups of four, match.
@@ -342,7 +372,7 @@ fn each_held_path_names_a_regular_file_of_the_checkout() {
     let regular =
         |path: &str| std::fs::symlink_metadata(top.join(path)).is_ok_and(|found| found.is_file());
     let held: Vec<&str> = ORDER.iter().filter_map(|row| row.held).collect();
-    assert_eq!(held.len(), 9, "{held:?}");
+    assert_eq!(held.len(), 10, "{held:?}");
     for path in held {
         assert!(regular(path), "{path}");
     }
@@ -356,7 +386,7 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
     assert_eq!(
         held,
         [
-            (Check::SelectTests, None),
+            (Check::SelectTests, Some("scripts/test-inventory.json")),
             (Check::Admit, None),
             (Check::Reconcile, None),
             (
@@ -390,10 +420,11 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
     );
 }
 
-/// Each selection input, and each path under the intake directory, selects the test selection and the
-/// receipt admission; a directory that only starts like the intake directory selects nothing. The four
-/// inputs that the suite tool's cases read select those cases too at a tip that holds them, so the
-/// selection is taken at a tip that holds none.
+/// Each selection input, each path under the intake directory and each path under the selector
+/// library's directory selects the test selection and the receipt admission; a directory that only starts
+/// like the intake directory or the selector's selects neither. The inputs that the suite tool's cases
+/// read select those cases too at a tip that holds them, so the selection is taken at a tip that holds
+/// none.
 #[test]
 fn each_admission_input_runs_its_checks() {
     let none = Members::default();
@@ -402,12 +433,10 @@ fn each_admission_input_runs_its_checks() {
         "scripts/test-inventory.json",
         "scripts/test-registry.json",
         "scripts/select-tests.py",
-        "scripts/test-select-tests.py",
         "verification/obligations.json",
         "verification/control-less.json",
         ".github/workflows/agent-checks.yml",
         "scripts/verify-receipts.py",
-        "scripts/classify-atomics.py",
         "verification/atomics/census.json",
         "quint/check.py",
         "verification/intake/dsw-4.json",
@@ -435,18 +464,76 @@ fn each_admission_input_runs_its_checks() {
     );
     assert!(
         selected(
-            &["crates/kestrike-tools/src/tla_check/properties.rs"],
+            &["crates/kestrike-tools/src/tla_check/mod.rs"],
             Some(&none),
             Some(&none)
         )
         .starts_with(&both)
     );
+    for path in [
+        "crates/kestrike-tools/src/selector/mod.rs",
+        "crates/kestrike-tools/src/selector/samples.json",
+    ] {
+        assert!(
+            selected(&[path], Some(&none), Some(&none)).starts_with(&both),
+            "{path}"
+        );
+        let unheld = Held {
+            suite: false,
+            ..Held::default()
+        };
+        let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
+        assert!(checks.contains(&Check::Suite), "{path}: {checks:?}");
+    }
+    let beside = selected(
+        &["crates/kestrike-tools/src/selector_tests.rs"],
+        Some(&none),
+        Some(&none),
+    );
+    assert!(!beside.contains(&Check::SelectTests), "{beside:?}");
+    assert!(!beside.contains(&Check::Suite), "{beside:?}");
+    for path in [
+        "crates/kestrike-tools/src/classify_atomics",
+        "crates/kestrike-tools/src/classify_atomics/judge.rs",
+        "crates/kestrike-tools/src/control_text/reader.rs",
+        "crates/kestrike-tools/src/tools/classify_atomics.rs",
+        "crates/kestrike-tools/src/production_text.rs",
+        "crates/kestrike-tools/src/rust_text.rs",
+    ] {
+        let checks = selected(&[path], Some(&none), Some(&none));
+        assert_eq!(
+            checks,
+            [Check::SelectTests, Check::Admit, Check::Links],
+            "{path:?}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/src/classify_atomics_x.rs",
+        "crates/kestrike-tools/src/classes.rs",
+    ] {
+        let checks = selected(&[path], Some(&none), Some(&none));
+        assert_eq!(checks, [Check::Links], "{path:?}");
+    }
     let outside = selected(
         &["verification/intake-old/dsw-4.json"],
         Some(&none),
         Some(&none),
     );
     assert_eq!(outside, []);
+}
+
+/// The suite tool's cases read the inventory, the registry and the catalog at the selector's own paths,
+/// so those paths are suite inputs.
+#[test]
+fn the_suite_inputs_are_the_selector_s_three_files() {
+    for path in [
+        crate::selector::INVENTORY,
+        crate::selector::REGISTRY,
+        crate::selector::CATALOG,
+    ] {
+        assert!(crate::hook::table::suite_input(path), "{path}");
+    }
+    assert!(!crate::hook::table::suite_input("scripts/select-tests.py"));
 }
 
 /// A path the inventory names or one under `verification/verus/` runs reconciliation, and an inventory
@@ -474,6 +561,9 @@ fn a_verus_source_change_runs_reconciliation() {
     assert_eq!(selected(&[], None, None), []);
 }
 
+/// A path the registry names and a file of `LINKS_SCRIPTS` select the links check, and a registry that
+/// could not be read selects it on any change. The TLC runner script, one of those files, selects the
+/// cases of its library module behind the links check at a tip that holds them.
 /// A change at or under the tools crate's library sources
 /// selects `Check::Links`, because that directory holds the check's own code and the crate modules it
 /// calls; where the path is also one of the links module, its tool root or the module's unit cases, it
@@ -486,24 +576,15 @@ fn a_verus_source_change_runs_reconciliation() {
 #[test]
 fn each_links_input_runs_its_checks_by_the_selection() {
     let none = Members::default();
-    let links = members(&["tla/M.tla"]);
+    let links = members(&["tla/M.tla", "scripts/judge-rc11.py"]);
     assert_eq!(
         selected(&["tla/M.tla"], Some(&none), Some(&links)),
         [Check::Links]
     );
     assert_eq!(selected(&["tla/Other.tla"], Some(&none), Some(&links)), []);
     assert_eq!(
-        selected(
-            &["crates/kestrike-tools/src/tla_check/properties.rs"],
-            Some(&none),
-            Some(&links)
-        ),
-        [
-            Check::SelectTests,
-            Check::Admit,
-            Check::Links,
-            Check::TlaCheck
-        ]
+        selected(&["scripts/judge-rc11.py"], Some(&none), Some(&links)),
+        [Check::SelectTests, Check::Admit, Check::Links]
     );
     assert_eq!(
         selected(&["scripts/judge-rc11.py"], Some(&none), Some(&none)),
@@ -516,7 +597,6 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     for path in [
         "crates/kestrike-tools/src/links",
         "crates/kestrike-tools/src/links/check.rs",
-        "crates/kestrike-tools/src/rust_text.rs",
         "crates/kestrike-tools/src/links_tests.rs",
         "crates/kestrike-tools/src/tools/model_links",
         "crates/kestrike-tools/src/tools/model_links/command.rs",
@@ -550,7 +630,6 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     );
     for path in [
         "crates/kestrike-tools/src",
-        "crates/kestrike-tools/src/rust_text.rs.orig",
         "crates/kestrike-tools/src/classes.rs",
         "crates/kestrike-tools/src/linksx/check.rs",
         "crates/kestrike-tools/src/links_tests.rs.orig",
@@ -575,6 +654,10 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     }
 }
 
+/// A change at or under either directory of the start helper selects the links cases at any tip and
+/// the game-day cases at a tip that holds them. The helper's module lies under the library's sources
+/// and selects the links check with them; the helper of the `tools` test executable selects the host
+/// stop cases with them. Both helper-directory rules match `restart` as a complete path component.
 #[test]
 fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it() {
     let none = Members::default();
@@ -589,12 +672,12 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&none)),
-            [Check::Links, Check::Gameday],
+            [Check::Links, Check::LinksSelfTest, Check::Gameday],
             "{path}"
         );
         assert_eq!(
             checks_for(&[path], Some(&none), Some(&none), false, unheld),
-            [Check::Links],
+            [Check::Links, Check::LinksSelfTest],
             "{path}"
         );
     }
@@ -605,12 +688,12 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&none)),
-            [Check::Gameday, Check::HostStop],
+            [Check::LinksSelfTest, Check::Gameday, Check::HostStop],
             "{path}"
         );
         assert_eq!(
             checks_for(&[path], Some(&none), Some(&none), false, unheld),
-            [Check::HostStop],
+            [Check::LinksSelfTest, Check::HostStop],
             "{path}"
         );
     }

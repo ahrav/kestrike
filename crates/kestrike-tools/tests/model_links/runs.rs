@@ -43,52 +43,6 @@ fn each_refusal_goes_to_standard_error_behind_the_prefix_and_exits_2() {
 }
 
 #[test]
-fn rust_anchor_verdicts_without_an_interpreter() {
-    let Value::Array(rows) = kestrike_tools::json::parse_unique(include_str!("rust-anchors.json"))
-        .expect("the recorded verdicts decode")
-    else {
-        panic!("the records are an array");
-    };
-    assert_eq!(rows.len(), 5);
-    for row in rows {
-        let Value::Object(row) = row else {
-            panic!("a record is an object")
-        };
-        let member = |key| row.get(key).expect("the record names the field");
-        let string = |key| match member(key) {
-            Value::String(text) => text.to_str().expect("a Unicode field"),
-            _ => panic!("{key} is a string"),
-        };
-        let name = string("name");
-        let tree = passing(name);
-        let path = tree.path("crates/planted/item.rs");
-        match member("source") {
-            Value::Null => fs::remove_file(&path).expect("the cited file is removed"),
-            Value::String(source) => fs::write(
-                &path,
-                source.to_os().expect("source bytes").as_encoded_bytes(),
-            )
-            .expect("the cited bytes are written"),
-            _ => panic!("a source is either missing or given as bytes"),
-        }
-        let output = check(&tree);
-        let code =
-            u64::try_from(output.status.code().expect("the command exits")).expect("an exit code");
-        assert_eq!(Value::Integer(code.into()), *member("exit"), "{name}");
-        let stderr = string("stderr").replace(
-            "{resolved}",
-            &kestrike_tools::text::Text::from_os(path.as_os_str()).to_string(),
-        );
-        assert_eq!(text(&output.stderr), stderr, "{name}");
-        assert_eq!(
-            text(&output.stdout),
-            if code == 0 { PASS } else { "" },
-            "{name}"
-        );
-    }
-}
-
-#[test]
 fn an_unreadable_registry_ends_the_check_with_one_line_and_exit_2() {
     let tree = Tree::new("tool-unreadable");
     fs::remove_file(tree.path(REGISTRY)).expect("the registry is removed");
@@ -117,7 +71,7 @@ fn the_root_is_read_from_root_its_prefix_and_its_equals_form_and_is_the_top_with
         let tree = passing(label);
         let args = form(tree.root.as_os_str());
         let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-        let output = run(&tree, &tree.scratch.0, &args);
+        let output = run(&tree.scratch.0, &args);
         assert_eq!(
             output.status.code(),
             Some(0),
@@ -127,11 +81,11 @@ fn the_root_is_read_from_root_its_prefix_and_its_equals_form_and_is_the_top_with
         assert_eq!(text(&output.stdout), PASS, "{label}");
     }
     let tree = passing("tool-top");
-    let output = run(&tree, &tree.root, &["check".as_ref()]);
+    let output = run(&tree.root, &["check".as_ref()]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), PASS);
     let control = passing("tool-top-control");
-    let output = run(&control, &control.scratch.0, &["check".as_ref()]);
+    let output = run(&control.scratch.0, &["check".as_ref()]);
     assert_eq!(output.status.code(), Some(2));
     assert!(
         text(&output.stderr).starts_with("model-links: unreadable verification/models/links.json"),
@@ -145,7 +99,6 @@ fn the_root_is_read_from_root_its_prefix_and_its_equals_form_and_is_the_top_with
 fn a_relative_root_and_a_root_behind_a_link_pass_once_resolved() {
     let tree = passing("tool-relative");
     let output = command(
-        &tree,
         &tree.root.join("docs"),
         &["check".as_ref(), "--root".as_ref(), "root".as_ref()],
     )
@@ -159,7 +112,6 @@ fn a_relative_root_and_a_root_behind_a_link_pass_once_resolved() {
     symlink(&tree.root, &linked).expect("the link to the root is made");
     let named = linked.clone().into_os_string();
     let output = run(
-        &tree,
         &tree.scratch.0,
         &["check".as_ref(), "--root".as_ref(), &named],
     );
@@ -168,7 +120,7 @@ fn a_relative_root_and_a_root_behind_a_link_pass_once_resolved() {
     let tree = passing("tool-linked-top");
     let linked = tree.scratch.0.join("linked");
     symlink(&tree.root, &linked).expect("the link to the root is made");
-    let output = run(&tree, &linked, &["check".as_ref()]);
+    let output = run(&linked, &["check".as_ref()]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), PASS);
 }
@@ -186,7 +138,7 @@ fn a_root_whose_walk_stops_at_a_looping_link_is_refused() {
         };
         symlink(target, tree.scratch.0.join("via")).expect("the link is made");
         let args: [&OsStr; 3] = ["check".as_ref(), "--root".as_ref(), "via/../root".as_ref()];
-        let output = command(&tree, &tree.scratch.0, &args)
+        let output = command(&tree.scratch.0, &args)
             .current_dir(&tree.scratch.0)
             .output()
             .expect("the binary starts");
@@ -218,7 +170,7 @@ fn a_missing_and_an_unknown_command_word_exit_2_with_the_usage() {
         ),
     ] {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-        let output = run(&tree, &tree.root, &args);
+        let output = run(&tree.root, &args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert_eq!(text(&output.stdout), "", "{args:?}");
         assert_eq!(
@@ -232,7 +184,7 @@ fn a_missing_and_an_unknown_command_word_exit_2_with_the_usage() {
 #[test]
 fn help_prints_the_usage_and_the_help_text_on_standard_output() {
     let tree = Tree::new("tool-help");
-    let output = run(&tree, &tree.root, &["-h".as_ref()]);
+    let output = run(&tree.root, &["-h".as_ref()]);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(text(&output.stderr), "");
     let help = text(&output.stdout);
@@ -258,11 +210,12 @@ fn help_prints_the_usage_and_the_help_text_on_standard_output() {
         "- a digest other than the item digest, printed beside the row and the anchor.",
         "These end the check with exit 2 and one line: a root that cannot be resolved or whose \
          walk stops at a looping link; a registry that cannot be read",
+        "a model the runner refuses to parse or a case with an unknown outcome.",
         "A pass shows that at the checked tree",
     ] {
         assert!(spaced.contains(part), "{part:?} in {help}");
     }
-    let output = run(&tree, &tree.root, &["check".as_ref(), "-h".as_ref()]);
+    let output = run(&tree.root, &["check".as_ref(), "-h".as_ref()]);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         text(&output.stdout),
@@ -279,7 +232,6 @@ fn cyclic_root() {
     symlink("cycle", tree.path("cycle2")).expect("the second link is made");
     let cycle = tree.path("cycle").into_os_string();
     let output = run(
-        &tree,
         &tree.scratch.0,
         &["check".as_ref(), "--root".as_ref(), &cycle],
     );
@@ -509,7 +461,7 @@ fn a_line_that_cannot_be_written_exits_120() {
             prepared(&tree);
             let args = args(tree.root.as_os_str());
             let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-            let mut started = command(&tree, &tree.scratch.0, &args);
+            let mut started = command(&tree.scratch.0, &args);
             let (out, err) = stream.given(sink.stdio(label));
             let output = started
                 .stdout(out)
@@ -530,8 +482,8 @@ fn a_line_that_cannot_be_written_exits_120() {
     }
 }
 
-/// The soft file size limit of [`a_line_appended_to_a_file_at_the_file_size_limit_exits_120`], which
-/// the tool's child inherits.
+/// The soft file size limit that [`a_line_appended_to_a_file_at_the_file_size_limit_exits_120`] sets
+/// on the tool.
 const FILE_LIMIT: usize = 1 << 20;
 
 #[test]
@@ -554,7 +506,7 @@ fn a_line_appended_to_a_file_at_the_file_size_limit_exits_120() {
             );
             let root = tree.root.clone().into_os_string();
             let args: [&OsStr; 3] = ["check".as_ref(), "--root".as_ref(), &root];
-            let mut tool = command(&tree, &tree.scratch.0, &args);
+            let mut tool = command(&tree.scratch.0, &args);
             let soft = limited.then(|| u64::try_from(FILE_LIMIT).expect("the limit fits"));
             started(&mut tool, libc::SIG_DFL, soft);
             let (out, err) = stream.given(appended);

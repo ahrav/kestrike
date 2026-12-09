@@ -129,12 +129,13 @@ fn made(path: &Path) {
 /// with `body` below its `#!/bin/sh` line. If the caller supplies `tool`, `builder` writes `tool` to
 /// `<root>/<label>/tool`, and `bash` first links `$3/host/debug/kestrike-tools` to that file, `$3`
 /// being the directory the launcher's `--fresh-build` names. `builder` returns `<root>/<label>`,
-/// which belongs first on the verifier's `PATH`.
+/// which belongs first on the verifier's `PATH`. The stand-in runs census checks with the test build.
 fn builder(fixture: &Fixture, label: &str, tool: Option<&str>, body: &str) -> PathBuf {
     let dir = fixture.scratch(label);
     made(&dir);
-    let mut script = String::from(
-        "#!/bin/sh\n[ \"$2\" = --fresh-build ] && [ \"$4\" = scan-tag-compare ] && [ \"$5\" = limits ] || exit 66\n",
+    let mut script = format!(
+        "#!/bin/sh\nif [ \"$2\" = bounded-start ] && [ \"$8\" = classify-atomics ]; then\n    top=${{1%/scripts/tool.sh}}\n    shift\n    exec {} \"$top\" \"$@\"\nfi\n[ \"$2\" = --fresh-build ] && [ \"$4\" = scan-tag-compare ] && [ \"$5\" = limits ] || exit 66\n",
+        quoted(Path::new(BINARY)),
     );
     if let Some(tool) = tool {
         let path = dir.join("tool");

@@ -8,8 +8,8 @@
 //! character outside ASCII.
 //!
 //! [`utf8_text`] and [`source_text`] read a file and decode it; [`utf8_decoded`] and
-//! [`source_decoded`] decode bytes already read. The crate's `source_file` reads and closes a supplied
-//! descriptor. The source readers and decoder convert CRLF to LF and keep lone carriage returns.
+//! [`source_decoded`] decode bytes already read, and the two `source` functions read each `\r\n` as
+//! `\n`.
 
 use std::fmt;
 use std::fs::File;
@@ -23,7 +23,7 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled, is_digit, is_word};
 use crate::fixtures::close;
 use crate::ownership::PathError;
-use crate::text::{Text, text};
+use crate::text::Text;
 
 pub static IGNORE: LazyLock<Regex> = LazyLock::new(|| {
     // `edge` matches a Python `\W` separator beside `ignore` within the attribute, a character outside
@@ -157,23 +157,18 @@ impl UnclosedComment {
     pub fn line(&self) -> usize {
         self.line
     }
-
-    /// Names the comment with the cited text’s code points and its one-based line.
-    pub(crate) fn at_name(&self, name: &Text) -> Text {
-        text!(
-            name,
-            ":",
-            self.line,
-            " opens a block comment that never closes"
-        )
-    }
 }
 
 /// `Display` keeps the caller's spelling of the path and writes each byte outside UTF-8 as Python's
 /// `backslashreplace` writes it.
 impl fmt::Display for UnclosedComment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.at_name(&Text::from_os(self.path.as_os_str())).fmt(f)
+        write!(
+            f,
+            "{}:{} opens a block comment that never closes",
+            Text::from_os(self.path.as_os_str()),
+            self.line
+        )
     }
 }
 
@@ -260,7 +255,7 @@ impl fmt::Display for NotUtf8 {
 
 impl std::error::Error for NotUtf8 {}
 
-/// A read, close or UTF-8 decode failure from a file-based source reader.
+/// Why [`utf8_text`] or [`source_text`] gives no text.
 #[derive(Debug)]
 pub enum Unreadable {
     /// An open, a read or the close failed. The error is the operating system's, or one with no errno,
@@ -330,19 +325,12 @@ fn utf8_closed(
     path: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<String, Unreadable> {
-    let file = File::open(path).map_err(|error| Unreadable::Io(PathError::new(path, error)))?;
-    decoded_file(path, file, close)
-}
-
-fn decoded_file(
-    path: &Path,
-    mut file: File,
-    close: impl FnOnce(File) -> io::Result<()>,
-) -> Result<String, Unreadable> {
     let failed = |error| Unreadable::Io(PathError::new(path, error));
+    let mut file = File::open(path).map_err(failed)?;
     let read = read_whole(&mut file);
     close(file).map_err(failed)?;
-    utf8_decoded(path, read.map_err(failed)?).map_err(Unreadable::NotUtf8)
+    let bytes = read.map_err(failed)?;
+    utf8_decoded(path, bytes).map_err(Unreadable::NotUtf8)
 }
 
 const BLOCK: usize = 1 << 16;
@@ -370,14 +358,7 @@ fn read_whole(file: &mut File) -> io::Result<Vec<u8>> {
 /// `source_text` returns [`Unreadable::Io`] for a failed open, read or close and
 /// [`Unreadable::NotUtf8`] for invalid UTF-8.
 pub fn source_text(path: &Path) -> Result<String, Unreadable> {
-    let file = File::open(path).map_err(|error| Unreadable::Io(PathError::new(path, error)))?;
-    source_file(path, file)
-}
-
-/// Reads and closes an already opened Rust source, with the same decoding as [`source_text`].
-/// `path` names the source in I/O and encoding errors.
-pub(crate) fn source_file(path: &Path, file: File) -> Result<String, Unreadable> {
-    decoded_file(path, file, close).map(crlf_as_lf)
+    utf8_text(path).map(crlf_as_lf)
 }
 
 fn next_token(text: &str, start: usize) -> Option<(Token, usize, usize)> {

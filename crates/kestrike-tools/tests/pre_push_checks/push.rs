@@ -2,7 +2,7 @@
 //! `python3` first on `PATH`, and a push that starts the built binary as `pre-push-checks origin url` with
 //! one ref line per pair of commits on standard input.
 //!
-//! The stand-in, a POSIX `sh` program, reads its arguments as `python3 [-I] SCRIPT ARGUMENT...`. A script
+//! The stand-in is a POSIX `sh` program named `python3`. A script
 //! missing in the working directory exits 2, as the interpreter does. A script that holds a line
 //! `sys.exit(N)` exits `N` and logs nothing. Any other script appends `NAME ARGUMENT...` to the file
 //! `STUB_LOG` names, `NAME` being the script's file name, appends the same line to `STUB_LOG.isolated`
@@ -386,7 +386,18 @@ pub fn reconcile_line(tip: &str) -> String {
 
 pub const RECONCILE_PASSED: &str = "judge-verus: the trust inventory matches its sources\n";
 
+pub fn links_line(tip: &str) -> String {
+    format!(
+        "pre-push: {}: bash scripts/tool.sh model-links check\n",
+        &tip[..12]
+    )
+}
+
 impl Run {
+    pub fn linked(&self, tip: &str) -> bool {
+        self.stderr.contains(&links_line(tip))
+    }
+
     pub fn reconciled(&self, tip: &str) -> bool {
         let announced = self.stderr.contains(&reconcile_line(tip));
         if !announced || !cfg!(target_os = "linux") {
@@ -447,9 +458,11 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    /// `new` builds the self-test's repository: the selection, admission and reconciliation scripts as
-    /// stubs, a Verus inventory that names `crates/v.rs`, a plain Rust file and the test inventory, with
-    /// `origin/main` at that commit.
+    /// `new` builds the self-test's repository: the admission script and `scripts/judge-verus.py` as
+    /// stubs, a Verus declaration and an inventory whose digest matches `crates/v.rs`, and a plain Rust
+    /// file, with `origin/main` at that commit. The admission is the one check of this tree that starts
+    /// `python3`. The tool's own image runs the Verus reconciliation on this tree, and the test
+    /// selection's check only at a tip to which a case commits a test inventory.
     pub fn new() -> Self {
         Self::with(&[])
     }
@@ -540,7 +553,6 @@ impl Fixture {
         fixture.git(&["init", "-q", "-b", "main", "--template="]);
         unpacked(&fixture.repo);
         fixture.base = fixture.commit(&[
-            ("scripts/test-select-tests.py", STUB),
             ("scripts/verify-receipts.py", STUB),
             ("scripts/judge-verus.py", STUB),
             ("verification/verus/expected.json", VERUS_DECLARATION),
@@ -548,7 +560,6 @@ impl Fixture {
             (VERUS_PACKAGE, ""),
             ("crates/v.rs", "v\n"),
             ("crates/plain.rs", "p\n"),
-            ("scripts/test-inventory.json", "{}"),
             ("Cargo.toml", "[workspace]\n"),
         ]);
         let base = fixture.base.clone();

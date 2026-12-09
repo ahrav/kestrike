@@ -2,25 +2,84 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::process::{Command, Stdio};
 
-use super::{BINARY, REFUSED, refusing};
+use super::{BINARY, PASS, REFUSED, refusing, text};
 use crate::chaos_receipt_replay::streams::{polling, sleeps_and_wakes, watchable};
 use crate::links::support::Tree;
 use crate::pre_push_checks::push::{Tool, finished, waited};
 
-#[path = "lease.rs"]
-mod lease;
+/// What the check of an arm's tree gives: a pass, or the refusal of each row in `REFUSED`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Passes,
+    Refuses,
+}
 
-fn after_signal_defaults(tree: &Tree) -> Command {
-    let mut start = Command::new("/usr/bin/env");
-    start
+fn tree(verdict: Verdict) -> Tree {
+    let tree = Tree::declared("tool-signal");
+    if verdict == Verdict::Refuses {
+        refusing(&tree);
+    }
+    tree
+}
+
+/// `held` starts `sh` with SIGINT, SIGHUP and SIGTERM at their default actions and `blocked` blocked.
+/// The shell makes the file `held` in the scratch directory, which `held` waits for, then waits for
+/// a line or EOF and execs the tool in place, so the pinned child is the tool, and a signal the case
+/// sends once `held` returns stays pending across the exec until the tool's handlers unblock it.
+fn held(tree: &Tree, blocked: &str) -> Tool {
+    let marker = tree.scratch.0.join("held");
+    let child = Command::new("/usr/bin/env")
         .arg("--default-signal=INT,HUP,TERM")
+        .arg(format!("--block-signal={blocked}"))
+        .args(["/bin/sh", "-c", ": > \"$0\"; read -r go; exec \"$@\""])
+        .arg(&marker)
         .arg(BINARY)
+        .arg(&tree.scratch.0)
+        .args(["model-links", "check", "--root"])
         .arg(&tree.root)
-        .args(["model-links", "check"])
         .env_clear()
-        .env("PATH", &tree.scratch.0)
-        .stdin(Stdio::null());
-    start
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("env starts");
+    let tool = Tool::from(child);
+    assert!(waited(|| marker.exists()), "the shell reaches its read");
+    tool
+}
+
+/// The tool's handlers record a signal that is pending at their installation: the tool prints
+/// neither a pass nor a refusal and exits 128 plus the signal's number. Each signalled arm has a
+/// matching control that prints the expected verdict on a fresh tree.
+#[test]
+fn a_signal_pending_at_the_start_prints_no_line_and_exits_128_plus_its_number() {
+    let arms = [
+        (libc::SIGTERM, "TERM", Verdict::Passes),
+        (libc::SIGINT, "INT", Verdict::Passes),
+        (libc::SIGHUP, "HUP", Verdict::Refuses),
+    ];
+    for (signal, name, verdict) in arms {
+        for sent in [true, false] {
+            let tree = tree(verdict);
+            let tool = held(&tree, name);
+            let pin = tool.pinned();
+            if sent {
+                assert_eq!(pin.signal(signal).ok(), Some(true), "{name}");
+            }
+            let run = finished(tool);
+            pin.released();
+            let expected = match (sent, verdict) {
+                (true, _) => (Some(128 + signal), String::new(), String::new()),
+                (false, Verdict::Passes) => (Some(0), PASS.to_owned(), String::new()),
+                (false, Verdict::Refuses) => (Some(2), String::new(), REFUSED.concat()),
+            };
+            assert_eq!(
+                (run.code, run.stdout, run.stderr),
+                expected,
+                "{name} {sent}"
+            );
+        }
+    }
 }
 
 fn queued(reader: &io::PipeReader) -> usize {
@@ -76,33 +135,39 @@ fn drained(reader: &mut io::PipeReader) -> Vec<u8> {
 }
 
 /// The tool's standard error is a pipe that the case filled, so the first refusal waits. When
-/// `watchable(tool)` succeeds, the test waits for a one-descriptor poll, which is the tool's wait for
-/// room in its stream. When it fails, the test waits for
-/// `sleeps_and_wakes(tool)`. A SIGTERM then ends the tool with exit 143 and the pipe holds the filler
-/// alone. In the control the case reads the filler, and the tool writes both refusals and exits 2.
+/// `watchable(id)` succeeds, the test waits for a one-descriptor poll, which is the tool's wait for
+/// room in the pipe. If `watchable(id)` returns `Err`, the test waits for `sleeps_and_wakes(id)`. A
+/// SIGTERM then ends the tool with exit 143 and the pipe holds the filler alone. In the control the
+/// case reads the filler, and the tool writes both refusals and exits 2.
 #[test]
 fn a_sigterm_while_a_line_waits_for_a_full_pipe_exits_143_with_the_line_unwritten() {
     for signalled in [true, false] {
         let (mut reader, writer, size) = one_page();
-        let tree = Tree::declared("tool-signal");
-        refusing(&tree);
-        let child = after_signal_defaults(&tree)
+        let tree = tree(Verdict::Refuses);
+        let child = Command::new("/usr/bin/env")
+            .arg("--default-signal=INT,HUP,TERM")
+            .arg(BINARY)
+            .arg(&tree.scratch.0)
+            .args(["model-links", "check", "--root"])
+            .arg(&tree.root)
+            .env_clear()
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(writer))
             .spawn()
-            .expect("the tool starts");
-        let handle = Tool::from(child);
-        let pin = handle.pinned();
-        let tool = u32::try_from(pin.pid).expect("a process id is positive");
-        match watchable(tool) {
+            .expect("env starts");
+        let tool = Tool::from(child);
+        let pin = tool.pinned();
+        let id = tool.id();
+        match watchable(id) {
             Ok(polls) => assert!(
-                waited(|| polling(tool, polls).expect("the tool's system call reads")),
+                waited(|| polling(id, polls).expect("the tool's system call reads")),
                 "{signalled}: the tool polls one descriptor, as its wait for room in the pipe does"
             ),
             Err(reason) => {
                 eprintln!("the look at the tool's system call is passed over: {reason}");
                 assert!(
-                    waited(|| sleeps_and_wakes(tool)),
+                    waited(|| sleeps_and_wakes(id)),
                     "{signalled}: the tool sleeps and wakes, as its wait for room in the pipe does"
                 );
             }
@@ -127,12 +192,119 @@ fn a_sigterm_while_a_line_waits_for_a_full_pipe_exits_143_with_the_line_unwritte
             (2, REFUSED.concat().into_bytes())
         };
         let left = drained(&mut reader);
-        let run = finished(handle);
+        let run = finished(tool);
         assert_eq!(
             (run.code, left),
             (Some(expected.0), expected.1),
             "{signalled}"
         );
         assert_eq!(run.stdout, "", "{signalled}");
+    }
+}
+
+/// The tool performs the check entirely in its own process, so the default and ignored SIGCHLD
+/// dispositions yield the same exit status and output.
+#[test]
+fn a_start_with_sigchld_ignored_checks_as_one_with_the_default_action() {
+    for disposition in ["--default-signal=CHLD", "--ignore-signal=CHLD"] {
+        let tree = Tree::declared("tool-sigchld");
+        let output = Command::new("/usr/bin/env")
+            .arg(disposition)
+            .arg(BINARY)
+            .arg(&tree.scratch.0)
+            .args(["model-links", "check", "--root"])
+            .arg(&tree.root)
+            .env_clear()
+            .stdin(Stdio::null())
+            .output()
+            .expect("env starts");
+        assert_eq!(
+            (
+                output.status.code(),
+                text(&output.stdout),
+                text(&output.stderr)
+            ),
+            (Some(0), PASS, ""),
+            "{disposition}"
+        );
+    }
+}
+
+/// The value of `F_SETSIG` in Linux's `fcntl.h`.
+const F_SETSIG: libc::c_int = 10;
+
+/// The case holds a write lease on the cited Rust file, so the tool's open of it fails with
+/// `EWOULDBLOCK` and the check waits, asking its probe at each retry. A SIGTERM in that wait ends
+/// the tool with exit 143 and both streams empty while the lease still stands. In the control the
+/// case gives the lease up, and the tool prints the pass. The kernel sends the lease's break signal
+/// as SIGURG, which the test process ignores by default.
+#[test]
+fn a_sigterm_while_a_cited_rust_file_is_under_a_write_lease_exits_143_with_no_line() {
+    use std::os::unix::fs::OpenOptionsExt;
+    for signalled in [true, false] {
+        let tree = Tree::declared("tool-lease");
+        let cited = tree.path("crates/planted/item.rs");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&cited)
+            .expect("the cited file opens");
+        // SAFETY: `file` keeps the descriptor open, and each command takes an integer argument.
+        let leased = unsafe {
+            assert_eq!(libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG), 0);
+            libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK)
+        };
+        if leased != 0 {
+            eprintln!(
+                "the filesystem refuses a write lease, so the property is not exercised: {}",
+                io::Error::last_os_error()
+            );
+            return;
+        }
+        // SAFETY: `file` keeps the descriptor open, and `F_GETLEASE` takes no argument.
+        let breaking =
+            || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLEASE) } != libc::F_WRLCK;
+        let child = Command::new("/usr/bin/env")
+            .arg("--default-signal=INT,HUP,TERM")
+            .arg(BINARY)
+            .arg(&tree.scratch.0)
+            .args(["model-links", "check", "--root"])
+            .arg(&tree.root)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("env starts");
+        let tool = Tool::from(child);
+        let pin = tool.pinned();
+        assert!(
+            waited(breaking),
+            "{signalled}: the tool's open breaks the lease"
+        );
+        assert!(!pin.ended(), "{signalled}: the tool waits under the lease");
+        let expected = if signalled {
+            assert_eq!(pin.signal(libc::SIGTERM).ok(), Some(true));
+            assert!(waited(|| pin.ended()), "the signal ends the tool's wait");
+            let second = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&cited);
+            assert_eq!(
+                second.map(drop).map_err(|error| error.raw_os_error()),
+                Err(Some(libc::EWOULDBLOCK)),
+                "the lease still stands at the tool's end"
+            );
+            (Some(128 + libc::SIGTERM), String::new(), String::new())
+        } else {
+            // SAFETY: `file` keeps the descriptor open, and the command takes an integer argument.
+            let given_up =
+                unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+            assert_eq!(given_up, 0, "{}", io::Error::last_os_error());
+            (Some(0), PASS.to_owned(), String::new())
+        };
+        let run = finished(tool);
+        pin.released();
+        assert_eq!((run.code, run.stdout, run.stderr), expected, "{signalled}");
     }
 }

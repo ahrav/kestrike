@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::anchor::{Across, anchor, walked_under};
+use super::anchor::{Across, anchor, resolved_under};
 use super::next;
 use super::registry::{self, ACTION, Model, Registry};
 use crate::text::{Text, text};
@@ -14,7 +14,8 @@ pub enum Outcome {
     Refused(Vec<Text>),
     /// The one line that ends the check, in place of every refusal gathered before it.
     Ended(Text),
-    /// The stop probe returned true.
+    /// `stop` returned `true` after the registry's read, before a library step, before the read of a
+    /// cited Rust file, or during a cited file's write-lease wait.
     Stopped,
 }
 
@@ -31,22 +32,24 @@ pub(super) enum End {
 /// `check` treats an enrolled model or anchor file as outside the tree when path resolution stops
 /// at a symlink cycle. A row's anchor passes when its tree-relative path is in normal form and
 /// resolves to a regular file under `root`, its quote matches exactly once in that file, and its
-/// digest, if present, equals the digest of the Rust item the quote opens.
+/// digest, if present, equals the digest of the Rust item the quote opens. For `.rs` files, `check`
+/// counts a match when its span contains a non-whitespace character in the masked text:
+/// [`crate::rust_text::code_text`] blanks each comment, and [`crate::rust_text::masked_literals`]
+/// blanks each string and character literal behind its opening quote, and each raw literal behind
+/// its `r`; a `b` or `c` prefix stays. In every other file, `check` counts each occurrence of the
+/// quote.
 ///
-/// A citation ending in `.rs` matches against comment-blanked text. A matching span counts when
-/// its literal-masked view contains a non-whitespace character, including a preserved opener or
-/// adjacent code. Every occurrence in other files' UTF-8 text counts after newline normalization.
-/// A successful registry read reaches the first stop probe. Later probes run at model steps,
-/// ahead of each uncached Rust read, and after a conflicting open during a write-lease wait.
+/// `check` combines coverage from unmodified cases whose expected exit status is zero.
+///
+/// `check` asks `stop` once after the registry's read, once ahead of each of a model's three
+/// library steps, once ahead of the read of each cited Rust file, and at each retry of a cited
+/// file's write-lease wait. `check` runs in the caller's process.
 #[must_use]
 pub fn check(root: &Path, cases: &[Case], stop: &mut dyn FnMut() -> bool) -> Outcome {
     let registry = match registry::read(root) {
         Ok(registry) => registry,
         Err(line) => return Outcome::Ended(line),
     };
-    if stop() {
-        return Outcome::Stopped;
-    }
     match judge(root, &registry, cases, stop) {
         Err(End::Stopped) => Outcome::Stopped,
         Err(End::Line(line)) => Outcome::Ended(line),
@@ -60,6 +63,7 @@ fn judge(
     cases: &[Case],
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<Text>, End> {
+    live(stop)?;
     let mut refusals = Vec::new();
     let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
     for model in &registry.models {
@@ -80,7 +84,8 @@ fn judge(
             Ok(read) => read,
             Err(reason) => return Err(End::Line(text!(path, " cannot be read: ", reason))),
         };
-        let Some((body, defined)) = actions(stop, &model_text)? else {
+        live(stop)?;
+        let Some((body, defined)) = actions(&model_text)? else {
             refusals.push(text!(path, ": the model defines no Next"));
             continue;
         };
@@ -91,7 +96,8 @@ fn judge(
             ));
             continue;
         };
-        let (defined, unnamed) = named(stop, &body, &defined)?;
+        live(stop)?;
+        let (defined, unnamed) = named(&body, &defined);
         for piece in unnamed {
             refusals.push(text!(
                 path,
@@ -100,7 +106,8 @@ fn judge(
                 " of Next names no definition or takes a step of its own"
             ));
         }
-        let covered = coverage(stop, &name, cases)?;
+        live(stop)?;
+        let covered = coverage(&name, cases)?;
         for action in defined.difference(&covered) {
             refusals.push(text!(
                 path,
@@ -185,21 +192,22 @@ fn judge(
     Ok(refusals)
 }
 
+pub(super) fn live(stop: &mut dyn FnMut() -> bool) -> Result<(), End> {
+    if stop() { Err(End::Stopped) } else { Ok(()) }
+}
+
 fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
     let (head, name) = path.rpartition(b'/');
     if head != "tla" || name.is_empty() || name == "." {
         return None;
     }
-    walked_under(root, path)?;
+    resolved_under(root, path)?;
     Some((name, path.to_os()?))
 }
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);
 
-fn actions(stop: &mut dyn FnMut() -> bool, module: &str) -> Result<Option<NextBody>, End> {
-    if stop() {
-        return Err(End::Stopped);
-    }
+fn actions(module: &str) -> Result<Option<NextBody>, End> {
     let parsed = definitions(module).map_err(|error| {
         End::Line(text!(
             "the TLC runner refuses the model: ",
@@ -220,14 +228,7 @@ fn actions(stop: &mut dyn FnMut() -> bool, module: &str) -> Result<Option<NextBo
     }))
 }
 
-fn named(
-    stop: &mut dyn FnMut() -> bool,
-    body: &[u32],
-    defined: &BTreeSet<Text>,
-) -> Result<(BTreeSet<Text>, Vec<Text>), End> {
-    if stop() {
-        return Err(End::Stopped);
-    }
+fn named(body: &[u32], defined: &BTreeSet<Text>) -> (BTreeSet<Text>, Vec<Text>) {
     let known = |name: &str| defined.contains(&Text::from(name));
     let unnamed = next::disjuncts(body)
         .into_iter()
@@ -243,17 +244,10 @@ fn named(
         .filter(|name| known(name))
         .map(Text::from)
         .collect();
-    Ok((named, unnamed))
+    (named, unnamed)
 }
 
-fn coverage(
-    stop: &mut dyn FnMut() -> bool,
-    name: &Text,
-    cases: &[Case],
-) -> Result<BTreeSet<Text>, End> {
-    if stop() {
-        return Err(End::Stopped);
-    }
+fn coverage(name: &Text, cases: &[Case]) -> Result<BTreeSet<Text>, End> {
     let mut covered = BTreeSet::new();
     for case in cases.iter().filter(|case| *name == case.target.as_str()) {
         let completes = completes(case).map_err(|error| {

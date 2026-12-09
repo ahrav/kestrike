@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::fs::symlink;
 use std::process::{Command, Stdio};
 
@@ -9,7 +10,7 @@ use kestrike_tools::links::Outcome;
 use kestrike_tools::text::Text;
 
 use super::deadline::{DEADLINE, within};
-use super::support::{MODEL, Tree, ended, lines, object, string};
+use super::support::{MODEL, MODEL_PROBES, Tree, ended, lines, object, string};
 
 pub(super) const PLANTED: &str = "crates/planted/item.rs";
 const BRACES: &str = "fn braces(x: u8) -> &'static str { let close = '}'; let open = \"{\"; if x > 0 { open } else { \"end\" } }";
@@ -58,7 +59,7 @@ pub(super) fn add_anchor(tree: &Tree, path: &str, quote: &str, digest: Option<&s
 }
 
 fn planted(label: &str, name: &str, quote: &str, digest: Option<&str>) -> (Tree, String) {
-    let tree = Tree::new(label);
+    let mut tree = Tree::new(label);
     tree.file(name);
     let at = add_anchor(&tree, PLANTED, quote, digest);
     (tree, at)
@@ -66,6 +67,16 @@ fn planted(label: &str, name: &str, quote: &str, digest: Option<&str>) -> (Tree,
 
 fn holds(tree: &Tree, expected: &[&str]) {
     assert_eq!(tree.check(), lines(expected));
+}
+
+/// `reads` checks the refusal lines and the total probe count: `MODEL_PROBES` plus one call per
+/// cited Rust path.
+fn reads(tree: &Tree, expected: &[&str], rust_paths: usize) {
+    assert_eq!(
+        tree.probed(),
+        (lines(expected), MODEL_PROBES + rust_paths),
+        "{rust_paths}"
+    );
 }
 
 #[test]
@@ -156,7 +167,7 @@ fn lone_carriage_return_stays_inside_a_line_comment() {
 
 #[test]
 fn rust_handling_follows_the_cited_path() {
-    let tree = Tree::new("cited");
+    let mut tree = Tree::new("cited");
     tree.file("file-link");
     symlink("item.inc", tree.path("crates/planted/link.rs")).expect("the link is made");
     let at = add_anchor(&tree, "crates/planted/link.rs", "fn only_here()", None);
@@ -177,8 +188,6 @@ fn first_path(tree: &Tree, path: &str) {
 }
 
 fn anchor_target_directories(extension: &str, text: &str, quote: &str) {
-    use std::os::unix::fs::DirBuilderExt;
-
     let tree = Tree::new("anchor-missing-component");
     let real = format!("real.{extension}");
     let cited = format!("docs/link.{extension}");
@@ -238,7 +247,7 @@ fn anchor_outside_the_tree() {
 }
 
 fn shared(label: &str, record: &str) -> (Tree, String) {
-    let tree = Tree::new(label);
+    let mut tree = Tree::new(label);
     tree.file(record);
     let other = add_anchor(&tree, PLANTED, "fn braces(", None);
     let digest = sha256(BRACES);
@@ -447,66 +456,110 @@ fn digest_needs_a_rust_file() {
 }
 
 #[test]
+fn a_block_comment_that_never_closes_ends_the_check_at_its_file() {
+    let (tree, at) = planted("unclosed", "file-unclosed", "fn x(", None);
+    assert_eq!(
+        tree.check(),
+        ended(&format!(
+            "{at}: {PLANTED} cannot be read: {PLANTED}:2 opens a block comment that never closes"
+        ))
+    );
+}
+
+/// The string literal ahead of the quote holds characters of two, three and four bytes, so its
+/// masked text and its code differ in bytes and agree in code points.
+#[test]
 fn a_quote_behind_a_literal_of_characters_of_several_bytes_keeps_its_place_and_its_digest() {
     let digest = sha256("fn target() -> &'static str { \"\u{fc}\" }");
     let (tree, _) = planted("several", "file-multibyte", "fn target(", Some(&digest));
     holds(&tree, &[]);
 }
 
+/// The check counts reads by cited path: `again.rs` triggers a second read of the same file.
 #[test]
-fn a_second_anchor_on_one_path_reuses_the_first_read() {
-    let (tree, _) = planted("reuse", "file-item", "fn braces(", None);
+fn two_anchors_on_one_path_read_the_file_once() {
+    let (tree, _) = planted("once", "file-item", "fn braces(", None);
     add_anchor(&tree, PLANTED, "fn other(", None);
-    assert_eq!(stopped_at(&tree, 11), (lines(&[]), 11));
-
-    symlink("item.rs", tree.path("crates/planted/again.rs")).expect("the link is made");
-    add_anchor(&tree, "crates/planted/again.rs", "fn other(", None);
-    assert_eq!(stopped_at(&tree, 11), (Outcome::Stopped, 12));
-    assert_eq!(stopped_at(&tree, 12), (lines(&[]), 12));
+    reads(&tree, &[], 1);
+    let (mut control, _) = planted("once-control", "file-item", "fn braces(", None);
+    control.file("file-again");
+    symlink("item.rs", control.path("crates/planted/again.rs")).expect("the link is made");
+    add_anchor(&control, "crates/planted/again.rs", "fn other(", None);
+    reads(&control, &[], 2);
 }
 
-fn stopped_at(tree: &Tree, calls: usize) -> (Outcome, usize) {
-    let mut asked = 0_usize;
-    let outcome = tree.check_with(&mut || {
-        asked += 1;
-        asked > calls
-    });
-    (outcome, asked)
-}
-
+/// The probe replaces the cited entry just before the read. The read checks both the cited path and
+/// the opened file. The check rejects both replacements: the FIFO and the symlink to the outside
+/// copy. The FIFO check returns without waiting for a writer. After the FIFO's rejection, the second
+/// anchor retries the read; after the symlink's, the second anchor's path resolves outside the tree
+/// and takes one probe fewer. In the control, both anchors pass with one read of the original file.
 #[test]
-fn the_probe_can_stop_at_every_checkpoint_through_the_first_rust_read() {
-    let (tree, _) = planted("stop", "file-unclosed", "fn x(", None);
-    for calls in 0..=10 {
-        assert_eq!(
-            stopped_at(&tree, calls),
-            (Outcome::Stopped, calls + 1),
-            "{calls}"
-        );
+fn an_entry_that_takes_a_rust_file_s_name_ahead_of_its_read_is_no_file_of_the_tree() {
+    for swap in ["fifo", "link", "none"] {
+        let (tree, first) = planted("rust-swap", "file-item", "fn braces(", None);
+        let second = add_anchor(&tree, PLANTED, "fn other(", None);
+        let cited = tree.path(PLANTED);
+        let other = tree.scratch.0.join("other");
+        let outside = tree.scratch.0.join("outside.rs");
+        match swap {
+            "fifo" => {
+                let made = Command::new("/usr/bin/mkfifo")
+                    .arg(&other)
+                    .stdin(Stdio::null())
+                    .output()
+                    .expect("/usr/bin/mkfifo starts");
+                assert!(made.status.success(), "{made:?}");
+            }
+            "link" => {
+                fs::copy(&cited, &outside).expect("the outside copy is written");
+                symlink(&outside, &other).expect("the link is made");
+            }
+            _ => {}
+        }
+        let mut asked = 0_usize;
+        let (outcome, released) = within(&cited, || {
+            tree.check_with(&mut || {
+                asked += 1;
+                if asked == MODEL_PROBES + 1 && swap != "none" {
+                    fs::rename(&other, &cited).expect("the other entry takes the name");
+                }
+                false
+            })
+        });
+        assert!(!released, "{swap}: the read opens no FIFO");
+        let refusals = [
+            format!("{first}: {PLANTED} is no file of the tree"),
+            format!("{second}: {PLANTED} is no file of the tree"),
+        ];
+        let expected = match swap {
+            "none" => (lines(&[]), MODEL_PROBES + 1),
+            "link" => (lines(&[&refusals[0], &refusals[1]]), MODEL_PROBES + 1),
+            _ => (lines(&[&refusals[0], &refusals[1]]), MODEL_PROBES + 2),
+        };
+        assert_eq!((outcome, asked), expected, "{swap}");
     }
-    assert!(matches!(stopped_at(&tree, 11), (Outcome::Ended(_), 11)));
-    let (passing, _) = planted("stop-pass", "file-item", "fn braces(", None);
-    assert_eq!(stopped_at(&passing, 11), (lines(&[]), 11));
 }
 
-/// For a path that does not end in `.rs`, the check reads the text itself and normalizes `\r\n`
-/// and `\r` to `\n`. A `.rs` path keeps each lone `\r`.
+/// For a path that does not end in `.rs`, the check normalizes `\r\n` and `\r` to `\n` and asks the
+/// probe for no read. For a `.rs` path, the check keeps a lone `\r` and asks the probe once ahead of
+/// the file's read.
 #[test]
-fn a_cited_file_that_is_no_rust_file_is_read_by_the_check() {
+fn a_cited_file_that_is_no_rust_file_is_read_with_each_line_end_as_a_line_feed() {
     let tree = Tree::new("text");
     fs::write(tree.path("docs/lines.txt"), "one\r\ntwo\rthree\n").expect("the file is written");
     add_anchor(&tree, "docs/lines.txt", "one\ntwo", None);
     add_anchor(&tree, "docs/lines.txt", "two\nthree", None);
-    holds(&tree, &[]);
-    let control = Tree::new("text-control");
+    reads(&tree, &[], 0);
+    let mut control = Tree::new("text-control");
     control.file("file-lines");
     add_anchor(&control, "docs/lines.rs", "one\ntwo", None);
     let at = add_anchor(&control, "docs/lines.rs", "two\nthree", None);
-    holds(
+    reads(
         &control,
         &[&format!(
             "{at}: the quote 'two\\nthree' occurs 0 times in docs/lines.rs"
         )],
+        1,
     );
 }
 
@@ -547,10 +600,10 @@ fn a_fifo_and_a_directory_are_no_file_of_the_tree() {
         );
         assert_eq!(outcome, lines(&[&refusal]), "{path}");
     }
-    let control = Tree::new("fifo-control");
+    let mut control = Tree::new("fifo-control");
     control.file("file-pipe");
     add_anchor(&control, "docs/pipe.rs", "one", None);
-    holds(&control, &[]);
+    reads(&control, &[], 1);
     let control = Tree::new("fifo-text-control");
     fs::write(control.path("docs/pipe.txt"), "one\n").expect("the file is written");
     add_anchor(&control, "docs/pipe.txt", "one", None);
@@ -721,20 +774,22 @@ fn a_text_citation_of_a_rust_file_is_read_by_the_check() {
         "only here",
         Some(&zeros()),
     );
-    holds(
+    reads(
         &tree,
         &[&format!(
             "{at}: a digest needs a Rust item, and crates/planted/link.inc is no Rust file"
         )],
+        0,
     );
 }
 
 /// `docs/item.rs` and `crates/planted/item.rs` share a basename, and `crates/planted/again.rs` links
-/// to `crates/planted/item.rs`. Each citation counts its quotes in its own source.
+/// to `crates/planted/item.rs`: each cited path takes its own read and counts its quotes in its
+/// own text.
 #[test]
-fn each_citation_uses_its_own_source() {
-    let tree = Tree::new("own-source");
-    for record in ["file-item", "file-pipe", "file-same-name"] {
+fn two_cited_paths_each_take_their_own_read() {
+    let mut tree = Tree::new("own-answers");
+    for record in ["file-item", "file-pipe", "file-same-name", "file-again"] {
         tree.file(record);
     }
     symlink("item.rs", tree.path("crates/planted/again.rs")).expect("the link is made");
@@ -747,7 +802,7 @@ fn each_citation_uses_its_own_source() {
     let same_name = add_anchor(&tree, "docs/item.rs", "fn braces(", None);
     let pipe = add_anchor(&tree, "docs/pipe.rs", "two", None);
     let link = add_anchor(&tree, again, "one", None);
-    holds(
+    reads(
         &tree,
         &[
             &format!("{item}: the quote 'two' occurs 0 times in {PLANTED}"),
@@ -755,44 +810,39 @@ fn each_citation_uses_its_own_source() {
             &format!("{pipe}: the quote 'two' occurs 0 times in docs/pipe.rs"),
             &format!("{link}: the quote 'one' occurs 0 times in {again}"),
         ],
+        4,
     );
 }
 
+/// The ending anchor stands between a refused anchor and an anchor on another Rust path; in the
+/// control the middle anchor's file reads, so the refusal stays and the third path is read.
 #[test]
-fn an_ending_anchor_drops_earlier_refusals_and_stops_before_the_next_anchor() {
+fn an_ending_anchor_drops_the_refusals_before_it_and_reads_nothing_behind_it() {
     for ends in [true, false] {
-        let tree = Tree::new("ending");
+        let mut tree = Tree::new("ending");
         tree.file(if ends { "file-unclosed" } else { "file-item" });
+        tree.file("file-pipe");
         let first = add_anchor(&tree, "docs/anchors.txt", "absent site", None);
         let middle = add_anchor(&tree, PLANTED, "fn braces(", None);
-        tree.file("file-pipe");
         add_anchor(&tree, "docs/pipe.rs", "one", None);
-        let last = add_anchor(&tree, "docs/absent.rs", "one", None);
         let refused =
             format!("{first}: the quote 'absent site' occurs 0 times in docs/anchors.txt");
         if ends {
             let line = format!(
-                "{middle}: {PLANTED} cannot be read: {PLANTED}:2 opens a block comment that never closes"
+                "{middle}: {PLANTED} cannot be read: {PLANTED}:2 opens a block comment that never \
+                 closes"
             );
-            assert_eq!(stopped_at(&tree, usize::MAX), (ended(&line), 11));
+            assert_eq!(tree.probed(), (ended(&line), MODEL_PROBES + 1));
         } else {
-            assert_eq!(
-                stopped_at(&tree, usize::MAX),
-                (
-                    lines(&[
-                        &refused,
-                        &format!("{last}: docs/absent.rs is no file of the tree")
-                    ]),
-                    12
-                ),
-            );
+            reads(&tree, &[&refused], 2);
         }
     }
 }
 
 /// `copied` returns a `Tree` containing the Rust source file `docs/pipe.rs` and invalid UTF-8 in
 /// `docs/bad.txt`. `copied` applies `change` to a copy of the `CBegin` row and appends the copy to
-/// the registry.
+/// the registry. A check that reads an anchor on the Rust file asks the probe once more, and one
+/// that reads an anchor on `docs/bad.txt` ends there.
 fn copied(label: &str, change: impl FnOnce(&mut Object)) -> Tree {
     let tree = Tree::new(label);
     fs::write(tree.path("docs/pipe.rs"), "one\n").expect("the file is written");
@@ -819,7 +869,8 @@ fn absent(row: &mut Object) {
 /// A row with both an anchor and an abstraction, a row of an unknown name and a second row of one
 /// name each take their row rule's line and the line of their absent quote. A row of a kind the
 /// model does not enroll and a row for an unenrolled model take their one line, and their anchors
-/// stay unread. On a row of an unknown name, the invalid UTF-8 ends the check.
+/// stay unread; in the control the same anchors on a row of an unknown name read the Rust file and
+/// end the check at the text file.
 #[test]
 fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_none() {
     let tree = Tree::new("row-rules");
@@ -887,13 +938,11 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
         row.insert("name", string("Bogus"));
         row.insert("anchors", unread());
     });
-    assert_eq!(
-        control.check(),
-        ended(&format!(
-            "{MODEL} action Bogus anchor 1: docs/bad.txt cannot be read: invalid utf-8 sequence of \
-             1 bytes from index 0"
-        ))
+    let line = format!(
+        "{MODEL} action Bogus anchor 1: docs/bad.txt cannot be read: invalid utf-8 sequence of 1 \
+         bytes from index 0"
     );
+    assert_eq!(control.probed(), (ended(&line), MODEL_PROBES + 1));
 }
 
 #[test]
@@ -978,7 +1027,8 @@ fn a_brace_of_a_const_generic_argument_ahead_of_the_body_closes_the_span() {
 }
 
 /// The registry spells the byte `0xff` of a file name as U+DCFF. The check reads the text file of
-/// that name and accepts the Rust citation by its filesystem bytes.
+/// that name, refuses the citation if the file is missing, and reads `crates/planted/\xff.rs` by the
+/// same byte mapping.
 #[test]
 fn a_cited_name_that_is_no_utf8_names_the_file_of_its_bytes() {
     for stands in [true, false] {
@@ -991,34 +1041,38 @@ fn a_cited_name_that_is_no_utf8_names_the_file_of_its_bytes() {
         let refusals = if stands { Vec::new() } else { vec![refusal] };
         assert_eq!(tree.check(), Outcome::Refused(refusals), "{stands}");
     }
-    let tree = Tree::new("bytes-rust");
+    let mut tree = Tree::new("bytes-rust");
     tree.file("file-bytes-name");
     cite(&tree, &["crates/planted/", ".rs"], 0xdcff, "fn bytes(");
-    holds(&tree, &[]);
+    reads(&tree, &[], 1);
 }
 
+/// The file `crates/planted/\xff.rs` holds a byte outside UTF-8. The line that ends the check
+/// carries U+DCFF for the name's byte in the cited path and in the resolved path.
 #[test]
-fn an_unclosed_comment_names_the_citation_as_written() {
-    let tree = Tree::new("unclosed-spelling");
-    fs::write(tree.path("docs/é.rs"), "fn x() {}\n/* open\n").expect("the source is written");
-    let mut points: Vec<u32> = "docs/".chars().map(u32::from).collect();
-    points.extend([0xdcc3, 0xdca9]);
-    points.extend(".rs".chars().map(u32::from));
-    let path = Text::from_code_points(points).expect("the registry path is a text");
-    let label = append(
-        &tree,
-        "CAbandon",
-        anchor_at(Value::String(path), "fn x(", None),
+fn the_line_of_a_rust_file_that_is_no_utf8_keeps_the_bytes_of_its_resolved_path() {
+    let mut tree = Tree::new("bytes-undecoded");
+    tree.file("file-bytes-name-undecoded");
+    let cited = super::support::text(&["crates/planted/", ".rs"], 0xdcff);
+    let anchor = anchor_at(Value::String(cited.clone()), "fn bytes(", None);
+    let at = append(&tree, "CAbandon", anchor);
+    let name = cited.to_os().expect("the cited path names bytes");
+    let resolved = Text::from_os(tree.root.join(name).as_os_str());
+    assert!(
+        resolved.to_str().is_none(),
+        "the resolved path holds U+DCFF"
     );
-    let Outcome::Ended(line) = tree.check() else {
-        panic!("the block comment ends the check");
-    };
-    assert_eq!(
-        line.to_string(),
-        format!(
-            "{label}: docs/\\udcc3\\udca9.rs cannot be read: docs/\\udcc3\\udca9.rs:2 opens a block comment that never closes"
-        )
+    let line = Text::join(
+        "",
+        [
+            &Text::from(format!("{at}: ").as_str()),
+            &cited,
+            &Text::from(" cannot be read: "),
+            &resolved,
+            &Text::from(" is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"),
+        ],
     );
+    assert_eq!(tree.check(), Outcome::Ended(line));
 }
 
 #[test]
@@ -1052,7 +1106,7 @@ fn a_quote_that_starts_with_white_space_keeps_one_space_in_the_digest() {
 /// target passes through `docs/loop` is no file of the tree, whether the rest of the target names a
 /// link out of the tree, a file of the tree, or that file by its absolute path. A link that names
 /// `docs/in.txt` directly passes. The check refuses a direct citation of `docs/out.txt`. Under the
-/// name `docs/via.rs`, the check rejects the link through `docs/loop` at path resolution.
+/// name `docs/via.rs`, the check rejects the link through `docs/loop` before reading the file.
 #[test]
 fn a_link_behind_a_looping_link_is_no_file_of_the_tree() {
     let rows = [

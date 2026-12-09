@@ -118,21 +118,21 @@ fn fails_closed() {
         tree.write_registry(&data);
         format!("{REGISTRY}: model 0 kinds are not a list of distinct ['action']")
     });
-    check_row("unreadable", |tree| {
+    tree_row("unreadable", |tree| {
         fs::write(tree.path(MODEL), b"\xff\xfe").expect("the model is written");
         ended("tla/Lifecycle.tla cannot be read: invalid utf-8 sequence of 1 bytes from index 0")
     });
-    check_row("no-header", |tree| {
+    tree_row("no-header", |tree| {
         fs::write(tree.path(MODEL), "Next == A\n").expect("the model is written");
         ended(
             "the TLC runner refuses the model: module line 'Next == A' precedes the module header",
         )
     });
-    check_row("no-next", |tree| {
+    tree_row("no-next", |tree| {
         tree.edit(MODEL, "\nNext ==\n", "\nStep ==\n");
         lines(&["tla/Lifecycle.tla: the model defines no Next"])
     });
-    check_row("unclosed", |tree| {
+    tree_row("unclosed", |tree| {
         tree.file("file-unclosed");
         add_anchor(tree, PLANTED, "fn x(", None);
         ended(
@@ -140,7 +140,7 @@ fn fails_closed() {
              crates/planted/item.rs:2 opens a block comment that never closes",
         )
     });
-    check_row("undecoded", |tree| {
+    tree_row("undecoded", |tree| {
         tree.file("file-undecoded");
         add_anchor(tree, PLANTED, "fn x(", None);
         let head =
@@ -152,9 +152,10 @@ fn fails_closed() {
             [&Text::from(head), &path, &Text::from(tail)],
         ))
     });
+    super::support::passing_control("closed-control");
 }
 
-fn check_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {
+fn tree_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {
     let mut tree = Tree::new(label);
     let expected = plant(&mut tree);
     assert_eq!(tree.check(), expected, "{label}");
@@ -196,8 +197,10 @@ fn each_shape_rule_of_the_registry_ends_the_check_alone() {
     assert_eq!(
         tree.check(),
         lines(&[
-            "tla/Lifecycle.tla action CAbandon anchor 0: a digest needs a Rust item, and docs/anchors.txt is no Rust file"
-        ])
+            "tla/Lifecycle.tla action CAbandon anchor 0: a digest needs a Rust item, and \
+             docs/anchors.txt is no Rust file"
+        ]),
+        "a digest of 64 lowercase hex digits passes the registry"
     );
     registry_row(|tree| {
         let text = "{\"rows\": [], \"models\": [], \"rows\": [], \"models\": []}";
@@ -258,4 +261,5 @@ fn each_shape_rule_of_the_registry_ends_the_check_alone() {
             format!("{} anchor 0 has no {key} text", label(tree, "CBegin"))
         });
     }
+    super::support::passing_control("shape-control");
 }
