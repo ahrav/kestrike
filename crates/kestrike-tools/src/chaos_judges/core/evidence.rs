@@ -170,7 +170,7 @@ fn run_name(pure: &[u8], here: impl FnOnce() -> io::Result<PathBuf>) -> Result<T
         })?;
         normalize(&join(here.as_os_str().as_bytes(), pure))
     };
-    Ok(Text::from_os(&OsString::from_vec(split(&absolute).1)))
+    Ok(locale::decode(&OsString::from_vec(split(&absolute).1)))
 }
 
 impl Evidence {

@@ -19,6 +19,7 @@ use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::Path;
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer};
+use crate::chaos_contract::locale;
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
 use crate::judges;
@@ -243,7 +244,7 @@ fn rows_under(
     let data = read.map_err(|error| match error {
         ReadError::Memory => fault("MemoryError: "),
         error => {
-            let (class, words) = error.raised(&Text::from_os(path.as_os_str()), descriptor);
+            let (class, words) = error.raised(&locale::decode(path.as_os_str()), descriptor);
             unreadable(class, &words)
         }
     })?;
@@ -612,7 +613,7 @@ fn judged_on(
             }
             judges::TreeError::Io { path, error } => Unhashed {
                 class: class_of(&error),
-                words: words_of(&error, Some(&Text::from_os(path.as_os_str()))),
+                words: words_of(&error, Some(&locale::decode(path.as_os_str()))),
             },
             other => Unhashed {
                 class: "ValueError",
@@ -738,7 +739,7 @@ fn judged(
         }
     };
     let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
-    let row_id = Text::from_os(values.get("row").expect("the row is required"));
+    let row_id = locale::argument(values.get("row").expect("the row is required"));
     armed(arming, libc::STDERR_FILENO, UNCAUGHT, 1);
     let compiled = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
     let hashed_first = hashed();
@@ -767,7 +768,7 @@ fn judged(
         }
     };
     let directory = values.get("--evidence").expect("--evidence is required");
-    let asked = values.get("--receipt").map(Text::from_os);
+    let asked = values.get("--receipt").map(|word| locale::argument(word));
     // The script's parser reads `--receipt=--` as an empty list, which asks for no receipt.
     let folder = match asked.filter(|path| !path.is_empty() && *path != "--") {
         None => None,

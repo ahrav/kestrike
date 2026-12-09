@@ -6,6 +6,7 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
+use crate::chaos_contract::locale;
 use crate::fixtures::close;
 use crate::json::Text;
 use crate::python_errors::{os_error_class, os_error_text};
@@ -360,7 +361,7 @@ pub(super) fn read_regular_at(
         None => File::options().read(true).custom_flags(flags).open(path),
     };
     let file = opened.map_err(ReadError::System)?;
-    let named = || Text::from_os(path.as_os_str());
+    let named = || locale::decode(path.as_os_str());
     let read = (|| {
         let kind = file.metadata().map_err(ReadError::Opened)?.file_type();
         if kind.is_dir() {
