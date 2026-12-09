@@ -263,8 +263,6 @@ const DISPATCH_REFUSALS: &[&str] = &[
     "route-typecheck",
     "short-trace",
     "standbys-replay",
-    "standbys-safety",
-    "standbys-typecheck",
     "suffix-safety",
     "suffix-typecheck",
     "tenure-replay",
