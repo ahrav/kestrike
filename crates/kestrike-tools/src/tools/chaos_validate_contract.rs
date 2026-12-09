@@ -5,10 +5,11 @@
 //! descriptor that was closed at startup denotes an unavailable validator stream, as the
 //! script's interpreter holds `None` for it. On Linux, `record` identifies standard descriptors
 //! closed at startup; on other targets, each standard descriptor reads as open. `run` sets the
-//! validator's codec before the first contract check. On Linux, `locale::of_environment` reads the
+//! validator's codec at its start. On Linux, `locale::of_environment` reads the
 //! codeset of the
 //! locale the environment names; on other targets, and where the environment names no installed
-//! locale or names `C` or `POSIX`, the codec stays UTF-8.
+//! locale or names `C` or `POSIX`, the codec stays UTF-8. Under a codeset the script's
+//! interpreter has no codec for, `run` ends as that interpreter does at its start.
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
@@ -17,7 +18,7 @@ use std::os::fd::{BorrowedFd, IntoRawFd as _};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
-use crate::chaos_contract::locale::of_environment;
+use crate::chaos_contract::locale::{Codec, Unknown, of_environment};
 
 pub const NAME: &str = "chaos-validate-contract";
 
@@ -447,12 +448,42 @@ fn block_size() -> usize {
         .unwrap_or(crate::chaos_contract::streams::CHUNK)
 }
 
-/// Where SIGXFSZ cannot be caught, `run` writes one line on standard error and returns 2, or 120
+/// `codec_at_start` reads the codec of the locale the environment names, for the root of `tool`
+/// to pass to `locale::set`.
+///
+/// # Errors
+///
+/// `codec_at_start` returns the exit status of the root for a codeset `of_environment` has no
+/// codec for. For a codeset with [`Unknown::startup`], `codec_at_start` writes the startup text
+/// to standard error and returns [`Unknown::EXIT`] (1) even if the write fails, matching the
+/// interpreter. For any other codeset it writes
+/// `<tool>: the <holder> holds no codec for the locale's codeset <name>` on standard error and
+/// returns 2, or 120 if `emit` returns an error.
+pub fn codec_at_start(tool: &str, holder: &str) -> Result<Option<Codec>, u8> {
+    use std::os::fd::AsFd as _;
+
+    use crate::stream::emit;
+
+    let unknown = match of_environment() {
+        Ok(codec) => return Ok(codec),
+        Err(unknown) => unknown,
+    };
+    let stderr = std::io::stderr();
+    if let Some(lines) = unknown.startup() {
+        let _ = emit(stderr.as_fd(), &lines);
+        return Err(Unknown::EXIT);
+    }
+    let codeset = &unknown.0;
+    let line = format!("{tool}: the {holder} holds no codec for the locale's codeset {codeset}\n");
+    Err(emit(stderr.as_fd(), &line).map_or(120, |()| 2))
+}
+
+/// `run` first calls [`codec_at_start`] and returns its exit status for a codeset without a
+/// codec, as the script's interpreter ends before the script starts. Where SIGXFSZ cannot be
+/// caught, `run` writes one line on standard error and returns 2, or 120
 /// if `emit` returns an error. Where [`closed_at_start`] holds for descriptor 0, `run` marks the
 /// null device the runtime opened there close-on-exec, so a Git child starts without the
-/// descriptor, as under the script; where the mark fails, `run` ends as for SIGXFSZ. Where
-/// [`of_environment`] returns an error, `run` names the codeset in one line on standard error and ends the
-/// same way.
+/// descriptor, as under the script; where the mark fails, `run` ends as for SIGXFSZ.
 pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
     use std::os::fd::AsFd as _;
@@ -460,6 +491,11 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use crate::chaos_contract::streams::Streams;
     use crate::stream::{Unbuffered, catch_file_size_signal, emit};
 
+    match codec_at_start(NAME, "validator") {
+        Ok(Some(codec)) => crate::chaos_contract::locale::set(codec),
+        Ok(None) => {}
+        Err(exit) => return exit,
+    }
     arm(EXHAUSTED);
     if let Err(error) = catch_file_size_signal() {
         let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
@@ -473,17 +509,6 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         let error = io::Error::last_os_error();
         let line = format!("{NAME}: descriptor 0 cannot be marked close-on-exec: {error}\n");
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
-    }
-    match of_environment() {
-        Ok(Some(codec)) => crate::chaos_contract::locale::set(codec),
-        Ok(None) => {}
-        Err(unknown) => {
-            let line = format!(
-                "{NAME}: the validator holds no codec for the locale's codeset {}\n",
-                unknown.0
-            );
-            return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
-        }
     }
     let environ: crate::environ::Environ = std::env::vars_os().collect();
     let (stdout, stderr) = (io::stdout(), io::stderr());
