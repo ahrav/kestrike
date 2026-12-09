@@ -20,8 +20,9 @@ Pull requests and pushes to `main` run, in dependency order:
    on the build runners, so a busy fast runner does not leave them idle.
 3. The workspace after native preflight: format, check, clippy, the build
    of the test binaries in four steps, their two listings, the ordinary
-   test suite, the atomic-site census self-test
-   `scripts/test-classify-atomics.py`, which runs
+   test suite, the atomic-site census check
+   `bash scripts/tool.sh classify-atomics check`, built ahead of `clippy`
+   by a first call of the tool's help, which runs
    here because the `mc-atomic-classification` record's credit needs the
    census the lane's witness tests validate, the bound on the library test
    process's peak resident memory, and the simulation worker's
@@ -259,7 +260,8 @@ Pull requests and pushes to `main` run, in dependency order:
    deadline it ran under, as `build took 618 s of its 28m deadline`. A
    step's own output stays in its evidence file, so these lines are what
    a job's log holds of a step's time on the runner that ran it. In
-   this lane only `step` writes the line. The suite runs from `judge`
+   this lane `step` writes the line, and the build of the census tool
+   ahead of `clippy` writes its own. The suite runs from `judge`
    under its 60-minute watchdog, and the probe of the suite's hold runs
    in `suite_hold` under its 30 seconds, neither through `step`, so a
    job's log holds no line for those 60.5 of the lane's 204.5 minutes
@@ -314,7 +316,7 @@ not run yet is named as one, with the commands it takes.
 
 | Job | Judgment | Cover |
 | --- | --- | --- |
-| `workspace` | the atomic-site census self-test | every landing: `python3 scripts/test-classify-atomics.py` |
+| `workspace` | the atomic-site census check and the census library's cases | every landing: `bash scripts/tool.sh classify-atomics check`, and `cargo test -p kestrike-tools --lib -- classify_atomics::` |
 | `rust-gate` | the Verus trust inventory | every landing: `python3 scripts/judge-verus.py reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
@@ -855,7 +857,9 @@ when the step's test selection or the nightly pin changes.
   the tool inside that deadline. Its self-tests
   run in the fast tier. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
-  worker count. Each job has a 360-minute deadline. The Quint judge credits
+  worker count. In each job the lane step gives the runner a 360-minute
+  deadline inside the step's own 450-minute limit, and the job's limit is 475
+  minutes. The Quint judge credits
   one receipt only after rechecking both raw artifacts from that attempt.
   The `quint` job runs after every shard result except a skip, so a shard
   that failed a case or passed its deadline yields the lane's refused
@@ -981,7 +985,8 @@ when the step's test selection or the nightly pin changes.
   runs under its quota the 32 cases before `safety` took 0.7 to 0.8 times
   their workstation seconds, and `quint/README.md` records the rate `safety`
   reached there. The lane step holds five ten-minute tool-install deadlines, the
-  run deadline, and ten minutes of margin; the job adds the toolchain step and
+  thirty-minute build of the tools binary, the run deadline, and ten minutes of
+  margin; the job adds the toolchain step and
   fifteen minutes. Re-measure on the runner at the lane's first complete run
   and whenever the suite grows, and resize the three limits together. The 407
   cases of the board, mempool, custody, episode, claims, window, watermark,
@@ -1898,8 +1903,8 @@ the crate once its workflow is enabled, and no CI job runs them until then. The
 pre-push hook runs both, built into `target/tools`, at a tip
 that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a push that
 changes a file at or under `crates/kestrike-tools/src/gameday/`,
-`crates/kestrike-tools/src/restart/` or `crates/kestrike-tools/tests/restart/`
-(the helper the judge's unit cases start their test executable through), or changes
+`crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/` or
+`crates/kestrike/src/restart/` (the restart helper and its shared token code), or changes
 `crates/kestrike-tools/src/tools/gameday_judge.rs`,
 `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a path
 under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
@@ -2532,6 +2537,20 @@ command judges job results and its `aggregate` command judges receipts. Run
 the event matrix, fail-closed cases, and catalog admission before publishing a
 change. A skipped proof lane is not proof credit.
 
+### The census tool behind admit and credit
+
+Each start of `scripts/verify-receipts.py` that judges the atomic-site census, `admit` and every `credit`,
+starts `bash scripts/tool.sh classify-atomics check` of its own checkout through the tool `bounded-start`, under
+60 seconds and 1 MiB of standard output, with the catalog cut to its
+shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
+path. The start needs `rustup` with the workflow's pinned stable, so the `rc11` job installs it ahead of
+its oracle step and the `quint` job ahead of its credit step, each under `always()`; without it the launcher exits 127 and the verifier reports a crash with the
+launcher's last line. The first start in a checkout builds the tools binary into `target/tools`: from an
+empty `target/tools` on an aarch64 worker of 32 processors that build took 53.1 s, 54.7 s and 55.1 s at two
+Cargo jobs and 37.0 s, 36.7 s and 36.7 s at four; a hosted runner's own time is read once the workflow is
+enabled. A built tool's `check` over the committed census takes about 5 s. A pre-push run that selects the
+admission pays that one cold build in the pushed tip's worktree.
+
 ## Pre-push checks
 
 With `git config --local core.hooksPath .githooks`, `.githooks/pre-push` reads
@@ -2997,7 +3016,12 @@ require:
   or registry, the selection and receipt scripts and their judges
   (`scripts/judge-*.py`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
-  `verification/intake/`, the atomic census and its classifier, the TLC and
+  `verification/intake/`, the atomic census, the census tool's sources (at or
+  under `crates/kestrike-tools/src/classify_atomics/` and
+  `crates/kestrike-tools/src/control_text/`, and the files
+  `crates/kestrike-tools/src/tools/classify_atomics.rs`,
+  `crates/kestrike-tools/src/production_text.rs` and
+  `crates/kestrike-tools/src/rust_text.rs`), the TLC and
   Quint runners, a file at or under the Quint runner's library
   `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
@@ -3029,9 +3053,9 @@ require:
   `crates/kestrike-tools/tests/links/`,
   `crates/kestrike-tools/tests/model_links/` or
   `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
-  cases read, at or under `crates/kestrike-tools/src/restart/` or
-  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
-  cases start their test executable again, to
+  cases read, at or under `crates/kestrike-tools/src/restart/`,
+  `crates/kestrike-tools/tests/restart/` or `crates/kestrike/src/restart/`, the
+  restart helper and its shared token code, to
   `crates/kestrike-tools/src/links_tests.rs`, or to one of the three files of
   other case modules that the cases take helpers from,
   `crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
@@ -3136,9 +3160,9 @@ require:
   `verification/readiness/gamedays.json` or a file that declares one of the
   tool's `FLEET_BOUNDS` (`crates/kestrike/src/failover/zone_loop/directory.rs`,
   `crates/kestrike/src/failover/standbys.rs`), or at or under
-  `crates/kestrike-tools/src/restart/` or
-  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
-  cases start their test executable again. A push that removes the cases
+  `crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/`
+  or `crates/kestrike/src/restart/`, the restart helper and its shared token
+  code. A push that removes the cases
   runs no row for them, and the weakened-test scan blocks the removal. On a
   host other than Linux the row prints that the cases run on Linux alone and
   runs nothing;
@@ -3528,8 +3552,9 @@ require:
   `process_support/`, `fis_support/` and `restart/` themselves run in the `workspace` job, outside the row's filter); at a
   tip that lacks the cases the filter matches no case, and the weakened-test
   scan reports the removal. The row's cases stand in the `tools` test
-  executable alone, which compiles `crates/kestrike-tools/tests/restart/` and
-  no file of `crates/kestrike-tools/src/restart/`. A change to a path under
+  executable alone, which uses the helper under
+  `crates/kestrike-tools/tests/restart/` and the shared token code under
+  `crates/kestrike/src/restart/`; a change under either runs them. A change to a path under
   `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, to
   `verification/readiness/gamedays.json` or to a file that declares one of the
   package's list bounds (`crates/kestrike/src/failover/zone_loop/directory.rs`,
@@ -3641,10 +3666,11 @@ another case module neither selects the row nor is one of these three, and
 where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
 `crate::` path does not. The library's
-unit cases compile `crates/kestrike-tools/src/restart/`, which takes six files
-of `crates/kestrike-tools/tests/restart/` by path, so the links row and the
-game-day row, which run with `--lib`, name both directories, and the host stop
-row, which runs the `tools` test executable alone, names the second. The suite
+unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers
+from `crates/kestrike-tools/tests/restart/` and shared token code from
+`crates/kestrike/src/restart/`. The links and game-day rows name all three
+directories. The host stop row runs only the `tools` test executable and
+names the latter two directories. The suite
 row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/` and the
@@ -4296,7 +4322,9 @@ pull request that cites a mutation report, follow
   starts in. `scripts/rust-lane.sh` anchors a relative value to that
   directory and folds the `..` steps the value starts with against the
   directory's physical path, so `EVIDENCE=../name` names a sibling of the
-  checkout. It hands on every later component as named: a `..` step behind
+  checkout. It strips each trailing `/` and `/.`, so a directory named
+  through a link with either ending is named as the link, and hands on every
+  other component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
   of an absolute value. The judges and scans write through
@@ -4305,12 +4333,15 @@ pull request that cites a mutation report, follow
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step
   other than the ones a relative value starts with, and a tool's own
-  `--output` or `--evidence` none. A sharded Quint lane,
-  `rust-lane.sh quint SHARD`, is the exception: it replaces `EVIDENCE` with
-  the directory's physical path before its judge, `scripts/judge-quint.py`,
-  writes, so there a `..` step and a link at the directory are followed.
-  `rust-lane.sh quint` without a shard and `rust-lane.sh quint join` keep
-  the value the fold left.
+  `--output` or `--evidence` none. `rust-lane.sh quint`, sharded or not,
+  ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
+  holds a `..` step or a line feed in its name, is the checkout's top, holds
+  a file that a repository above it tracks, holds a Git work tree (a `.git`
+  entry at any depth) or holds a directory under a record's name; a
+  sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
+  the directory's physical path for its judge, `scripts/judge-quint.py`.
+  `rust-lane.sh quint join` keeps the value the fold left and ends at an
+  `EVIDENCE` that is a symbolic link.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `scripts/verify-receipts.py admit` refuses a record with neither as

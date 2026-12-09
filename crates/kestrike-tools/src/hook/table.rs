@@ -246,7 +246,7 @@ pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`] and [`QUINT_CHECK_PREFIX`].
-const SELECTION_INPUTS: [&str; 16] = [
+const SELECTION_INPUTS: [&str; 15] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "scripts/select-tests.py",
@@ -258,7 +258,6 @@ const SELECTION_INPUTS: [&str; 16] = [
     "scripts/test-verify-receipts.py",
     "scripts/run-receipt-selftests.py",
     "scripts/scan-tag-compare.py",
-    "scripts/classify-atomics.py",
     "verification/atomics/census.json",
     "tla/check.py",
     "quint/check.py",
@@ -266,6 +265,17 @@ const SELECTION_INPUTS: [&str; 16] = [
 ];
 
 const INTAKE_PREFIX: &str = "verification/intake/";
+
+const CENSUS_DIRS: [&str; 2] = [
+    "crates/kestrike-tools/src/classify_atomics/",
+    "crates/kestrike-tools/src/control_text/",
+];
+
+const CENSUS_READS: [&str; 3] = [
+    "crates/kestrike-tools/src/tools/classify_atomics.rs",
+    "crates/kestrike-tools/src/production_text.rs",
+    "crates/kestrike-tools/src/rust_text.rs",
+];
 
 const QUINT_CHECK_PREFIX: &str = "crates/kestrike-tools/src/quint_check/";
 
@@ -308,10 +318,14 @@ const LINKS_UNIT_CASES: &str = "crates/kestrike-tools/src/links_tests.rs";
 /// The `tools` tests use the helper in this directory to restart their test executable.
 const RESTART_CASES: &str = "crates/kestrike-tools/tests/restart/";
 
-/// The directories of the helper through which the library's unit cases start their test executable
-/// again: its module, and the helper of the `tools` test executable, six files of which the module
-/// takes by path. A row that runs unit cases which start through the helper names both.
-const RESTART: [&str; 2] = ["crates/kestrike-tools/src/restart/", RESTART_CASES];
+const RESTART_CORE: &str = "crates/kestrike/src/restart/";
+
+/// The tools library’s restart module, the tools test executable’s restart module and their shared token code.
+const RESTART: [&str; 3] = [
+    "crates/kestrike-tools/src/restart/",
+    RESTART_CASES,
+    RESTART_CORE,
+];
 
 /// The directory of the tools crate's library sources, which holds the links module, its tool root and
 /// every crate module they call. A change at or under it runs the links check on the tip's tree.
@@ -353,7 +367,7 @@ const GAMEDAY_FIXTURES: &str = "scripts/gameday-fixtures/";
 /// These directories cover the host stop controller's Rust modules, tool root, cases, and test
 /// support, including the helper that launches the test executable. A change at or under any listed
 /// directory runs the host stop cases at any tip.
-const HOST_STOP_OWN: [&str; 11] = [
+const HOST_STOP_OWN: [&str; 12] = [
     "crates/kestrike-tools/src/host_stop/",
     "crates/kestrike-tools/src/host_stop_controller/",
     "crates/kestrike-tools/src/gameday/",
@@ -365,6 +379,7 @@ const HOST_STOP_OWN: [&str; 11] = [
     "crates/kestrike-tools/tests/process_support/",
     "crates/kestrike-tools/tests/fis_support/",
     RESTART_CASES,
+    RESTART_CORE,
 ];
 
 /// The files of the tree the host stop controller's cases read: its fixtures, the held fixture, the
@@ -543,6 +558,8 @@ pub fn checks_for<S: AsRef<str>>(
     if ignore_changed
         || any(&|path| {
             SELECTION_INPUTS.contains(&path)
+                || at_or_under(&CENSUS_DIRS, path)
+                || CENSUS_READS.contains(&path)
                 || SELECTION_PATTERN.is_match(path)
                 || path.starts_with(INTAKE_PREFIX)
                 || at_or_under(&[QUINT_CHECK_PREFIX], path)

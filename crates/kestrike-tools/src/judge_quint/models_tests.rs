@@ -11,7 +11,7 @@ use std::time::Duration;
 use sha1::Sha1;
 
 use super::models::digests_by;
-use super::{Listing, MODELS, model_digests, model_files};
+use super::{Listing, MODELS, WRITER, model_digests, model_files};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
 use crate::git::{caller_environ, git_spawned};
@@ -574,8 +574,20 @@ fn the_checkout_lists_every_model_and_script_under_quint_the_manifests_and_the_t
     assert!(quint.iter().any(|path| path.ends_with("detect.qnt")));
     let mut wanted = quint;
     wanted.extend(MANIFESTS.iter().map(PathBuf::from));
-    wanted.extend(tracked(&COMPILED));
+    let roots: Vec<&str> = COMPILED.iter().chain(&WRITER).copied().collect();
+    wanted.extend(tracked(&roots));
     assert_eq!(files, wanted);
+    for bound in [
+        "crates/kestrike-tools/Cargo.toml",
+        "crates/kept-threads/Cargo.toml",
+        "crates/unit-test-attribute/src/lib.rs",
+        "scripts/tool.sh",
+        "Cargo.lock",
+        ".cargo/config.toml",
+        ".github/workflows/agent-checks.yml",
+    ] {
+        assert!(files.contains(&PathBuf::from(bound)), "{bound}");
+    }
     for fixture in ["incident.itf.json", "conflict_ab.itf.json"] {
         let path = Path::new("crates/kestrike/src/failover/detect_route_fixtures").join(fixture);
         assert!(files.contains(&path), "{}", path.display());
@@ -637,6 +649,23 @@ fn the_listing_keeps_each_failed_read_and_digests_returns_the_first() {
             (Text::from("a"), Text::from(hexdigest(b"a\n").as_str())),
         ])
     );
+}
+
+#[test]
+fn the_writer_paths_are_the_ones_the_script_hands_the_listing() {
+    let script = match fs::read_to_string(checkout().join("scripts/judge-quint.py")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("scripts/judge-quint.py: {error}"),
+    };
+    let lines: Vec<&str> = script
+        .lines()
+        .filter(|line| line.starts_with("WRITER = tuple(ROOT / name for name in ("))
+        .collect();
+    assert_eq!(lines.len(), 1);
+    let names: Vec<&str> = lines[0].split('"').skip(1).step_by(2).collect();
+    assert_eq!(names, WRITER);
+    assert_eq!(script.matches("kani.compiled_sources(WRITER)").count(), 1);
 }
 
 #[test]

@@ -86,6 +86,106 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
+pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
+    let found = blob_id::<sha1::Sha1>(&fs::read(file).unwrap());
+    (found != id).then_some(found)
+}
+
+pub(super) fn script_blobs_hold(document: &str, scripts: &[(&str, &[u8])]) -> Result<(), String> {
+    let recorded = blobs(document)?;
+    for &(path, bytes) in scripts {
+        let found = blob_id::<sha1::Sha1>(bytes);
+        match recorded.iter().find(|(named, _)| named == path) {
+            Some((_, id)) if *id == found => {}
+            Some((_, id)) => return Err(format!("{path} is blob {found}, recorded {id}")),
+            None => return Err(format!("recorded.blobs names no {path}")),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_recording_s_script_blobs_are_held_to_the_bytes_given_for_their_paths() {
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    let script = b"import sys\n";
+    let doc = format!(
+        r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record","blobs":{{"a.py":"{}"}}}}}}"#,
+        blob_id::<sha1::Sha1>(script)
+    );
+    assert_eq!(script_blobs_hold(&doc, &[("a.py", script)]), Ok(()));
+    let changed = script_blobs_hold(&doc, &[("a.py", b"import os\n")]).unwrap_err();
+    assert!(
+        changed.starts_with("a.py is blob ") && changed.contains(", recorded "),
+        "{changed}"
+    );
+    assert_eq!(
+        script_blobs_hold(&doc, &[("b.py", script)]),
+        Err("recorded.blobs names no b.py".into())
+    );
+    let second = b"import json\n";
+    let (first_id, second_id) = (blob_id::<sha1::Sha1>(script), blob_id::<sha1::Sha1>(second));
+    let two = format!(
+        r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record","blobs":{{"a.py":"{first_id}","b.py":"{second_id}"}}}}}}"#
+    );
+    let both: [(&str, &[u8]); 2] = [("a.py", script), ("b.py", second)];
+    assert_eq!(script_blobs_hold(&two, &both), Ok(()));
+    let moved: [(&str, &[u8]); 2] = [("a.py", script), ("b.py", script)];
+    assert_eq!(
+        script_blobs_hold(&two, &moved),
+        Err(format!("b.py is blob {first_id}, recorded {second_id}"))
+    );
+}
+
+pub(super) fn unmutated(case: &Case) -> Result<Case, Refusal> {
+    let mut fields = case.fields().clone();
+    fields.mutations.clear();
+    Case::try_from(fields)
+}
+
+pub(super) fn texts_hold(
+    case: &Case,
+    recorded: &[(String, String)],
+    source: &Path,
+    model: &str,
+    same: bool,
+) -> Result<(), String> {
+    let name = &case.fields().name;
+    let got = DISPATCH.inputs(case, source).map_err(|e| e.to_string())?;
+    let files = |texts: &[(String, String)]| -> Vec<String> {
+        texts.iter().map(|(file, _)| file.clone()).collect()
+    };
+    if files(&got) != files(recorded) {
+        return Err(format!("{name}: the input texts differ in name"));
+    }
+    for ((file, body), (_, digest)) in got.iter().zip(recorded) {
+        if (same || file != model) && hexdigest(body.as_bytes()) != *digest {
+            return Err(format!("{name}: {file} differs from its recorded digest"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_row_with_another_file_name_or_another_count_of_files_does_not_hold() {
+    let case = forms::safety("burst").unwrap();
+    let texts = DISPATCH.inputs(&case, &tree()).unwrap();
+    let row: Vec<(String, String)> = texts
+        .iter()
+        .map(|(file, body)| (file.clone(), hexdigest(body.as_bytes())))
+        .collect();
+    assert_eq!(row.len(), 2);
+    let held = |row: &[(String, String)]| texts_hold(&case, row, &tree(), "burst.qnt", true);
+    assert_eq!(held(&row), Ok(()));
+    let differs = Err("burst-safety: the input texts differ in name".to_owned());
+    let mut renamed = row.clone();
+    renamed[1].0 = "other.qnt".into();
+    assert_eq!(held(&renamed), differs);
+    let mut longer = row.clone();
+    longer.push(row[1].clone());
+    assert_eq!(held(&longer), differs);
+    assert_eq!(held(&row[..1]), differs);
+}
+
 #[test]
 fn recorded_blobs_pair_distinct_paths_with_full_lowercase_object_ids() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -299,14 +399,14 @@ fn tree() -> std::path::PathBuf {
 
 /// Returns whether `quint/<name>.qnt` has its recorded blob, and refuses a module blob that differs.
 /// Before reading either file, `model_matches` checks that `pairs` names exactly
-/// `quint/<name>.qnt` and `quint/<name>_check.py`.
+/// `quint/<name>.qnt` and the path [`module_file`] gives.
 fn model_matches(
     pairs: &[(String, String)],
     name: &str,
     read: impl Fn(&str) -> Result<Vec<u8>, String>,
 ) -> Result<bool, String> {
     let model_path = format!("quint/{name}.qnt");
-    let module_path = format!("quint/{name}_check.py");
+    let module_path = module_file(name);
     let named = |wanted: &String| pairs.iter().any(|(path, _)| path == wanted);
     if pairs.len() != 2 || !named(&model_path) || !named(&module_path) {
         return Err("recorded.blobs names other files than the model and the family module".into());
@@ -321,6 +421,14 @@ fn model_matches(
         }
     }
     Ok(same)
+}
+
+/// The script's module of family `name`. The families `detect` and `route` share one module.
+fn module_file(name: &str) -> String {
+    match name {
+        "detect" | "route" => "quint/detect_route_check.py".into(),
+        _ => format!("quint/{name}_check.py"),
+    }
 }
 
 fn sixteen_fields(row: &Value) -> bool {
@@ -357,7 +465,8 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         .map(|bytes| String::from_utf8(bytes).map_err(|e| format!("{model_path}: {e}")))
         .transpose()?
         .map(crate::text::newlines);
-    let own = (entry.module.cases)(text_of_model.as_deref()).map_err(|e| e.to_string())?;
+    let mut own = (entry.module.cases)(text_of_model.as_deref()).map_err(|e| e.to_string())?;
+    own.retain(|c| c.fields().family == name);
     if own != listed {
         return Err("the family's cases differ from the dispatch's listing".into());
     }
@@ -470,6 +579,31 @@ pub(super) fn family(document: &str, name: &str) -> Result<Compared, String> {
         println!("{notice}");
     }
     Ok(compared)
+}
+
+/// `held` requires `count` rows that [`family`] accepts. Each `planted` entry replaces its first
+/// text once with its second, and `held` requires [`compare`] to refuse the copy with an error
+/// that ends in its third.
+pub(super) fn held(document: &str, name: &str, count: usize, planted: &[[&str; 3]]) {
+    let compared = family(document, name).unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert_eq!(compared.rows, count, "{name}");
+    for [from, to, refusal] in planted {
+        let changed = document.replacen(from, to, 1);
+        assert_ne!(changed, document, "{name}: {from}");
+        let error = compare(&changed, name, &top()).unwrap_err();
+        assert!(error.ends_with(refusal), "{name}: {from}: {error}");
+    }
+    let digest = flipped(document, r#"["case.qnt", ""#);
+    let error = compare(&digest, name, &top()).unwrap_err();
+    let refusal = ": case.qnt differs from its recorded digest";
+    assert!(error.ends_with(refusal), "{name}: {error}");
+    let module = module_file(name);
+    let blob = flipped(document, &format!("\"{module}\": \""));
+    let error = compare(&blob, name, &top()).unwrap_err();
+    assert!(
+        error.starts_with(&format!("{module} is blob ")),
+        "{name}: {error}"
+    );
 }
 
 fn replaced_at(document: &str, key: &str, digit: &str) -> String {
@@ -880,7 +1014,10 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
     for &(name, family) in DISPATCH.0 {
         assert_eq!(
             matches!(family.binds_traces, Traces::None),
-            !matches!(name, "creation" | "loss"),
+            !matches!(
+                name,
+                "binder" | "creation" | "detect" | "loss" | "route" | "standbys" | "tenure"
+            ),
             "{name}"
         );
     }

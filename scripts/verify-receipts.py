@@ -37,8 +37,8 @@ under `if: always()`. A job the workflow lacks, or `rust-gate` itself, is
 `missing-job`; a job outside `rust-gate`'s needs or with a weaker structure is
 `gate-structure`; a job with a credit step, or a Loom module in the inventory,
 that no record names is `uncovered-lane`. The `admit` command also checks the
-atomic-site census against the catalog and inventory through
-scripts/classify-atomics.py, refuses each census refusal as `census` and
+atomic-site census against the catalog and inventory through the tool
+`bash scripts/tool.sh classify-atomics check`, refuses each census refusal as `census` and
 reports the census's needs-kernel obligations, which admission credits as nothing, under
 `census_needs_kernel`; the top-level `credited` speaks for catalog admission.
 The `admit` command also judges the intake register `verification/intake/`,
@@ -393,6 +393,7 @@ without a report.
 
 import argparse
 import collections
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -403,10 +404,13 @@ import os
 import re
 import resource
 import selectors
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import unicodedata
 from functools import cache, partial
@@ -711,8 +715,8 @@ def checker_inputs(job):
     dependency `spdk-sys`, which the harness build compiles. A TLC lane binds
     its declaration and every model, configuration and the runner under `tla/`,
     and a Quint lane its declaration, the model and the runner under `quint/`,
-    and the manifests and tracked package files the Kani judge lists, which its
-    replay cases compile.
+    the manifests and tracked package files the Kani judge lists, which its
+    replay cases compile, and the build inputs of the binder replay's writer.
     """
     if job in ("verus", "kani"):
         return judge_call(job, lambda judge: judge.committed())
@@ -1238,11 +1242,99 @@ def catalog_refusals(catalog, inventory, jobs):
 
 def census_judgment(catalog, inventory):
     """Return the atomic-site census's refusals against this catalog's shape-valid records and the inventory, each
-    under the code `census`, and the needs-kernel obligations it reports. `admit` reports the malformed records."""
-    classify = load_script("classify_atomics", ROOT / "scripts/classify-atomics.py")
-    admitted = {**catalog, "records": [r for r in catalog.get("records", []) if check_shape(r) is None]}
-    refusals, _, reported = classify.Census(admitted, inventory, control_text).judge(read_json(classify.CENSUS))
-    return [{"code": "census", "record": r["surface"], "reason": f"{r['code']}: {r['reason']}"} for r in refusals], reported
+    under the code `census`, and the needs-kernel obligations it reports, as the tool `classify-atomics` judges them.
+    `admit` reports the malformed records."""
+    admitted = {"records": [{"id": r["id"], "job": r["job"], "tests": r["tests"], "controls": [{"test": c["test"]} for c in r["controls"]]}
+                            for r in catalog.get("records", []) if check_shape(r) is None]}
+    document = tool_document("classify-atomics", ["check"], {"catalog": admitted, "inventory": inventory})
+    refusals = [{"code": "census", "record": r["surface"], "reason": f"{r['code']}: {r['reason']}"} for r in document["refusals"]]
+    return refusals, document["reported"]
+
+
+TOOL_SECONDS = 60
+TOOL_BYTES = 1 << 20
+
+
+def tool_document(tool, words, inputs):
+    """Return the JSON object that `bash scripts/tool.sh <tool> <words>` of this checkout writes on standard output,
+    with `--<name> FILE` for each member of `inputs`, FILE a new file of a new private directory that holds the
+    member's value as JSON. The object holds the lists `refusals` and `reported`, and the tool exits 1 exactly where
+    `refusals` holds an entry. Any other end raises `Crash` with the command and the tool's error: the error text of
+    the document an exit 2 writes, else the last line of standard error. The directory and its files are removed
+    on every return and every raise; a SIGTERM or SIGHUP that reaches the main thread while the call runs stops
+    and reaps the child, removes the directory and then ends the process by that signal."""
+    shown = " ".join(["bash scripts/tool.sh", tool, *words])
+    with terminations_raised():
+        directory = None
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGHUP})
+        try:
+            try:
+                directory = tempfile.mkdtemp(prefix=f"{tool}-")
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            arguments = []
+            for name, value in inputs.items():
+                path = os.path.join(directory, f"{name}.json")
+                with open(path, "x", encoding="utf-8") as file:
+                    file.write(json.dumps(value))
+                arguments += [f"--{name}", path]
+            command = ["bash", str(ROOT / "scripts/tool.sh"), "bounded-start", "--seconds", str(TOOL_SECONDS),
+                       "--bytes", str(TOOL_BYTES), "--", tool, *words, *arguments]
+            requester, held = os.pipe()
+            try:
+                run = subprocess.run(command, stdin=requester, capture_output=True, check=False)
+            except OSError as error:
+                raise Crash(f"{shown} cannot start: {error}") from error
+            finally:
+                os.close(requester)
+                os.close(held)
+        finally:
+            if directory is not None:
+                shutil.rmtree(directory, ignore_errors=True)
+    try:
+        document = json.loads(run.stdout.decode("utf-8"))
+    except ValueError:
+        document = None
+    lines = run.stderr.decode("utf-8", "replace").splitlines()
+    last = lines[-1] if lines else ""
+    if run.returncode in (0, 1) and isinstance(document, dict) and all(
+            isinstance(document.get(key), list) for key in ("refusals", "reported")) \
+            and (run.returncode == 1) == bool(document["refusals"]):
+        return document
+    if run.returncode == 2 and isinstance(document, dict) and isinstance(document.get("error"), str):
+        raise Crash(f"{shown} exited 2: {document['error']}")
+    raise Crash(f"{shown} exited {run.returncode}: {last}")
+
+
+class Terminated(BaseException):
+    """A termination signal raised in the main thread; no handler of `LANE_FAULTS` catches it."""
+
+
+@contextlib.contextmanager
+def terminations_raised():
+    """Raise `Terminated` for a SIGTERM or SIGHUP inside the block, and behind the block's cleanup restore the
+    previous handlers and send the signal again, so the process ends with the status the signal gives. Off the main
+    thread, where no handler can be installed, the block runs under the dispositions it has."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def terminated(number, _frame):
+        raise Terminated(number)
+    previous = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGHUP)}
+    caught = [number for number, handler in previous.items() if handler not in (signal.SIG_IGN, None)]
+    for number in caught:
+        signal.signal(number, terminated)
+    try:
+        yield
+    except Terminated as ending:
+        for number in caught:
+            signal.signal(number, previous[number])
+        signal.raise_signal(ending.args[0])
+        raise
+    finally:
+        for number in caught:
+            signal.signal(number, previous[number])
 
 
 SOURCE_BYTES = 8 << 20

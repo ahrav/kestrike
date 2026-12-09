@@ -93,6 +93,7 @@ pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
 pub const DISPATCH: Dispatch = Dispatch(&[
     ("allowance", &super::allowance::FAMILY),
+    ("binder", &super::binder::FAMILY),
     ("board", &super::board::FAMILY),
     ("burst", &super::burst::FAMILY),
     ("capture", &super::capture::FAMILY),
@@ -100,6 +101,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("coverage", &super::coverage::FAMILY),
     ("creation", &super::creation::FAMILY),
     ("custody", &super::custody::FAMILY),
+    ("detect", &super::detect_route::FAMILY),
     ("episode", &super::episode::FAMILY),
     ("escrow", &super::escrow::FAMILY),
     ("extent", &super::extent::FAMILY),
@@ -123,9 +125,13 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("reclaim", &super::reclaim::FAMILY),
     ("register", &super::register::FAMILY),
     ("report", &super::report::FAMILY),
+    ("route", &super::detect_route::FAMILY),
     ("saturation", &super::saturation::FAMILY),
     ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),
+    ("standbys", &super::standbys::FAMILY),
+    ("suffix", &super::suffix::SUFFIX),
+    ("tenure", &super::tenure::FAMILY),
     ("visit", &super::visit::FAMILY),
     ("watchdog", &super::watchdog::FAMILY),
     ("watermark", &super::watermark::FAMILY),
@@ -172,7 +178,7 @@ impl LoadedCases<'_> {
 }
 
 impl Dispatch {
-    fn registered(&self, name: &str) -> Option<&Family> {
+    pub(super) fn registered(&self, name: &str) -> Option<&Family> {
         self.0
             .binary_search_by_key(&name, |(key, _)| key)
             .ok()
@@ -229,11 +235,7 @@ impl Dispatch {
             )));
         }
         if !settings.is_empty() && matches!(f.command, Command::Typecheck | Command::Replay) {
-            let kind = if f.command == Command::Replay {
-                "replay"
-            } else {
-                "typecheck"
-            };
+            let kind = f.command.name();
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
         }
         if let Some(declared) = self.replay_traces(case)? {
