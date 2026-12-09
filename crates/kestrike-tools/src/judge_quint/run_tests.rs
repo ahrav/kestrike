@@ -352,7 +352,7 @@ fn a_second_past_the_calendar_names_no_host_run() {
 /// checkout, which Git refuses beside the scratch checkouts the derive recorder judges.
 #[test]
 fn every_recorded_document_names_the_blob_of_the_script() {
-    const BLOB: &str = "07981c88102312de164f6b859935a838e2c31e28";
+    const BLOB: &str = "e3587bee08aafa337d0784ca114dd9bfb4770ab1";
     const BEFORE_WRITER: &str = "a8146c45a0b67fafc84893ae8436b2342a7c36ad";
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let blob = BLOB;

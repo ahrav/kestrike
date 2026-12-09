@@ -1,13 +1,13 @@
 {
  "recorded": {
-  "commit": "6ed7b4176f15b0af194eee8f3f2fb26c9c589400",
+  "commit": "4494d456b96cb52fcb07f995ac13388bd4719ed1",
   "script": {
    "path": "scripts/judge-quint.py",
-   "blob": "07981c88102312de164f6b859935a838e2c31e28"
+   "blob": "e3587bee08aafa337d0784ca114dd9bfb4770ab1"
   },
   "verifier": {
    "path": "scripts/verify-receipts.py",
-   "blob": "1f9ae10ec9ce6458157b0817a5d36918c47810d7"
+   "blob": "2915d0c2afca5e3afea1206dc7f0fdf18d362d6b"
   },
   "runner": {
    "path": "quint/check.py",
@@ -18,7 +18,7 @@
    "sha256": "de7b5e06c40e72574eccaee3898d2fc6000718466acba2f47983ee4b8deee58b"
   },
   "python": "3.9.25",
-  "command": "python3 -I -B -c \"$PROGRAM\" \"$PROGRAM\" 6ed7b4176f15b0af194eee8f3f2fb26c9c589400 > crates/kestrike-tools/tests/judge_quint_replay_recorded.json, run at the top of a clean worktree of that commit, with PROGRAM the text under program",
+  "command": "python3 -I -B -c \"$PROGRAM\" \"$PROGRAM\" 4494d456b96cb52fcb07f995ac13388bd4719ed1 > crates/kestrike-tools/tests/judge_quint_replay_recorded.json, run at the top of a clean worktree of that commit, with PROGRAM the text under program",
   "normalization": [
    "`<scratch>` stands for the path of the row's fresh directory, in a file's text, a link's target, an argument and every stored stream and file. `<checkout>` stands for the path of the judged checkout's top in every stored stream and file.",
    "`\"<models>\"` in an identity record stands for the judged checkout's own `models`: what the script's `model_digests()` gives for the recorded commit, and for the tool its listing with the member `judge_quint`.",

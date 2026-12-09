@@ -52,9 +52,9 @@ use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
 
 /// `COMMIT` identifies the source commit for the recorded rows.
-const COMMIT: &str = "6ed7b4176f15b0af194eee8f3f2fb26c9c589400";
+const COMMIT: &str = "4494d456b96cb52fcb07f995ac13388bd4719ed1";
 /// `BLOB` identifies the script blob at that commit.
-const BLOB: &str = "07981c88102312de164f6b859935a838e2c31e28";
+const BLOB: &str = "e3587bee08aafa337d0784ca114dd9bfb4770ab1";
 
 /// `ROWS` pairs each word with the count of rows the document holds for it.
 const ROWS: [(&str, usize); 6] = [
