@@ -405,19 +405,28 @@ const STOPPING: Duration = Duration::from_secs(2);
 ///
 /// # Errors
 ///
-/// `settled` returns the error of the listing of the threads. A thread whose record cannot be
-/// read has exited.
+/// `settled` returns the error of the listing of the threads. A thread whose record is absent
+/// has exited. A record that cannot be read for another reason, or that holds no state behind
+/// a closing parenthesis, reads as a thread that runs.
 pub(super) fn settled(pid: u32, bound: Duration) -> io::Result<bool> {
+    settled_under(Path::new(&format!("/proc/{pid}/task")), bound)
+}
+
+/// `settled_under` is [`settled`] for the directory `tasks` of a process's threads.
+pub(super) fn settled_under(tasks: &Path, bound: Duration) -> io::Result<bool> {
     let cutoff = Instant::now().checked_add(bound);
     loop {
         let mut stopped = true;
-        for thread in std::fs::read_dir(format!("/proc/{pid}/task"))? {
-            let record = std::fs::read_to_string(thread?.path().join("stat"));
-            let state = record.as_deref().ok().and_then(|record| {
-                let (_, fields) = record.rsplit_once(") ")?;
-                fields.chars().next()
-            });
-            stopped &= matches!(state, Some('T' | 'Z' | 'X') | None);
+        for thread in std::fs::read_dir(tasks)? {
+            stopped &= match std::fs::read_to_string(thread?.path().join("stat")) {
+                Ok(record) => {
+                    let state = record
+                        .rsplit_once(") ")
+                        .and_then(|(_, fields)| fields.chars().next());
+                    matches!(state, Some('T' | 'Z' | 'X'))
+                }
+                Err(error) => error.kind() == io::ErrorKind::NotFound,
+            };
         }
         if stopped {
             return Ok(true);

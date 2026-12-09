@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::starts::{AT_CLOSE, Limit, SLACK, Starts, settled};
+use super::starts::{AT_CLOSE, Limit, SLACK, Starts, settled, settled_under};
 use crate::paths::tests::Scratch;
 
 const BRIEF: Limit = Limit::new(NonZeroU32::new(5).unwrap(), 1 << 10);
@@ -180,6 +180,42 @@ fn a_running_process_does_not_read_as_stopped_inside_the_bound() {
     assert_eq!(
         settled(std::process::id(), Duration::ZERO).ok(),
         Some(false)
+    );
+}
+
+/// A thread reads as stopped by the state `T`, `Z` or `X` behind its command's closing
+/// parenthesis, a parenthesis inside the command included, and by an absent record. A record
+/// with another state, with no closing parenthesis, or that is a directory and so cannot be
+/// read, reads as a thread that runs.
+#[test]
+fn a_thread_reads_as_stopped_by_its_state_or_an_absent_record_alone() {
+    let scratch = Scratch::new("starts-settled");
+    let reads = |records: &[Option<&str>]| {
+        let tasks = scratch.0.join("task");
+        let _ = fs::remove_dir_all(&tasks);
+        for (thread, record) in records.iter().enumerate() {
+            let thread = tasks.join(thread.to_string());
+            fs::create_dir_all(&thread).expect("the thread's directory");
+            match record {
+                Some("") => fs::create_dir(thread.join("stat")).expect("a directory"),
+                Some(record) => fs::write(thread.join("stat"), record).expect("the record"),
+                None => {}
+            }
+        }
+        settled_under(&tasks, Duration::ZERO).ok()
+    };
+    assert_eq!(
+        reads(&[Some("7 (sh) T 1 7"), Some("8 (a) b) Z 1"), None]),
+        Some(true)
+    );
+    assert_eq!(reads(&[Some("7 (sh) X 1 7")]), Some(true));
+    for record in ["7 (sh) S 1 7", "7 (sh) R 1 7", "7 sh T 1 7", "T", ""] {
+        let mixed = [Some("7 (sh) T 1 7"), Some(record)];
+        assert_eq!(reads(&mixed), Some(false), "{record:?}");
+    }
+    assert_eq!(
+        settled_under(&scratch.0.join("absent"), Duration::ZERO).ok(),
+        None
     );
 }
 
