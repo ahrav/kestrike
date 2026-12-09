@@ -1,20 +1,23 @@
 use std::collections::BTreeSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use super::cases::{cases, family_cases};
 use super::family::{argv, inputs};
-use super::reduce::{Item, Items, entries, items, mutated, prune};
+use super::reduce::{Item, Items, Names, entries, items, model, mutated, prune};
 use super::tables::{MutantRecipeRow, RecipeRow, RunRow};
 use crate::json::{self, Object, Value};
 use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, settings, text, texts};
-use crate::quint_check::recorded_tests::{blobs, rows, texts_hold, unmutated};
+use crate::quint_check::recorded_tests::{
+    blobs, other_blob, rows, script_blobs_hold, texts_hold, unmutated,
+};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
 use crate::text::newlines;
@@ -22,7 +25,16 @@ use crate::text::newlines;
 const RECORDED: &str = include_str!("standbys_recorded.json");
 const MODEL: &str = "quint/standbys.qnt";
 
+static FAMILY_BLOB: LazyLock<()> = LazyLock::new(|| {
+    let recorded = blobs(RECORDED).unwrap();
+    let paths: Vec<&str> = recorded.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, ["quint/standbys_check.py", MODEL]);
+    let family = include_bytes!("../../../../../quint/standbys_check.py");
+    script_blobs_hold(RECORDED, &[("quint/standbys_check.py", family)]).unwrap();
+});
+
 fn member(name: &str) -> Vec<Value> {
+    LazyLock::force(&FAMILY_BLOB);
     rows(RECORDED, name).unwrap()
 }
 
@@ -33,25 +45,31 @@ fn source() -> PathBuf {
 static TREE: LazyLock<String> =
     LazyLock::new(|| newlines(fs::read_to_string(source().join("standbys.qnt")).unwrap()));
 
-static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
-    let tree = blob_id::<sha1::Sha1>(&fs::read(source().join("standbys.qnt")).unwrap());
-    let recorded = blobs(RECORDED).unwrap();
-    let recorded = recorded.iter().find(|(path, _)| path == MODEL).unwrap();
-    if recorded.1 != tree {
+fn model_gate(document: &str, source: &Path) -> bool {
+    let recorded = blobs(document).unwrap();
+    let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
+    let other = other_blob(&source.join("standbys.qnt"), recorded);
+    if let Some(tree) = &other {
         eprintln!(
-            "{MODEL} is blob {tree}, recorded {}: the rows that read it are passed over",
-            recorded.1
+            "{MODEL} is blob {tree}, recorded {recorded}: passed over are the digest of the model's copy, \
+             the prune rows that give a digest of its pruned text and the refused inputs rows that read it"
         );
     }
-    recorded.1 == tree
-});
+    other.is_none()
+}
 
-fn passed_over(case: &str, row: &Value) -> bool {
-    if *RECORDED_MODEL {
+static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| model_gate(RECORDED, &source()));
+
+fn passes_over(same: bool, case: &str, row: &Value) -> bool {
+    if same {
         return false;
     }
     eprintln!("{case}: passed over the row {}", crate::python::repr(row));
     true
+}
+
+fn passed_over(case: &str, row: &Value) -> bool {
+    passes_over(*RECORDED_MODEL, case, row)
 }
 
 fn field<'v>(row: &'v Value, key: &str) -> &'v Value {
@@ -187,11 +205,7 @@ fn made<T>(row: &Value, key: &str, build: fn(&Value) -> Vec<T>) -> Vec<T> {
 
 #[test]
 fn the_recording_names_the_trees_family_module_and_model_by_their_blobs() {
-    let family = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py"));
-    let recorded = blobs(RECORDED).unwrap();
-    let paths: Vec<&str> = recorded.iter().map(|(path, _)| path.as_str()).collect();
-    assert_eq!(paths, ["quint/standbys_check.py", MODEL]);
-    assert_eq!(recorded[0].1, family);
+    LazyLock::force(&FAMILY_BLOB);
 }
 
 #[test]
@@ -232,11 +246,11 @@ fn prune_row(case: &str, row: &Value) {
             text(field(row, "insert")),
             &TREE[close..]
         );
-        let found = prune(&model, &keep(row), "stray").map(|pruned| digest(&pruned));
+        let found = prune(&model, &keep(row), "stray", Names::Shared).map(|pruned| digest(&pruned));
         return expect(row, found, |v| text(v).to_owned());
     };
     let model = model.to_str().unwrap();
-    expect(row, prune(model, &keep(row), "stray"), |v| {
+    expect(row, prune(model, &keep(row), "stray", Names::Shared), |v| {
         text(v).to_owned()
     });
 }
@@ -261,7 +275,7 @@ fn prune_keeps_what_a_case_reaches() {
     let whole: Vec<&str> = head.iter().copied().chain(lines).chain(tail).collect();
     assert_eq!(whole.join("\n"), *TREE);
     let every: BTreeSet<String> = found.iter().map(|item| item.name.into()).collect();
-    assert_eq!(prune(&TREE, &every, "stray").unwrap(), *TREE);
+    assert_eq!(prune(&TREE, &every, "stray", Names::Shared).unwrap(), *TREE);
 }
 
 type Split = (Vec<String>, Vec<(String, String, Vec<String>)>, Vec<String>);
@@ -318,6 +332,22 @@ fn items_refuses_what_it_cannot_split() {
             ),
             _ => expect(row, found.map(owned), split_value),
         }
+    }
+    let two_spans = [
+        (
+            "module stray {\n  val a = 1 /* one\n   two */\n  val b = 2 /* three\nbad */\n}\n",
+            "continues onto a line not indented past two spaces: 'bad */'",
+        ),
+        (
+            "module stray {\n  val a = 1 /* one\n   two */\n  val b = \"open\n}\n",
+            "has no end: '  val b = \"open'",
+        ),
+    ];
+    for (model, refusal) in two_spans {
+        assert_eq!(
+            items(model, "stray").unwrap_err().to_string(),
+            format!("stray: the model holds a string or a block comment that {refusal}")
+        );
     }
 }
 
@@ -420,7 +450,7 @@ fn a_case_enters_by_its_own_names() {
     let rows = refusals("entries");
     assert_eq!(rows.len(), 9);
     for row in &rows {
-        let names: Vec<String> = entries(&subject(row)).into_iter().collect();
+        let names: Vec<String> = entries(&subject(row), None).into_iter().collect();
         expect(row, Ok(names), texts);
     }
     let rows: Vec<Value> = refusals("inputs")
@@ -447,6 +477,24 @@ fn each_mutation_changes_the_instance() {
         let mutations = pairs(field(row, "mutations"));
         expect(row, mutated(model, &mutations, "stray"), |v| text(v).into());
     }
+    let model = "module stray {\n  const N: int\n  pure def used(): int = 1\n  val safety = used() > 0\n  \
+                 action init = true\n  action step = true\n}\n";
+    let source = made_source("standbys-second", model);
+    let chain = [
+        r#"["val safety = used() > 0", "val safety = used() > 1"]"#,
+        r#"["def used(): int = 1", "def used(): int = 5"]"#,
+        r#"["int = 5", "int = 6"]"#,
+    ];
+    let given = |edits: &[&str]| {
+        let fields = format!(r#"{{"mutations": [{}]}}"#, edits.join(", "));
+        let case = stray(&json::parse_unique(&fields).unwrap());
+        inputs(&case, &source.0).map(|texts| texts.len())
+    };
+    assert_eq!(given(&chain[..2]).unwrap(), 2);
+    assert_eq!(
+        given(&chain).unwrap_err().to_string(),
+        "stray: mutation 2 cannot be left out: a later mutation needs it"
+    );
 }
 
 fn os_texts(argv: &[OsString]) -> Vec<String> {
@@ -615,6 +663,16 @@ fn a_changed_model_that_lacks_a_mutation_s_target_still_holds_the_row_s_case_tex
         row_holds(&case, &wrong(&row, "case.qnt"), &changed.0, false),
         Err("stray: case.qnt differs from its recorded digest".into())
     );
+    let full = r#"{"mutations": [["def used(): int = 1", "def used(): int = 2"]],
+        "settings": {"CAP": "4", "BOUND": "2"}, "recipe": ["init", "step"], "extra": "  val other = used()\n"}"#;
+    let full = stray(&json::parse_unique(full).unwrap());
+    let full_row = digests(&DISPATCH.inputs(&full, &recorded.0).unwrap());
+    assert_ne!(full_row[1], row[1]);
+    assert_eq!(row_holds(&full, &full_row, &changed.0, false), Ok(()));
+    assert_eq!(
+        row_holds(&full, &row, &changed.0, false),
+        Err("stray: case.qnt differs from its recorded digest".into())
+    );
     let unsplit = MADE.replace("  val safety", "  nondet h = 1\n  val safety");
     let unsplit = made_source("standbys-held-unsplit", &unsplit);
     assert_eq!(
@@ -624,4 +682,88 @@ fn a_changed_model_that_lacks_a_mutation_s_target_still_holds_the_row_s_case_tex
                 .into()
         )
     );
+}
+
+#[test]
+fn equal_model_blobs_hold_a_row_to_its_model_digest_and_other_blobs_pass_it_over() {
+    let case = made_mutant();
+    let source = made_source("standbys-blobs", MADE);
+    let file = source.0.join("standbys.qnt");
+    let recorded = blob_id::<sha1::Sha1>(MADE.as_bytes());
+    let another = blob_id::<sha1::Sha1>(b"module other {}\n");
+    assert_eq!(other_blob(&file, &recorded), None);
+    assert_eq!(other_blob(&file, &another), Some(recorded.clone()));
+    let row = digests(&DISPATCH.inputs(&case, &source.0).unwrap());
+    let wrong = wrong(&row, "standbys.qnt");
+    let same = other_blob(&file, &recorded).is_none();
+    assert_eq!(row_holds(&case, &row, &source.0, same), Ok(()));
+    assert_eq!(
+        row_holds(&case, &wrong, &source.0, same),
+        Err("stray: standbys.qnt differs from its recorded digest".into())
+    );
+    let same = other_blob(&file, &another).is_none();
+    assert_eq!(row_holds(&case, &wrong, &source.0, same), Ok(()));
+    let skipped = |same| passes_over(same, "control", &Value::Null);
+    assert_eq!((skipped(true), skipped(false)), (false, true));
+}
+
+#[test]
+fn the_model_gate_reads_true_on_the_recorded_model_and_false_with_one_byte_changed() {
+    let tree = fs::read_to_string(source().join("standbys.qnt")).unwrap();
+    let recorded = blobs(RECORDED).unwrap();
+    let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
+    let holds = blob_id::<sha1::Sha1>(tree.as_bytes()) == *recorded;
+    assert_eq!(
+        (*RECORDED_MODEL, model_gate(RECORDED, &source())),
+        (holds, holds)
+    );
+    let changed = format!("{tree}\n");
+    let copy = made_source("standbys-gate", &changed);
+    assert!(!model_gate(RECORDED, &copy.0));
+    let other = blob_id::<sha1::Sha1>(changed.as_bytes());
+    let document = RECORDED.replacen(recorded.as_str(), &other, 1);
+    assert!(model_gate(&document, &copy.0));
+    assert!(!model_gate(&document, &source()));
+}
+
+fn fifo(label: &str) -> Scratch {
+    let root = Scratch::new(label);
+    let path = root.0.join("standbys.qnt");
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that lives across the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+    root
+}
+
+fn read_within_bound(source: &Path) -> Result<String, String> {
+    let (sent, received) = std::sync::mpsc::channel();
+    let source = source.to_owned();
+    std::thread::spawn(move || sent.send(model(&source, "standbys.qnt")));
+    let found = received.recv_timeout(Duration::from_secs(30));
+    found
+        .expect("the reader returns within 30 seconds")
+        .map_err(|refusal| refusal.to_string())
+}
+
+#[test]
+fn the_model_reader_refuses_a_fifo_with_or_without_a_writer_and_reads_a_regular_file() {
+    let text = "module stray {}\n";
+    let regular = made_source("standbys-regular", text);
+    assert_eq!(read_within_bound(&regular.0), Ok(text.to_owned()));
+    let refused = |root: &Scratch| {
+        let path = root.0.join("standbys.qnt");
+        Err(format!("{}: not a regular file", path.display()))
+    };
+    let unwritten = fifo("standbys-fifo");
+    assert_eq!(read_within_bound(&unwritten.0), refused(&unwritten));
+    let written = fifo("standbys-fifo-written");
+    let mut writer = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(written.0.join("standbys.qnt"))
+        .unwrap();
+    writer.write_all(text.as_bytes()).unwrap();
+    assert_eq!(read_within_bound(&written.0), refused(&written));
+    drop(writer);
 }
