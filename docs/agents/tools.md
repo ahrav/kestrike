@@ -277,8 +277,11 @@ The cases of `crates/kestrike-tools/tests/rust_lane/` and of the entries `rust_l
 `scripts/rust-lane.sh` over stand-ins. The lane script starts the `python3` of the host's `PATH` for its
 inline programs, so a case that reaches one fails on a host without the interpreter. The GenMC case
 list in `crates/kestrike-tools/tests/rust_lane_checkers/genmc.rs` and the hardware gate's admission rows
-in `crates/kestrike-tools/tests/rust_lane_workflows/event_policy.rs`
-start the interpreter directly. The ASan, QEMU, workspace and qualified cases replay the workflow's
+and the aggregate's lanes in `crates/kestrike-tools/tests/rust_lane_workflows/event_policy.rs`
+start the interpreter directly. The aggregate's case starts it once for the test process, to print the
+jobs `selected_jobs` gives and the keys of `lane_domains` of `scripts/verify-receipts.py` for each
+event, which it compares with the lanes and profiles the workflow's text selects; the receipt
+verifier's port replaces that start with the Rust aggregate. The ASan, QEMU, workspace and qualified cases replay the workflow's
 `Obligation receipt and credit` step against the lane's evidence. The receipt verifier's port removes
 that step's interpreter start. The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` start the host's `python3` for the
 quarantine lane's own inline program, which loads `scripts/select-tests.py`; they fail on a host

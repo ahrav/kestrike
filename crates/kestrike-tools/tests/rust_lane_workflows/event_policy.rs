@@ -7,7 +7,9 @@ use super::workflow::{
     HARDWARE_WORKFLOW, WORKFLOW, job_keys, lane_calls, read, runner, steps, workflow_jobs,
     workflow_keys,
 };
-use super::{EVENTS, assert_in, assert_not_in, before, find_all, matched, number, sorted};
+use super::{
+    EVENTS, assert_in, assert_not_in, before, compiled, find_all, matched, number, sorted,
+};
 
 const HEAVY_EVENTS: &str =
     "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'";
@@ -865,4 +867,215 @@ fn nightly_verus_preserves_proof_deadlines_and_evidence() {
     assert_in("evidence-verus-${{ github.run_id", body);
     assert_in("if-no-files-found: error", body);
     assert_not_in("continue-on-error", body);
+}
+
+/// The program prints one JSON object. Its member `events` holds, for each event of the verifier's
+/// `EVENT_HEAVY`, the jobs `selected_jobs` gives and the keys of `lane_domains` over the declared
+/// inventory. Its member `loom` holds the inventory's Loom modules.
+#[cfg(target_os = "linux")]
+const AGGREGATE_LANES: &str = r#"import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("verify_receipts", "scripts/verify-receipts.py")
+verify = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(verify)
+select = verify.load_select_tests()
+inventory = select.load_inventory(select.INVENTORY)
+events = {
+    event: {
+        "selected": sorted(verify.selected_jobs(event)),
+        "lanes": [[job, module] for job, module in verify.lane_domains(event, inventory)],
+    }
+    for event in verify.EVENT_HEAVY
+}
+json.dump({"events": events, "loom": sorted(inventory["loom"])}, sys.stdout)
+"#;
+
+/// The test process caches the output of [`AGGREGATE_LANES`] after one start of the host's `python3`
+/// in the checkout's top.
+#[cfg(target_os = "linux")]
+fn aggregate() -> &'static Value {
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    use crate::pre_push_checks::push::{top, which};
+    use crate::rust_lane::Lane;
+
+    static PRINTED: OnceLock<Value> = OnceLock::new();
+    PRINTED.get_or_init(|| {
+        let lane = Lane::new();
+        let mut command = lane.command(which("python3"));
+        command
+            .args(["-I", "-B", "-c", AGGREGATE_LANES])
+            .current_dir(top());
+        let printed = lane.run_within(command, Duration::from_secs(60));
+        assert_eq!(printed.code, Some(0), "{}", printed.stderr);
+        json::parse_unique(&printed.stdout).unwrap_or_else(|error| {
+            panic!(
+                "the verifier's lanes are JSON: {error:?}: {}",
+                printed.stdout
+            )
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn texts<'a>(value: Option<&'a Value>, name: &str) -> Result<Vec<&'a str>, String> {
+    let Some(Value::Array(items)) = value else {
+        return Err(format!("{name} is an array"));
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            Value::String(text) => text
+                .to_str()
+                .ok_or_else(|| format!("{name} holds a text that is no UTF-8")),
+            _ => Err(format!("{name} holds texts: {item:?}")),
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn lane_key(key: &Value) -> Option<(&str, Option<&str>)> {
+    let Value::Array(pair) = key else {
+        return None;
+    };
+    match pair.as_slice() {
+        [Value::String(job), Value::Null] => Some((job.to_str()?, None)),
+        [Value::String(job), Value::String(module)] => {
+            Some((job.to_str()?, Some(module.to_str()?)))
+        }
+        _ => None,
+    }
+}
+
+/// For each event of [`EVENTS`], the lanes `workflow` selects equal the lanes `aggregate` requires.
+///
+/// A lane of the workflow is a selected job with a credit step, or the barrier job, whose scan report
+/// stands in for its receipt. The Loom job gives one lane for each module. A job whose environment picks
+/// a profile by the event gives the lane of that profile.
+///
+/// # Errors
+///
+/// `lanes_agree` reports the first mismatched event and the lanes unique to each side. It also reports
+/// a malformed member of `aggregate`, an empty Loom inventory, and a workflow profile choice it cannot
+/// parse.
+#[cfg(target_os = "linux")]
+fn lanes_agree(workflow: &str, aggregate: &Value) -> Result<(), String> {
+    use std::collections::BTreeSet;
+
+    let Value::Object(whole) = aggregate else {
+        return Err("the verifier's lanes are one object".into());
+    };
+    let Some(Value::Object(events)) = whole.get("events") else {
+        return Err("events is an object".into());
+    };
+    if events.len() != EVENTS.len() {
+        return Err(format!("the verifier holds {} events", events.len()));
+    }
+    let modules = texts(whole.get("loom"), "loom")?;
+    if modules.is_empty() {
+        return Err("the inventory declares no Loom module".into());
+    }
+    let jobs = workflow_jobs(workflow);
+    let choice = compiled(
+        r"_PROFILE: >-\n\s+\$\{\{ github\.event_name == '(\w+)' && '(\w+)' \|\| '(\w+)' \}\}",
+    );
+    for event in EVENTS {
+        let Some(Value::Object(row)) = events.get(event) else {
+            return Err(format!("{event}: the verifier holds no row"));
+        };
+        let mut selected = BTreeSet::new();
+        for job in texts(row.get("selected"), "selected")? {
+            let body = jobs.get(job);
+            let credit = format!("verify-receipts.py credit --job {job}");
+            if job != "barriers" && !body.contains(&credit) {
+                continue;
+            }
+            if job == "loom" {
+                selected.extend(modules.iter().map(|module| (job, Some(*module))));
+            } else if body.contains("_PROFILE: >-") {
+                let Some(picked) = choice.captures(body) else {
+                    return Err(format!("{job}: the profile is no choice by the event"));
+                };
+                let (_, [when, chosen, otherwise]) = picked.extract();
+                selected.insert((job, Some(if event == when { chosen } else { otherwise })));
+            } else {
+                selected.insert((job, None));
+            }
+        }
+        let Some(Value::Array(lanes)) = row.get("lanes") else {
+            return Err(format!("{event}: lanes is an array"));
+        };
+        let mut required = BTreeSet::new();
+        for key in lanes {
+            match lane_key(key) {
+                Some(lane) if required.insert(lane) => {}
+                _ => {
+                    return Err(format!(
+                        "{event}: a lane's key is a job with a module or null, once: {key:?}"
+                    ));
+                }
+            }
+        }
+        if selected != required {
+            return Err(format!(
+                "{event}: the workflow alone selects {:?} and the aggregate alone requires {:?}",
+                selected.difference(&required).collect::<Vec<_>>(),
+                required.difference(&selected).collect::<Vec<_>>()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_aggregate_requires_exactly_the_lanes_and_profiles_the_workflow_selects() {
+    assert_eq!(lanes_agree(&read(WORKFLOW), aggregate()), Ok(()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lane_that_the_workflow_or_the_aggregate_holds_alone_is_refused() {
+    let workflow = read(WORKFLOW);
+    let credited = planted(
+        &workflow,
+        "\n  rust-format:\n",
+        "\n  rust-format:\n    # verify-receipts.py credit --job rust-format\n",
+    );
+    assert_eq!(
+        lanes_agree(&credited, aggregate()),
+        Err(
+            "pull_request: the workflow alone selects [(\"rust-format\", None)] and the aggregate \
+             alone requires []"
+                .to_owned()
+        )
+    );
+    let uncredited = planted(
+        &workflow,
+        "verify-receipts.py credit --job miri ",
+        "verify-receipts.py judge --job miri ",
+    );
+    assert_eq!(
+        lanes_agree(&uncredited, aggregate()),
+        Err(
+            "schedule: the workflow alone selects [] and the aggregate alone requires \
+             [(\"miri\", None)]"
+                .to_owned()
+        )
+    );
+    let scheduled = "${{ github.event_name == 'schedule' && 'scheduled' || 'pr' }}";
+    let pushed = "${{ github.event_name == 'push' && 'scheduled' || 'pr' }}";
+    let kani = planted(
+        &workflow,
+        &format!("      KANI_PROFILE: >-\n        {scheduled}"),
+        &format!("      KANI_PROFILE: >-\n        {pushed}"),
+    );
+    assert_eq!(
+        lanes_agree(&kani, aggregate()),
+        Err(
+            "schedule: the workflow alone selects [(\"kani\", Some(\"pr\"))] and the aggregate \
+             alone requires [(\"kani\", Some(\"scheduled\"))]"
+                .to_owned()
+        )
+    );
 }
