@@ -22,7 +22,7 @@ use crate::process;
 use crate::python;
 use crate::text::text;
 
-use super::files::{at, create_new, parsed, read_bounded, sha256, text_of, write_new};
+use super::files::{at, create_new, parsed_below, read_bounded, sha256, text_of, write_new};
 use super::settings::{Judge, Judged};
 use super::stopper::{reaped_elsewhere, started};
 use super::sweep::Fault;
@@ -33,6 +33,8 @@ pub use crate::chaos_replay::JUDGE_WAIT;
 pub const RECEIPT_BYTES: u64 = 1 << 24;
 /// The library of this package that holds every judge tool's sources.
 const LIBRARY: &str = "chaos_judges";
+/// The script's calls between its read of the ledger and its read of a receipt.
+const RECEIPT_CALLS: usize = 4;
 
 /// A `Sources` reads the sources of a judge tool under the checkout's top and returns their
 /// digest, or the words of the read that failed.
@@ -141,7 +143,7 @@ fn key_text<'a>(object: &'a Object, name: &str) -> Option<&'a Text> {
 /// colons and `Z`, and compare lexicographically greater than or equal to `started`. For
 /// [`Code::Broken`], `rule` must be `Some`, and `detail` must contain the rule text.
 pub fn receipt_accepted(data: &[u8], expected: &Object, rule: Option<&Text>, code: Code) -> bool {
-    let Ok(receipt) = parsed(data) else {
+    let Ok(receipt) = parsed_below(data, RECEIPT_CALLS) else {
         return false;
     };
     let (key, run) = (member(&receipt, "key"), member(&receipt, "run"));

@@ -1012,3 +1012,293 @@ fn the_cgroup_root_option_stands_ahead_of_the_variable() {
         "the command gets the option's root"
     );
 }
+
+/// Each line: a value of `COLUMNS`, `unset` for none, then the SHA-256 and the length of what the
+/// frozen script wrote on standard output for `--help` and on standard error for `--bogus`. The
+/// script ran as `python3 -I -B` from a copy named `chaos-run-scenario` with standard output on a
+/// file. The test checks exit status 2 separately for each invocation.
+const WIDTHS: &str = "\
+unset|2fdce5dcff7462275e325bad83d3ae0cd48da8bfabb6243d0f5921cd52fd9c5c|1046|e8b5dd74e5a8e7597a59de41a1dafabfcb35d7e409b39463f3a708212c72a755|324\n\
+0|2fdce5dcff7462275e325bad83d3ae0cd48da8bfabb6243d0f5921cd52fd9c5c|1046|e8b5dd74e5a8e7597a59de41a1dafabfcb35d7e409b39463f3a708212c72a755|324\n\
+1|c86172576663287e1fa5e940ede3726b54ee83d897af17fc738f827fb58a45bc|1056|d18827fb163ce89dd873b7262eab7884a4793abd15fda02fc48adf19d4810357|309\n\
+5|c86172576663287e1fa5e940ede3726b54ee83d897af17fc738f827fb58a45bc|1056|d18827fb163ce89dd873b7262eab7884a4793abd15fda02fc48adf19d4810357|309\n\
+13|c86172576663287e1fa5e940ede3726b54ee83d897af17fc738f827fb58a45bc|1056|d18827fb163ce89dd873b7262eab7884a4793abd15fda02fc48adf19d4810357|309\n\
+14|7735d9accdfe8b2beaa1c5cba176fd85ae5e1ecd0a1b3b97156487166de72836|1056|d18827fb163ce89dd873b7262eab7884a4793abd15fda02fc48adf19d4810357|309\n\
+20|c5e74d2210db2c48405da96ca766b00924b4985349e88cc1fbd6099904bca74d|1009|d18827fb163ce89dd873b7262eab7884a4793abd15fda02fc48adf19d4810357|309\n\
+21|08213cc45be48c0603be92d5299af7061c24701b695fed5e205aac0a433f1da2|1004|d18827fb163ce89dd873b7262eab7884a4793abd15fda02fc48adf19d4810357|309\n\
+22|cf4486e9d9e907f2615720f2fccc9d9fc65e9cd07a8af293ddb437cb4b141e57|991|d18827fb163ce89dd873b7262eab7884a4793abd15fda02fc48adf19d4810357|309\n\
+23|9e57858566d6aafa02b0c8fc64b1b4e13f6f7800dac5f93c1e11ffe6bcdb0ac8|979|d18827fb163ce89dd873b7262eab7884a4793abd15fda02fc48adf19d4810357|309\n\
+24|97ebf742919fdb20f100b66ce81caf2c914212ef5efd1c15f5d151543fc45856|972|2a49a2938cc9f1db49411b89c0572a4fca74d20d9ac02b254fe72221606b4922|302\n\
+25|c15067733c9e8f88690293f45f52c1d41667f1e4a8f35dedfff199f403a4ec93|968|2a49a2938cc9f1db49411b89c0572a4fca74d20d9ac02b254fe72221606b4922|302\n\
+26|548dc70b15d5e8ea047a1fa05547584f161aec7aed5b322b42c269f09b24fabe|960|2a49a2938cc9f1db49411b89c0572a4fca74d20d9ac02b254fe72221606b4922|302\n\
+27|bd65ec1a28cd25eab6bc6b913df73af2ebc2f79cffeeae09dd556b64ce61659e|984|2a49a2938cc9f1db49411b89c0572a4fca74d20d9ac02b254fe72221606b4922|302\n\
+28|538e3649bd93805792b7e23a97db7be7cf27d3ba3958c6dc80dae604ae02e206|1008|2a49a2938cc9f1db49411b89c0572a4fca74d20d9ac02b254fe72221606b4922|302\n\
+29|4fb5ae8df66e939802c6e8c8a884c1405a32951494f49ab62ad41e6724e28358|1032|2a49a2938cc9f1db49411b89c0572a4fca74d20d9ac02b254fe72221606b4922|302\n\
+30|61e610e86f7a4ef18438b904b4a351e0ac3fdd4c911347ae360086b2a780d769|1056|2a49a2938cc9f1db49411b89c0572a4fca74d20d9ac02b254fe72221606b4922|302\n\
+31|14e1c752ed5d1b1b1c7bc6a1fba7207097006571b70e4b239529a48835806386|1080|2a49a2938cc9f1db49411b89c0572a4fca74d20d9ac02b254fe72221606b4922|302\n\
+32|f46ac24bc3776b25b06acb460ceacecc1260cab28a1d742c2bb440e9a75ef34d|1097|c5857769ebd39a581ba3852e3ef58a9249dec34d16440a54b5e41c32a2f4486b|295\n\
+33|d504b26029ac1504c0ffcd55524c9c8560867f8dc555ef10df61d91ecc960620|1121|c5857769ebd39a581ba3852e3ef58a9249dec34d16440a54b5e41c32a2f4486b|295\n\
+34|50e6522302b967fbcb5a957a5110eb69152d4609f51c8b999dc4ebc4f5063dde|1145|c5857769ebd39a581ba3852e3ef58a9249dec34d16440a54b5e41c32a2f4486b|295\n\
+35|329d678991175d5c469e41955201e8d1ae493de9d87cd2217fc5226e6dca3364|1157|c5857769ebd39a581ba3852e3ef58a9249dec34d16440a54b5e41c32a2f4486b|295\n\
+36|cdf02e3f92fbf427578c9e2a18f7779ccd27ea5d101b937f80d15bd5cadd342f|1327|5d22e1f87ff58b3f706618eb5e70dd53c490c380a185b8fde5b3415e5bf6996d|454\n\
+38|5ea74040742f9b2206f28e1c4fb2acd8de0bf3dd4273167165fabe97ef2df33c|1375|5d22e1f87ff58b3f706618eb5e70dd53c490c380a185b8fde5b3415e5bf6996d|454\n\
+40|622401104afbf0c2161f3f509fcf2cbcd6c0644a779320b4e5746c1f3f213911|1407|5d22e1f87ff58b3f706618eb5e70dd53c490c380a185b8fde5b3415e5bf6996d|454\n\
+42|91973db96cf3b411d82638b18fee094b194ea99b4f815032e8f2a7d3a5eb0b05|1436|5d22e1f87ff58b3f706618eb5e70dd53c490c380a185b8fde5b3415e5bf6996d|454\n\
+44|e2d005600f182db429c1f1e8ea0f6cb86d5485ffaaa95124828f663f35f84f85|1438|21f9570ab251422cf974f8d58840a90007b23fb45d043023035069854ad7989b|428\n\
+45|13f9f77268666ed2907a96b7ee45ab09d473f22a07d091a7b0a42c181c126f85|1440|21f9570ab251422cf974f8d58840a90007b23fb45d043023035069854ad7989b|428\n\
+46|c345f8e022feb68bf674584b6ab4bd1c2ed26cf88b575f1317bb54e9d3ee4206|1464|21f9570ab251422cf974f8d58840a90007b23fb45d043023035069854ad7989b|428\n\
+48|e0855e577fc9cde604d4e31b9d4d0f077baaf51ddefa9341bc7f14be9f2b3e13|1415|21f9570ab251422cf974f8d58840a90007b23fb45d043023035069854ad7989b|428\n\
+50|97102110e2a846309f2b1309ddafe8a937ce1ad9154ddd343979100a52982623|1368|21f9570ab251422cf974f8d58840a90007b23fb45d043023035069854ad7989b|428\n\
+55|41c7ef812b8340689b2e2402ff2bbba2a522396b38d2949580d179f80788e21b|1292|dca92cc6a5ce393fd5a5a5c5ffd62fa9271e957d70b5756abb4158571765b4c3|402\n\
+60|05bcc1cd31b3008cb6c735faafbe3acea7eb3ce9cb2310d93dcf2d9f3b32ce8e|1172|dca92cc6a5ce393fd5a5a5c5ffd62fa9271e957d70b5756abb4158571765b4c3|402\n\
+65|bc43d8e073a7a34b20831bbb63ce428e8bb3053701344a91e6ca09560a66c6f7|1146|ae359d7a11f3f8ae001cbee942415a56b910b9d8eceae4b852c47897394e1c4c|376\n\
+70|423bc769f6aefda9f205903d0360b750715a44ab85440240f99d369edb2690b0|1120|e4a5bd6cf25799d5fb5e1074ae90357fd58214445389a347cff4ac858721d914|350\n\
+75|724360670f68e4c783a6b8a179807915c25a3e60116ac1af46b29d0c5001550a|1071|e8b5dd74e5a8e7597a59de41a1dafabfcb35d7e409b39463f3a708212c72a755|324\n\
+79|53be31396f1d435b417a8d1947f37b385802ee969e5a9746c93420768f84186b|1070|e8b5dd74e5a8e7597a59de41a1dafabfcb35d7e409b39463f3a708212c72a755|324\n\
+80|2fdce5dcff7462275e325bad83d3ae0cd48da8bfabb6243d0f5921cd52fd9c5c|1046|e8b5dd74e5a8e7597a59de41a1dafabfcb35d7e409b39463f3a708212c72a755|324\n\
+81|2fdce5dcff7462275e325bad83d3ae0cd48da8bfabb6243d0f5921cd52fd9c5c|1046|e8b5dd74e5a8e7597a59de41a1dafabfcb35d7e409b39463f3a708212c72a755|324\n\
+90|ff7779b5611c97e2f3c69a97cb41f776ffb465ebf9258c23acceaa872b8bad38|998|e8b5dd74e5a8e7597a59de41a1dafabfcb35d7e409b39463f3a708212c72a755|324\n\
+100|5dbc84598ca5d3c67e88c43004ce928a78b57121e625116dde3a7f808b1598a5|948|888150e0440124b56f504bcb4d8edbcee76d29c75cb77f551e487e77e541a60b|298\n\
+101|5dbc84598ca5d3c67e88c43004ce928a78b57121e625116dde3a7f808b1598a5|948|888150e0440124b56f504bcb4d8edbcee76d29c75cb77f551e487e77e541a60b|298\n\
+102|5dbc84598ca5d3c67e88c43004ce928a78b57121e625116dde3a7f808b1598a5|948|888150e0440124b56f504bcb4d8edbcee76d29c75cb77f551e487e77e541a60b|298\n\
+103|7856f59a18666f14920eb143378c99cdfda5f7e860053c5c3c0fda473cd54c8d|948|888150e0440124b56f504bcb4d8edbcee76d29c75cb77f551e487e77e541a60b|298\n\
+104|7856f59a18666f14920eb143378c99cdfda5f7e860053c5c3c0fda473cd54c8d|948|888150e0440124b56f504bcb4d8edbcee76d29c75cb77f551e487e77e541a60b|298\n\
+110|d7d9158f65e2b755919b63d9c5161f3a0e25497a936d5def20a1bacd83cb0f15|948|f95b5d99bb0526e21d7ff4672745e520c9b65c5c2be3179630794d0311224cee|298\n\
+120|b3d847dead034bda2f85b7c4d8f03b56ecb65ff5ad6c05c7dbbe99419e633f09|949|f95b5d99bb0526e21d7ff4672745e520c9b65c5c2be3179630794d0311224cee|298\n\
+137|e22c04cab32bb5d5c99895ca8bcd1a113f84148bc00d6e8d4dd29e6127c9decd|948|90ebab3fe822cf64f7f6dde78bb2bec1c7b8e421bed1853975e19094ffeaee06|298\n\
+138|e22c04cab32bb5d5c99895ca8bcd1a113f84148bc00d6e8d4dd29e6127c9decd|948|90ebab3fe822cf64f7f6dde78bb2bec1c7b8e421bed1853975e19094ffeaee06|298\n\
+139|e22c04cab32bb5d5c99895ca8bcd1a113f84148bc00d6e8d4dd29e6127c9decd|948|90ebab3fe822cf64f7f6dde78bb2bec1c7b8e421bed1853975e19094ffeaee06|298\n\
+140|e22c04cab32bb5d5c99895ca8bcd1a113f84148bc00d6e8d4dd29e6127c9decd|948|90ebab3fe822cf64f7f6dde78bb2bec1c7b8e421bed1853975e19094ffeaee06|298\n\
+141|4bf0ae964d02e1ed04fa638c1308d49373fde5922475e7d1b1e4ac583eca8493|948|90ebab3fe822cf64f7f6dde78bb2bec1c7b8e421bed1853975e19094ffeaee06|298\n\
+150|9a3d58cd9b372fb6ff696da43184cc7b543dbe36eda529b0cbdf987389191796|922|3fc01771fc939550095153fc8e0e67b901dff66edb68367de1debf5932729335|272\n\
+200|1021bb21806e070f6f2cac7d65e863ec046a304c3b5fad0b35e534a9f2b8d6b6|872|e49efe1a45e24d72c210a4c188c079e364d8bc2de45244dbfa6c21d99378ba27|246\n\
+1000|1021bb21806e070f6f2cac7d65e863ec046a304c3b5fad0b35e534a9f2b8d6b6|872|e49efe1a45e24d72c210a4c188c079e364d8bc2de45244dbfa6c21d99378ba27|246\n\
+abc|2fdce5dcff7462275e325bad83d3ae0cd48da8bfabb6243d0f5921cd52fd9c5c|1046|e8b5dd74e5a8e7597a59de41a1dafabfcb35d7e409b39463f3a708212c72a755|324\n\
+\x2060\x20|05bcc1cd31b3008cb6c735faafbe3acea7eb3ce9cb2310d93dcf2d9f3b32ce8e|1172|dca92cc6a5ce393fd5a5a5c5ffd62fa9271e957d70b5756abb4158571765b4c3|402\n\
+6_0|05bcc1cd31b3008cb6c735faafbe3acea7eb3ce9cb2310d93dcf2d9f3b32ce8e|1172|dca92cc6a5ce393fd5a5a5c5ffd62fa9271e957d70b5756abb4158571765b4c3|402\n\
++70|423bc769f6aefda9f205903d0360b750715a44ab85440240f99d369edb2690b0|1120|e4a5bd6cf25799d5fb5e1074ae90357fd58214445389a347cff4ac858721d914|350\n\
+-5|2fdce5dcff7462275e325bad83d3ae0cd48da8bfabb6243d0f5921cd52fd9c5c|1046|e8b5dd74e5a8e7597a59de41a1dafabfcb35d7e409b39463f3a708212c72a755|324\n\
+";
+
+#[test]
+fn the_usage_and_the_help_wrap_at_the_width_columns_names_as_the_script_wraps_them() {
+    let bench = Bench::new();
+    let start = Start {
+        top: &bench.top,
+        tool: "chaos-run-scenario",
+        digest: "the harness digest",
+        judges: &JUDGES,
+        program: &bench.program,
+    };
+    let said = |columns: &str, word: &str| {
+        let named = (OsString::from("COLUMNS"), OsString::from(columns));
+        let named = (columns != "unset").then_some(named);
+        let environ: Environ = named.into_iter().collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let args = [OsString::from(word)];
+        let built = crate::chaos_harness::tests::built;
+        let code = run_under(&start, &args, &environ, tree, built, &mut out, &mut err);
+        assert_eq!(code, 2, "COLUMNS={columns} {word}");
+        (out, err)
+    };
+    let shown = |bytes: &[u8]| (crate::python::hexdigest(bytes), bytes.len().to_string());
+    let mut rows = 0;
+    for line in WIDTHS.lines() {
+        let fields: Vec<&str> = line.split('|').collect();
+        let [columns, help, help_length, error, error_length] = fields[..] else {
+            panic!("a row holds five fields: {line}");
+        };
+        let (out, err) = said(columns, "--help");
+        let text = String::from_utf8_lossy(&out).into_owned();
+        assert_eq!(
+            (shown(&out), err.len()),
+            ((help.to_owned(), help_length.to_owned()), 0),
+            "COLUMNS={columns} --help:\n{text}"
+        );
+        let (out, err) = said(columns, "--bogus");
+        let text = String::from_utf8_lossy(&err).into_owned();
+        assert_eq!(
+            (shown(&err), out.len()),
+            ((error.to_owned(), error_length.to_owned()), 0),
+            "COLUMNS={columns} --bogus:\n{text}"
+        );
+        rows += 1;
+    }
+    assert_eq!(rows, 60);
+}
+
+#[test]
+fn the_width_is_the_terminals_where_columns_names_no_whole_number_above_0() {
+    let columns = |value: &str| vec![(OsString::from("COLUMNS"), OsString::from(value))];
+    assert_eq!(width(&Vec::new(), None), 78);
+    assert_eq!(width(&Vec::new(), Some(132)), 130);
+    assert_eq!(width(&Vec::new(), Some(0)), -2);
+    assert_eq!(width(&columns("0"), Some(132)), 130);
+    assert_eq!(width(&columns("-5"), Some(132)), 130);
+    assert_eq!(width(&columns("wide"), Some(40)), 38);
+    assert_eq!(width(&columns("60"), Some(132)), 58);
+    assert_eq!(width(&columns(" 6_0 "), None), 58);
+    let huge = "9".repeat(40);
+    assert_eq!(width(&columns(&huge), None), i64::MAX - 2);
+}
+
+/// `deep` runs the harness with one document of the stand-in campaign nested `depth` levels and
+/// returns the normalized `error` string, sorted evidence filenames, and `"as it stood"` if the
+/// copied `suspects.jsonl` matches the input or `"sorted"` otherwise.
+/// `shape` is `empty` for arrays alone, `scalar` for arrays around a number and `object` for
+/// objects around a number.
+fn deep(site: &str, shape: &str, depth: usize) -> (String, Vec<String>, String) {
+    let bench = Bench::new();
+    let nested = match shape {
+        "object" => format!("{}1{}", r#"{"a":"#.repeat(depth), "}".repeat(depth)),
+        "scalar" => format!("{}1{}", "[".repeat(depth), "]".repeat(depth)),
+        _ => format!("{}{}", "[".repeat(depth), "]".repeat(depth)),
+    };
+    let listing = r#"{"capabilities": "profile: upload class=live\n""#;
+    let status = r#"{"elapsed_s": 5, "profiles": {"upload": {"next": 3}}"#;
+    let (mut suspects, mut checkpoint) = (String::new(), String::from(r#"{"build": "b"}"#));
+    match site {
+        "listing" => bench.set("out.listing", &format!(r#"{listing}, "x": {nested}}}"#)),
+        "status" => bench.set("out.sweep-status", &format!(r#"{status}, "x": {nested}}}"#)),
+        "confirm" => {
+            let report = format!(r#"{{"dispatch": "queue_empty", "x": {nested}}}"#);
+            bench.set("out.confirm", &report);
+        }
+        "findings" => bench.set("out.findings", &format!(r#"{{"findings": {nested}}}"#)),
+        "checkpoint" => checkpoint = format!(r#"{{"build": "b", "x": {nested}}}"#),
+        _ => suspects = format!("{nested}\n"),
+    }
+    bench.set("suspects", &suspects);
+    bench.set("checkpoint", &checkpoint);
+    let sweep = r#"/usr/bin/mkdir "$3"; /usr/bin/cp "$HOME/suspects" "$3/suspects.jsonl"
+/usr/bin/cp "$HOME/checkpoint" "$3/sweep.json""#;
+    bench.set("act.sweep", sweep);
+    bench.run(&[]);
+    let error = bench.record().get("error").map(python::str_3_9);
+    let scratch = bench.at("roots/run-1");
+    let error = error.map(|error| {
+        error
+            .to_string()
+            .replace(&*scratch.to_string_lossy(), "<R>")
+    });
+    let listed = fs::read_dir(bench.at("top/chaos/runs/run-1")).expect("the evidence");
+    let named = |entry: io::Result<fs::DirEntry>| entry.ok()?.file_name().into_string().ok();
+    let mut evidence: Vec<String> = listed.filter_map(named).collect();
+    evidence.sort();
+    let copied = bench.file("top/chaos/runs/run-1/suspects.jsonl");
+    let kept = match copied == suspects {
+        true => String::from("as it stood"),
+        false => String::from("sorted"),
+    };
+    (error.unwrap_or_default(), evidence, kept)
+}
+
+/// Each row gives a document's place, its shape, the deepest nesting at which the frozen script
+/// ran on with no error, and the record's `error` one level deeper. The script ran whole under
+/// `python3 -I -B` with a stand-in campaign binary that printed the same documents.
+#[test]
+fn a_document_nested_past_the_scripts_walks_ends_the_run_with_the_scripts_error() {
+    let name = "a_document_nested_past_the_scripts_walks_ends_the_run_with_the_scripts_error";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let frame = "RecursionError: maximum recursion depth exceeded";
+    let call = "RecursionError: maximum recursion depth exceeded while calling a Python object";
+    let array = " while decoding a JSON array from a unicode string";
+    let unread =
+        |file: &str, words: &str| format!("RunError: cannot read <R>{file}: {frame}{words}");
+    let all = [
+        "findings.json",
+        "history.jsonl",
+        "run.json",
+        "suspects.jsonl",
+        "sweep-status.json",
+    ];
+    let rows = [
+        ("status", "empty", 496, frame.to_owned(), &all[2..3]),
+        ("status", "scalar", 495, frame.to_owned(), &all[2..3]),
+        ("status", "object", 495, frame.to_owned(), &all[2..3]),
+        ("findings", "empty", 496, call.to_owned(), &all[1..]),
+        ("findings", "scalar", 495, call.to_owned(), &all[1..]),
+        ("findings", "object", 495, call.to_owned(), &all[1..]),
+        (
+            "listing",
+            "empty",
+            988,
+            unread(".harness/listing.out", array),
+            &all[2..3],
+        ),
+        (
+            "listing",
+            "object",
+            987,
+            unread(".harness/listing.out", ""),
+            &all[2..3],
+        ),
+        (
+            "confirm",
+            "scalar",
+            988,
+            unread(".harness/confirm.out", array),
+            &all[1..],
+        ),
+        (
+            "confirm",
+            "object",
+            987,
+            unread(".harness/confirm.out", ""),
+            &all[1..],
+        ),
+        (
+            "checkpoint",
+            "empty",
+            988,
+            unread("/sweep.json", array),
+            &all[2..3],
+        ),
+        (
+            "checkpoint",
+            "object",
+            987,
+            unread("/sweep.json", ""),
+            &all[2..3],
+        ),
+    ];
+    for (site, shape, taken, error, evidence) in rows {
+        let (said, files, _) = deep(site, shape, taken);
+        assert_eq!(
+            (said.as_str(), files.join(" ")),
+            ("None", all.join(" ")),
+            "{site} {shape} {taken}"
+        );
+        let (said, files, _) = deep(site, shape, taken + 1);
+        assert_eq!(
+            (said, files.join(" ")),
+            (error, evidence.join(" ")),
+            "{site} {shape} {}",
+            taken + 1
+        );
+    }
+    let read = (frame.to_owned(), vec![String::from("run.json")]);
+    let (said, files, _) = deep("status", "empty", 987);
+    assert_eq!(
+        (said, files),
+        read,
+        "the status's read takes 988 levels of arrays"
+    );
+    let (said, _, _) = deep("status", "empty", 988);
+    assert_eq!(said, unread(".harness/sweep-status.out", array));
+    let (said, _, _) = deep("status", "object", 986);
+    assert_eq!(said, frame);
+    let (said, _, _) = deep("status", "object", 987);
+    assert_eq!(said, unread(".harness/sweep-status.out", ""));
+    for (depth, kept) in [(495, "sorted"), (496, "as it stood"), (1200, "as it stood")] {
+        let (said, files, copied) = deep("suspects", "object", depth);
+        assert_eq!(
+            (said.as_str(), files.join(" ")),
+            ("None", all.join(" ")),
+            "{depth}"
+        );
+        assert_eq!(copied, kept, "a suspects line of {depth} objects");
+    }
+}

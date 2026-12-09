@@ -15,7 +15,7 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::path::Path;
 use std::time::Instant;
 
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer};
 use crate::chaos_judges::core::receipt::stamp_now;
 use crate::chaos_judges::core::rows::is_name;
 use crate::chaos_judges::core::values::cut;
@@ -28,7 +28,7 @@ use crate::python;
 use crate::text::text;
 
 use super::cgroup::{LOCK_HELD, Root};
-use super::files::{at, quoted, replace_file, sha256};
+use super::files::{at, quoted, replace_file, sha256, unflushed};
 use super::judging::{JUDGE_WAIT, Judges, Places, RECEIPT_BYTES, Sources, result, tree_sources};
 use super::settings::{Judge, Settings};
 use super::stopper::{self, POLL, STOP_WAIT, Stopper};
@@ -70,78 +70,210 @@ const OPTIONAL: [&str; 7] = [
     "[--dry-run]",
 ];
 const POSITIONAL: [&str; 2] = ["scenario", "run-id"];
-/// The script's argument reader wraps its usage and help at this width, two columns short of a
-/// terminal of 80 columns.
-const WIDTH: usize = 78;
 const PREFIX: &str = "usage: ";
+const DESCRIPTION: &str = "Run one chaos scenario as one campaign sweep and judge it.";
 
-/// The help text behind the usage block, as the script's argument reader prints it at [`WIDTH`].
-const HELP: &str = "
-Run one chaos scenario as one campaign sweep and judge it.
+/// Each option's invocation and help text, in the order the script's argument reader prints them.
+const ROWS: [(&str, &str); 7] = [
+    ("-h, --help", "show this help message and exit"),
+    ("--control DEFECT", "run as a control of this defect"),
+    (
+        "--archive ARCHIVE",
+        "the simulation archive that campaign sim archive wrote",
+    ),
+    ("--campaign CAMPAIGN", "the campaign binary"),
+    (
+        "--roots ROOTS",
+        "the directory the new sweep root <roots>/<run-id> and the harness's directory \
+         <roots>/<run-id>.harness are made in; neither may exist",
+    ),
+    (
+        "--cgroup-root CGROUP_ROOT",
+        "the delegated cgroup root; default: $CAMPAIGN_CGROUP_ROOT",
+    ),
+    (
+        "--dry-run",
+        "check the ledger, the scenario and the run id, then stop",
+    ),
+];
 
-positional arguments:
-  scenario
-  run-id
+fn length(text: &str) -> i64 {
+    i64::try_from(text.len()).unwrap_or(i64::MAX)
+}
 
-optional arguments:
-  -h, --help            show this help message and exit
-  --control DEFECT      run as a control of this defect
-  --archive ARCHIVE     the simulation archive that campaign sim archive wrote
-  --campaign CAMPAIGN   the campaign binary
-  --roots ROOTS         the directory the new sweep root <roots>/<run-id> and
-                        the harness's directory <roots>/<run-id>.harness are
-                        made in; neither may exist
-  --cgroup-root CGROUP_ROOT
-                        the delegated cgroup root; default:
-                        $CAMPAIGN_CGROUP_ROOT
-  --dry-run             check the ledger, the scenario and the run id, then
-                        stop";
+fn spaces(count: i64) -> String {
+    " ".repeat(usize::try_from(count).unwrap_or(0))
+}
 
-/// `wrapped` starts a new line when the current line contains a part and the running byte count
-/// plus the next part's byte length reaches [`WIDTH`]. `taken` initializes the first line's byte
-/// count. Every output line starts with `indent` spaces, and an oversized part occupies a line by
-/// itself.
-fn wrapped(parts: &[&str], indent: usize, taken: usize) -> Vec<String> {
+/// `width` gives the columns the script's argument reader wraps at: the whole number above 0
+/// that `COLUMNS` names in `environ`, read as the interpreter's `int` reads it and capped at
+/// `i64::MAX`, else the columns of `terminal`, else 80; less 2.
+fn width(environ: &Environ, terminal: Option<u16>) -> i64 {
+    let named = environ::get(environ, "COLUMNS")
+        .and_then(|value| integer(&Text::from_os(value)).ok())
+        .filter(|columns| *columns > Integer::from(0_u64));
+    let columns = match named {
+        Some(columns) => columns.to_string().parse().unwrap_or(i64::MAX),
+        None => terminal.map_or(80, i64::from),
+    };
+    columns.saturating_sub(2)
+}
+
+/// `lines` wraps `parts` at `width` UTF-8 bytes, counting separators and the `indent` spaces;
+/// a part wider than the line stands alone. With `opened`, the first line stands behind a prefix
+/// of that length in place of its indent.
+fn lines(parts: &[&str], indent: i64, opened: Option<i64>, width: i64) -> Vec<String> {
     let (mut lines, mut line) = (Vec::new(), Vec::<&str>::new());
-    let mut length = taken;
-    for part in parts {
-        if length.saturating_add(part.len()) >= WIDTH && !line.is_empty() {
-            lines.push(format!("{}{}", " ".repeat(indent), line.join(" ")));
+    let mut used = opened.unwrap_or(indent).saturating_sub(1);
+    let mut margin = if opened.is_some() { 0 } else { indent };
+    for &part in parts {
+        if used.saturating_add(1).saturating_add(length(part)) > width && !line.is_empty() {
+            lines.push(format!("{}{}", spaces(margin), line.join(" ")));
             line.clear();
-            length = indent.saturating_sub(1);
+            used = indent.saturating_sub(1);
+            margin = indent;
         }
         line.push(part);
-        length = length.saturating_add(part.len()).saturating_add(1);
+        used = used.saturating_add(length(part)).saturating_add(1);
     }
     if !line.is_empty() {
-        lines.push(format!("{}{}", " ".repeat(indent), line.join(" ")));
+        lines.push(format!("{}{}", spaces(margin), line.join(" ")));
     }
     lines
 }
 
-/// `usage` gives the usage block of `tool` in the form of the script's argument reader: the option
-/// parts wrap behind the tool's name and the positional parts start a line of their own. A tool
-/// whose name with [`PREFIX`] passes three quarters of [`WIDTH`] stands alone on the first line.
-fn usage(tool: &str) -> String {
-    let taken = PREFIX.len().saturating_sub(1);
-    let long = PREFIX.len().saturating_add(tool.len()).saturating_mul(4) > WIDTH * 3;
-    let lines = if long {
-        let indent = PREFIX.len();
-        let mut lines = vec![tool.to_owned()];
-        lines.extend(wrapped(&OPTIONAL, indent, taken));
-        lines.extend(wrapped(&POSITIONAL, indent, taken));
-        lines
+/// `usage` gives the usage block of `tool` as the script's argument reader wraps it at `width`
+/// UTF-8 bytes: `usage` keeps the invocation on one line if it fits and otherwise wraps the
+/// options after the tool name.
+/// Positional parts start a new line unless the prefixed tool name exceeds three quarters of
+/// `width` and all option and positional parts fit together on the next line.
+fn usage(tool: &str, width: i64) -> String {
+    let whole = [&[tool][..], &OPTIONAL, &POSITIONAL].concat().join(" ");
+    let prefix = length(PREFIX);
+    if prefix.saturating_add(length(&whole)) <= width {
+        return format!("{PREFIX}{whole}");
+    }
+    let opened = prefix.saturating_add(length(tool));
+    let wrapped = if opened.saturating_mul(4) <= width.saturating_mul(3) {
+        let indent = opened.saturating_add(1);
+        let first = [&[tool][..], &OPTIONAL].concat();
+        let mut wrapped = lines(&first, indent, Some(prefix), width);
+        wrapped.extend(lines(&POSITIONAL, indent, None, width));
+        wrapped
     } else {
-        let indent = PREFIX.len().saturating_add(tool.len()).saturating_add(1);
-        let parts = [&[tool][..], &OPTIONAL].concat();
-        let mut lines = wrapped(&parts, indent, taken);
-        if let Some(first) = lines.first_mut() {
-            *first = first.split_off(indent);
+        let all = [&OPTIONAL[..], &POSITIONAL].concat();
+        let mut wrapped = lines(&all, prefix, None, width);
+        if wrapped.len() > 1 {
+            wrapped = lines(&OPTIONAL, prefix, None, width);
+            wrapped.extend(lines(&POSITIONAL, prefix, None, width));
         }
-        lines.extend(wrapped(&POSITIONAL, indent, indent.saturating_sub(1)));
-        lines
+        wrapped.insert(0, tool.to_owned());
+        wrapped
     };
-    format!("{PREFIX}{}", lines.join("\n"))
+    format!("{PREFIX}{}", wrapped.join("\n"))
+}
+
+/// `chunks` cuts `text`, ASCII words with one space between them, into the pieces the
+/// interpreter's `textwrap` moves between lines: each space, and each word cut behind a hyphen
+/// that follows two letters, or a letter, a hyphen and a letter, and stands ahead of two letters
+/// or of a letter, a hyphen and a letter. An underscore counts as a letter.
+fn chunks(text: &str) -> Vec<&str> {
+    let letter = |byte: Option<&u8>| byte.is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
+    let mut found = Vec::new();
+    for (at, word) in text.split(' ').enumerate() {
+        if at > 0 {
+            found.push(" ");
+        }
+        let bytes = word.as_bytes();
+        let behind = |cut: usize, back: usize| cut.checked_sub(back).and_then(|at| bytes.get(at));
+        let mut start = 0;
+        for cut in 1..bytes.len() {
+            let hyphen = bytes[cut - 1] == b'-';
+            let before = (letter(behind(cut, 2)) && letter(behind(cut, 3)))
+                || (letter(behind(cut, 2))
+                    && behind(cut, 3) == Some(&b'-')
+                    && letter(behind(cut, 4)));
+            let after = letter(bytes.get(cut))
+                && (letter(bytes.get(cut + 1))
+                    || (bytes.get(cut + 1) == Some(&b'-') && letter(bytes.get(cut + 2))));
+            if hyphen && before && after {
+                found.push(&word[start..cut]);
+                start = cut;
+            }
+        }
+        if start < word.len() {
+            found.push(&word[start..]);
+        }
+    }
+    found
+}
+
+/// `wrapped` uses `width` as the line length in bytes, as the interpreter's `textwrap` does: a
+/// non-space chunk moves to the next line if it fits there but exceeds the remaining space. For a
+/// chunk longer than `width`, `wrapped` takes as many bytes as fit on the line.
+fn wrapped(text: &str, width: usize) -> Vec<String> {
+    let mut chunks = chunks(text);
+    chunks.reverse();
+    let mut lines: Vec<String> = Vec::new();
+    while !chunks.is_empty() {
+        let mut line: Vec<&str> = Vec::new();
+        let mut used = 0_usize;
+        if chunks.last() == Some(&" ") && !lines.is_empty() {
+            chunks.pop();
+        }
+        while let Some(&chunk) = chunks.last() {
+            if used.saturating_add(chunk.len()) > width {
+                break;
+            }
+            used = used.saturating_add(chunk.len());
+            line.push(chunk);
+            chunks.pop();
+        }
+        if let Some(chunk) = chunks.last_mut()
+            && chunk.len() > width
+        {
+            let (head, tail) = chunk.split_at(width.saturating_sub(used));
+            line.push(head);
+            *chunk = tail;
+        }
+        if line.last() == Some(&" ") {
+            line.pop();
+        }
+        if !line.is_empty() {
+            lines.push(line.concat());
+        }
+    }
+    lines
+}
+
+/// `help` returns `usage`, a blank line, and the formatted help sections. `width` sets the
+/// wrapping width. The output ends with the last option's help.
+fn help(usage: &str, width: i64) -> String {
+    let position = width.saturating_sub(20).clamp(4, 24);
+    let fill = |text: &str, indent: i64| {
+        let columns = width.saturating_sub(indent).max(11);
+        wrapped(text, usize::try_from(columns).unwrap_or(usize::MAX))
+    };
+    let mut help = format!(
+        "{usage}\n\n{}\n\npositional arguments:\n  scenario\n  run-id\n\noptional arguments:",
+        fill(DESCRIPTION, 0).join("\n")
+    );
+    for (invocation, text) in ROWS {
+        let pad = position
+            .saturating_sub(4)
+            .saturating_sub(length(invocation));
+        let mut opening = if pad >= 0 {
+            format!("\n  {invocation}{}  ", spaces(pad))
+        } else {
+            format!("\n  {invocation}\n{}", spaces(position))
+        };
+        for line in fill(text, position) {
+            help.push_str(&opening);
+            help.push_str(&line);
+            opening = format!("\n{}", spaces(position));
+        }
+    }
+    help
 }
 
 const VALUE: Kind = Kind::Value {
@@ -381,7 +513,45 @@ pub fn run_scenario(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    run_under(start, args, environ, Root::open, tree_sources, out, err)
+    run_scenario_on(start, args, environ, Streams::default(), out, err)
+}
+
+/// What a tool's root reads of its standard streams ahead of a run.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Streams {
+    /// The columns of the terminal on standard output, which the usage and the help wrap for
+    /// where `COLUMNS` names no whole number above 0.
+    pub terminal: Option<u16>,
+    /// Standard output was closed when the process started. The script's argument reader then
+    /// writes its help on standard error.
+    pub output_closed: bool,
+    /// Standard error was closed when the process started. The script's argument reader then
+    /// writes the usage block of a refused command line on standard output, without its error
+    /// line.
+    pub error_closed: bool,
+}
+
+/// [`run_scenario`] calls `run_scenario_on` with `Streams::default()`.
+pub fn run_scenario_on(
+    start: &Start<'_>,
+    args: &[OsString],
+    environ: &Environ,
+    streams: Streams,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let host = Host {
+        open: Root::open,
+        sources: tree_sources,
+        streams,
+    };
+    run_with(start, args, environ, &host, out, err)
+}
+
+struct Host {
+    open: fn(&OsStr) -> Result<Root, Text>,
+    sources: Sources,
+    streams: Streams,
 }
 
 /// `run_under` is [`run_scenario`] with `open` opening the delegated cgroup root a name gives, for
@@ -396,7 +566,23 @@ pub fn run_under(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    match harness(start, args, environ, open, sources, out, err) {
+    let host = Host {
+        open,
+        sources,
+        streams: Streams::default(),
+    };
+    run_with(start, args, environ, &host, out, err)
+}
+
+fn run_with(
+    start: &Start<'_>,
+    args: &[OsString],
+    environ: &Environ,
+    host: &Host,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    match harness(start, args, environ, host, out, err) {
         Ok(code) => code,
         Err(Refused(line)) => {
             say(err, &text!("run_scenario: ", line));
@@ -409,24 +595,42 @@ fn harness(
     start: &Start<'_>,
     args: &[OsString],
     environ: &Environ,
-    open: fn(&OsStr) -> Result<Root, Text>,
-    sources: Sources,
+    host: &Host,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<u8, Refused> {
     let tool = start.tool;
-    let usage = usage(tool);
-    let help = format!("{usage}\n{HELP}");
+    let (open, sources, streams) = (host.open, host.sources, host.streams);
+    let width = width(environ, streams.terminal);
+    let usage = usage(tool, width);
+    let help = help(&usage, width);
     let reader = Reader::new(tool, &usage, &help, Prefixes::Refuse, &OPTIONS);
+    let put = |stream: &mut dyn Write, text: &str| {
+        let written = stream.write_all(text.as_bytes());
+        written.and_then(|()| stream.flush())
+    };
     let values = match reader.parse(args) {
         Parsed::Run(values) => values,
         Parsed::Help(text) => {
-            let _ = out.write(format!("{text}\n").as_bytes());
-            return Ok(2);
+            let text = format!("{text}\n");
+            return Ok(match (streams.output_closed, streams.error_closed) {
+                (false, _) => match put(out, &text) {
+                    Ok(()) => 2,
+                    Err(error) => {
+                        let _ = put(err, &unflushed(&error));
+                        120
+                    }
+                },
+                (true, false) => put(err, &text).map_or(120, |()| 2),
+                (true, true) => 2,
+            });
         }
         Parsed::Refused { text, .. } => {
-            let _ = err.write(text.as_bytes());
-            return Ok(2);
+            return Ok(match (streams.error_closed, streams.output_closed) {
+                (false, _) => put(err, &text).map_or(120, |()| 2),
+                (true, false) => put(out, &format!("{usage}\n")).map_or(120, |()| 2),
+                (true, true) => 2,
+            });
         }
     };
     let given = |name: &str| values.get(name).filter(|value| !value.is_empty());

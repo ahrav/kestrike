@@ -33,9 +33,9 @@ use crate::environ::{self, Environ};
 use crate::host_stop_controller::os_error_class;
 use crate::process;
 use crate::python::is_word;
-use crate::python_errors::os_error_text;
 use crate::text::{is_space, strip_str};
 
+use super::files::unflushed;
 use super::stopper::{reaped_elsewhere, started};
 
 /// All commands of one probe share this time, counted from the call of [`probe`]. The probe's
@@ -511,14 +511,9 @@ fn unlisted() -> String {
     )
 }
 
-/// When the shutdown flush of UTF-8 standard output fails and standard error is writable, the
-/// interpreter writes `UNFLUSHED` to standard error; the second line gives the error class and
-/// message.
-const UNFLUSHED: &str =
-    "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>";
-
 /// `probe` runs the probe `args` name, as `tool` started with the variables of `environ`, and returns
-/// its exit. The answer line goes to `out` and a cause line to `err`.
+/// its exit. The answer line goes to `out` and a cause line to `err`. A cause line that `err`
+/// fails to take is exit 120, the script's exit for a failed flush of standard error.
 ///
 /// The caller must be the sole waiter of the probe's commands. A write to `out` or `err` past
 /// the soft file size limit can return `EFBIG`, and so exit 120 for `out`, if the writing thread
@@ -558,8 +553,8 @@ fn probe_within(
             .chars()
             .take(400)
             .collect();
-        let _ = err.write_all(format!("{line}\n").as_bytes());
-        let _ = err.flush();
+        let written = err.write_all(format!("{line}\n").as_bytes());
+        written.and_then(|()| err.flush()).map_or(120, |()| 2)
     };
     match answered {
         Ok((code, answer)) => {
@@ -567,21 +562,13 @@ fn probe_within(
             match written.and_then(|()| out.flush()) {
                 Ok(()) => code,
                 Err(error) => {
-                    let words = match error.raw_os_error() {
-                        Some(code) => os_error_text(code, None),
-                        None => error.to_string(),
-                    };
-                    let lines = format!("{UNFLUSHED}\n{}: {words}\n", class(&error));
-                    let _ = err.write_all(lines.as_bytes());
+                    let _ = err.write_all(unflushed(&error).as_bytes());
                     let _ = err.flush();
                     120
                 }
             }
         }
-        Err(cause) => {
-            failed(err, &cause);
-            2
-        }
+        Err(cause) => failed(err, &cause),
     }
 }
 
