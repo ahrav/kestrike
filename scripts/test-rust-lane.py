@@ -429,15 +429,6 @@ class EventPolicy(unittest.TestCase):
         return {name: {"result": "success" if name in selected else "skipped"}
                 for name in self.FAST | self.HEAVY | self.PENDING}
 
-    def test_the_event_matrix_selects_fast_jobs_always_and_heavy_jobs_on_schedule_and_dispatch(self):
-        for event, job, result in (
-            ("pull_request", "workspace", "success"), ("pull_request", "comment-policy", "success"),
-            ("pull_request", "loom", "skipped"), ("push", "barriers", "skipped"), ("push", "kani", "skipped"),
-            ("schedule", "rc11", "success"), ("schedule", "loom", "success"), ("workflow_dispatch", "fuzz", "success"),
-        ):
-            with self.subTest(event=event, job=job):
-                self.assertEqual(self.statuses(event)[job]["result"], result)
-
     def test_gate_uses_all_named_dependencies_and_preserves_quarantine_exclusion(self):
         gate = self.jobs["rust-gate"]
         dependencies = matched(r"needs: \[([^\]]+)\]", gate).group(1).split(", ")

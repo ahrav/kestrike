@@ -3,6 +3,7 @@
 //! runners, the gate's steps and the events that start a run. The cases read the checkout's files in the
 //! test's own process. A case that names a missing job fails with the job's name.
 
+mod event_policy;
 pub mod selector;
 pub mod workflow;
 
