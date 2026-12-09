@@ -166,8 +166,8 @@ checker lanes through `--receipt`, and the GenMC judge's `correspondence
 drift`, a kernel that no longer transcribes production, refuses credit as
 `correspondence-drift`. The RC11, GenMC, Verus, Kani, TLC and Quint
 lanes are checker lanes: `scripts/judge-rc11.py`, `scripts/judge-genmc.py`,
-`scripts/judge-verus.py`, `scripts/judge-kani.py`, the tool `judge-tlc` and
-`scripts/judge-quint.py` write their receipts, and their tests are the litmus
+`scripts/judge-verus.py`, `scripts/judge-kani.py` and the tools `judge-tlc` and
+`judge-quint` write their receipts, and their tests are the litmus
 names, case names, verified items or harness names each declaration lists. A GenMC, Kani or TLC
 record and receipt name a profile as their module, as a Loom one names its module, and a record cites only its
 profile's tests. `credit` writes that receipt, or reads
@@ -474,7 +474,8 @@ CHECKER_JOBS = {
     "tlc": ROOT / "verification/tlc/expected.json", "quint": ROOT / "verification/quint/expected.json",
 }
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
-CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE and name != "tlc"}
+CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE and name not in ("tlc", "quint")}
+QUINT_JUDGE = ("bash", str(ROOT / "scripts/tool.sh"))
 TLC_SHARED, TOOL_DEADLINE = True, None
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
@@ -723,6 +724,71 @@ def judge_call(job, call):
         raise Crash(str(error)) from error
 
 
+def quint_tool(*words, run=None):
+    """Return the standard output of `judge-quint <words>`, started through `bounded-start` under `REJUDGE_SECONDS`
+    and `RESULT_BYTES`, at its clean end: exit 0 with standard error empty. Every other end is a `Crash` that names
+    the command, its exit and its standard error. With `run`, the tool reads that GitHub run and attempt from its
+    environment and no host run. The image `KESTRIKE_TOOLS_IMAGE` names starts in place of `QUINT_JUDGE`, the
+    launcher of the checkout this file was loaded from, with `ROOT` as its top level. `bounded-start` ends its tool
+    once its standard input closes, so this process holds that pipe's write end until `communicate` has read both
+    streams to their end."""
+    command = [*([image, str(ROOT)] if (image := os.environ.get("KESTRIKE_TOOLS_IMAGE")) else QUINT_JUDGE), "bounded-start", "--seconds", str(REJUDGE_SECONDS), "--bytes", str(RESULT_BYTES), "--", "judge-quint", *words]
+    environ = dict(os.environ) if run is None else {**{key: value for key, value in os.environ.items()
+                                                        if key != "QUINT_HOST_RUN"}, **run}
+    read, write = os.pipe()
+    try:
+        child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environ)
+        out, err = child.communicate()
+    except OSError as error:
+        raise Crash(f"{' '.join(command)} cannot start: {error}") from error
+    finally:
+        os.close(read)
+        os.close(write)
+    if child.returncode or err:
+        raise Crash(f"{' '.join(command)} ended with exit {child.returncode} and standard error {err.decode('utf-8', 'replace')!r}")
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Crash(f"{' '.join(command)} printed no UTF-8: {error}") from error
+
+
+def quint_json(*words, run=None):
+    """Return the one JSON value `judge-quint <words>` prints, decoded by `strict_json`; any other output is a crash."""
+    try:
+        return strict_json(quint_tool(*words, run=run))
+    except (ValueError, RecursionError) as error:
+        raise Crash(f"judge-quint {' '.join(words)} printed no JSON value: {error}") from error
+
+
+def quint_outcomes():
+    """Return the cases `judge-quint outcomes` gives by name, each with its `expected` word and its `invariant` and
+    `temporal` properties."""
+    outcomes = quint_json("outcomes")
+    members = {"expected", "invariant", "temporal"}
+    if not isinstance(outcomes, dict) or not all(isinstance(case, dict) and case.keys() == members and
+                                                 case["expected"] in ("ok", "violation") and
+                                                 all(case[key] is None or isinstance(case[key], str) for key in members)
+                                                 for case in outcomes.values()):
+        raise Crash("judge-quint outcomes printed no object of cases")
+    return {name: QuintCase(**case) for name, case in outcomes.items()}
+
+
+QuintCase = collections.namedtuple("QuintCase", "expected invariant temporal")
+
+
+def quint_properties(file, text):
+    """Return the properties `judge-quint properties` gives for the model `file`, whose `sha256` is the digest of
+    `text`, the text this process read; an answer of `unreadable` raises Unreadable with its sentence."""
+    answer = quint_json("properties", file.name)
+    if isinstance(answer, dict) and answer.keys() == {"unreadable"}:
+        raise Unreadable(str(answer["unreadable"]))
+    names = answer.get("properties") if isinstance(answer, dict) else None
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names) \
+            or answer.get("sha256") != hashlib.sha256(text.encode()).hexdigest():
+        raise Crash(f"judge-quint properties {file.name} printed no properties of the model text this checkout holds")
+    return set(names)
+
+
 def judge_tlc(*words):
     """Return the JSON document the tool `judge-tlc` prints for `words`, started by `scan_tool_document`."""
     return scan_tool_document("judge-tlc", [str(word) for word in words])[1]
@@ -761,6 +827,11 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     if job in TAG_COMPARE:
         return (document := scan_tool_document("scan-tag-compare", ["derive", f"--evidence={evidence}", *([f"--revision={revision}"] if revision is not None else [])])[1])["receipt"], \
             same_json(document["report"], read_json(Path(evidence) / "report.json"))
+    if job == "quint":
+        pair = quint_json("derive", f"--evidence={evidence}", f"--revision={revision or ''}", run=ci)
+        if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
+            raise Crash(f"judge-quint derive printed {pair!r}, which is no report and receipt")
+        return pair["receipt"], same_json(pair["report"], read_json(Path(evidence) / "report.json"))
     if job == "tlc":
         pair = judge_tlc("derive", "--profile", module, f"--evidence={evidence}", f"--revision={revision}")
         if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
@@ -769,7 +840,7 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     else:
         judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
         report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
-                                       **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
+                                       **({"host": False} if job in HOSTED else {}))
     return derived, same_json(report, read_json(Path(evidence) / "report.json"))
 
 
@@ -838,9 +909,14 @@ def checker_inputs(job):
     of the binder replay's writer. A tag comparison lane binds its declaration and `scripts/scan-barriers.py`."""
     if job in ("verus", "kani"):
         return judge_call(job, lambda judge: judge.committed())
-    if job in ("tlc", "quint"):
-        return [CHECKER_JOBS[job], *(map(ROOT.joinpath, judge_tlc_names("model-files")) if job == "tlc" else
-                                     judge_call(job, lambda judge: judge.model_files()))]
+    if job == "quint":
+        out = quint_tool("model-files")
+        paths = out[:-1].split("\n")
+        if not out.endswith("\n") or len(set(paths)) != len(paths) or not all(repo_relative(path) and not {"", ".", ".."} & set(path.split("/")) for path in paths):
+            raise Crash(f"judge-quint model-files printed {out[:200]!r}, which is no list of repository paths")
+        return [CHECKER_JOBS[job], *(ROOT / path for path in paths)]
+    if job == "tlc":
+        return [CHECKER_JOBS[job], *map(ROOT.joinpath, judge_tlc_names("model-files"))]
     if job in TAG_COMPARE:
         return [CHECKER_JOBS[job]]
     declaration = CHECKER_JOBS[job]
@@ -1270,8 +1346,7 @@ PASS_CASES = None
 def runner_cases(job):
     if PASS_CASES is not None and job in PASS_CASES:
         return PASS_CASES[job]
-    cases = ({name: argparse.Namespace(expected=outcome) for name, outcome in tla_document("cases").items()} if job == "tlc" else
-             judge_call(job, lambda judge: {case.name: case for case in judge.runner().cases()}))
+    cases = {name: argparse.Namespace(expected=outcome) for name, outcome in tla_document("cases").items()} if job == "tlc" else quint_outcomes()
     if PASS_CASES is not None:
         PASS_CASES[job] = cases
     return cases
@@ -2063,7 +2138,6 @@ WORLD_TESTS = ROOT / "crates/kestrike/src/net/world_tests"
 TEST_ID = re.compile(r"[A-Za-z_]\w{0,199}(?:::[A-Za-z_]\w{0,199})*")
 DIGEST = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{64}(?![0-9A-Za-z])")
 RUN_RANGE = re.compile(r"([0-9]{1,18})\.\.([0-9]{1,18})")
-NAME = re.compile(r"[A-Za-z_]\w*")
 
 
 def nonblank(value):
@@ -2170,112 +2244,6 @@ def history_names():
             start, end = bodies[name]
             names.update(strings[match.end()] for match in call.finditer(masked, start, end))
     return frozenset(names)
-
-
-@cache
-def model_runner():
-    try:
-        return load_script("judge_quint", CHECKER_JUDGES["quint"]).runner()
-    except Crash:
-        raise
-    except (Exception, SystemExit) as error:
-        raise Crash(f"quint/check.py cannot be loaded: {error}") from error
-
-
-QUINT_LEXEME = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
-QUINT_DEFINITION = r"^ {2}(?:pure )?(?:val|temporal) (\w+)\b"
-# A definition's body runs to the next line that opens at an indent of two spaces or less with a character other
-# than a closing brace, or to a closing brace at column 0, which ends the module.
-QUINT_BODY = re.compile(r"^ {2}(?:pure )?(?:val|temporal) (\w+)(?:\s*:[^=\n]*)? = (.*?)(?=^(?:\}| ?[^\s}]| {2}[^\s}])|\Z)",
-                        re.M | re.S)
-
-
-def quint_code(source):
-    """Return Quint `source` with each `//` and `/* */` comment blanked to spaces, newlines kept; a comment marker
-    inside a string literal stays."""
-    return QUINT_LEXEME.sub(lambda token: token[0] if token[0][0] == '"' else re.sub(r"[^\n]", " ", token[0]), source)
-
-
-def top_level(text, separator):
-    """Return the pieces of `text` between each `separator` outside parentheses, brackets and braces, stripped."""
-    pieces, depth, start, at = [], 0, 0, 0
-    while at < len(text):
-        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(text[at], 0)
-        if depth == 0 and text.startswith(separator, at):
-            pieces.append(text[start:at].strip())
-            start = at = at + len(separator)
-            continue
-        at += 1
-    return [*pieces, text[start:].strip()]
-
-
-def outside(text):
-    """Return `text` without what its parentheses, brackets and braces enclose."""
-    kept, depth = [], 0
-    for char in text:
-        depth += {"(": 1, "[": 1, "{": 1}.get(char, 0)
-        if depth == 0:
-            kept.append(char)
-        depth -= {")": 1, "]": 1, "}": 1}.get(char, 0)
-    return "".join(kept)
-
-
-def quint_conjuncts(body):
-    """Return the bare-name operands of a definition body that is a conjunction: a chain `a and b and ...`, whose
-    top level holds no other connective, conditional or binding, or a block `and { a, b, ... }`. Qualified,
-    parenthesized and other operands are skipped."""
-    block = re.fullmatch(r"and \{(.*)\}", body)
-    if block:
-        pieces = top_level(block[1], ",")
-    else:
-        pieces = top_level(body, " and ")
-        if any(re.search(r"\b(?:or|implies|iff|xor|if|else|match|val|def|nondet|pure|all|any)\b", outside(piece))
-               for piece in pieces):
-            return []
-    return [piece for piece in pieces if NAME.fullmatch(piece)]
-
-
-def quint_reached(scope, extra, name):
-    """Return the names `name` reaches through the conjunctions of the definitions of `extra`, a case's added
-    definitions, and `scope`, the model text the case checks, each comment-blanked."""
-    bodies = {}
-    for text in (scope, extra):
-        bodies.update((match[1], " ".join(match[2].split())) for match in QUINT_BODY.finditer(text))
-    found, pending = set(), [name]
-    while pending:
-        name = pending.pop()
-        if name not in found:
-            found.add(name)
-            pending += quint_conjuncts(bodies.get(name, ""))
-    return found
-
-
-def unmutated(runner, case, source):
-    """Whether the Quint case runs on committed text: it applies no mutation, and every model copy its inputs hold
-    equals the committed file of that name."""
-    if case.mutations:
-        return False
-    copies = runner.inputs(case, source)
-    return all(text == bounded_text(source / name, source)[0] for name, text in copies.items() if (source / name).is_file())
-
-
-def quint_properties(file, text):
-    """Return the properties the Quint runner checks in a passing `tlc` or `simulate` case on committed text, each a
-    definition of the model `file`: the case's invariant or temporal property and the conjuncts it reaches. A case of
-    family F checks `F.qnt`, and a `join` case its projection's module of `joins.qnt`."""
-    runner, source, code = model_runner(), file.parent, quint_code(text)
-    found = set()
-    for case in runner.cases():
-        if case.command not in ("tlc", "simulate") or case.expected != "ok" or not (
-                case.family == file.stem or (case.family == "join" and file.name == "joins.qnt")):
-            continue
-        if not unmutated(runner, case, source):
-            continue
-        scope = runner.join_checks.module_text(code, runner.join_checks.projection(case)[1]["module"]) \
-            if case.family == "join" else code
-        defined = set(re.findall(QUINT_DEFINITION, scope, re.M))
-        found |= quint_reached(scope, quint_code(case.extra), case.invariant or case.temporal) & defined
-    return found
 
 
 @cache
@@ -3383,12 +3351,10 @@ def build_receipt(select, job, module, evidence, revision):
 
 def quint_blocks(catalog):
     """Quint obligation records withheld by the manifest's named external gates."""
-    declared = read_json(CHECKER_JOBS["quint"])
-    judge = load_script("quint_gates", CHECKER_JUDGES["quint"])
-    try:
-        blocked = judge.blocked_cases(declared)
-    except judge.Refusal as error:
-        raise Crash(str(error)) from error
+    document = quint_json("blocked-cases")
+    blocked = document.get("blocked") if isinstance(document, dict) else None
+    if not isinstance(blocked, dict) or document.get("sha256") != sha256(CHECKER_JOBS["quint"]):
+        raise Crash("judge-quint blocked-cases printed no blocked mapping of the registry this checkout holds")
     result = {}
     for record in catalog["records"]:
         if record["job"] == "quint":

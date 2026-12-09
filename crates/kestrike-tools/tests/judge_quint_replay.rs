@@ -1,0 +1,1578 @@
+#![cfg(target_os = "linux")]
+//! This module compares `judge-quint` command output with recorded runs of the Python judge it
+//! replaces.
+//!
+//! `judge_quint_replay_recorded.json` holds one row for each recorded start: the word, its arguments
+//! and environment, the files of a fresh directory, the exit status, both streams and every file the
+//! start made or changed. Each replay case makes the row's directory, starts
+//! `bash scripts/tool.sh judge-quint` there and compares the exit status, stdout, stderr, and new or
+//! modified files with the recording. The document's header names the commit and the blob the rows
+//! were recorded from and states each normalization; this module applies those normalizations to
+//! the replay output.
+//!
+//! [`document`] refuses a document recorded from another commit or blob and a row without one of
+//! its outputs. [`replayed`] refuses rows whose per-word counts or ordered `<word> <name>` digest
+//! differ from [`ROWS`] or [`NAMES`], respectively, and a word with zero replayed rows. The replay
+//! prints a message and skips a `properties` row when the checkout's model digest differs from the
+//! recorded digest.
+//!
+//! Every other row is compared strictly, so a change that moves the registry's cases removes the
+//! rows that rest on them in the same change and names them with the reason.
+//!
+//! [`incidental`] normalizes both texts before comparison. It replaces each `usage: ` block with
+//! `<usage>\n`, maps the line prefixes `judge-quint.py: error: ` and `judge-quint: error: ` to
+//! `<program>: error: ` and normalizes matched OS-error text by error number. The replay compares
+//! the exit status and all remaining bytes exactly.
+//!
+//! Each word's replay, and the control that alters a verdict, runs in a process of its own through
+//! [`apart`]: a start of this executable with the case's exact name. That process holds the
+//! document, each case's input texts and the threads that start the rows, at most [`STARTS`] at one
+//! time.
+//!
+//! [`RETIRED`] lists the row names that [`replayed`] skips. Retire a row when `judge-quint`
+//! intentionally changes its expected result, and document why.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use kestrike_tools::environ::Environ;
+use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::judge_quint::{model_digests, model_files, with_judge};
+use kestrike_tools::python::hexdigest;
+use kestrike_tools::temp_dir::make_temp_dir;
+
+use crate::restart::bounded;
+use crate::scratch_support::scratch_root;
+
+/// `COMMIT` identifies the source commit for the recorded rows.
+const COMMIT: &str = "6ed7b4176f15b0af194eee8f3f2fb26c9c589400";
+/// `BLOB` identifies the script blob at that commit.
+const BLOB: &str = "07981c88102312de164f6b859935a838e2c31e28";
+
+/// `ROWS` pairs each word with the count of rows the document holds for it.
+const ROWS: [(&str, usize); 6] = [
+    ("shard", 6),
+    ("judge", 85),
+    ("pins", 85),
+    ("derive", 83),
+    ("outcomes", 1),
+    ("properties", 48),
+];
+
+/// [`held`] compares `NAMES` with the SHA-256 hex digest of the document's `<word> <name>` lines,
+/// one per row in document order.
+const NAMES: &str = "ce0648f2114458c9279411ece887d523a5ecf76aa82da98efa9d9ba9fdf20c72";
+
+/// `LANE` lists the lane's file names in an evidence directory and in a shard's directory.
+const LANE: [&str; 9] = [
+    "identity.json",
+    "pins.txt",
+    "quint-shards.json",
+    "quint.argv",
+    "quint.exit",
+    "quint.txt",
+    "receipt.json",
+    "report.json",
+    "results.json",
+];
+
+/// A start takes the variables of `RUN_VARIABLES` from its row alone.
+const RUN_VARIABLES: [&str; 4] = [
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
+    "GITHUB_JOB",
+    "QUINT_HOST_RUN",
+];
+
+/// `KEPT` names the variables of the test process that reach the launcher: `PATH` holds rustup,
+/// Cargo, Python and Git, `HOME`, `RUSTUP_HOME` and `CARGO_HOME` place the toolchains and Cargo's
+/// registry, `RUSTUP_TOOLCHAIN` names the toolchain, `CARGO_BUILD_JOBS` caps the build's jobs and
+/// `TMPDIR` names the directory of scratch files.
+const KEPT: [&str; 7] = [
+    "PATH",
+    "HOME",
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "CARGO_BUILD_JOBS",
+    "TMPDIR",
+];
+
+/// `WITHIN` bounds one start through the launcher, which builds the binary under `target/tools`
+/// when the checkout requires a fresh build.
+const WITHIN: Duration = Duration::from_secs(1800);
+
+/// `STARTS` caps the starts one case runs at one time, where the host has that many processors.
+/// The six replays of a word and the control that alters a verdict each run in a process of their
+/// own, so the cases of this module together run at most seven times as many.
+const STARTS: usize = 7;
+
+/// `APART` marks a process that [`apart`] started to run one case of this module.
+const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
+
+/// `CASE` bounds one case in a process of its own.
+const CASE: Duration = Duration::from_secs(3600);
+
+const REGISTRY: &str = "verification/quint/expected.json";
+const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
+
+#[derive(Clone, Debug, PartialEq)]
+enum Held {
+    Text(String),
+    /// A stream or a file of more than the document's limit: its length in bytes and its SHA-256.
+    Digest {
+        bytes: usize,
+        sha256: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct Row {
+    word: String,
+    name: String,
+    arguments: Vec<String>,
+    /// The start's working directory is the checkout's top, or else the row's directory.
+    at_top: bool,
+    environment: Vec<(String, String)>,
+    /// The row gives no revision, so its outputs hold the checkout's HEAD.
+    head: bool,
+    /// A `properties` row's model path and the SHA-256 of the model it was recorded from.
+    model: Option<(String, String)>,
+    derived: Vec<(String, String)>,
+    status: i32,
+    stdout: Held,
+    stderr: Held,
+    written: BTreeMap<String, Held>,
+}
+
+/// One case of the runner: its name, its shard, whether it declares a violation, its port, and
+/// its places in the fixture's `commands`, `tails` and `logs`.
+#[derive(Clone, Debug)]
+struct Made {
+    name: String,
+    shard: usize,
+    violation: bool,
+    port: Option<String>,
+    command: usize,
+    tail: usize,
+    log: usize,
+}
+
+#[derive(Clone, Debug)]
+struct Fixture {
+    commands: Vec<String>,
+    tails: Vec<String>,
+    logs: Vec<String>,
+    cases: Vec<Made>,
+}
+
+#[derive(Clone, Debug)]
+struct Document {
+    /// The SHA-256 of the registry at the recorded commit.
+    registry: String,
+    fixture: Fixture,
+    /// The files of a row's directory, by the row's name.
+    files: HashMap<String, Vec<Value>>,
+    rows: Vec<Row>,
+}
+
+fn member<'a>(object: &'a Object, name: &str, of: &str) -> Result<&'a Value, String> {
+    object
+        .get(name)
+        .ok_or_else(|| format!("{of} holds no {name}"))
+}
+
+fn object_of<'a>(value: &'a Value, of: &str) -> Result<&'a Object, String> {
+    match value {
+        Value::Object(object) => Ok(object),
+        _ => Err(format!("{of} is no object")),
+    }
+}
+
+fn items_of<'a>(value: &'a Value, of: &str) -> Result<&'a [Value], String> {
+    match value {
+        Value::Array(items) => Ok(items),
+        _ => Err(format!("{of} is no array")),
+    }
+}
+
+fn text_of(value: &Value, of: &str) -> Result<String, String> {
+    match value {
+        Value::String(text) => text
+            .to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{of} is no UTF-8 text")),
+        _ => Err(format!("{of} is no text")),
+    }
+}
+
+fn count_of(value: &Value, of: &str) -> Result<usize, String> {
+    match value {
+        Value::Integer(count) => count
+            .to_string()
+            .parse()
+            .map_err(|_| format!("{of} is no count")),
+        _ => Err(format!("{of} is no count")),
+    }
+}
+
+fn texts_of(value: &Value, of: &str) -> Result<Vec<String>, String> {
+    items_of(value, of)?
+        .iter()
+        .map(|item| text_of(item, of))
+        .collect()
+}
+
+fn pairs_of(value: &Value, of: &str) -> Result<Vec<(String, String)>, String> {
+    object_of(value, of)?
+        .iter()
+        .map(|(name, value)| Ok((name.to_string(), text_of(value, of)?)))
+        .collect()
+}
+
+/// `held_of` reads a stored stream or file. A stored text holds `<shared:N>` in the place of each
+/// occurrence of the N-th text of `shared`, which `held_of` puts back.
+fn held_of(value: &Value, shared: &[String], of: &str) -> Result<Held, String> {
+    match value {
+        Value::String(_) => {
+            let mut text = text_of(value, of)?;
+            for (at, whole) in shared.iter().enumerate() {
+                text = text.replace(&format!("<shared:{at}>"), whole);
+            }
+            Ok(Held::Text(text))
+        }
+        Value::Object(digest) => Ok(Held::Digest {
+            bytes: count_of(member(digest, "bytes", of)?, of)?,
+            sha256: text_of(member(digest, "sha256", of)?, of)?,
+        }),
+        _ => Err(format!("{of} is neither a text nor a digest")),
+    }
+}
+
+fn row_of(value: &Value, shared: &[String]) -> Result<Row, String> {
+    let row = object_of(value, "a row")?;
+    let word = text_of(member(row, "word", "a row")?, "a row's word")?;
+    let name = text_of(member(row, "name", "a row")?, "a row's name")?;
+    let of = format!("the row {word} {name}");
+    let status = match member(row, "status", &of)? {
+        Value::Integer(status) => status
+            .to_string()
+            .parse()
+            .map_err(|_| format!("{of} holds a status that is no exit status"))?,
+        _ => return Err(format!("{of} holds a status that is no exit status")),
+    };
+    let written = object_of(member(row, "written", &of)?, &of)?
+        .iter()
+        .map(|(path, held)| Ok((path.to_string(), held_of(held, shared, &of)?)))
+        .collect::<Result<_, String>>()?;
+    let model = match row.get("model") {
+        Some(model) => {
+            let model = object_of(model, &of)?;
+            Some((
+                text_of(member(model, "path", &of)?, &of)?,
+                text_of(member(model, "sha256", &of)?, &of)?,
+            ))
+        }
+        None => None,
+    };
+    Ok(Row {
+        arguments: texts_of(member(row, "arguments", &of)?, &of)?,
+        at_top: text_of(member(row, "directory", &of)?, &of)? == "checkout",
+        environment: pairs_of(member(row, "environment", &of)?, &of)?,
+        head: row.get("head") == Some(&Value::Bool(true)),
+        model,
+        derived: match row.get("derived") {
+            Some(derived) => pairs_of(derived, &of)?,
+            None => Vec::new(),
+        },
+        status,
+        stdout: held_of(member(row, "stdout", &of)?, shared, &of)?,
+        stderr: held_of(member(row, "stderr", &of)?, shared, &of)?,
+        written,
+        word,
+        name,
+    })
+}
+
+fn fixture_of(value: &Value) -> Result<Fixture, String> {
+    let of = "the fixture";
+    let fixture = object_of(value, of)?;
+    let cases = items_of(member(fixture, "cases", of)?, of)?
+        .iter()
+        .map(|case| match items_of(case, of)? {
+            [name, shard, violation, port, command, tail, log] => Ok(Made {
+                name: text_of(name, of)?,
+                shard: count_of(shard, of)?,
+                violation: count_of(violation, of)? == 1,
+                port: match port {
+                    Value::Null => None,
+                    port => Some(count_of(port, of)?.to_string()),
+                },
+                command: count_of(command, of)?,
+                tail: count_of(tail, of)?,
+                log: count_of(log, of)?,
+            }),
+            _ => Err(format!("{of} holds a case of another form")),
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(Fixture {
+        commands: texts_of(member(fixture, "commands", of)?, of)?,
+        tails: texts_of(member(fixture, "tails", of)?, of)?,
+        logs: texts_of(member(fixture, "logs", of)?, of)?,
+        cases,
+    })
+}
+
+/// `names` returns the SHA-256 hex digest of one line `<word> <name>` for each of `rows`, in order.
+fn names(rows: &[Row]) -> String {
+    let lines: String = rows
+        .iter()
+        .map(|row| format!("{} {}\n", row.word, row.name))
+        .collect();
+    hexdigest(lines.as_bytes())
+}
+
+/// `held` checks that `rows` are the recorded rows: for each word of [`ROWS`] its count, no row of
+/// another word, and the digest [`NAMES`].
+fn held(rows: &[Row]) -> Result<(), String> {
+    for (word, recorded) in ROWS {
+        let found = rows.iter().filter(|row| row.word == word).count();
+        if found != recorded {
+            return Err(format!(
+                "the document holds {found} rows of {word}, and {recorded} were recorded"
+            ));
+        }
+    }
+    if let Some(row) = rows
+        .iter()
+        .find(|row| ROWS.iter().all(|(word, _)| row.word != *word))
+    {
+        return Err(format!("the document holds a row of the word {}", row.word));
+    }
+    let found = names(rows);
+    if found != NAMES {
+        return Err(format!(
+            "the document's rows digest to {found}, and the recorded rows to {NAMES}"
+        ));
+    }
+    Ok(())
+}
+
+/// `document` reads the recorded document from `text`.
+///
+/// # Errors
+///
+/// `document` returns a sentence for a text that is no JSON object of the document's form, for a
+/// head that names another commit than [`COMMIT`] or another script blob than [`BLOB`], and for a
+/// row that lacks its status, a stream or its written files.
+fn document(text: &str) -> Result<Document, String> {
+    let parsed =
+        json::parse_unique(text).map_err(|error| format!("the document is no JSON: {error:?}"))?;
+    let whole = object_of(&parsed, "the document")?;
+    let head = object_of(member(whole, "recorded", "the document")?, "the head")?;
+    let commit = text_of(member(head, "commit", "the head")?, "the head's commit")?;
+    if commit != COMMIT {
+        return Err(format!(
+            "the document was recorded from the commit {commit}, and the replay holds it to {COMMIT}"
+        ));
+    }
+    let script = object_of(member(head, "script", "the head")?, "the head's script")?;
+    let blob = text_of(member(script, "blob", "the head's script")?, "the blob")?;
+    if blob != BLOB {
+        return Err(format!(
+            "the document was recorded from the blob {blob}, and the replay holds it to {BLOB}"
+        ));
+    }
+    let shared = texts_of(member(whole, "shared", "the document")?, "the shared texts")?;
+    let rows = items_of(member(whole, "rows", "the document")?, "the rows")?
+        .iter()
+        .map(|row| row_of(row, &shared))
+        .collect::<Result<Vec<_>, String>>()?;
+    let files = object_of(member(whole, "files", "the document")?, "the files")?
+        .iter()
+        .map(|(name, files)| Ok((name.to_string(), items_of(files, "a row's files")?.to_vec())))
+        .collect::<Result<HashMap<_, _>, String>>()?;
+    if let Some(row) = rows.iter().find(|row| !files.contains_key(&row.name)) {
+        return Err(format!("the document holds no files of {}", row.name));
+    }
+    let registry = object_of(member(head, "registry", "the head")?, "the head's registry")?;
+    Ok(Document {
+        registry: text_of(
+            member(registry, "sha256", "the head's registry")?,
+            "the digest",
+        )?,
+        fixture: fixture_of(member(whole, "fixture", "the document")?)?,
+        files,
+        rows,
+    })
+}
+
+fn top() -> &'static Path {
+    static TOP: OnceLock<PathBuf> = OnceLock::new();
+    TOP.get_or_init(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("the checkout's top resolves")
+    })
+}
+
+fn recorded() -> Document {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED);
+    let text = fs::read_to_string(&path).expect("the recorded document reads");
+    document(&text).unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+/// `git` returns the standard output of `git -C <top> <words>`, which must exit 0.
+fn git(words: &[&str]) -> String {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(top()).args(words);
+    let ended = bounded(command, Duration::from_secs(120));
+    assert!(ended.status.success(), "git {words:?}: {ended:?}");
+    String::from_utf8(ended.stdout).expect("git writes UTF-8")
+}
+
+/// The paths Git tracks in the checkout, sorted.
+fn tracked() -> &'static BTreeSet<String> {
+    static TRACKED: OnceLock<BTreeSet<String>> = OnceLock::new();
+    TRACKED.get_or_init(|| {
+        git(&["ls-files", "-z"])
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+fn head() -> &'static str {
+    static HEAD: OnceLock<String> = OnceLock::new();
+    HEAD.get_or_init(|| git(&["rev-parse", "HEAD"]).trim().to_owned())
+}
+
+/// `checkout_digest` returns the SHA-256 of the checkout's file `path`, read once a process.
+fn checkout_digest(path: &str) -> String {
+    static DIGESTS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    let digests = DIGESTS.get_or_init(Mutex::default);
+    if let Some(digest) = digests.lock().expect("the digests' lock").get(path) {
+        return digest.clone();
+    }
+    let read = fs::read(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let digest = hexdigest(&read);
+    let mut digests = digests.lock().expect("the digests' lock");
+    digests.insert(path.to_owned(), digest.clone());
+    digest
+}
+
+/// The `models` member an identity record of the checkout holds, as JSON text: the digests of
+/// the tool's listing and then the digest of the judge's sources.
+fn models() -> &'static str {
+    static MODELS: OnceLock<String> = OnceLock::new();
+    MODELS.get_or_init(|| {
+        let environ: Environ = std::env::vars_os().collect();
+        let files = model_files(top(), &environ).expect("the checkout lists its model files");
+        let digests = model_digests(top(), &files)
+            .digests()
+            .expect("each listed file reads");
+        json::line(&Value::Object(with_judge(&digests)))
+    })
+}
+
+/// `launcher` returns `bash <script> <tool>` with the variables of [`KEPT`] alone, started in the
+/// checkout's top with the script named from there, or in `directory` with the script's whole path.
+fn launcher(tool: &str, directory: Option<&Path>) -> Command {
+    let mut command = Command::new("bash");
+    match directory {
+        Some(directory) => command
+            .arg(top().join("scripts/tool.sh"))
+            .current_dir(directory),
+        None => command.arg("scripts/tool.sh").current_dir(top()),
+    };
+    command.arg(tool).env_clear().envs(
+        KEPT.iter()
+            .filter_map(|name| Some((name, std::env::var_os(name)?))),
+    );
+    command
+}
+
+/// A case's input texts as `quint-check cases` lists them for the checkout, and the `inputs` member
+/// a result of the case holds: the SHA-256 of each text by its file's name, as JSON text.
+struct Inputs {
+    texts: Vec<(String, String)>,
+    digests: String,
+}
+
+/// Each case's [`Inputs`] by the case's name, listed once a process.
+fn inputs() -> &'static HashMap<String, Inputs> {
+    static INPUTS: OnceLock<HashMap<String, Inputs>> = OnceLock::new();
+    INPUTS.get_or_init(|| {
+        let mut command = launcher("quint-check", None);
+        command.arg("cases");
+        let ended = bounded(command, WITHIN);
+        assert!(
+            ended.status.success(),
+            "quint-check cases: {}",
+            String::from_utf8_lossy(&ended.stderr)
+        );
+        let listing = String::from_utf8(ended.stdout).expect("the listing is UTF-8");
+        let parsed = json::parse(&listing).expect("the listing is JSON");
+        let of = "the listing";
+        let listed = |case: &Value| {
+            let case = object_of(case, of)?;
+            let texts = pairs_of(member(case, "inputs", of)?, of)?;
+            let pairs: Vec<String> = texts
+                .iter()
+                .map(|(file, text)| format!("\"{file}\": \"{}\"", hexdigest(text.as_bytes())))
+                .collect();
+            let digests = format!("{{{}}}", pairs.join(", "));
+            Ok((
+                text_of(member(case, "name", of)?, of)?,
+                Inputs { texts, digests },
+            ))
+        };
+        items_of(&parsed, of)
+            .and_then(|cases| cases.iter().map(listed).collect::<Result<_, String>>())
+            .unwrap_or_else(|refusal| panic!("{refusal}"))
+    })
+}
+
+impl Fixture {
+    fn made(&self, name: &str) -> Option<&Made> {
+        self.cases.iter().find(|case| case.name == name)
+    }
+
+    /// The cases `select` picks, in the runner's order: every case for `all`, or one shard's.
+    fn selected(&self, select: &Value) -> Vec<&Made> {
+        let shard = match select {
+            Value::Integer(shard) => shard.to_string().parse::<usize>().ok(),
+            _ => None,
+        };
+        self.cases
+            .iter()
+            .filter(|case| shard.is_none_or(|shard| case.shard == shard))
+            .collect()
+    }
+
+    /// A case's result with its tokens `<case>`, `<port>` and `<inputs>`.
+    fn entry(&self, case: &Made) -> String {
+        let (expected, status) = if case.violation {
+            ("violation", 1)
+        } else {
+            ("ok", 0)
+        };
+        format!(
+            "{{\"case\": \"{}\", \"command\": {}, \"expected\": \"{expected}\", \"returncode\": {status}, \
+             \"seconds\": 1.0, \"port\": {}, \"inputs\": <inputs>{}}}",
+            case.name,
+            self.commands[case.command],
+            case.port.as_deref().unwrap_or("null"),
+            self.tails[case.tail]
+        )
+    }
+
+    /// `filled` returns `text` with the directory, the port and the input digests of the case
+    /// `name` under `output` in the place of their tokens. A name the runner lists no case of
+    /// keeps the token of its inputs.
+    fn filled(&self, text: &str, name: &str, port: Option<&str>, output: &str) -> String {
+        let text = text
+            .replace("<case>", &format!("{output}/{name}"))
+            .replace("<port>", port.unwrap_or("None"));
+        match inputs().get(name) {
+            Some(inputs) => text.replace("<inputs>", &inputs.digests),
+            None => text,
+        }
+    }
+}
+
+/// `below` joins the document's path `relative` to `scratch`.
+///
+/// # Panics
+///
+/// `below` panics for a path with a component other than a name, which would leave `scratch`.
+fn below(scratch: &Path, relative: &str) -> PathBuf {
+    let path = Path::new(relative);
+    assert!(
+        path.components()
+            .all(|part| matches!(part, Component::Normal(_))),
+        "{relative} leaves the row's directory"
+    );
+    scratch.join(path)
+}
+
+/// `expanded` returns `text` with each token of an input in its place: the row's directory, the
+/// checkout's `models`, the digest of its registry, each shard's `--case` lines and the digest of
+/// each named file below `scratch` as it stands.
+fn expanded(text: &str, scratch: &Path, fixture: &Fixture) -> String {
+    let mut text = text.replace("<scratch>", scratch.to_str().expect("a UTF-8 path"));
+    if text.contains("\"<models>\"") {
+        text = text.replace("\"<models>\"", models());
+    }
+    if text.contains("<registry-sha256>") {
+        text = text.replace("<registry-sha256>", &checkout_digest(REGISTRY));
+    }
+    for shard in 0..2 {
+        let token = format!("<case-arguments:{shard}>");
+        if text.contains(&token) {
+            let mut names: Vec<&str> = fixture
+                .cases
+                .iter()
+                .filter(|case| case.shard == shard)
+                .map(|case| case.name.as_str())
+                .collect();
+            names.sort_unstable();
+            let lines: Vec<String> = names.iter().map(|name| format!("--case\n{name}")).collect();
+            text = text.replace(&token, &lines.join("\n"));
+        }
+    }
+    while let Some(at) = text.find("<sha256:") {
+        let end = at + text[at..].find('>').expect("a digest token ends");
+        let read = fs::read(below(scratch, &text[at + 8..end])).expect("the named file reads");
+        text.replace_range(at..=end, &hexdigest(&read));
+    }
+    text
+}
+
+/// `put` creates the file `path` exclusively and writes `text` to it.
+fn put(path: &Path, text: &str) {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    file.write_all(text.as_bytes())
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+fn make(path: &Path) {
+    DirBuilder::new()
+        .mode(0o755)
+        .create(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+/// `materialized` writes the entries of `files` below `scratch`, in their order.
+fn materialized(scratch: &Path, files: &[Value], fixture: &Fixture) {
+    for made in files {
+        let of = "a file of a row";
+        let entry = object_of(made, of).expect(of);
+        let text = |name: &str| text_of(entry.get(name).expect(of), of).expect(of);
+        let path = below(scratch, &text("path"));
+        match text("kind").as_str() {
+            "directory" => make(&path),
+            "file" => put(&path, &expanded(&text("text"), scratch, fixture)),
+            "link" => symlink(expanded(&text("target"), scratch, fixture), &path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display())),
+            "results" => put(&path, &results(entry, scratch, fixture)),
+            "cases" => cases(&path, entry, fixture),
+            kind => panic!("{kind} is no kind of a row's file"),
+        }
+    }
+}
+
+/// The text of a results record: the entry's `head` members, then each selected case's result in
+/// the runner's order, a case of `omit` left out and a case of `replace` in its replacement's
+/// text, then the results of `append`.
+fn results(entry: &Object, scratch: &Path, fixture: &Fixture) -> String {
+    let of = "a results entry";
+    let text = |name: &str| text_of(entry.get(name).expect(of), of).expect(of);
+    let output = expanded(&text("output"), scratch, fixture);
+    let omitted = match entry.get("omit") {
+        Some(omit) => texts_of(omit, of).expect(of),
+        None => Vec::new(),
+    };
+    let replaced = match entry.get("replace") {
+        Some(replace) => pairs_of(replace, of).expect(of),
+        None => Vec::new(),
+    };
+    let mut texts: Vec<String> = fixture
+        .selected(entry.get("select").expect(of))
+        .into_iter()
+        .filter(|case| !omitted.contains(&case.name))
+        .map(|case| {
+            let own = replaced.iter().find(|(name, _)| *name == case.name);
+            let result = own.map_or_else(|| fixture.entry(case), |(_, text)| text.clone());
+            fixture.filled(&result, &case.name, case.port.as_deref(), &output)
+        })
+        .collect();
+    if let Some(append) = entry.get("append") {
+        for pair in items_of(append, of).expect(of) {
+            match texts_of(pair, of).expect(of).as_slice() {
+                [name, text] => {
+                    let port = fixture.made(name).and_then(|case| case.port.as_deref());
+                    texts.push(fixture.filled(text, name, port, &output));
+                }
+                _ => panic!("an appended result is a name and a text"),
+            }
+        }
+    }
+    format!(
+        "{{{}, \"results\": [{}]}}\n",
+        expanded(&text("head"), scratch, fixture),
+        texts.join(", ")
+    )
+}
+
+/// `cases` makes the directory `path` and, for each selected case in name order up to the entry's
+/// `first`, the case's directory with its input texts and its log. A file of `texts` takes the
+/// entry's text, a file of `links` is a symbolic link, and a file of `without` is left out.
+fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
+    let of = "a cases entry";
+    make(path);
+    let mut selected = fixture.selected(entry.get("select").expect(of));
+    selected.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let first = match entry.get("first") {
+        Some(first) => count_of(first, of).expect(of),
+        None => selected.len(),
+    };
+    let own = |member: &str, name: &str| -> Option<&Value> {
+        object_of(entry.get(member)?, of).expect(of).get(name)
+    };
+    let pairs =
+        |files: Option<&Value>| files.map_or_else(Vec::new, |files| pairs_of(files, of).expect(of));
+    for case in selected.into_iter().take(first) {
+        let directory = path.join(&case.name);
+        make(&directory);
+        let listed = &inputs()
+            .get(&case.name)
+            .unwrap_or_else(|| panic!("the checkout's runner lists no case {}", case.name))
+            .texts;
+        let mut texts: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|(file, text)| (file.as_str(), text.as_str()))
+            .collect();
+        texts.push(("quint.log", &fixture.logs[case.log]));
+        let own_texts = pairs(own("texts", &case.name));
+        for (file, text) in &own_texts {
+            match texts.iter_mut().find(|(name, _)| name == file) {
+                Some(slot) => slot.1 = text,
+                None => texts.push((file, text)),
+            }
+        }
+        let links = pairs(own("links", &case.name));
+        let without = own("without", &case.name)
+            .map_or_else(Vec::new, |files| texts_of(files, of).expect(of));
+        for (file, text) in texts {
+            if let Some((_, target)) = links.iter().find(|(name, _)| name == file) {
+                symlink(target, directory.join(file)).expect("the link is made");
+            } else if !without.iter().any(|name| name == file) {
+                put(&directory.join(file), text);
+            }
+        }
+    }
+}
+
+/// `snapshot` returns each entry below `scratch` by its path from there: `directory`, `link` with
+/// its target, `file` with the SHA-256 of its bytes for a regular file, or `other` for an entry of
+/// any other kind, which it does not open. A regular file is opened without blocking and without
+/// following a link, and read where the opened descriptor is a regular file.
+fn snapshot(scratch: &Path) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![scratch.to_owned()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).expect("the directory lists") {
+            let path = entry.expect("the directory lists").path();
+            let kind = fs::symlink_metadata(&path).expect("the entry's kind reads");
+            let state = if kind.file_type().is_symlink() {
+                let target = fs::read_link(&path).expect("the link reads");
+                format!("link {}", target.display())
+            } else if kind.is_dir() {
+                pending.push(path.clone());
+                "directory".to_owned()
+            } else if kind.is_file() {
+                regular(&path).map_or_else(
+                    || "other".to_owned(),
+                    |bytes| format!("file {}", hexdigest(&bytes)),
+                )
+            } else {
+                "other".to_owned()
+            };
+            let relative = path
+                .strip_prefix(scratch)
+                .expect("a path below the scratch");
+            found.insert(relative.to_str().expect("a UTF-8 path").to_owned(), state);
+        }
+    }
+    found
+}
+
+/// `regular` returns the bytes of the regular file at `path`, or `None` where the entry opened
+/// there is of another kind.
+fn regular(path: &Path) -> Option<Vec<u8>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file
+        .metadata()
+        .expect("the opened file's kind reads")
+        .is_file()
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).expect("the file reads");
+    Some(bytes)
+}
+
+/// The lane's files that stand as regular files in the evidence directory and in each directory
+/// of its `shards`, as paths below `scratch`, sorted.
+fn lane_files(scratch: &Path) -> Vec<String> {
+    let evidence = scratch.join("evidence");
+    let mut directories = vec!["evidence".to_owned()];
+    if let Ok(shards) = fs::read_dir(evidence.join("shards"))
+        && fs::symlink_metadata(evidence.join("shards")).is_ok_and(|kind| kind.is_dir())
+    {
+        for shard in shards {
+            let shard = shard.expect("the shards list");
+            if shard.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let name = shard.file_name();
+                directories.push(format!("evidence/shards/{}", name.to_str().expect("UTF-8")));
+            }
+        }
+    }
+    let mut found: Vec<String> = directories
+        .iter()
+        .flat_map(|directory| LANE.iter().map(move |name| format!("{directory}/{name}")))
+        .filter(|path| fs::symlink_metadata(scratch.join(path)).is_ok_and(|kind| kind.is_file()))
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+/// The ending of a path's last name from its last `.`, where a `.` stands behind its first
+/// character; else the empty text.
+fn ending(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rfind('.') {
+        Some(at) if at > 0 => &name[at..],
+        _ => "",
+    }
+}
+
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(directory, _)| directory)
+}
+
+/// The tracked paths under the directory `directory`.
+fn under(directory: &str) -> impl Iterator<Item = &'static String> {
+    let prefix = format!("{directory}/");
+    tracked()
+        .range(prefix.clone()..)
+        .take_while(move |path| path.starts_with(&prefix))
+}
+
+/// `stands_for` returns what stands for the bound member `key`: the topmost directory below the
+/// top whose every tracked file is bound; else the key's directory with each ending whose every
+/// tracked file directly in that directory is bound, where the key has such an ending and those
+/// files are more than one; else the key. `whole` holds, for each directory looked at, whether
+/// every tracked file under it is bound.
+fn stands_for(key: &str, bound: &BTreeSet<&str>, whole: &mut HashMap<String, bool>) -> String {
+    let parts: Vec<&str> = key.split('/').collect();
+    for depth in 1..parts.len() {
+        let directory = parts[..depth].join("/");
+        let held = *whole
+            .entry(directory.clone())
+            .or_insert_with(|| under(&directory).all(|path| bound.contains(path.as_str())));
+        if held {
+            return format!("<every tracked file under {directory}>");
+        }
+    }
+    let directory = parent(key);
+    let beside: Vec<&str> = if directory.is_empty() {
+        tracked().iter().map(String::as_str).collect()
+    } else {
+        under(directory).map(String::as_str).collect()
+    };
+    let beside: Vec<&str> = beside
+        .into_iter()
+        .filter(|path| parent(path) == directory)
+        .collect();
+    let endings: BTreeSet<&str> = beside.iter().map(|path| ending(path)).collect();
+    let whole: Vec<&str> = endings
+        .into_iter()
+        .filter(|found| !found.is_empty())
+        .filter(|found| {
+            beside
+                .iter()
+                .filter(|path| ending(path) == *found)
+                .all(|path| bound.contains(path))
+        })
+        .collect();
+    let covered = beside
+        .iter()
+        .filter(|path| whole.contains(&ending(path)))
+        .count();
+    if whole.contains(&ending(key)) && covered > 1 {
+        let endings: Vec<String> = whole.iter().map(|found| format!("*{found}")).collect();
+        let directory = if directory.is_empty() { "." } else { directory };
+        return format!(
+            "<every tracked {} file of {directory}>",
+            endings.join(" and ")
+        );
+    }
+    key.to_owned()
+}
+
+/// `members` returns the place, the name and the value of each member `"<name>": "<value>"` of
+/// `text` whose name holds no quote or backslash and whose value is 64 lowercase hexadecimal
+/// digits, from left to right, no two overlapping.
+fn members(text: &str) -> Vec<(usize, usize, &str, &str)> {
+    let bytes = text.as_bytes();
+    let (mut found, mut floor, mut from) = (Vec::new(), 0, 0);
+    while let Some(at) = text[from..].find("\": \"") {
+        let close = from + at;
+        let (value, end) = (close + 4, close + 68);
+        let hexadecimal = bytes.get(end) == Some(&b'"')
+            && bytes[value..end]
+                .iter()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        let open = text[floor..close].rfind('"').map(|open| floor + open);
+        match open {
+            Some(open) if hexadecimal && !text[open + 1..close].contains('\\') => {
+                found.push((open, end + 1, &text[open + 1..close], &text[value..end]));
+                (floor, from) = (end + 1, end + 1);
+            }
+            _ => from = close + 1,
+        }
+    }
+    found
+}
+
+/// `collapsed` returns `text` with each member that names a tracked file of the checkout by its
+/// SHA-256 written as what [`stands_for`] it with the value `<checkout-sha256>`, and each run of
+/// such members that stand for one thing, parted by a comma and white space alone, written once.
+fn collapsed(text: &str) -> String {
+    let found: Vec<_> = members(text)
+        .into_iter()
+        .filter(|(_, _, name, digest)| {
+            tracked().contains(*name) && checkout_digest(name) == *digest
+        })
+        .collect();
+    let bound: BTreeSet<&str> = found.iter().map(|(_, _, name, _)| *name).collect();
+    let (mut out, mut at, mut end) = (String::new(), 0, 0);
+    let mut last: Option<String> = None;
+    let mut whole = HashMap::new();
+    for (start, stop, name, _) in found {
+        let stand = stands_for(name, &bound, &mut whole);
+        let gap = &text[end..start];
+        let parted = gap
+            .strip_prefix(',')
+            .is_some_and(|rest| rest.chars().all(char::is_whitespace));
+        if last.as_deref() == Some(stand.as_str()) && parted {
+            (at, end) = (stop, stop);
+            continue;
+        }
+        out.push_str(&text[at..start]);
+        out.push_str(&format!("\"{stand}\": \"<checkout-sha256>\""));
+        (at, end) = (stop, stop);
+        last = Some(stand);
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// What one start gave, with each normalization of the document's head applied.
+#[derive(Debug)]
+struct Given {
+    status: Option<i32>,
+    stdout: String,
+    stderr: String,
+    /// Each file the start made or changed, by its path below the row's directory.
+    written: BTreeMap<String, String>,
+    /// Each entry the start removed, and each entry it made or changed that is no regular file.
+    other: Vec<String>,
+}
+
+/// `normalized` returns `text` as the document holds it: the row's directory as `<scratch>`, then
+/// the checkout's top as `<checkout>`, the checkout's HEAD as `<head>` in a row that gives no
+/// revision, the checkout's bound files collapsed, and each digest of `digests` as its token. The
+/// row's directory stands below the checkout's top, so its path is replaced first.
+fn normalized(text: &str, scratch: &Path, row: &Row, digests: &[(String, String)]) -> String {
+    let mut text = text
+        .replace(scratch.to_str().expect("a UTF-8 path"), "<scratch>")
+        .replace(top().to_str().expect("a UTF-8 path"), "<checkout>");
+    if row.head {
+        text = text.replace(head(), "<head>");
+    }
+    let mut text = collapsed(&text);
+    for (digest, token) in digests {
+        text = text.replace(digest, token);
+    }
+    text
+}
+
+/// The most starts one case runs at one time: the smaller of [`STARTS`] and the host's processors.
+fn most() -> usize {
+    std::thread::available_parallelism().map_or(1, |count| count.get().min(STARTS))
+}
+
+/// A row's directory, removed when the value drops.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `started` makes a fresh directory with the row's files, starts
+/// `bash scripts/tool.sh judge-quint` with the row's arguments and environment, and returns what
+/// the start gave. The directory is removed when `started` returns.
+fn started(row: &Row, document: &Document) -> Given {
+    let fixture = &document.fixture;
+    let root = scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    let made =
+        Scratch(make_temp_dir("judge-quint-replay-", &root).expect("the row's directory is made"));
+    let scratch = made.0.as_path();
+    materialized(scratch, &document.files[&row.name], fixture);
+    let before = snapshot(scratch);
+    let mut command = launcher("judge-quint", (!row.at_top).then_some(scratch));
+    for argument in &row.arguments {
+        command.arg(argument.replace("<scratch>", scratch.to_str().expect("a UTF-8 path")));
+    }
+    for name in RUN_VARIABLES {
+        command.env_remove(name);
+    }
+    command.envs(row.environment.iter().map(|(name, value)| (name, value)));
+    let ended = bounded(command, WITHIN);
+    let after = snapshot(scratch);
+    let mut digests: Vec<(String, String)> = Vec::new();
+    let mut named = |digest: String, token: String| {
+        if !digests.iter().any(|(held, _)| *held == digest) {
+            digests.push((digest, token));
+        }
+    };
+    for (name, text) in &row.derived {
+        let text = expanded(text, scratch, fixture);
+        named(
+            hexdigest(text.as_bytes()),
+            format!("<sha256:derived/{name}>"),
+        );
+    }
+    for path in lane_files(scratch) {
+        let read = regular(&scratch.join(&path)).expect("the lane's file reads");
+        named(hexdigest(&read), format!("<sha256:{path}>"));
+    }
+    let text = |bytes: &[u8]| normalized(&String::from_utf8_lossy(bytes), scratch, row, &digests);
+    let (mut written, mut other) = (BTreeMap::new(), Vec::new());
+    for (path, state) in &after {
+        if before.get(path) == Some(state) {
+            continue;
+        }
+        if state.starts_with("file ") {
+            let read = regular(&scratch.join(path)).expect("the written file reads");
+            written.insert(path.clone(), text(&read));
+        } else {
+            other.push(format!("{path} is a {state}"));
+        }
+    }
+    other.extend(
+        before
+            .keys()
+            .filter(|path| !after.contains_key(*path))
+            .map(|path| format!("{path} is removed")),
+    );
+    Given {
+        status: ended.status.code(),
+        stdout: text(&ended.stdout),
+        stderr: text(&ended.stderr),
+        written,
+        other,
+    }
+}
+
+fn shown(text: &str) -> String {
+    let mut shown: String = text.chars().take(400).collect();
+    if shown.len() < text.len() {
+        shown.push_str(" ...");
+    }
+    shown
+}
+
+/// The pieces of a text: its lines, each cut ahead of every member that follows another on the
+/// line.
+fn pieces(text: &str) -> impl Iterator<Item = &str> {
+    text.split('\n').flat_map(|line| line.split(", \""))
+}
+
+/// `alone` returns the first four pieces of `text` that `other` holds fewer times, as shown.
+fn alone(text: &str, other: &str) -> Vec<String> {
+    let mut held: HashMap<&str, usize> = HashMap::new();
+    for piece in pieces(other) {
+        *held.entry(piece).or_default() += 1;
+    }
+    pieces(text)
+        .filter(|piece| match held.get_mut(piece) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        })
+        .take(4)
+        .map(shown)
+        .collect()
+}
+
+/// `unequal` returns how `given` differs from what the document holds: for a held text the
+/// pieces that one side alone holds, and for a held digest both lengths and digests.
+/// `incidental` normalizes usage blocks, program-name prefixes and OS-error text for comparison. It
+/// replaces a line starting with `usage: ` and all immediately following lines starting with a space
+/// with `<usage>\n`. At the start of a remaining line, it replaces `judge-quint.py: error: ` or
+/// `judge-quint: error: ` with `<program>: error: `. It replaces the script's `[Errno N] <words>`,
+/// with an optional `: '<path>'` suffix, and the tool's `<words> (os error N)` with `<os-error N>`.
+fn incidental(text: &str) -> String {
+    static SCRIPT: OnceLock<regex::Regex> = OnceLock::new();
+    static TOOL: OnceLock<regex::Regex> = OnceLock::new();
+    let script = SCRIPT.get_or_init(|| {
+        regex::Regex::new(r"\[Errno (\d+)\] [^:'\n]+(?:: '(?:[^'\\\n]|\\.)*')?").expect("a pattern")
+    });
+    let tool = TOOL.get_or_init(|| {
+        regex::Regex::new(r"[A-Z][a-z][a-z ]*? \(os error (\d+)\)").expect("a pattern")
+    });
+    let mut lines = Vec::new();
+    let mut usage = false;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("usage: ") {
+            usage = true;
+            lines.push("<usage>\n".to_owned());
+            continue;
+        }
+        if usage && line.starts_with(' ') {
+            continue;
+        }
+        usage = false;
+        let line = ["judge-quint.py: error: ", "judge-quint: error: "]
+            .iter()
+            .find_map(|program| line.strip_prefix(program))
+            .map_or_else(
+                || line.to_owned(),
+                |rest| format!("<program>: error: {rest}"),
+            );
+        lines.push(line);
+    }
+    let text = lines.concat();
+    let text = script.replace_all(&text, "<os-error $1>");
+    tool.replace_all(&text, "<os-error $1>").into_owned()
+}
+
+fn unequal(held: &Held, given: &str) -> Option<String> {
+    match held {
+        Held::Text(text) if incidental(text) == incidental(given) => None,
+        Held::Text(text) => {
+            let (text, given) = (incidental(text), incidental(given));
+            Some(format!(
+                "the script alone gave {:?}, the tool alone {:?}",
+                alone(&text, &given),
+                alone(&given, &text)
+            ))
+        }
+        Held::Digest { bytes, sha256 } => {
+            let found = hexdigest(given.as_bytes());
+            (given.len() != *bytes || found != *sha256).then(|| {
+                format!(
+                    "the script gave {bytes} bytes of SHA-256 {sha256}, the tool {} bytes of SHA-256 \
+                     {found}, which start {:?}",
+                    given.len(),
+                    shown(given)
+                )
+            })
+        }
+    }
+}
+
+/// `differences` returns one line for each part of `given` that differs from the row: the exit
+/// status, a stream, a written file, a file the row holds and the start did not write, and an
+/// entry the start removed or made as another kind than a file.
+fn differences(row: &Row, given: &Given) -> Vec<String> {
+    let of = format!("{} {}", row.word, row.name);
+    let mut found = Vec::new();
+    if given.status != Some(row.status) {
+        found.push(format!(
+            "{of}: status: the script exited {}, the tool {:?}",
+            row.status, given.status
+        ));
+    }
+    for (part, held, text) in [
+        ("stdout", &row.stdout, &given.stdout),
+        ("stderr", &row.stderr, &given.stderr),
+    ] {
+        found.extend(unequal(held, text).map(|how| format!("{of}: {part}: {how}")));
+    }
+    for (path, held) in &row.written {
+        match given.written.get(path) {
+            Some(text) => {
+                found.extend(unequal(held, text).map(|how| format!("{of}: {path}: {how}")))
+            }
+            None => found.push(format!(
+                "{of}: {path}: the script wrote it, the tool did not"
+            )),
+        }
+    }
+    for path in given
+        .written
+        .keys()
+        .filter(|path| !row.written.contains_key(*path))
+    {
+        found.push(format!(
+            "{of}: {path}: the tool wrote it, the script did not"
+        ));
+    }
+    found.extend(given.other.iter().map(|entry| format!("{of}: {entry}")));
+    found
+}
+
+/// What a replay of one word gave: the count of rows that ran and each difference found.
+#[derive(Debug)]
+struct Replayed {
+    executed: usize,
+    differences: Vec<String>,
+}
+
+/// `replayed` starts the tool on each row of `word` that `chosen` admits and compares what each
+/// start gave with its row. A `properties` row whose model differs in the checkout from the
+/// recorded digest is passed over with a printed line.
+///
+/// # Errors
+///
+/// `replayed` returns the sentence of [`held`] for rows other than the recorded ones, and a
+/// sentence for a word of which no row ran.
+/// `replayed` skips rows named in `RETIRED`. For the first two entries, the refusal messages differ
+/// in the command that mints a host run: the script's sentence names `python3
+/// scripts/judge-quint.py host-run` and the tool's `bash scripts/tool.sh judge-quint host-run`. The
+/// last three are refusals for which the library fixtures `readers_recorded.json` and
+/// `identity_recorded.json` record the tool's messages: nesting past the reader's depth, a link loop
+/// and a write to a link, where the script names the path as `PosixPath(...)`.
+const RETIRED: [&str; 5] = [
+    "shards_under_no_run_are_a_tool_failure",
+    "a_host_run_s_name_in_a_ci_variable_is_a_tool_failure",
+    "an_identity_nested_past_the_reader_s_depth_is_a_tool_failure",
+    "a_case_directory_that_cannot_be_resolved_is_a_tool_failure",
+    "a_report_at_a_link_is_not_written",
+];
+
+fn replayed(
+    document: &Document,
+    word: &str,
+    chosen: &dyn Fn(&Row) -> bool,
+) -> Result<Replayed, String> {
+    held(&document.rows)?;
+    let mut rows = Vec::new();
+    for row in document
+        .rows
+        .iter()
+        .filter(|row| row.word == word && chosen(row) && !RETIRED.contains(&row.name.as_str()))
+    {
+        match &row.model {
+            Some((path, sha256)) if checkout_digest(path) != *sha256 => {
+                println!(
+                    "{word} {}: passed over, {path} differs from the recorded model",
+                    row.name
+                );
+            }
+            _ => rows.push(row),
+        }
+    }
+    if rows.is_empty() {
+        return Err(format!("no row of {word} ran"));
+    }
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut found = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(row) = rows.get(at) else {
+                return found;
+            };
+            found.push((at, differences(row, &started(row, document))));
+        }
+    };
+    let mut found: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
+        let starts: Vec<_> = (0..most().min(rows.len()))
+            .map(|_| scope.spawn(work))
+            .collect();
+        starts
+            .into_iter()
+            .flat_map(|start| start.join().expect("a row's start ends"))
+            .collect()
+    });
+    found.sort_by_key(|&(at, _)| at);
+    let differences = found.into_iter().flat_map(|(_, found)| found).collect();
+    Ok(Replayed {
+        executed: rows.len(),
+        differences,
+    })
+}
+
+/// `settled` replays every row of `word` and fails with each difference. The failure also says
+/// whether the checkout's registry differs from the recorded one, since every row but an argument
+/// fault rests on the registry's cases.
+fn settled(word: &str) {
+    let document = recorded();
+    let replayed =
+        replayed(&document, word, &|_| true).unwrap_or_else(|refusal| panic!("{refusal}"));
+    let moved = if checkout_digest(REGISTRY) == document.registry {
+        ""
+    } else {
+        "\nthe checkout's verification/quint/expected.json differs from the recorded registry"
+    };
+    assert!(
+        replayed.differences.is_empty(),
+        "{} differences over {} rows of {word}:\n{}{moved}",
+        replayed.differences.len(),
+        replayed.executed,
+        replayed.differences.join("\n")
+    );
+}
+
+/// `apart` runs `body` in a process of its own. Without [`APART`] it starts this executable with
+/// the exact name of `case`, a case of this module, and with [`APART`] set, where the case calls
+/// `apart` again and `body` runs. It requires that process to exit 0 within [`CASE`] with one
+/// passed case, and prints each line the process wrote about a row it passed over.
+///
+/// The rows' texts, each case's input texts among them, then stand in the memory of the started
+/// process. Each start of a child copies the starting process's page tables while the allocator's
+/// locks are held, so those texts add nothing to the starts of the executable's other cases.
+fn apart(case: &str, body: impl FnOnce()) {
+    if std::env::var_os(APART).is_some() {
+        return body();
+    }
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
+    command
+        .arg("--exact")
+        .arg(crate::case_id(module_path!(), case))
+        .arg("--nocapture")
+        .env(APART, "1");
+    let output = bounded(command, CASE);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in stdout
+        .lines()
+        .filter(|line| line.contains(": passed over, "))
+    {
+        println!("{line}");
+    }
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{case} in a process of its own exited with {}\n{stdout}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn shard_gives_what_the_script_gave_on_each_row() {
+    apart(
+        stringify!(shard_gives_what_the_script_gave_on_each_row),
+        || settled("shard"),
+    );
+}
+
+#[test]
+fn judge_gives_what_the_script_gave_on_each_row() {
+    apart(
+        stringify!(judge_gives_what_the_script_gave_on_each_row),
+        || settled("judge"),
+    );
+}
+
+#[test]
+fn pins_gives_what_the_script_gave_on_each_row() {
+    apart(
+        stringify!(pins_gives_what_the_script_gave_on_each_row),
+        || settled("pins"),
+    );
+}
+
+#[test]
+fn derive_gives_what_the_script_s_function_gave_on_each_row() {
+    apart(
+        stringify!(derive_gives_what_the_script_s_function_gave_on_each_row),
+        || settled("derive"),
+    );
+}
+
+#[test]
+fn outcomes_gives_what_the_script_s_runner_gave() {
+    apart(
+        stringify!(outcomes_gives_what_the_script_s_runner_gave),
+        || settled("outcomes"),
+    );
+}
+
+#[test]
+fn properties_gives_what_the_verifier_s_function_gave_on_each_model() {
+    apart(
+        stringify!(properties_gives_what_the_verifier_s_function_gave_on_each_model),
+        || settled("properties"),
+    );
+}
+
+fn text() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED);
+    fs::read_to_string(path).expect("the recorded document reads")
+}
+
+/// A queue with no writer blocks an open for reading. The snapshot runs on a thread of its own;
+/// where it gives no answer within ten seconds, the case opens the queue for writing and closes
+/// it, which ends a blocked open and the read behind it, and fails.
+#[test]
+fn a_snapshot_hashes_regular_files_alone_and_opens_no_entry_of_another_kind() {
+    let root = scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    let made =
+        Scratch(make_temp_dir("judge-quint-snapshot-", &root).expect("the directory is made"));
+    let scratch = made.0.clone();
+    put(&scratch.join("file"), "made\n");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(scratch.join("directory"))
+        .expect("the directory is made");
+    symlink("file", scratch.join("link")).expect("the link is made");
+    let queue = scratch.join("queue");
+    let fifo = Command::new("/usr/bin/mkfifo")
+        .arg("-m")
+        .arg("600")
+        .arg(&queue)
+        .status()
+        .expect("mkfifo starts");
+    assert!(fifo.success());
+    let (sender, answers) = std::sync::mpsc::channel();
+    let walked = std::thread::spawn(move || {
+        let _ = sender.send(snapshot(&scratch));
+    });
+    let found = answers.recv_timeout(Duration::from_secs(10));
+    if found.is_err() {
+        drop(OpenOptions::new().write(true).open(&queue));
+        let _ = walked.join();
+        panic!("the snapshot opened the queue");
+    }
+    walked.join().expect("the snapshot ends");
+    let found: Vec<(String, String)> = found.expect("an answer").into_iter().collect();
+    let pairs: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(path, state)| (path.as_str(), state.as_str()))
+        .collect();
+    let file = format!("file {}", hexdigest(b"made\n"));
+    assert_eq!(
+        pairs,
+        [
+            ("directory", "directory"),
+            ("file", file.as_str()),
+            ("link", "link file"),
+            ("queue", "other"),
+        ]
+    );
+}
+
+#[test]
+fn a_document_recorded_from_another_commit_or_blob_is_refused() {
+    let text = text();
+    for (held, other) in [(COMMIT, "0".repeat(40)), (BLOB, "1".repeat(40))] {
+        let refusal = document(&text.replace(held, &other)).expect_err("another head is refused");
+        assert!(
+            refusal.contains(&other) && refusal.contains(held),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn a_row_without_one_of_its_outputs_is_refused() {
+    let Ok(Value::Object(whole)) = json::parse_unique(&text()) else {
+        panic!("the document is no JSON object");
+    };
+    let Some(Value::Array(rows)) = whole.get("rows") else {
+        panic!("the document holds no rows");
+    };
+    let Some(Value::Object(row)) = rows.first() else {
+        panic!("the document holds no row");
+    };
+    for output in ["status", "stdout", "stderr", "written"] {
+        let mut lacking = row.clone();
+        lacking.remove(output);
+        let refusal =
+            row_of(&Value::Object(lacking), &[]).expect_err("a row without an output is refused");
+        assert!(
+            refusal.ends_with(&format!("holds no {output}")),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn a_word_of_which_no_row_runs_is_refused() {
+    let refusal = replayed(&recorded(), "shard", &|_| false).expect_err("no row ran");
+    assert_eq!(refusal, "no row of shard ran");
+}
+
+#[test]
+fn each_retired_row_stands_in_the_document() {
+    let document = recorded();
+    let words = |name: &str| -> Vec<String> {
+        document
+            .rows
+            .iter()
+            .filter(|row| row.name == name)
+            .map(|row| row.word.clone())
+            .collect()
+    };
+    for name in &RETIRED[..4] {
+        assert_eq!(words(name), ["judge", "pins", "derive"], "{name}");
+    }
+    assert_eq!(words(RETIRED[4]), ["judge"]);
+}
+
+/// The control removes one refusing row from the document: the replay of its word then fails
+/// ahead of every start, on the count of the word's rows.
+#[test]
+fn a_document_without_one_of_its_refusing_rows_fails_the_replay() {
+    let mut document = recorded();
+    let rows = document.rows.len();
+    document
+        .rows
+        .retain(|row| !(row.word == "judge" && row.name == "a_missing_case_is_a_tool_failure"));
+    assert_eq!(document.rows.len(), rows - 1, "the document holds the row");
+    let refusal = replayed(&document, "judge", &|_| true).expect_err("a missing row is refused");
+    assert!(refusal.starts_with("the document holds "), "{refusal}");
+    assert!(refusal.contains(" rows of judge, and "), "{refusal}");
+}
+
+/// The control alters one expected verdict: a run whose record names a failure is an outcome
+/// mismatch, which `pins` reports as exit status 1, and the altered row expects the status 0 of a
+/// credit. The row compares equal as recorded and differs in its status once altered.
+#[test]
+fn a_row_with_an_altered_verdict_fails_the_replay() {
+    apart(
+        stringify!(a_row_with_an_altered_verdict_fails_the_replay),
+        || {
+            let mut document = recorded();
+            let only = |row: &Row| row.name == "a_named_failure_is_a_mismatch";
+            let unaltered = replayed(&document, "pins", &only).expect("the row runs");
+            assert_eq!((unaltered.executed, unaltered.differences), (1, Vec::new()));
+            let row = document
+                .rows
+                .iter_mut()
+                .find(|row| row.word == "pins" && only(row))
+                .expect("the document holds the row");
+            assert_eq!(row.status, 1);
+            row.status = 0;
+            let altered = replayed(&document, "pins", &only).expect("the row runs");
+            assert_eq!(altered.differences.len(), 1, "{:?}", altered.differences);
+            assert!(
+                altered.differences[0].contains("status: the script exited 0, the tool Some(1)"),
+                "{:?}",
+                altered.differences
+            );
+        },
+    );
+}

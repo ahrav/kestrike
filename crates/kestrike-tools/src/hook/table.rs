@@ -49,6 +49,10 @@ pub const TOOLS_TARGET: &str = "target/tools";
 
 pub const LAUNCHER: [&str; 2] = ["bash", "scripts/tool.sh"];
 
+/// The variable that names the hook's running image to the row of `Check::Admit`, whose verifier starts
+/// that image with the tip's tree in place of [`LAUNCHER`], as an image row does.
+pub const IMAGE: &str = "KESTRIKE_TOOLS_IMAGE";
+
 const CONTRACT: &str = "chaos/ledger.json";
 const JUDGES: &str = "chaos/tests/test_judges.py";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
@@ -250,8 +254,8 @@ impl Check {
 pub(super) use crate::links::REGISTRY as LINKS_REGISTRY;
 
 /// The paths whose change selects the test selection and the receipt admission, beside
-/// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`CENSUS_DIRS`], [`CENSUS_READS`] and
-/// [`QUINT_CHECK_PREFIX`].
+/// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`CENSUS_DIRS`], [`CENSUS_READS`],
+/// [`QUINT_CHECK_PREFIX`] and [`JUDGE_QUINT_PREFIX`].
 const SELECTION_INPUTS: [&str; 12] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
@@ -283,6 +287,8 @@ const CENSUS_READS: [&str; 3] = [
 ];
 
 const QUINT_CHECK_PREFIX: &str = "crates/kestrike-tools/src/quint_check/";
+
+const JUDGE_QUINT_PREFIX: &str = "crates/kestrike-tools/src/judge_quint/";
 
 /// A judge script or a checker's `expected.json`. A name part is one or more word characters or `-`, and
 /// the match may end before one final line feed.
@@ -463,7 +469,7 @@ pub(super) fn selection_input(path: &str) -> bool {
         || SELECTION_PATTERN.is_match(path)
         || path.starts_with(INTAKE_PREFIX)
         || path.starts_with(SELECTOR_PREFIX)
-        || at_or_under(&[QUINT_CHECK_PREFIX], path)
+        || at_or_under(&[QUINT_CHECK_PREFIX, JUDGE_QUINT_PREFIX], path)
 }
 
 /// `suite_own` holds for a path at or under a directory of [`SUITE_OWN`], a change to which runs the

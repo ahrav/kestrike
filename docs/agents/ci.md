@@ -859,8 +859,8 @@ when the step's test selection or the nightly pin changes.
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
   pins. `bash scripts/tool.sh quint-check` runs all families through the
   Rust runner. The launcher builds the runner within the lane's deadline.
-  `scripts/judge-quint.py` still reads the Python reference for its credit
-  rule, and the Python self-tests run in the fast tier. Schedule and dispatch split every declared case
+  The tool `judge-quint` still reads the Python reference for its credit
+  rule, and the runner’s Python self-test runs in the fast tier. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
   worker count. In each job the lane step gives the runner a 360-minute
   deadline inside the step's own 450-minute limit, and the job's limit is 475
@@ -874,7 +874,7 @@ when the step's test selection or the nightly pin changes.
   socket of the same number, and a runner that finds the number claimed
   draws another port.
   Outside GitHub the two shards and their join run under a host run, whose
-  name `python3 scripts/judge-quint.py host-run` mints and `QUINT_HOST_RUN`
+  name `bash scripts/tool.sh judge-quint host-run` mints and `QUINT_HOST_RUN`
   holds in the place of GitHub's run and attempt:
   `bash scripts/rust-lane.sh quint 0`, `bash scripts/rust-lane.sh quint 1`
   and `bash scripts/rust-lane.sh quint join`, as
@@ -3032,7 +3032,8 @@ require:
   `crates/kestrike-tools/src/production_text.rs` and
   `crates/kestrike-tools/src/rust_text.rs`), the Quint runner and a file at or under the TLC or Quint runner libraries,
   `crates/kestrike-tools/src/tla_check/` and
-  `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
+  `crates/kestrike-tools/src/quint_check/`, or the Quint judge's library
+  `crates/kestrike-tools/src/judge_quint/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks. The selection check runs at a tip that holds
   `scripts/test-inventory.json`. It is the pushing checkout's image on the tip's
@@ -3044,7 +3045,15 @@ require:
   `bash scripts/tool.sh select-tests check` on a Linux host. `check` runs the
   selector's rules and its sample runs and none of its library's cases: after a
   change under `crates/kestrike-tools/src/selector/` or to the inventory, also run
-  `cargo test -p kestrike-tools --lib -- selector::`;
+  `cargo test -p kestrike-tools --lib -- selector::`. The admission's row gets `KESTRIKE_TOOLS_IMAGE`,
+  which names the image the hook runs, and the verifier starts that image with
+  the tip's worktree as the checkout for each `judge-quint` word, as the links
+  row below does, so a `judge-quint` word builds nothing in the worktree. Without the
+  variable the verifier starts `bash scripts/tool.sh judge-quint`. On a host
+  that is not Linux the hook prints a line for the admission's row and does
+  not run it, since the Quint judge's tool runs on Linux alone, so a writer
+  there runs `python3 scripts/verify-receipts.py admit` on a Linux host
+  before the push;
 - the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
   change under `verification/verus/` or to a source its inventory names. The
   row is the pushing checkout's tool on the tip's tree: it starts the image the
@@ -4325,7 +4334,7 @@ pull request that cites a mutation report, follow
   a file that a repository above it tracks, holds a Git work tree (a `.git`
   entry at any depth) or holds a directory under a record's name; a
   sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
-  the directory's physical path for its judge, `scripts/judge-quint.py`.
+  the directory's physical path for its judge, the tool `judge-quint`.
   `rust-lane.sh quint join` keeps the value the fold left and ends at an
   `EVIDENCE` that is a symbolic link.
 - A new record of `verification/obligations.json` carries a control or a

@@ -62,6 +62,15 @@ pub fn run(top: &Path) -> u8 {
 
 /// `listed` refuses a case whose family `run_table` leaves out, naming the case and its family.
 pub(crate) fn listed(top: &Path, run_table: &[&str]) -> Result<Vec<Value>, Unlisted> {
+    gathered(top, run_table, true)
+}
+
+/// Lists case fields with empty inputs and a null projection module.
+pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
+    gathered(top, RUN_TABLE, false)
+}
+
+fn gathered(top: &Path, run_table: &[&str], full: bool) -> Result<Vec<Value>, Unlisted> {
     let source = top.join("quint");
     let refused = |refusal: super::Refusal| Unlisted::Refused(refusal.to_string());
     let cases = DISPATCH.cases(&source).map_err(refused)?;
@@ -75,8 +84,13 @@ pub(crate) fn listed(top: &Path, run_table: &[&str]) -> Result<Vec<Value>, Unlis
             );
             return Err(Unlisted::Failed(reason));
         }
-        let inputs = DISPATCH.inputs(case, &source).map_err(refused)?;
-        listed.push(case_value(case, &inputs).map_err(Unlisted::Failed)?);
+        let row = if full {
+            let inputs = DISPATCH.inputs(case, &source).map_err(refused)?;
+            case_value(case, &inputs)
+        } else {
+            case_fields(case, &InputTexts::new(), None)
+        };
+        listed.push(row.map_err(Unlisted::Failed)?);
     }
     Ok(listed)
 }
@@ -104,6 +118,11 @@ fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
     } else {
         None
     };
+    case_fields(case, inputs, module)
+}
+
+fn case_fields(case: &Case, inputs: &InputTexts, module: Option<&str>) -> Result<Value, String> {
+    let f = case.fields();
     let text = |text: &str| Value::String(Text::from(text));
     let optional = |held: &Option<String>| held.as_deref().map_or(Value::Null, text);
     let integer = |held: &Option<Integer>| held.clone().map_or(Value::Null, Value::Integer);
