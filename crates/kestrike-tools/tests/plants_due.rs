@@ -1886,6 +1886,46 @@ fn a_file_removed_from_a_store_directory_outside_utf_8_ends_the_run() {
     assert_eq!((code, lines), (Some(0), vec![NOT_DUE]), "{err}");
 }
 
+/// A directory of the store whose name is one byte outside UTF-8 holds a record, so it is a plant.
+/// A change of the file its record lists makes it due, and the run ends with exit 1, since the
+/// plant's line cannot be printed. A record whose proof holds a lone surrogate, in a module's
+/// name or in the test's, is a plant as well, due for the file it lists. The control arm changes
+/// a file no record lists and prints `not due`.
+#[test]
+fn a_store_directory_outside_utf_8_that_holds_a_record_is_a_plant() {
+    use std::os::unix::ffi::OsStrExt;
+    let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        let record = stored("p-bytes", &["docs/held.md"], "a::serve_tests::one");
+        let plant = std::ffi::OsStr::from_bytes(b"verification/plants/\xff/plant.json");
+        write(&checkout.root.join(plant), record);
+        for (id, proof) in [
+            ("p-module", "a::\\ud800::one"),
+            ("p-test", "a::serve_tests::\\ud800"),
+        ] {
+            let listed = format!("docs/{id}.md");
+            let record = stored(id, &[&listed], proof);
+            write(&checkout.path(STORE).join(id).join("plant.json"), record);
+            write(&checkout.path(&listed), "x\n");
+        }
+        write(&checkout.path("docs/held.md"), "x\n");
+        write(&checkout.path("docs/free.md"), "x\n");
+    });
+    for id in ["p-module", "p-test"] {
+        let listed = format!("docs/{id}.md");
+        let due = checkout.due(|checkout| checkout.append(&listed, "more\n"));
+        assert_eq!(due, due_plant(id, &listed), "{id}");
+    }
+    let (code, out, err) = checkout.ran(|checkout| checkout.append("docs/held.md", "more\n"));
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains("plants-due: the plant's name '\\udcff' is no UTF-8"),
+        "{err}"
+    );
+    let (code, out, err) = checkout.ran(|checkout| checkout.append("docs/free.md", "more\n"));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!((code, lines), (Some(0), vec![NOT_DUE]), "{err}");
+}
+
 /// The library's proof is a link to a file whose name is one byte outside UTF-8, and the change
 /// points the link at a second such file. Both names have one replaced text, so a comparison of
 /// that text reads the proof as standing where it stood. The run compares the names' bytes and

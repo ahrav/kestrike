@@ -24,9 +24,10 @@ const LIBRARY: &str = "crates/kestrike";
 const NOT_DUE: &str = "changes no plant, no file a plant names, no file of the runner or its self-tests, and not Cargo.lock";
 
 struct Plant {
-    name: String,
+    /// The directory's name, decoded by [`Text::from_os`].
+    name: Text,
     files: Vec<Value>,
-    proof: String,
+    proof: Text,
     target: Option<Value>,
 }
 
@@ -66,10 +67,10 @@ fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-/// `store` returns plants from `verification/plants/` directories whose names are valid UTF-8.
-/// Each directory must contain a `plant.json` that reads as
-/// a JSON object with a list `files` and a text `proof`, and the plants stand in the order of the
-/// directories' names. `store` skips unreadable records. `store` returns an empty list if the
+/// `store` returns the plants of the directories of `verification/plants/`, a name outside UTF-8
+/// included. Each directory must contain a `plant.json` that reads as a JSON object with a list
+/// `files` and a text `proof`, a lone surrogate in it included, and the plants stand in the
+/// order of the directories' names as [`Text::from_os`] decodes them. `store` skips unreadable records. `store` returns an empty list if the
 /// store path is missing, is not a directory, or yields `EACCES` or `EPERM` during listing.
 ///
 /// # Errors
@@ -95,15 +96,15 @@ fn store(top: &Path) -> Result<Vec<Plant>, String> {
     let mut names = Vec::new();
     for entry in listing {
         match entry {
-            Ok(entry) => names.extend(entry.file_name().into_string().ok()),
+            Ok(entry) => names.push((Text::from_os(&entry.file_name()), entry.file_name())),
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(Vec::new()),
             Err(error) => return Err(failed(error)),
         }
     }
     names.sort();
     let mut plants = Vec::new();
-    for name in names {
-        let read = fs::read(top.join(STORE).join(&name).join("plant.json"));
+    for (name, directory) in names {
+        let read = fs::read(top.join(STORE).join(directory).join("plant.json"));
         let Some(Value::Object(record)) = read
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -113,12 +114,11 @@ fn store(top: &Path) -> Result<Vec<Plant>, String> {
         };
         if let (Some(Value::Array(files)), Some(Value::String(proof))) =
             (record.get("files"), record.get("proof"))
-            && let Some(proof) = proof.to_str()
         {
             plants.push(Plant {
                 name,
                 files: files.clone(),
-                proof: proof.to_owned(),
+                proof: proof.clone(),
                 target: record
                     .get("target")
                     .filter(|target| **target != Value::Null)
@@ -227,13 +227,23 @@ fn place(plant: &Plant, tree: &Path, roots: Option<&Value>) -> Result<Place, Str
             .filter(|path| path.is_file())
             .collect(),
     };
-    let mut names: Vec<&str> = plant.proof.split("::").collect();
+    // `known` is the proof's text ahead of its first lone surrogate. A module's name that holds
+    // one, a name with `::` behind it, is declared in no file, so the walk follows the names
+    // ahead of it and reaches no file.
+    let codes: Vec<u32> = plant.proof.code_points().collect();
+    let known: String = codes
+        .iter()
+        .map_while(|&code| char::from_u32(code))
+        .collect();
+    let behind = &codes[known.chars().count()..];
+    let declared = !behind.windows(2).any(|pair| pair == [0x3a, 0x3a]);
+    let mut names: Vec<&str> = known.split("::").collect();
     names.pop();
     let walk = ModuleWalk::new(if starts { tree } else { &library });
     let mut file = None;
     for source in sources {
         match walk.module_walk(&source, &names, true) {
-            Ok(Some(walked)) => {
+            Ok(Some(walked)) if declared => {
                 let relative = walked.file().strip_prefix(tree).map_err(|_| {
                     format!(
                         "{} is not under {}",
@@ -244,7 +254,7 @@ fn place(plant: &Plant, tree: &Path, roots: Option<&Value>) -> Result<Place, Str
                 file = Some(Text::from_os(relative.as_os_str()));
                 break;
             }
-            Ok(None) => {}
+            Ok(_) => {}
             Err(fault) if fault.class() == "Unreadable" => break,
             Err(fault) => return Err(walked_fault(&fault)),
         }
@@ -294,7 +304,8 @@ fn moved_file(target: Option<&Value>, was: &Place, now: &Place) -> Option<Text> 
 ///
 /// `due` returns the error of a Git command it needs, of the base tree's extraction and of a
 /// proof's walk. It returns an error for a changed path outside UTF-8 that makes the store or a
-/// plant due, and for a printed reason that names a proof's file outside UTF-8.
+/// plant due, for a printed reason that names a proof's file outside UTF-8, and for a due plant
+/// whose name is outside UTF-8.
 fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec<String>, String> {
     let resolved = top
         .canonicalize()
@@ -346,7 +357,10 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
     let mut whole: Vec<&str> = Vec::new();
     let mut due: Vec<Vec<String>> = vec![Vec::new(); store.len()];
     let mut named = vec![false; store.len()];
-    let index = |name: &[u8]| store.iter().position(|plant| plant.name.as_bytes() == name);
+    let index = |name: &[u8]| {
+        let name = Text::from_os(OsStr::from_bytes(name));
+        store.iter().position(|plant| plant.name == name)
+    };
     let manifest = format!("{LIBRARY}/Cargo.toml");
     for &bytes in &changed {
         let real = OsStr::from_bytes(bytes);
@@ -419,13 +433,16 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
         .iter()
         .map(|path| format!("due, the whole store: {path}"))
         .collect();
-    let mut listed: Vec<(&str, &Vec<String>)> = store
-        .iter()
-        .zip(&due)
-        .zip(&named)
-        .filter(|(_, named)| **named)
-        .map(|((plant, due), _)| (plant.name.as_str(), due))
-        .collect();
+    let mut listed: Vec<(&str, &Vec<String>)> = Vec::new();
+    for ((plant, due), _) in store.iter().zip(&due).zip(&named).filter(|row| *row.1) {
+        let Some(name) = plant.name.to_str() else {
+            return Err(format!(
+                "the plant's name {} is no UTF-8 and stands in a line to print",
+                plant.name.repr()
+            ));
+        };
+        listed.push((name, due));
+    }
     listed.sort_by(|left, right| left.0.cmp(right.0));
     for (name, paths) in &listed {
         lines.push(format!("due, plant {name}: {}", paths.join(", ")));
