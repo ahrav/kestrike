@@ -4845,6 +4845,34 @@ class Aggregate(unittest.TestCase):
         self.assertEqual(reached, ["reading evidence-barriers-7-1"])
         self.assertIn("ran out before the artifact was read", lanes["barriers"]["reason"])
 
+    def test_a_build_that_outlasts_its_bound_costs_the_barrier_lane_alone_behind_every_lane_that_needs_no_tool(self):
+        """The parent builds the tool behind the judgment of each lane that needs none, for the smaller of
+        REJUDGE_SECONDS and the time left. The stand-in build moves the aggregate's clock by the whole bound it is
+        given and holds no binary then, as a build killed at its bound: with the time left as the bound the barrier
+        artifact is reached after the time ran out, with REJUDGE_SECONDS as the bound its judgment has no tool, and
+        each other lane is complete in the report's order."""
+        def outlasted(seconds):
+            moved, given = [0.0], []
+
+            def outlasting():
+                given.append(verify.scan_tool_binary.seconds)
+                moved[0] += given[-1]
+                return verify.Crash("the tools binary is not built: the stand-in outlasted its bound")
+            clock = types.SimpleNamespace(monotonic=lambda: time.monotonic() + moved[0])
+            with mock.patch.object(verify, "AGGREGATE_SECONDS", seconds), mock.patch.object(verify, "time", clock), \
+                    mock.patch.object(verify, "scan_tool_binary", outlasting), mock.patch.object(verify, "scan_tool_document", scan_tool_document):
+                return (given, *self.verdict()[:2])
+        self.activate(("barriers",), "fast")
+        self.fast()
+        for seconds, reason in ((verify.REJUDGE_SECONDS // 2, "ran out before the artifact was read"), (verify.AGGREGATE_SECONDS, "the tools binary is not built")):
+            given, complete, lanes = outlasted(seconds)
+            self.assertEqual((len(given), 0 < given[0] <= seconds, given[0] <= verify.REJUDGE_SECONDS, given[0] == verify.REJUDGE_SECONDS),
+                             (1, True, True, seconds > verify.REJUDGE_SECONDS), (seconds, given))
+            self.assertEqual((complete, reason in lanes["barriers"]["reason"]), (False, True), lanes["barriers"])
+            listed = [name for name in lanes if not lanes[name].get("pending")]
+            self.assertEqual(listed, sorted(listed))
+            self.assertEqual({name: lanes[name]["reason"] for name in listed if name != "barriers"}, dict.fromkeys(verify.FAST_LANES))
+
     def test_the_barrier_judge_s_document_with_a_non_finite_number_in_a_refused_extent_is_read(self):
         stand_in = Path(self.tmp.name) / "stand-in"
         stand_in.write_text("#!/bin/sh\necho '{\"credited\": false, \"sha256\": \"e\", \"machine\": \"aarch64\", \"sites\": [{\"site\": \"a\", \"verdict\": \"refused\", \"size\": NaN}]}'\n")
