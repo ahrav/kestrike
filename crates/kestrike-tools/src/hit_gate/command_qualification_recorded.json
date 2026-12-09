@@ -1,0 +1,838 @@
+{
+  "recorded": {
+    "commit": "03158855b88a152aed10f333d5d8ad9be557997f",
+    "release": "3.9.25",
+    "manifest_sha256": "1d0a92270794baf2457838ddf786d6bb243061d564e5409e7f7bd554e3d0eea9",
+    "command": "#!/usr/bin/env bash\nset -euo pipefail\numask 022\ncommit=03158855b88a152aed10f333d5d8ad9be557997f\nscratch=$(mktemp -d)\ntrap 'rm -r \"$scratch\"' EXIT\nmkdir -m 700 \"$scratch/scripts\" \"$scratch/verification\" \"$scratch/input\"\nfor path in scripts/hit-gate.py scripts/hardware-lane.py scripts/reproduce-test.py scripts/select-tests.py scripts/hardware-profiles.json verification/obligations.json; do\n    git show \"$commit:$path\" > \"$scratch/$path\"\ndone\nfixture=crates/kestrike-tools/src/hit_gate/command_recorded.json\njq -cj '.documents.filled.steps as $steps | .inputs.manifest | fromjson | reduce $steps[] as [$op,$key,$val] (.; if $op==\"set\" then setpath($key;$val) else delpaths([$key]) end)' \"$fixture\" > \"$scratch/base.json\"\njq -j .inputs.catalog \"$fixture\" > \"$scratch/input/catalog.json\"\nwhile IFS='|' read -r name edits; do\n    jq -cj --argjson edits \"$edits\" 'reduce $edits[] as [$op,$key,$val] (.; if $op==\"set\" then setpath($key;$val) else delpaths([$key]) end)' \"$scratch/base.json\" > \"$scratch/input/manifest.json\"\n    before=$(sha256sum \"$scratch/input/\"*)\n    status=0\n    (cd \"$scratch/input\" && LC_ALL=C.UTF-8 python3 -I -B ../scripts/hit-gate.py check --manifest manifest.json --obligations catalog.json) > \"$scratch/stdout\" 2> \"$scratch/stderr\" || status=$?\n    if test \"$name\" = clean; then\n        test \"$status\" = 0\n        test ! -s \"$scratch/stderr\"\n    else\n        test \"$status\" = 2\n        grep -q '^hit-gate: refused: malformed qualification: ' \"$scratch/stderr\"\n        test ! -s \"$scratch/stdout\"\n    fi\n    test \"$before\" = \"$(sha256sum \"$scratch/input/\"*)\"\n    jq -nc --arg name \"$name\" --argjson edits \"$edits\" --rawfile stdout \"$scratch/stdout\" --rawfile stderr \"$scratch/stderr\" --argjson exit \"$status\" '{key:$name,value:{edits:$edits,stdout:$stdout,stderr:$stderr,exit:$exit}}'\ndone <<'EOF' | jq -s --arg commit \"$commit\" --arg release \"$(python3 --version | cut -d' ' -f2)\" --arg manifest \"$(sha256sum \"$scratch/base.json\" | cut -d' ' -f1)\" --rawfile command \"$0\" '{recorded:{commit:$commit,release:$release,manifest_sha256:$manifest,command:$command,normalization:\"None. Relative input names are constant.\"},rows:from_entries}'\nclean|[]\nkeys|[[\"delete\",[\"qualification\",\"min_hits\"],null]]\nsections|[[\"set\",[\"qualification\",\"protocol\"],[]]]\nprofile|[[\"set\",[\"qualification\",\"profile\"],\"unknown\"]]\ncell|[[\"set\",[\"qualification\",\"cell\"],\"missing-cell\"]]\nnominal|[[\"delete\",[\"qualification\",\"workloads\",\"request-weighted\"],null]]\nworkload|[[\"set\",[\"qualification\",\"workloads\",\"request-weighted\"],[]]]\nrecords|[[\"set\",[\"qualification\",\"workloads\",\"request-weighted\",\"records\",0,0],-1]]\nweights|[[\"set\",[\"qualification\",\"workloads\",\"request-weighted\",\"weights\"],[0,0,0,0]]]\nlarge object|[[\"set\",[\"qualification\",\"workloads\",\"request-weighted\",\"large_object\"],true]]\np90|[[\"set\",[\"qualification\",\"workloads\",\"request-weighted\",\"p90_ms\"],1.2]]\np99 nominal|[[\"set\",[\"qualification\",\"workloads\",\"request-weighted\",\"p99_ms\"],4]]\np99 large|[[\"set\",[\"qualification\",\"workloads\",\"large-object\",\"p99_ms\"],6]]\nworkload keys|[[\"set\",[\"qualification\",\"workloads\",\"request-weighted\",\"extra\"],null]]\noffered rate|[[\"set\",[\"qualification\",\"offered_rate\"],1000001]]\nmin hits|[[\"set\",[\"qualification\",\"min_hits\"],99999]]\nbuild environment|[[\"set\",[\"qualification\",\"build_environment\"],{}]]\nphases|[[\"delete\",[\"qualification\",\"phases\",\"scan\"],null]]\nphase keys|[[\"set\",[\"qualification\",\"phases\",\"idle\",\"extra\"],null]]\nunblocked publish|[[\"delete\",[\"qualification\",\"phases\",\"publish\",\"blocked\"],null]]\nprotocol keys|[[\"set\",[\"qualification\",\"protocol\",\"extra\"],null]]\ncounts|[[\"set\",[\"qualification\",\"protocol\",\"repeats\"],0]]\nnull blocks|[[\"set\",[\"qualification\",\"protocol\",\"null_blocks\"],1]]\ncandidate blocks|[[\"set\",[\"qualification\",\"protocol\",\"blocks\"],1]]\nnon-hit bound|[[\"set\",[\"qualification\",\"protocol\",\"max_non_hits\"],-1]]\nrequest bound|[[\"set\",[\"qualification\",\"protocol\",\"requests\"],4194305],[\"set\",[\"qualification\",\"offered_rate\"],10000]]\nrun bound|[[\"set\",[\"qualification\",\"protocol\",\"blocks\"],1023],[\"set\",[\"qualification\",\"protocol\",\"requests\"],null]]\nsample bound|[[\"set\",[\"qualification\",\"protocol\",\"requests\"],2097153],[\"set\",[\"qualification\",\"offered_rate\"],5000]]\ncandidate capacity|[[\"set\",[\"qualification\",\"protocol\",\"requests\"],24999]]\nposition capacity|[[\"set\",[\"qualification\",\"protocol\",\"position_hits\"],25001]]\ncoverage|[[\"set\",[\"qualification\",\"protocol\",\"band_coverage\"],0]]\ncoverage bound|[[\"set\",[\"qualification\",\"protocol\",\"band_coverage\"],0.9]]\ntolerance|[[\"set\",[\"qualification\",\"protocol\",\"tolerance_ms\",\"p90\"],0]]\nserve|[[\"set\",[\"profiles\",\"hit-gate\",\"roles\",\"owner\",\"env\",\"KESTRIKE_SERVE_SECONDS\"],\"1\"]]\ndeadline|[[\"set\",[\"profiles\",\"hit-gate\",\"roles\",\"client\",\"cases\",0,\"deadline\"],719]]\nrequest window|[[\"set\",[\"qualification\",\"protocol\",\"requests\"],962000]]\npacing ladder|[[\"set\",[\"qualification\",\"pacing\",\"ladder_permille\"],[50,100]]]\npacing ceiling|[[\"set\",[\"qualification\",\"pacing\",\"ladder_permille\"],[101,50]]]\nrecovery bounds|[[\"set\",[\"qualification\",\"recovery\",\"first_hit_s\"],20]]\nrecovery count|[[\"set\",[\"qualification\",\"recovery\",\"n_max\"],0]]\nloss causes|[[\"set\",[\"qualification\",\"recovery\",\"loss_causes\"],[\"\"]]]\nrecovery blocker|[[\"delete\",[\"qualification\",\"recovery\",\"blocked\"],null]]\ncatalog obligation|[[\"set\",[\"qualification\",\"preservation\",\"obligation\"],\"absent\"]]\npreservation|[[\"set\",[\"qualification\",\"preservation\",\"qualified\"],1]]\nhandoff|[[\"set\",[\"qualification\",\"preservation\",\"handoff\"],\"\"]]\ninterface keys|[[\"set\",[\"qualification\",\"interface\",\"extra\"],null]]\ninterface roles|[[\"set\",[\"qualification\",\"interface\",\"roles\",\"client\"],[\"other\"]]]\nidentity fields|[[\"set\",[\"qualification\",\"interface\",\"run_identity\"],\"{campaign}\"]]\nwitness|[[\"set\",[\"qualification\",\"interface\",\"witness\"],\"absent-witness\"]]\nEOF\n",
+    "normalization": "None. Relative input names are constant."
+  },
+  "rows": {
+    "clean": {
+      "edits": [],
+      "stdout": "{\n \"open\": [\n  \"platform row x86_64-nitro-ebs is unsupported\",\n  \"phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval\",\n  \"phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval\",\n  \"phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval\",\n  \"recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path\"\n ]\n}\n",
+      "stderr": "",
+      "exit": 0
+    },
+    "keys": {
+      "edits": [
+        [
+          "delete",
+          [
+            "qualification",
+            "min_hits"
+          ],
+          null
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: keys\n",
+      "exit": 2
+    },
+    "sections": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol"
+          ],
+          []
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: sections are objects\n",
+      "exit": 2
+    },
+    "profile": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "profile"
+          ],
+          "unknown"
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: profile 'unknown' is not declared\n",
+      "exit": 2
+    },
+    "cell": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "cell"
+          ],
+          "missing-cell"
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: the cell is no case of the profile\n",
+      "exit": 2
+    },
+    "nominal": {
+      "edits": [
+        [
+          "delete",
+          [
+            "qualification",
+            "workloads",
+            "request-weighted"
+          ],
+          null
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: workloads must include request-weighted\n",
+      "exit": 2
+    },
+    "workload": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "workloads",
+            "request-weighted"
+          ],
+          []
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: workload request-weighted\n",
+      "exit": 2
+    },
+    "records": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "workloads",
+            "request-weighted",
+            "records",
+            0,
+            0
+          ],
+          -1
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: workload request-weighted records\n",
+      "exit": 2
+    },
+    "weights": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "workloads",
+            "request-weighted",
+            "weights"
+          ],
+          [
+            0,
+            0,
+            0,
+            0
+          ]
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: workload request-weighted weights\n",
+      "exit": 2
+    },
+    "large object": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "workloads",
+            "request-weighted",
+            "large_object"
+          ],
+          true
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: workload request-weighted large_object\n",
+      "exit": 2
+    },
+    "p90": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "workloads",
+            "request-weighted",
+            "p90_ms"
+          ],
+          1.2
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: workload request-weighted p90_ms over 1.0\n",
+      "exit": 2
+    },
+    "p99 nominal": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "workloads",
+            "request-weighted",
+            "p99_ms"
+          ],
+          4
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: workload request-weighted p99_ms over 3.0\n",
+      "exit": 2
+    },
+    "p99 large": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "workloads",
+            "large-object",
+            "p99_ms"
+          ],
+          6
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: workload large-object p99_ms over 5.0\n",
+      "exit": 2
+    },
+    "workload keys": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "workloads",
+            "request-weighted",
+            "extra"
+          ],
+          null
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: workload request-weighted keys\n",
+      "exit": 2
+    },
+    "offered rate": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "offered_rate"
+          ],
+          1000001
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: offered_rate\n",
+      "exit": 2
+    },
+    "min hits": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "min_hits"
+          ],
+          99999
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: min_hits below 100,000\n",
+      "exit": 2
+    },
+    "build environment": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "build_environment"
+          ],
+          {}
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: build_environment must pin CARGO_PROFILE_DEV_OPT_LEVEL\n",
+      "exit": 2
+    },
+    "phases": {
+      "edits": [
+        [
+          "delete",
+          [
+            "qualification",
+            "phases",
+            "scan"
+          ],
+          null
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: phases ('idle', 'publish', 'takeover', 'scan')\n",
+      "exit": 2
+    },
+    "phase keys": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "phases",
+            "idle",
+            "extra"
+          ],
+          null
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: phase idle\n",
+      "exit": 2
+    },
+    "unblocked publish": {
+      "edits": [
+        [
+          "delete",
+          [
+            "qualification",
+            "phases",
+            "publish",
+            "blocked"
+          ],
+          null
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: phase publish is unblocked, but only the idle phase's activity interval, the whole run, is bound\n",
+      "exit": 2
+    },
+    "protocol keys": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "extra"
+          ],
+          null
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: protocol keys\n",
+      "exit": 2
+    },
+    "counts": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "repeats"
+          ],
+          0
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: protocol counts\n",
+      "exit": 2
+    },
+    "null blocks": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "null_blocks"
+          ],
+          1
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: protocol null_blocks and blocks are at least 2\n",
+      "exit": 2
+    },
+    "candidate blocks": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "blocks"
+          ],
+          1
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: protocol null_blocks and blocks are at least 2\n",
+      "exit": 2
+    },
+    "non-hit bound": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "max_non_hits"
+          ],
+          -1
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: protocol max_non_hits\n",
+      "exit": 2
+    },
+    "request bound": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "requests"
+          ],
+          4194305
+        ],
+        [
+          "set",
+          [
+            "qualification",
+            "offered_rate"
+          ],
+          10000
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: protocol requests over the cell's bound\n",
+      "exit": 2
+    },
+    "run bound": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "blocks"
+          ],
+          1023
+        ],
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "requests"
+          ],
+          null
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: a cell of 4100 runs exceeds 4096\n",
+      "exit": 2
+    },
+    "sample bound": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "requests"
+          ],
+          2097153
+        ],
+        [
+          "set",
+          [
+            "qualification",
+            "offered_rate"
+          ],
+          5000
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: a cell's samples exceed 33554432\n",
+      "exit": 2
+    },
+    "candidate capacity": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "requests"
+          ],
+          24999
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: the candidate blocks cannot reach min_hits\n",
+      "exit": 2
+    },
+    "position capacity": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "position_hits"
+          ],
+          25001
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: a block position cannot reach position_hits\n",
+      "exit": 2
+    },
+    "coverage": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "band_coverage"
+          ],
+          0
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: protocol band_coverage\n",
+      "exit": 2
+    },
+    "coverage bound": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "band_coverage"
+          ],
+          0.9
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: protocol null_blocks too few for band_coverage\n",
+      "exit": 2
+    },
+    "tolerance": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "tolerance_ms",
+            "p90"
+          ],
+          0
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: protocol tolerance_ms\n",
+      "exit": 2
+    },
+    "serve": {
+      "edits": [
+        [
+          "set",
+          [
+            "profiles",
+            "hit-gate",
+            "roles",
+            "owner",
+            "env",
+            "KESTRIKE_SERVE_SECONDS"
+          ],
+          "1"
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: the owner role declares no KESTRIKE_SERVE_SECONDS above 120\n",
+      "exit": 2
+    },
+    "deadline": {
+      "edits": [
+        [
+          "set",
+          [
+            "profiles",
+            "hit-gate",
+            "roles",
+            "client",
+            "cases",
+            0,
+            "deadline"
+          ],
+          719
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: the owner's serving window and the close tail outlast the cell's deadline\n",
+      "exit": 2
+    },
+    "request window": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "protocol",
+            "requests"
+          ],
+          962000
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: a run's requests at the offered rate leave less than 120 s of the owner's serving window\n",
+      "exit": 2
+    },
+    "pacing ladder": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "pacing",
+            "ladder_permille"
+          ],
+          [
+            50,
+            100
+          ]
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: pacing ladder\n",
+      "exit": 2
+    },
+    "pacing ceiling": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "pacing",
+            "ladder_permille"
+          ],
+          [
+            101,
+            50
+          ]
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: pacing ladder\n",
+      "exit": 2
+    },
+    "recovery bounds": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "recovery",
+            "first_hit_s"
+          ],
+          20
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: recovery bounds\n",
+      "exit": 2
+    },
+    "recovery count": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "recovery",
+            "n_max"
+          ],
+          0
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: recovery n_max\n",
+      "exit": 2
+    },
+    "loss causes": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "recovery",
+            "loss_causes"
+          ],
+          [
+            ""
+          ]
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: recovery loss_causes\n",
+      "exit": 2
+    },
+    "recovery blocker": {
+      "edits": [
+        [
+          "delete",
+          [
+            "qualification",
+            "recovery",
+            "blocked"
+          ],
+          null
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: recovery is unblocked, but no case prints a receipt-bound recovery record\n",
+      "exit": 2
+    },
+    "catalog obligation": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "preservation",
+            "obligation"
+          ],
+          "absent"
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: preservation names no catalog obligation\n",
+      "exit": 2
+    },
+    "preservation": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "preservation",
+            "qualified"
+          ],
+          1
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: preservation\n",
+      "exit": 2
+    },
+    "handoff": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "preservation",
+            "handoff"
+          ],
+          ""
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: preservation\n",
+      "exit": 2
+    },
+    "interface keys": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "interface",
+            "extra"
+          ],
+          null
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: interface keys\n",
+      "exit": 2
+    },
+    "interface roles": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "interface",
+            "roles",
+            "client"
+          ],
+          [
+            "other"
+          ]
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: interface roles differ from the profile's roles and cases\n",
+      "exit": 2
+    },
+    "identity fields": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "interface",
+            "run_identity"
+          ],
+          "{campaign}"
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: run_identity fields\n",
+      "exit": 2
+    },
+    "witness": {
+      "edits": [
+        [
+          "set",
+          [
+            "qualification",
+            "interface",
+            "witness"
+          ],
+          "absent-witness"
+        ]
+      ],
+      "stdout": "",
+      "stderr": "hit-gate: refused: malformed qualification: the cell declares no interface witness\n",
+      "exit": 2
+    }
+  }
+}
