@@ -715,11 +715,11 @@ fn shown(bytes: &[u8]) -> String {
     format!("{cut:?}")
 }
 
-/// `descriptor` writes `<descriptor>` in the place of the number behind each `Is a directory: ` of
-/// `text`: the number is the descriptor the opening process got, which differs between the
-/// recording script and the test executable.
+/// `descriptor` replaces the ASCII digits immediately following each
+/// `IsADirectoryError: [Errno 21] Is a directory: ` in `text` with `<descriptor>`, because the
+/// recording script and the test executable open the ledger at different descriptor numbers.
 fn descriptor(text: &[u8]) -> Vec<u8> {
-    const WORDS: &[u8] = b"Is a directory: ";
+    const WORDS: &[u8] = b"IsADirectoryError: [Errno 21] Is a directory: ";
     let mut out = Vec::with_capacity(text.len());
     let mut at = 0;
     while at < text.len() {
@@ -759,9 +759,17 @@ impl Outcome {
             (Part::Stdout, "stdout", &self.stdout),
             (Part::Stderr, "stderr", &self.stderr),
         ];
+        let harness = text_of(row, "tool") == "chaos/harness/run_scenario.py";
+        let normal = |text: &[u8]| {
+            if harness {
+                descriptor(text)
+            } else {
+                text.to_vec()
+            }
+        };
         for (part, key, gave) in streams {
             match adapt(row, part, tree.fill(text_of(row, key)), gave) {
-                Ok(owed) if descriptor(owed.as_bytes()) == descriptor(gave) => {}
+                Ok(owed) if normal(owed.as_bytes()) == normal(gave) => {}
                 Ok(owed) => found.push(format!(
                     "{key}: owed {}, gave {}",
                     shown(owed.as_bytes()),
