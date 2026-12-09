@@ -302,8 +302,7 @@ fn once(fd: libc::c_int, parts: &[&[u8]]) {
         // SAFETY: the first `count` vectors name initialized slices that outlive the call, and
         // `writev` reads them and writes none. `count` is at most 3.
         let wrote = unsafe { libc::writev(fd, vectors.as_ptr(), count as libc::c_int) };
-        let interrupted = std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR);
-        if wrote >= 0 || !interrupted {
+        if wrote >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
             return;
         }
     }
@@ -448,6 +447,21 @@ fn block_size() -> usize {
         .unwrap_or(crate::chaos_contract::streams::CHUNK)
 }
 
+/// `unstarted` gives the text a root writes on standard error for `unknown`. For a codeset with
+/// [`Unknown::startup`], the second member is [`Unknown::EXIT`], the root's exit status even if
+/// the write fails. For any other codeset it is `None`.
+fn unstarted(tool: &str, holder: &str, unknown: &Unknown) -> (String, Option<u8>) {
+    match unknown.startup() {
+        Some(lines) => (lines, Some(Unknown::EXIT)),
+        None => {
+            let codeset = &unknown.0;
+            let line =
+                format!("{tool}: the {holder} holds no codec for the locale's codeset {codeset}\n");
+            (line, None)
+        }
+    }
+}
+
 /// `codec_at_start` reads the codec of the locale the environment names, for the root of `tool`
 /// to pass to `locale::set`.
 ///
@@ -468,19 +482,14 @@ pub fn codec_at_start(tool: &str, holder: &str) -> Result<Option<Codec>, u8> {
         Ok(codec) => return Ok(codec),
         Err(unknown) => unknown,
     };
-    let stderr = std::io::stderr();
-    if let Some(lines) = unknown.startup() {
-        let _ = emit(stderr.as_fd(), &lines);
-        return Err(Unknown::EXIT);
-    }
-    let codeset = &unknown.0;
-    let line = format!("{tool}: the {holder} holds no codec for the locale's codeset {codeset}\n");
-    Err(emit(stderr.as_fd(), &line).map_or(120, |()| 2))
+    let (text, fixed) = unstarted(tool, holder, &unknown);
+    let written = emit(std::io::stderr().as_fd(), &text);
+    Err(fixed.unwrap_or_else(|| written.map_or(120, |()| 2)))
 }
 
-/// `run` first calls [`codec_at_start`] and returns its exit status for a codeset without a
-/// codec, as the script's interpreter ends before the script starts. Where SIGXFSZ cannot be
-/// caught, `run` writes one line on standard error and returns 2, or 120
+/// `run` arms the allocator, then calls [`codec_at_start`] and returns its exit status for a
+/// codeset without a codec, as the script's interpreter ends before the script starts. Where
+/// SIGXFSZ cannot be caught, `run` writes one line on standard error and returns 2, or 120
 /// if `emit` returns an error. Where [`closed_at_start`] holds for descriptor 0, `run` marks the
 /// null device the runtime opened there close-on-exec, so a Git child starts without the
 /// descriptor, as under the script; where the mark fails, `run` ends as for SIGXFSZ.
@@ -491,12 +500,12 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use crate::chaos_contract::streams::Streams;
     use crate::stream::{Unbuffered, catch_file_size_signal, emit};
 
+    arm(EXHAUSTED);
     match codec_at_start(NAME, "validator") {
         Ok(Some(codec)) => crate::chaos_contract::locale::set(codec),
         Ok(None) => {}
         Err(exit) => return exit,
     }
-    arm(EXHAUSTED);
     if let Err(error) = catch_file_size_signal() {
         let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
