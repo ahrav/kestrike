@@ -35,12 +35,28 @@ const ROWS: [&str; 8] = [
 /// The subcommands the lane's starters call; each has two rows or more, with two exit statuses.
 const SUBCOMMANDS: [&str; 4] = ["judge", "run", "sweep", "platform"];
 
-/// The files the frozen script loads, each named in the head with its blob at the head's commit.
-const LOADED: [&str; 4] = [
-    "scripts/hardware-lane.py",
-    "scripts/reproduce-test.py",
-    "scripts/select-tests.py",
-    "scripts/rust-lane.sh",
+/// The commit of `main` at which the frozen script was recorded.
+const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
+
+/// The files the frozen script loads, each with its blob ID at [`COMMIT`]: the ID that
+/// `git rev-parse <commit>:<path>` prints.
+const LOADED: [(&str, &str); 4] = [
+    (
+        "scripts/hardware-lane.py",
+        "1e353d5d2597a7036225570dbe0c15c9662eb969",
+    ),
+    (
+        "scripts/reproduce-test.py",
+        "628a70ce01803ebde8059e9edd6e02b53981e88a",
+    ),
+    (
+        "scripts/select-tests.py",
+        "84629a5c5fe63e1706d18a49f043febe83d628e3",
+    ),
+    (
+        "scripts/rust-lane.sh",
+        "22be88546a8c366f43c59e95abba38c1bd719403",
+    ),
 ];
 
 /// The JSON members whose values both sides replace with [`PLACEHOLDER`] in a written file.
@@ -97,18 +113,6 @@ fn array<'a>(value: &'a Value, key: &str, context: &str) -> &'a [Value] {
         Value::Array(items) => items,
         _ => panic!("{key} of {context} is no array"),
     }
-}
-
-fn git(top: &Path, args: &[&str]) -> (bool, String) {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(top)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .expect("git starts");
-    let stdout = String::from_utf8(output.stdout).expect("UTF-8");
-    (output.status.success(), stdout.trim_end().to_owned())
 }
 
 fn normalized(text: &str, name: &str) -> String {
@@ -251,36 +255,38 @@ fn words<'a>(row: &'a Value, key: &str, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// `head_holds` panics unless the head's commit is an ancestor of the checkout's `HEAD`, the head
-/// names exactly the files of [`LOADED`] with each one's blob at that commit, and the head's
-/// normalized members are those of [`MEMBERS`].
-fn head_holds(document: &Value, top: &Path) {
+/// For a well-formed head, `head_holds` returns `Ok(())` when the head's commit matches
+/// [`COMMIT`], `loaded` lists the paths in [`LOADED`] in order, each with its pinned blob ID, and
+/// `normalized.members` matches [`MEMBERS`] in order. A lookup panics if the requested member is
+/// missing or has the wrong kind. An earlier mismatch can return `Err` before that lookup.
+fn head_holds(document: &Value) -> Result<(), String> {
     let head = member(document, "head", "the document");
     let commit = string(head, "commit", "the head");
-    assert!(
-        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "the head's commit {commit:?} is no full commit name"
-    );
-    assert!(
-        git(top, &["merge-base", "--is-ancestor", commit, "HEAD"]).0,
-        "the head's commit {commit} is no ancestor of HEAD"
-    );
+    if commit != COMMIT {
+        return Err(format!("the head's commit is {COMMIT}, not {commit}"));
+    }
     let loaded = member(head, "loaded", "the head");
     let named: Vec<&str> = object(head, "loaded", "the head")
         .iter()
         .map(|(path, _)| path.to_str().expect("UTF-8"))
         .collect();
-    assert_eq!(named, LOADED, "the files the head names");
-    for path in LOADED {
-        let (found, blob) = git(top, &["rev-parse", "--verify", &format!("{commit}:{path}")]);
-        assert!(found, "{commit} holds no {path}");
-        assert_eq!(string(loaded, path, "loaded"), blob, "the blob of {path}");
+    if named != LOADED.map(|(path, _)| path) {
+        return Err(format!("the head names the files {named:?}"));
+    }
+    for (path, blob) in LOADED {
+        let recorded = string(loaded, path, "loaded");
+        if recorded != blob {
+            return Err(format!("the blob of {path} is {blob}, not {recorded}"));
+        }
     }
     for key in ["interpreter", "machine", "command", "recorder_sha256"] {
         string(head, key, "the head");
     }
     let normalized = member(head, "normalized", "the head");
-    assert_eq!(words(normalized, "members", "normalized"), MEMBERS);
+    if words(normalized, "members", "normalized") != MEMBERS {
+        return Err("the head normalizes other members".to_owned());
+    }
+    Ok(())
 }
 
 struct Scratch(PathBuf);
@@ -366,7 +372,47 @@ fn replay(top: &Path, inputs: &Object, row: &Value) {
 
 #[test]
 fn the_head_names_the_frozen_script_s_commit_and_each_loaded_file_s_blob() {
-    head_holds(&document(), &top());
+    assert_eq!(head_holds(&document()), Ok(()));
+    let altered = |edit: &dyn Fn(&mut Object)| {
+        let Value::Object(mut document) = document() else {
+            panic!("the document is an object");
+        };
+        let Some(Value::Object(head)) = document.get_mut("head") else {
+            panic!("the document holds its head");
+        };
+        edit(head);
+        head_holds(&Value::Object(document))
+    };
+    let word = |text: &str| Value::String(text.into());
+    let blobs = |edit: &dyn Fn(&mut Object)| {
+        altered(&|head| match head.get_mut("loaded") {
+            Some(Value::Object(loaded)) => edit(loaded),
+            _ => panic!("the head holds its loaded files"),
+        })
+    };
+    // The commit's first parent holds the same blobs of the three scripts.
+    let parent = "779398c7b6cd7a22cb1c55de0d5a919ff8acaae4";
+    assert_eq!(
+        altered(&|head| head.insert("commit", word(parent))),
+        Err(format!("the head's commit is {COMMIT}, not {parent}"))
+    );
+    let (path, blob) = LOADED[3];
+    let zeros = "0".repeat(40);
+    assert_eq!(
+        blobs(&|loaded| loaded.insert(path, word(&zeros))),
+        Err(format!("the blob of {path} is {blob}, not {zeros}"))
+    );
+    let refused = blobs(&|loaded| drop(loaded.remove(path))).expect_err("a file is missing");
+    assert!(
+        refused.starts_with("the head names the files "),
+        "{refused}"
+    );
+    let refused = blobs(&|loaded| loaded.insert("scripts/tool.sh", word(&zeros)))
+        .expect_err("a file is added");
+    assert!(
+        refused.starts_with("the head names the files "),
+        "{refused}"
+    );
 }
 
 /// Every row of [`ROWS`] runs, in the document's order, and each subcommand of [`SUBCOMMANDS`] holds
@@ -375,7 +421,7 @@ fn the_head_names_the_frozen_script_s_commit_and_each_loaded_file_s_blob() {
 fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launcher() {
     let document = document();
     let top = top();
-    head_holds(&document, &top);
+    assert_eq!(head_holds(&document), Ok(()));
     let inputs = object(&document, "inputs", "the document");
     let rows = array(&document, "rows", "the document");
     let names: Vec<&str> = rows
