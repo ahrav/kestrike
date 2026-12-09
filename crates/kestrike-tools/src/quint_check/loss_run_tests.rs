@@ -1,7 +1,8 @@
 //! The loss replay checks native cases against the recording.
 
-use std::fs;
-use std::os::unix::fs::symlink;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
 
 use super::super::{Evidence, changed, compare_end, compare_evidence, read_rows_with_count, top};
@@ -105,6 +106,20 @@ fn check_provenance(document: &Object) -> Result<(), String> {
     Ok(())
 }
 
+fn regular(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the opened file is no regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// `replay_at` counts a row when `execute` calls `start` exactly once and returns `Some`.
 fn replay_at(
     root: &Path,
     input: &str,
@@ -135,7 +150,7 @@ fn replay_at(
             ));
         }
     }
-    let model = fs::read(root.join(MODEL.0)).map_err(|error| format!("{}: {error}", MODEL.0))?;
+    let model = regular(&root.join(MODEL.0)).map_err(|error| format!("{}: {error}", MODEL.0))?;
     let actual = blob_id::<sha1::Sha1>(&model);
     if actual != MODEL.1 {
         return Err(format!(
@@ -167,9 +182,18 @@ fn replay_at(
             None if recorded.fields().family == "loss" => &recorded,
             None => return Err(format!("{label}: refused a case outside the loss family")),
         };
-        let mut start = || isolated_native(&document, row, case, &loaded, &source);
-        let Some((end, evidence)) = execute(case, &mut start) else {
-            continue;
+        let mut starts = 0usize;
+        let mut start = || {
+            starts += 1;
+            isolated_native(&document, row, case, &loaded, &source)
+        };
+        let returned = execute(case, &mut start);
+        let (end, evidence) = match (starts, returned) {
+            (0, None) => continue,
+            (1, Some(found)) => found,
+            (0, Some(_)) => return Err(format!("{label}: evidence returned without a start")),
+            (1, None) => return Err(format!("{label}: started and returned no evidence")),
+            (count, _) => return Err(format!("{label}: started {count} times")),
         };
         executed += 1;
         match &end {
@@ -309,6 +333,50 @@ fn loss_replay_refuses_a_changed_live_model_before_starting_a_case() {
 }
 
 #[test]
+fn loss_replay_refuses_a_linked_live_model_before_starting_a_case() {
+    let root = Scratch::new("loss-replay-linked-model");
+    fs::create_dir(root.0.join("quint")).unwrap();
+    symlink(top().join(MODEL.0), root.0.join(MODEL.0)).unwrap();
+    let refused = io::Error::from_raw_os_error(libc::ELOOP);
+    assert_eq!(
+        replay_at(&root.0, DOCUMENT, |_, _| panic!(
+            "a linked model started a case"
+        )),
+        Err(format!("{}: {refused}", MODEL.0))
+    );
+}
+
+#[test]
+fn loss_replay_counts_a_row_by_its_one_start() {
+    let twice = replay(DOCUMENT, |_, start| {
+        start();
+        Some(start())
+    });
+    assert_eq!(twice, Err("loss-typecheck: started 2 times".into()));
+    let unstarted = replay(DOCUMENT, |_, _| {
+        let evidence = Evidence {
+            stdout: String::new(),
+            stderr: String::new(),
+            made: false,
+            files: Object::new(),
+        };
+        Some((End::Stopped(0), evidence))
+    });
+    assert_eq!(
+        unstarted,
+        Err("loss-typecheck: evidence returned without a start".into())
+    );
+    let dropped = replay(DOCUMENT, |_, start| {
+        start();
+        None
+    });
+    assert_eq!(
+        dropped,
+        Err("loss-typecheck: started and returned no evidence".into())
+    );
+}
+
+#[test]
 fn loss_replay_detects_a_missing_native_output() {
     let result = replay(DOCUMENT, |case, start| {
         let (end, mut found) = start();
@@ -329,8 +397,8 @@ fn loss_replay_detects_a_missing_native_output() {
 fn loss_replay_detects_a_changed_expected_verdict_after_native_execution() {
     let unchanged = changed(DOCUMENT, |_, _| {});
     assert_eq!(
-        replay(&unchanged, |_, start| Some(start())),
-        Ok((ROWS, 159, 36))
+        json::parse_unique(&unchanged).unwrap(),
+        json::parse_unique(DOCUMENT).unwrap()
     );
     let changed = changed(DOCUMENT, |_, rows| {
         let Value::Object(row) = &mut rows[0] else {

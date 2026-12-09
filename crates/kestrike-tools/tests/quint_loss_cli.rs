@@ -2,7 +2,9 @@
 
 //! The test harness makes `python3` exit with status 99 to expose unexpected bridge calls.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
 
 use kestrike_tools::json::{self, Value};
@@ -12,7 +14,8 @@ use crate::quint_check::{scratch, tree};
 use crate::quint_family_cli::{Refusal, Sources, check_with};
 
 const DOCUMENT: &str = include_str!("../src/quint_check/loss_cli_recorded.json");
-const MISSING_CARGO: &str = "loss-replay requires a recorded Cargo stand-in";
+const MISSING_CARGO: &str =
+    "loss-replay requires a recorded Cargo stand-in: `#!/bin/sh`, a line feed and a body";
 const SOURCES: Sources<'_> = Sources {
     module_path: "quint/loss_check.py",
     module_blob: "47e32e7f68c9d1109f5c1d6a5da2e90470361a27",
@@ -53,9 +56,22 @@ const REFUSALS: &[(&str, i32)] = &[
     ("child-incomplete-exit", 124),
 ];
 
+fn regular(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the opened file is no regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn check_model(root: &Path) -> Result<(), String> {
     let path = SOURCES.model_path;
-    let model = fs::read(root.join(path)).map_err(|error| format!("{path}: {error}"))?;
+    let model = regular(&root.join(path)).map_err(|error| format!("{path}: {error}"))?;
     let actual = blob_id::<sha1::Sha1>(&model);
     let recorded = SOURCES.model_blob;
     if actual != recorded {
@@ -75,7 +91,7 @@ fn loss_cli_refuses_a_changed_live_model_before_starting_a_case() {
     fs::write(top.join(SOURCES.model_path), model).unwrap();
     let actual = blob_id::<sha1::Sha1>(model);
     assert_eq!(
-        replay(&top, DOCUMENT, |_| panic!("model drift started a case")),
+        replay(&top, DOCUMENT, |_, _| panic!("model drift started a case")),
         Err(format!(
             "{} is blob {actual}, recorded {}: record the loss corpus again",
             SOURCES.model_path, SOURCES.model_blob
@@ -83,32 +99,94 @@ fn loss_cli_refuses_a_changed_live_model_before_starting_a_case() {
     );
 }
 
-fn replay(root: &Path, document: &str, compare: impl FnOnce(&str)) -> Result<(), String> {
+#[test]
+fn loss_cli_refuses_a_linked_live_model_before_starting_a_case() {
+    let root = scratch("#!/bin/sh\nexit 99\n");
+    let top = root.0.join("top");
+    fs::create_dir_all(top.join("quint")).unwrap();
+    symlink(
+        tree().join(SOURCES.model_path),
+        top.join(SOURCES.model_path),
+    )
+    .unwrap();
+    let refused = io::Error::from_raw_os_error(libc::ELOOP);
+    assert_eq!(
+        replay(&top, DOCUMENT, |_, _| panic!(
+            "a linked model started a case"
+        )),
+        Err(format!("{}: {refused}", SOURCES.model_path))
+    );
+}
+
+#[test]
+fn loss_cli_compares_under_the_root_whose_model_it_checked() {
+    let root = scratch("#!/bin/sh\nexit 99\n");
+    let top = root.0.join("top");
+    fs::create_dir_all(top.join("quint")).unwrap();
+    fs::copy(
+        tree().join(SOURCES.model_path),
+        top.join(SOURCES.model_path),
+    )
+    .unwrap();
+    let mut compared = None;
+    let count = replay(&top, DOCUMENT, |root, _| {
+        compared = Some(root.to_path_buf());
+        7
+    });
+    assert_eq!(count, Ok(7));
+    assert_eq!(compared, Some(top));
+}
+
+fn startable(script: &str) -> bool {
+    script
+        .strip_prefix("#!/bin/sh\n")
+        .is_some_and(|body| !body.trim().is_empty())
+}
+
+/// `replay` gives `compare` the root whose model it checked and returns the number of rows that
+/// `compare` reports as compared.
+fn replay(
+    root: &Path,
+    document: &str,
+    compare: impl FnOnce(&Path, &str) -> usize,
+) -> Result<usize, String> {
     let Value::Object(record) = json::parse_unique(document).map_err(|error| error.to_string())?
     else {
         return Err("expected a loss CLI recording object".into());
     };
-    if !matches!(record.get("cargo"), Some(Value::String(script)) if script.to_str().is_some_and(|script| !script.is_empty()))
+    if !matches!(record.get("cargo"), Some(Value::String(script)) if script.to_str().is_some_and(startable))
     {
         return Err(MISSING_CARGO.into());
     }
     check_model(root)?;
-    compare(document);
-    Ok(())
+    Ok(compare(root, document))
 }
 
 #[test]
-fn loss_cli_requires_a_cargo_stand_in_before_launch() {
+fn loss_cli_requires_a_startable_cargo_stand_in_before_launch() {
     let Value::Object(mut record) = json::parse_unique(DOCUMENT).unwrap() else {
         panic!("expected a loss CLI recording object");
     };
-    assert!(record.remove("cargo").is_some());
-    let without_cargo = json::indented_in_order(&Value::Object(record.clone()));
-    record.insert("cargo", Value::String("".into()));
-    let empty_cargo = json::indented_in_order(&Value::Object(record));
-    for document in [without_cargo, empty_cargo] {
+    let Some(Value::String(recorded)) = record.remove("cargo") else {
+        panic!("expected a recorded Cargo stand-in");
+    };
+    let recorded = recorded.to_str().unwrap();
+    assert!(startable(recorded));
+    let body = recorded.strip_prefix("#!/bin/sh\n").unwrap();
+    let mut documents = vec![json::indented_in_order(&Value::Object(record.clone()))];
+    for script in [
+        String::new(),
+        format!("#!/bin/sh\r\n{body}"),
+        "#!/bin/sh\n \n\t\n".to_owned(),
+        format!("#!/bin/bash\n{body}"),
+        body.to_owned(),
+    ] {
+        record.insert("cargo", Value::String(script.as_str().into()));
+        documents.push(json::indented_in_order(&Value::Object(record.clone())));
+    }
+    for document in documents {
         assert_eq!(
-            replay(&tree(), &document, |_| panic!(
+            replay(&tree(), &document, |_, _| panic!(
                 "loss replay reached the launch tripwire"
             )),
             Err(MISSING_CARGO.into())
@@ -118,10 +196,21 @@ fn loss_cli_requires_a_cargo_stand_in_before_launch() {
 
 #[test]
 fn loss_cases_match_the_recorded_cli() {
-    replay(&tree(), DOCUMENT, compare_cases).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        replay(&tree(), DOCUMENT, compare_cases),
+        Ok(158 + REFUSALS.len())
+    );
 }
 
-fn compare_cases(document: &str) {
+#[test]
+#[should_panic(expected = "the checked root is the compared checkout")]
+fn loss_cli_compares_the_checkout_alone() {
+    let root = scratch("#!/bin/sh\nexit 99\n");
+    compare_cases(&root.0, DOCUMENT);
+}
+
+fn compare_cases(top: &Path, document: &str) -> usize {
+    assert_eq!(top, tree(), "the checked root is the compared checkout");
     let refusals: Vec<_> = REFUSALS
         .iter()
         .map(|&(id, exit)| Refusal {
@@ -131,4 +220,5 @@ fn compare_cases(document: &str) {
         })
         .collect();
     check_with("loss", 158, SOURCES, &refusals, document);
+    158 + refusals.len()
 }
