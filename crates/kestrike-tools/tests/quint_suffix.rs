@@ -35,6 +35,7 @@ const PROVENANCE: &str = r#"{
 }"#;
 const ROSTER_LEN: usize = 98;
 const MAX_FILE: u64 = 1 << 20;
+const SHORT_REACH_PROBE: &str = "3d5af1fefb770ca0f200258f4b47a053f237363bc7401c3df4078a35c8891be0";
 const REFUSAL_PROBES: &str = "584b7766a823b389e6c080ebe1d4c74c31e9c801d114003f1d33ef0af2f11e7e";
 const LABELS: &[&str] = &[
     "roster",
@@ -168,8 +169,28 @@ fn checked_rows(document: &Object) -> Result<&[Value], String> {
     if names.len() != ROSTER_LEN || !probe_names(object(&rows[0])).eq(names.iter().copied()) {
         return Err("suffix lane case roster differs".into());
     }
-    if !probe_names(object(&rows[1])).eq(["suffix-run-tombLost-reached"]) {
+    let short_reach = object(&rows[1]);
+    if !probe_names(short_reach).eq(["suffix-run-tombLost-reached"]) {
         return Err("short-reach compatibility case differs".into());
+    }
+    let probe = &array(field(short_reach, "probes"))[0];
+    if hexdigest(json::text(probe).as_bytes()) != SHORT_REACH_PROBE {
+        return Err("short-reach compatibility probe differs from the recording".into());
+    }
+    let record = object(field(short_reach, "record"));
+    let [result] = array(field(record, "results")) else {
+        return Err("short-reach compatibility row needs one result".into());
+    };
+    let result = object(result);
+    if field(result, "case") != field(object(probe), "name")
+        || number(field(short_reach, "status")) != 0
+        || field(record, "complete") != &Value::Bool(true)
+        || field(record, "failure") != &Value::Null
+    {
+        return Err("the frozen runner did not accept the short-reach case".into());
+    }
+    if number(field(result, "trace")) != 2 {
+        return Err("short-reach result does not record a two-state trace".into());
     }
     let mut primary = Vec::new();
     for row in &rows[2..] {
@@ -691,6 +712,31 @@ fn refuses_a_substituted_stimulus_before_starting_the_cli() {
 }
 
 #[test]
+fn refuses_the_roster_probe_as_a_short_reach_compatibility_probe() {
+    let parsed = json::parse_unique(DOCUMENT).unwrap();
+    let mut changed = object(&parsed).clone();
+    let Some(Value::Array(rows)) = changed.get_mut("rows") else {
+        panic!("recording rows")
+    };
+    let probe = array(field(object(&rows[0]), "probes"))
+        .iter()
+        .find(|probe| text(field(object(probe), "name")) == "suffix-run-tombLost-reached")
+        .unwrap()
+        .clone();
+    let Value::Object(row) = &mut rows[1] else {
+        panic!("recording row")
+    };
+    assert_eq!(text(field(row, "label")), "inherited-short-reach");
+    row.insert("probes", Value::Array(vec![probe]));
+    assert_eq!(
+        replay(&changed, |_| panic!(
+            "substituted short-reach probe must not run"
+        )),
+        Err("short-reach compatibility probe differs from the recording".into())
+    );
+}
+
+#[test]
 fn refuses_a_changed_model_even_after_the_sweep_removes_the_scripts() {
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let scratch = Scratch(
@@ -818,6 +864,8 @@ fn a_signal_to_the_cli_stops_the_running_native_suffix_case() {
     use std::process::Stdio;
     use std::time::Instant;
 
+    use crate::process_support::{Pinned, records};
+
     let scratch =
         Scratch(make_temp_dir("suffix-signal-", &scratch_root().canonicalize().unwrap()).unwrap());
     let base = &scratch.0;
@@ -834,10 +882,12 @@ fn a_signal_to_the_cli_stops_the_running_native_suffix_case() {
     executable(
         &base.join("quint"),
         r#"#!/bin/sh
-set -eu
+set -euC
 if [ "$1" = --version ]; then printf '0.33.0\n'; exit 0; fi
 [ "${PWD##*/}" = suffix-safety ]
-: > "$REPLAY_HOME/started"
+read -r stat < /proc/$$/stat
+printf '%s\n' "$stat" > "$REPLAY_HOME/starting"
+/bin/mv "$REPLAY_HOME/starting" "$REPLAY_HOME/started"
 exec /bin/sleep 20
 "#,
     );
@@ -858,8 +908,9 @@ exec /bin/sleep 20
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let mut child = child.spawn().unwrap();
+    let marker = base.join("started");
     let ready = Instant::now() + Duration::from_secs(8);
-    while !base.join("started").is_file() {
+    while !marker.is_file() {
         assert_eq!(
             child.try_wait().unwrap(),
             None,
@@ -872,6 +923,15 @@ exec /bin/sleep 20
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    let started = records(&marker).expect("the Quint process marker reads");
+    let [started] = started.as_slice() else {
+        panic!("expected one Quint process record, got {started:?}");
+    };
+    assert_eq!(started.group, started.pid, "Quint leads its process group");
+    let quint = Pinned::carrying(started.pid, "REPLAY_HOME", base.as_os_str())
+        .expect("the test's Quint process is pinned");
+    assert!(quint.wrote(started).unwrap(), "the named Quint is running");
+
     let pid = libc::pid_t::try_from(child.id()).unwrap();
     // SAFETY: This test is the only waiter and holds the unreaped direct child.
     let signalled = unsafe { libc::kill(pid, libc::SIGTERM) };
@@ -900,6 +960,18 @@ exec /bin/sleep 20
         text(field(failure, "reason")),
         "suffix-safety: the runner stopped on a signal (exit 143)"
     );
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !quint.reaped() {
+        assert!(
+            Instant::now() < deadline,
+            "Quint process {} in group {} remained after the runner exited",
+            started.pid,
+            started.group
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    quint.released();
 }
 
 #[test]
