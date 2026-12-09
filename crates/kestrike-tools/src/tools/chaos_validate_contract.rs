@@ -5,11 +5,12 @@
 //! descriptor that was closed at startup denotes an unavailable validator stream, as the
 //! script's interpreter holds `None` for it. On Linux, `record` identifies standard descriptors
 //! closed at startup; on other targets, each standard descriptor reads as open. `run` sets the
-//! validator's codec at its start. On Linux, `locale::of_environment` reads the
+//! validator's codec at startup after arming its allocator. On Linux, `locale::of_environment` reads the
 //! codeset of the
 //! locale the environment names; on other targets, and where the environment names no installed
-//! locale or names `C` or `POSIX`, the codec stays UTF-8. Under a codeset the script's
-//! interpreter has no codec for, `run` ends as that interpreter does at its start.
+//! locale or names `C` or `POSIX`, the codec stays UTF-8. Under ARMSCII-8, EUC-TW or
+//! GEORGIAN-PS, `run` writes the script interpreter's startup text and returns 1. Under another
+//! codeset without a codec, `run` writes a line of its own and returns 2.
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
@@ -284,24 +285,18 @@ fn whole(fd: libc::c_int, mut rest: &[u8]) -> Result<(), libc::c_int> {
     Ok(())
 }
 
-/// `once` submits at most the first three slices of `parts` in one `writev` on `fd`, matching
-/// the script's single `os.write` call. `once` retries after `EINTR` and returns after any
-/// other result, including a partial write.
-fn once(fd: libc::c_int, parts: &[&[u8]]) {
-    let empty = libc::iovec {
-        iov_base: std::ptr::null_mut(),
-        iov_len: 0,
-    };
-    let mut vectors = [empty; 3];
-    let count = parts.len().min(vectors.len());
-    for (vector, part) in vectors.iter_mut().zip(parts) {
-        vector.iov_base = part.as_ptr().cast_mut().cast();
-        vector.iov_len = part.len();
-    }
+/// `once` submits the three slices of `parts` in one `writev` on `fd`, matching the script's
+/// single `os.write` call. `once` retries after `EINTR` and returns after any other result,
+/// including a partial write.
+fn once(fd: libc::c_int, parts: [&[u8]; 3]) {
+    let vectors = parts.map(|part| libc::iovec {
+        iov_base: part.as_ptr().cast_mut().cast(),
+        iov_len: part.len(),
+    });
     loop {
-        // SAFETY: the first `count` vectors name initialized slices that outlive the call, and
-        // `writev` reads them and writes none. `count` is at most 3.
-        let wrote = unsafe { libc::writev(fd, vectors.as_ptr(), count as libc::c_int) };
+        // SAFETY: the three vectors name initialized slices that outlive the call, and
+        // `writev` reads them and writes none.
+        let wrote = unsafe { libc::writev(fd, vectors.as_ptr(), 3) };
         if wrote >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
             return;
         }
@@ -327,8 +322,8 @@ fn refused() {
         return;
     }
     // SAFETY: a non-null `ARMED` points to the record `arm` initialized in the static `FIRST` or
-    // to a record that `arm_on` or `prepare_removing` leaked from a `Box`, so it stays valid for
-    // the rest of the process, and its one changing field is atomic.
+    // to a record that `arm_on`, `arm_reported` or `prepare_removing` leaked from a `Box`, so it
+    // stays valid for the rest of the process, and its one changing field is atomic.
     let armed = unsafe { &*armed };
     if let Some((folder, name)) = armed.created
         && armed.owed.swap(false, Ordering::AcqRel)
@@ -355,12 +350,12 @@ fn refused() {
                     code = 120;
                 }
             }
-            Unwritten::Lost => once(fd, &[line]),
+            Unwritten::Lost => once(fd, [line, b"", b""]),
             Unwritten::Reported(cannot) => {
                 if let Err(number) = whole(fd, line) {
                     let class = crate::python_errors::os_error_class(number);
                     let parts = [cannot.as_bytes(), class.as_bytes(), b"\n"];
-                    once(libc::STDERR_FILENO, &parts);
+                    once(libc::STDERR_FILENO, parts);
                 }
             }
         }
@@ -371,7 +366,7 @@ fn refused() {
 
 /// `Refusing` passes each call to the allocator it holds and returns that allocator's result. A
 /// null result of `alloc`, `alloc_zeroed` or `realloc` goes to [`refused`] first, which ends the
-/// process once a tool has called [`arm`] or [`arm_on`], as the script ends at a `MemoryError`,
+/// process once a tool has called [`arm`], [`arm_on`] or [`arm_reported`], as the script ends at a `MemoryError`,
 /// and returns on a thread inside [`fallible`]. The binary registers a `Refusing` over the system
 /// allocator.
 pub struct Refusing<A>(pub A);
