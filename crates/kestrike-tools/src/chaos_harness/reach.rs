@@ -320,7 +320,6 @@ impl Probe {
         let mut command = Command::new(program);
         command
             .args(&words[1..])
-            .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -78,14 +78,17 @@ mod harness {
             output_closed: closed_at_start(1),
             error_closed: closed_at_start(2),
         };
-        run_scenario_on(
-            &start,
-            args,
-            &environ,
-            streams,
-            &mut io::stdout().lock(),
-            &mut io::stderr().lock(),
-        )
+        // SAFETY: descriptors 1 and 2 are open for the life of the process, the Rust runtime
+        // having opened each closed one on the null device, and `ManuallyDrop` keeps both open
+        // at return. A write to a read-only descriptor returns `EBADF`.
+        let (mut out, mut err) = unsafe {
+            use std::os::fd::FromRawFd as _;
+            (
+                std::mem::ManuallyDrop::new(std::fs::File::from_raw_fd(1)),
+                std::mem::ManuallyDrop::new(std::fs::File::from_raw_fd(2)),
+            )
+        };
+        run_scenario_on(&start, args, &environ, streams, &mut *out, &mut *err)
     }
 }
 

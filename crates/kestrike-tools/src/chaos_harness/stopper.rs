@@ -171,7 +171,8 @@ fn keep_three(most: libc::c_int) {
     const NAME: usize = 19;
     let mark = |descriptor: libc::c_int| {
         // SAFETY: `fcntl` with `F_SETFD` takes three integers and reads no memory of the caller.
-        unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) };
+        // The flag is a `c_ulong`, the operand musl's `fcntl` reads.
+        unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC as libc::c_ulong) };
     };
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
     // SAFETY: the path is a NUL-terminated literal, and `open` reads no other memory.
@@ -183,12 +184,16 @@ fn keep_three(most: libc::c_int) {
     let mut entries = [0_u8; 4096];
     loop {
         // SAFETY: `entries` is writable for its length, the length passed, and outlives the call.
+        // The call passes six words, the count musl's `syscall` reads.
         let read = unsafe {
             libc::syscall(
                 libc::SYS_getdents64,
-                listing,
-                entries.as_mut_ptr(),
-                entries.len(),
+                libc::c_long::from(listing),
+                entries.as_mut_ptr() as libc::c_long,
+                entries.len() as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
             )
         };
         let Some(read) = usize::try_from(read).ok().filter(|&read| read > 0) else {
@@ -234,7 +239,6 @@ fn keep_three(most: libc::c_int) {
 /// returns the first search error that is neither `ENOENT` nor `ENOTDIR`, or the last candidate's.
 pub(super) fn started(mut command: Command, environ: &Environ, session: bool) -> io::Result<Child> {
     let image = Image::of(&command, environ)?;
-    let handled = process::handled_set();
     // SAFETY: `sysconf` takes one integer and reads no memory of the caller.
     let most = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
     let most = libc::c_int::try_from(most).unwrap_or(libc::c_int::MAX);
@@ -249,11 +253,12 @@ pub(super) fn started(mut command: Command, environ: &Environ, session: bool) ->
         }
     };
     // SAFETY: the hook runs in the forked child before `exec`. It calls `signal`, `setsid`,
-    // `process::child_defaults`, `sigprocmask`, `keep_three` and `Image::exec`, each
+    // `sigaction`, `sigprocmask`, `keep_three` and `Image::exec`, each
     // async-signal-safe by its
     // contract. `keep_three` uses a stack buffer in the child. `Image::exec` reads `errno` after
     // each failed `execve` and selects the search error. The closure owns the image and the
-    // signal sets. The hook is the command's last, and it replaces the process or returns its
+    // signal set. Zero is a valid `sigaction`, which the query overwrites. The hook is the
+    // command's last, and it replaces the process or returns its
     // error.
     unsafe {
         command.pre_exec(move || {
@@ -266,7 +271,17 @@ pub(super) fn started(mut command: Command, environ: &Environ, session: bool) ->
                 if libc::setsid() == -1 {
                     return Err(io::Error::last_os_error());
                 }
-                process::child_defaults(&handled)?;
+                for signal in process::SIGNALS {
+                    let mut current: libc::sigaction = std::mem::zeroed();
+                    if libc::sigaction(signal, std::ptr::null(), &mut current) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let caught = current.sa_sigaction != libc::SIG_IGN
+                        && current.sa_sigaction != libc::SIG_DFL;
+                    if caught && libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
             }
             if libc::sigprocmask(libc::SIG_SETMASK, &inherited, std::ptr::null_mut()) != 0 {
                 return Err(io::Error::last_os_error());
@@ -332,14 +347,26 @@ impl Blocked {
 
     /// `pause` sleeps for `pause` under the mask the thread held before this `Blocked`, and
     /// returns early when a signal's handler has run.
-    fn pause(&self, pause: Duration) {
-        let time = libc::timespec {
-            tv_sec: libc::time_t::try_from(pause.as_secs()).unwrap_or(libc::time_t::MAX),
-            tv_nsec: pause.subsec_nanos().into(),
-        };
+    ///
+    /// # Errors
+    ///
+    /// `pause` returns `Ok(())` on `EINTR` and propagates other `ppoll` errors.
+    fn pause(&self, pause: Duration) -> io::Result<()> {
+        // SAFETY: all-zero bytes are a valid `timespec`, padding included.
+        let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+        time.tv_sec = libc::time_t::try_from(pause.as_secs()).unwrap_or(libc::time_t::MAX);
+        time.tv_nsec = i32::try_from(pause.subsec_nanos())
+            .unwrap_or(i32::MAX)
+            .into();
         // SAFETY: `ppoll` with no descriptors reads `time` and `previous`, an initialized set,
         // which both outlive the call.
-        unsafe { libc::ppoll(std::ptr::null_mut(), 0, &time, &self.previous) };
+        if unsafe { libc::ppoll(std::ptr::null_mut(), 0, &time, &self.previous) } >= 0 {
+            return Ok(());
+        }
+        match io::Error::last_os_error() {
+            error if error.kind() == io::ErrorKind::Interrupted => Ok(()),
+            error => Err(error),
+        }
     }
 }
 
@@ -483,7 +510,7 @@ impl<'a> Stopper<'a> {
             return Ok(None);
         }
         let mut command = Command::new(program);
-        command.args(arguments).env_clear().current_dir(cwd);
+        command.args(arguments).current_dir(cwd);
         command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
         let spawned = environ::check(environ).and_then(|()| started(command, environ, true));
         let mut child = at(spawned, Path::new(program)).map_err(unstarted)?;
@@ -513,7 +540,7 @@ impl<'a> Stopper<'a> {
         let mut pause = process::FIRST_PAUSE;
         loop {
             match child.try_wait() {
-                Ok(Some(status)) => return Ok(process::exit_code(status)),
+                Ok(Some(status)) => return Ok(crate::python::returncode(status)),
                 Ok(None) => {}
                 Err(error) if reaped_elsewhere(&error) => return Ok(0),
                 Err(error) => return Err(error),
@@ -532,7 +559,7 @@ impl<'a> Stopper<'a> {
             }
             let until = self.kill_at.or(self.deadline);
             let left = until.map_or(process::POLL, |until| until.saturating_duration_since(now));
-            blocked.pause(pause.min(left.max(Duration::from_millis(10))));
+            blocked.pause(pause.min(left.max(Duration::from_millis(10))))?;
             pause = (pause * 2).min(process::POLL);
         }
     }

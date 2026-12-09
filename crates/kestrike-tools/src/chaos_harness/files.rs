@@ -32,14 +32,20 @@ static CLOSED: AtomicU8 = AtomicU8::new(0);
 
 extern "C" fn note_closed() {
     for descriptor in 0..3_u8 {
-        // SAFETY: `fcntl` with `F_GETFD` takes two integers and reads no memory of the caller.
-        if unsafe { libc::fcntl(descriptor.into(), libc::F_GETFD) } == -1 {
+        // SAFETY: `fcntl` with `F_GETFD` takes three integers and reads no memory of the caller.
+        // The zero is a `c_ulong`, the operand musl's `fcntl` reads.
+        let status = unsafe { libc::fcntl(descriptor.into(), libc::F_GETFD, 0 as libc::c_ulong) };
+        if status == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF) {
             CLOSED.fetch_or(1 << descriptor, Ordering::SeqCst);
         }
     }
 }
 
-/// The C library calls each function of `.init_array` once, before `main`.
+// SAFETY: the C library calls each function of `.init_array` once, on the main thread, before
+// `main` and so before the Rust runtime starts, in each Linux executable that keeps this entry.
+// `note_closed` takes none of the arguments the C library passes. When `fcntl` returns `-1`,
+// `note_closed` reads the calling thread's `errno` and sets the descriptor's bit in `CLOSED`
+// only for `EBADF`. It allocates nothing and writes to no standard stream.
 #[used]
 #[unsafe(link_section = ".init_array")]
 static NOTE_CLOSED: extern "C" fn() = note_closed;

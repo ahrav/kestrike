@@ -533,7 +533,7 @@ fn nested(under: &str, groups: usize) -> (Tree, Root) {
 
 /// Each frozen-script walk's nesting limit depends on its call depth. One additional group
 /// triggers `RecursionError`. The limits are: `elsewhere` at the
-/// run's end 992, `elsewhere` at the root's admission 991, `restore` and `attempts_left` 990.
+/// run's end 993, `elsewhere` at the root's admission 992, `restore` and `attempts_left` 991.
 /// The script's functions ran on the same plain trees under `python3 -I -B`.
 #[test]
 fn a_walk_ends_in_the_scripts_recursion_error_at_the_nesting_the_scripts_walk_ends_at() {
@@ -554,34 +554,46 @@ fn a_walk_ends_in_the_scripts_recursion_error_at_the_nesting_the_scripts_walk_en
         Fault::Shape("RecursionError", Text::from(words))
     };
     let walks = move || {
-        let (_tree, root) = nested("root/sweep", 991);
-        assert_eq!(root.elsewhere(&BTreeSet::new()), Ok(0), "992 groups");
         let (_tree, root) = nested("root/sweep", 992);
-        assert_eq!(root.elsewhere(&BTreeSet::new()), Err(deep()), "993 groups");
-        let (tree, root) = nested("root/sweep", 990);
-        drop(root);
-        assert!(tree.root().is_ok(), "991 groups at the admission");
+        assert_eq!(root.elsewhere(&BTreeSet::new()), Ok(0), "993 groups");
+        let (_tree, root) = nested("root/sweep", 993);
+        assert_eq!(root.elsewhere(&BTreeSet::new()), Err(deep()), "994 groups");
         let (tree, root) = nested("root/sweep", 991);
+        drop(root);
+        assert!(tree.root().is_ok(), "992 groups at the admission");
+        let (tree, root) = nested("root/sweep", 992);
         drop(root);
         let head = "the harness failed: RecursionError: maximum recursion depth exceeded";
         let refused = refusal(tree.root());
         assert_eq!(refused, format!("{head} while calling a Python object"));
-        let (tree, root) = nested("root/sweep", 990);
-        let mut counted = BTreeSet::new();
-        assert_eq!(root.restore(&BTreeMap::new(), &mut counted), Ok(Some(0)));
-        assert!(tree.killed("root/sweep/g") && counted.len() == 990);
         let (tree, root) = nested("root/sweep", 991);
         let mut counted = BTreeSet::new();
+        assert_eq!(root.restore(&BTreeMap::new(), &mut counted), Ok(Some(0)));
+        assert!(tree.killed("root/sweep/g") && counted.len() == 991);
+        let (tree, root) = nested("root/sweep", 992);
+        tree.group("root/sweep/a", 2);
+        let mut counted = BTreeSet::from([7]);
         assert_eq!(root.restore(&BTreeMap::new(), &mut counted), Err(deep()));
-        assert!(!tree.killed("root/sweep/g") && counted.is_empty());
-        let (tree, root) = nested("root", 990);
-        let mut counted = BTreeSet::new();
-        assert_eq!(root.attempts_left(&mut counted), Ok(0));
-        assert!(tree.killed("root/g") && counted.len() == 990);
+        assert!(!tree.killed("root/sweep/g") && !tree.killed("root/sweep/a"));
+        assert_eq!(
+            counted,
+            BTreeSet::from([7]),
+            "the walk's fault adds no group"
+        );
         let (tree, root) = nested("root", 991);
         let mut counted = BTreeSet::new();
+        assert_eq!(root.attempts_left(&mut counted), Ok(0));
+        assert!(tree.killed("root/g") && counted.len() == 991);
+        let (tree, root) = nested("root", 992);
+        tree.group("root/a", 2);
+        let mut counted = BTreeSet::from([7]);
         assert_eq!(root.attempts_left(&mut counted), Err(deep()));
-        assert!(!tree.killed("root/g") && counted.is_empty());
+        assert!(!tree.killed("root/g") && !tree.killed("root/a"));
+        assert_eq!(
+            counted,
+            BTreeSet::from([7]),
+            "the walk's fault adds no group"
+        );
     };
     let stack = std::thread::Builder::new().stack_size(256 << 20);
     let walked = stack.spawn(walks).expect("the thread starts").join();

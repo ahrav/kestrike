@@ -221,7 +221,7 @@ impl Judges<'_> {
         command.args(leading).args([&row.tool, name, "--evidence"]);
         command.arg(places.evidence).arg("--receipt");
         command.arg(places.staged(name));
-        command.env_clear().current_dir(self.top);
+        command.current_dir(self.top);
         command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
         let spawned =
             environ::check(self.environ).and_then(|()| started(command, self.environ, false));
