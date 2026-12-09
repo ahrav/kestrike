@@ -8,6 +8,11 @@ use crate::restart::{rerun, started_again};
 
 const STARTED: &str = "KESTRIKE_CHAOS_HARNESS_ALONE";
 
+/// `built` uses the digest from the case's judge table as a stand-in for a source-derived digest.
+pub(crate) fn built(_top: &Path, judge: &super::Judge<'_>) -> Result<String, crate::json::Text> {
+    Ok(judge.digest.to_owned())
+}
+
 /// `absent` returns false for an unreaped zombie because the kernel retains its `/proc` entry.
 pub(crate) fn absent(pid: &str) -> bool {
     match fs::read(Path::new("/proc").join(pid.trim()).join("stat")) {
