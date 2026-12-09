@@ -4392,7 +4392,9 @@ pull request that cites a mutation report, follow
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step
   other than the ones a relative value starts with, and a tool's own
-  `--output` or `--evidence` none. `rust-lane.sh quint`, sharded or not,
+  `--output` or `--evidence` none. The TLC lane checks its evidence directory
+  and the types of its old records before cleaning up or writing evidence.
+  `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
   holds a `..` step or a line feed in its name, is the checkout's top, holds
   a file that a repository above it tracks, holds a Git work tree (a `.git`

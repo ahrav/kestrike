@@ -1,7 +1,9 @@
 use kestrike_tools::json::Value;
 use kestrike_tools::links::Outcome;
 
-use super::support::{MODEL, OUTSIDE, Tree, ended, lines, models_of, object, rows, string};
+use super::support::{
+    MODEL, MODEL_PROBES, OUTSIDE, Tree, ended, lines, models_of, object, rows, string,
+};
 
 #[test]
 fn sandbox_passes() {
@@ -464,7 +466,7 @@ fn a_definition_refusal_can_be_preempted_and_missing_next_skips_two_probes() {
         outcome,
         lines(&["tla/Lifecycle.tla: the model defines no Next"])
     );
-    assert_eq!(probes, 8);
+    assert_eq!(probes, MODEL_PROBES - 2);
 }
 
 #[test]

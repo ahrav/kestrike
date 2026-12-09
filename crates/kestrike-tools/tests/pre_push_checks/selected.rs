@@ -436,6 +436,9 @@ fn each_links_input_runs_its_checks() {
     let cases = [
         (REGISTRY, vec![], true),
         ("tla/Lifecycle.tla", vec![], true),
+        ("tla/Identity.tla", vec![], true),
+        ("tla/Recovery.tla", vec![], true),
+        ("tla/Device.tla", vec![], true),
         ("tla/Other.fixture", vec![], false),
         ("crates/plain.rs", vec![], false),
         ("scripts/judge-verus.py", strings(&SELECTION), true),
