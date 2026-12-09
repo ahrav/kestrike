@@ -57,7 +57,15 @@ fn entries(directory: &Path) -> Result<Vec<(Text, PathBuf)>, Refusal> {
     let failed = |error: io::Error| failed(directory, &error);
     for entry in fs::read_dir(directory).map_err(failed)? {
         let entry = entry.map_err(failed)?;
-        entries.push((locale::decode(&entry.file_name()), entry.path()));
+        // Python addresses a listed entry by the bytes its codec encodes the decoded name to.
+        // Every status call, digest and read of the entry uses that one path, and the listed
+        // bytes where the codec refuses the name.
+        let name = locale::decode(&entry.file_name());
+        let path = match locale::encode(&name) {
+            Ok(spelled) => directory.join(spelled),
+            Err(_) => entry.path(),
+        };
+        entries.push((name, path));
     }
     Ok(entries)
 }

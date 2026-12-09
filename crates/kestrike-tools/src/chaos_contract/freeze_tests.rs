@@ -344,15 +344,16 @@ fn a_walk_ends_where_python_passes_its_recursion_limit() {
     }
     std::fs::create_dir_all(&deepest).expect("992 directories below the entry");
     std::fs::write(deepest.join("f"), b"").expect("a file at the last level");
+    let entry = Text::from("deep");
     let mut found = BTreeSet::new();
-    walked(&top, b"deep", 0, &mut found).expect("992 levels walk");
+    walked(&top, &entry, 0, &mut found).expect("992 levels walk");
     let name = format!("deep{}/f", "/a".repeat(992));
     assert_eq!(
         found.into_iter().collect::<Vec<Text>>(),
         [Text::from(name.as_str())]
     );
     std::os::unix::fs::symlink("/", deepest.join("l")).expect("a link to a directory");
-    let refused = walked(&top, b"deep", 0, &mut BTreeSet::new()).expect_err("a directory there");
+    let refused = walked(&top, &entry, 0, &mut BTreeSet::new()).expect_err("a directory there");
     assert_eq!(
         refused.line().to_string(),
         "validate_contract: the check itself failed and decided nothing: RecursionError: maximum \
@@ -364,7 +365,7 @@ fn a_walk_ends_where_python_passes_its_recursion_limit() {
     deepest.pop();
     std::os::unix::fs::symlink("/", deepest.join("l")).expect("a link to a directory");
     let mut found = BTreeSet::new();
-    walked(&top, b"deep", 0, &mut found).expect("a link at level 991 is a file of the walk");
+    walked(&top, &entry, 0, &mut found).expect("a link at level 991 is a file of the walk");
     assert_eq!(found.len(), 1);
 }
 

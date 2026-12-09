@@ -173,7 +173,9 @@ impl Write for BlocksOnce {
 
 /// The buffer keeps the bytes behind a write that would block, so a descriptor that takes bytes
 /// again by the second flush gets them: a text within the block whole, with the status
-/// unchanged, and the first block of a longer text behind its refusal.
+/// unchanged; the first block of a text the first exit flush writes directly, with the status
+/// unchanged and stderr empty; and the first block of a longer text even when the script reports
+/// `BlockingIOError`.
 #[test]
 fn a_descriptor_that_takes_bytes_again_gets_the_block_the_buffer_kept() {
     let text: Vec<u8> = (b'a'..=b'w').cycle().take(20000).collect();
@@ -182,6 +184,8 @@ fn a_descriptor_that_takes_bytes_again_gets_the_block_the_buffer_kept() {
     for (length, code, err, kept) in [
         (370, 1, "", 370),
         (4096, 1, "", 4096),
+        (4097, 1, "", 4096),
+        (8191, 1, "", 4096),
         (8193, 2, refused, 4096),
         (20000, 2, refused, 4096),
     ] {
@@ -325,4 +329,34 @@ fn a_refusal_that_fails_on_standard_output_is_the_handler_s_line() {
     let mut standard = Standard::new(streams(Some(&mut full), None));
     assert_eq!(standard.refuse(&handled), 1);
     assert_eq!(standard.finish(1), 1);
+}
+
+/// Python's `print` writes a refusal on standard output as two texts, the line and then its line
+/// feed. Writing a 1,024-byte line containing a line feed triggers a flush on a terminal; where
+/// that flush fails, the line stays in the buffer with no line feed behind it, and the handler's
+/// line follows it once the descriptor takes bytes again.
+#[test]
+fn a_refusal_on_standard_output_is_the_line_and_then_its_line_feed() {
+    let lead = "validate_contract: ".len();
+    let words = format!("{}\n{}", "a".repeat(500), "b".repeat(1024 - 501 - lead));
+    let raised = Refusal::fatal(Text::from(words.as_str()));
+    let line = raised.line().to_string();
+    assert_eq!(line.len(), 1024);
+    let mut once = FailsOnce::default();
+    let streams = Streams {
+        out: Some(&mut once),
+        err: None,
+        block: 1024,
+        lines: true,
+    };
+    let mut standard = Standard::new(streams);
+    assert_eq!(standard.refuse(&raised), 2);
+    assert_eq!(standard.finish(2), 2);
+    assert_eq!(
+        String::from_utf8(once.taken).expect("UTF-8"),
+        format!(
+            "{line}validate_contract: the check itself failed and decided nothing: OSError: \
+             [Errno 28] No space left on device\n"
+        )
+    );
 }
