@@ -75,12 +75,46 @@ fn wide(text: &str, at: usize) -> Raised {
     )
 }
 
+/// `open_at` counts the arrays and objects of `text` that stand open at the byte offset `end`.
+fn open_at(text: &str, end: usize) -> usize {
+    let mut open: usize = 0;
+    let mut quoted = false;
+    let mut bytes = text.bytes().take(end);
+    while let Some(byte) = bytes.next() {
+        match (quoted, byte) {
+            (true, b'\\') => {
+                bytes.next();
+            }
+            (_, b'"') => quoted = !quoted,
+            (false, b'[' | b'{') => open += 1,
+            (false, b']' | b'}') => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    open
+}
+
+/// `scanner` gives the `RecursionError` Python raises in the place of a decode error its C scanner
+/// builds with `open` arrays and objects open, where `depth` fit under the recursion limit. The
+/// Python 3.9.25 C scanner raises `RecursionError` with 991, 992 or 993 arrays open and the decode
+/// error with 990 where 993 fit.
+fn scanner(open: usize, depth: usize) -> Option<Raised> {
+    let words = match depth.checked_sub(open)? {
+        0 | 2 => "maximum recursion depth exceeded while calling a Python object",
+        1 => "maximum recursion depth exceeded",
+        _ => return None,
+    };
+    Some(Raised::new("RecursionError", words))
+}
+
 /// `raised` gives the exception for `text`, which the reader read (`refused` is `None`) or refused
 /// with an error, where `depth` nested arrays and objects fit under the recursion limit.
 /// `raised` returns `RecursionError` when [`first_deep`] finds an excess and `refused` is `None`,
 /// the excess precedes `error.offset()`, or `error.reason()` is `json::DEPTH_REASON`.
-/// For other refusals, `raised` returns `ValueError` for `json::DIGITS_REASON`, `JSONDecodeError`
-/// when [`json_decode_text`] supplies a message, and `ValueError` with `error.to_string()` otherwise.
+/// For other refusals, `raised` returns `ValueError` for `json::DIGITS_REASON`, the `RecursionError`
+/// from [`scanner`] when it returns `Some` and `error.reason()` differs from `"expected a value"`,
+/// `"expected a digit"`, and `"text after the value"`, `JSONDecodeError` when [`json_decode_text`]
+/// supplies a message, and `ValueError` with `error.to_string()` otherwise.
 /// It gives `None` for a text that was read and fits.
 pub fn raised(text: &str, refused: Option<&json::Error>, depth: usize) -> Option<Raised> {
     let excess = first_deep(text, depth);
@@ -94,6 +128,16 @@ pub fn raised(text: &str, refused: Option<&json::Error>, depth: usize) -> Option
     }
     if error.reason() == json::DIGITS_REASON {
         return Some(wide(text, error.offset()));
+    }
+    let unwound = [
+        "expected a value",
+        "expected a digit",
+        "text after the value",
+    ];
+    if !unwound.contains(&error.reason())
+        && let Some(raised) = scanner(open_at(text, error.offset()), depth)
+    {
+        return Some(raised);
     }
     Some(match json_decode_text(text, error) {
         Some(words) => Raised::new("JSONDecodeError", words),

@@ -208,6 +208,34 @@ fn shape_refuses_a_schema_of_true_and_an_id_in_two_sections() {
 }
 
 #[test]
+fn quoted_values_escape_a_code_point_python_3_9_leaves_unassigned() {
+    let ledger = format!(
+        "{{\"\u{378}new\u{323b0}\": 1, \"invariants\": [{{\"id\": [\"{}\", \"tail-of-the-label\"]}}],
+          \"scenarios\": [{{\"id\": \"s\", \"invariants\": [[\"\u{378}\", {{\"\u{e0080}\": 1.5}}]]}}]}}",
+        "\u{378}".repeat(30)
+    );
+    let mut checker = checker(&ledger, None);
+    checker.shape();
+    checker.scenario_rows().expect("no refusal");
+    checker
+        .judge(
+            Some(&Text::from("a")),
+            &Value::String(Text::from("../\u{378}x a")),
+        )
+        .expect("no refusal");
+    let found = findings(&checker);
+    for line in [
+        "ledger: unknown-field: top field '\\u0378new\\U000323b0' is not part of the schema",
+        "['\\u0378\\u0378\\u0378\\u0378\\u0378\\u0378\\u: bad-id: a invariants id must be lowercase \
+         words joined by hyphens",
+        "s: unknown-invariant: ['\\u0378', {'\\U000e0080': 1.5}] is not an invariant row",
+        "a: bad-judge-path: '../\\u0378x' must be a path inside the repository with no `..`",
+    ] {
+        assert!(found.iter().any(|one| one == line), "{line}: {found:?}");
+    }
+}
+
+#[test]
 fn fences_check_each_element_and_read_a_non_object_as_empty() {
     let mut checker = checker(
         r#"{"fences": [{"id": "f", "text": "t", "enforced_by": " ", "extra": 1,
