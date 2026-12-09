@@ -600,6 +600,29 @@ fn a_closing_line_in_the_output_of_a_passing_case_fails_the_case() {
 }
 
 #[test]
+fn a_declared_input_whose_name_is_no_utf_8_is_read_and_forwarded_by_its_os_form() {
+    let bench = Bench::new(
+        "case-os-name",
+        profile("{}", r#"{"inputs":["KESTRIKE_\udcff"]}"#),
+    );
+    let seen = format!("/usr/bin/env > '{}/seen'\nexit 0\n", bench.root());
+    bench.set("then", &seen);
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let name = std::os::unix::ffi::OsStringExt::from_vec(b"KESTRIKE_\xff".to_vec());
+    execution.prepared.environment.push((name, "given".into()));
+    let ran = run(&mut execution, &bench);
+    assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+    assert_eq!(
+        json::text(&ran.get("inputs")),
+        r#"{"KESTRIKE_\udcff":"given"}"#
+    );
+    let seen = fs::read(bench.at("seen")).expect("the case wrote its environment");
+    let mut lines = seen.split(|byte| *byte == b'\n');
+    assert!(lines.any(|line| line == b"KESTRIKE_\xff=given"));
+}
+
+#[test]
 fn a_case_passes_only_with_exit_0_and_one_summary_line_of_the_expected_count() {
     each(&[
         "summary-exit-3",
