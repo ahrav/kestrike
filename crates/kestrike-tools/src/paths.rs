@@ -86,16 +86,22 @@ pub(crate) fn resolve_spelled_text(path: &Text) -> io::Result<Text> {
     Ok(text)
 }
 
-/// `resolve_naming` resolves `path` as [`resolve`] does.
+/// `resolve_naming` resolves `path` as [`resolve`] does, with `links` in the place of [`DEPTH`].
 ///
 /// # Errors
 ///
 /// `resolve_naming` returns the errors of [`resolve`]. Where the walk cannot read a link that
 /// `lstat` reports, the error comes with the bytes the failed `readlink` call was given, the name
 /// Python's `os.readlink` puts in its exception. A [`Loop`] comes with the bytes of the resolved
-/// path whose lookup met the loop.
-pub(crate) fn resolve_naming(path: &Path) -> Result<PathBuf, (io::Error, Option<Vec<u8>>)> {
-    let mut unread = None;
+/// path whose lookup met the loop. Links that nest more than `links` deep give a [`Nested`].
+pub(crate) fn resolve_naming(
+    path: &Path,
+    links: usize,
+) -> Result<PathBuf, (io::Error, Option<Vec<u8>>)> {
+    let mut naming = Naming {
+        links,
+        unread: None,
+    };
     let parsed = parsed(path.as_os_str().as_bytes());
     let seen = &mut HashMap::new();
     let walked = walk_naming(
@@ -105,11 +111,11 @@ pub(crate) fn resolve_naming(path: &Path) -> Result<PathBuf, (io::Error, Option<
         0,
         Mode::Lenient,
         BYTES,
-        &mut unread,
+        &mut naming,
     );
     let (joined, _) = match walked {
         Ok(walked) => walked,
-        Err(error) => return Err((error, unread)),
+        Err(error) => return Err((error, naming.unread)),
     };
     let absolute = if joined.starts_with(b"/") {
         joined
@@ -154,6 +160,27 @@ impl fmt::Display for Loop {
 }
 
 impl std::error::Error for Loop {}
+
+/// The error of a walk whose links nest past its limit, which a caller tells from the other errors
+/// of kind `Other` by its type.
+#[derive(Debug)]
+pub(crate) struct Nested(String);
+
+impl fmt::Display for Nested {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Nested {}
+
+/// The limit [`walk_naming`] is given and the name it gives beside its result.
+struct Naming {
+    /// `links` limits how deeply the walk may nest link targets.
+    links: usize,
+    /// The bytes a failed `readlink` call was given.
+    unread: Option<Vec<u8>>,
+}
 
 /// `unlooped` returns `path` unless its metadata lookup reports `ELOOP`. The error names `path` as
 /// `text` writes it.
@@ -506,7 +533,18 @@ fn walk(
     mode: Mode,
     spelling: Spelling,
 ) -> io::Result<(Vec<u8>, bool)> {
-    walk_naming(path, rest, seen, depth, mode, spelling, &mut None)
+    walk_naming(
+        path,
+        rest,
+        seen,
+        depth,
+        mode,
+        spelling,
+        &mut Naming {
+            links: DEPTH,
+            unread: None,
+        },
+    )
 }
 
 /// `walk_naming` resolves `rest` from `path` and returns the result with `true`, or, after meeting a link that is
@@ -514,8 +552,9 @@ fn walk(
 /// maps each link met so far to its resolved path, or to `None` while that link is being resolved.
 /// `path`, `rest`, the keys of `seen` and the result are in `spelling`, whose `os` gives the bytes of each
 /// `lstat` and `readlink` call and whose `spelled` converts the target returned by `read_link`. The
-/// nesting error names the bytes of the `lstat` call. Where a `readlink` call fails, `unread` takes
-/// the bytes the call was given.
+/// nesting error, a [`Nested`], names the bytes of the `lstat` call that met a link with
+/// `naming.links` links entered. Where a `readlink` call fails, `naming.unread` takes the bytes the
+/// call was given.
 fn walk_naming(
     mut path: Vec<u8>,
     mut rest: &[u8],
@@ -523,7 +562,7 @@ fn walk_naming(
     depth: usize,
     mode: Mode,
     spelling: Spelling,
-    unread: &mut Option<Vec<u8>>,
+    naming: &mut Naming,
 ) -> io::Result<(Vec<u8>, bool)> {
     if let Some(stripped) = rest.strip_prefix(b"/") {
         rest = stripped;
@@ -570,23 +609,24 @@ fn walk_naming(
             Some(None) => return Ok((join(&next, rest), false)),
             None => {}
         }
-        if depth >= DEPTH {
-            return Err(io::Error::other(format!(
-                "links nest more than {DEPTH} deep at {}",
+        if depth >= naming.links {
+            return Err(io::Error::other(Nested(format!(
+                "links nest more than {} deep at {}",
+                naming.links,
                 String::from_utf8_lossy(&named)
-            )));
+            ))));
         }
         let target = match std::fs::read_link(OsStr::from_bytes(&named)) {
             Ok(target) => target,
             Err(error) => {
-                *unread = Some(named.into_owned());
+                naming.unread = Some(named.into_owned());
                 return Err(error);
             }
         };
         let target = (spelling.spelled)(target.into_os_string());
         seen.insert(next.clone(), None);
         let (resolved, complete) =
-            walk_naming(path, &target, seen, depth + 1, mode, spelling, unread)?;
+            walk_naming(path, &target, seen, depth + 1, mode, spelling, naming)?;
         if !complete {
             return Ok((join(&resolved, rest), false));
         }
