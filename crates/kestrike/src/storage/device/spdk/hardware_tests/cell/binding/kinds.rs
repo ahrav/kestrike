@@ -434,12 +434,13 @@ impl Local {
     }
 }
 
-/// `Restoring` passes a `driver_override` write of the recorded address in two states of that address's driver link. With no driver and ahead of its own kernel-driver bind, it passes the kernel driver's name. On the kernel driver, it passes the admitted record's saved override while `local.holds(record)` is true.
+/// `Restoring` carries the writes of the product's release on the handoff copy and limits them to the admitted record's address and to that record's `driver_override` values. It writes the saved override of a function on the kernel driver only while `local.holds(record)` is true.
 struct Restoring<'r, K> {
     local: &'r Local,
     record: &'r Recorded,
     kernel: K,
     bound: Cell<bool>,
+    unbound: Cell<bool>,
 }
 
 impl<'r, K: Kernel> Restoring<'r, K> {
@@ -449,11 +450,17 @@ impl<'r, K: Kernel> Restoring<'r, K> {
             record,
             kernel,
             bound: Cell::new(false),
+            unbound: Cell::new(false),
         }
     }
 }
 
+const UNFIT: &str = "the override does not fit the driver link of the recorded address";
+const UNTAKEN: &str = "the override does not fit the driver link of the recorded address; the kernel driver's bind behind the guard's unbind does not show on the driver link, and the saved override stays unwritten";
+const HIDDEN: &str = "the override does not fit the driver link of the recorded address; the recorded device does not show, and the saved override stays unwritten";
+
 impl<K: Kernel> Kernel for Restoring<'_, K> {
+    /// `write` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded function's `driver_override`, `write` accepts `KERNEL_DRIVER` when the driver link shows an unbound function and `self` has yet to bind it. When the link shows the kernel driver, `write` accepts the saved override (`"\n"` if absent) while `self.local.holds(self.record)` is true. All other override requests return an error. When `self` previously bound the function and the link shows the kernel driver, `write` writes the saved override before it returns that error, provided `holds` is true. When `self` forwarded the `vfio-pci` unbind, has yet to bind the function and the link shows an unbound function, `write` writes `KERNEL_DRIVER` as the override and the recorded address to the kernel driver's bind file before it returns that error. If a fresh read of the link then shows the kernel driver and `holds` is true, `write` also writes the saved override.
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
         let (host, bdf) = (self.local.host(), self.record.bdf());
         let overrides = path == host.0.pci(bdf).join("driver_override");
@@ -461,25 +468,53 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
             host.0.unbind_file(bind::VFIO),
             host.0.bind_file(KERNEL_DRIVER),
         ];
-        if !(overrides || (value == bdf && controls.iter().any(|file| path == file))) {
+        let control = controls.iter().any(|file| path == file);
+        if !(overrides || control || path.ends_with("driver_override")) {
+            let why = "the write names another control file than the release's two";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        if !(overrides || (control && value == bdf)) {
             let why = "the write names another address than the record's";
             return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
         }
         let saved = self.record.0.original_override.as_deref().unwrap_or("\n");
-        let shown = || match host.0.driver_link(bdf) {
-            Some(None) => !self.bound.get() && value == KERNEL_DRIVER,
-            Some(Some(driver)) if driver == KERNEL_DRIVER => {
-                value == saved && self.local.holds(self.record)
-            }
-            _ => false,
+        let link = host.0.driver_link(bdf);
+        let (fits, on_kernel) = match link.as_ref().map(Option::as_deref) {
+            Some(None) => (!self.bound.get() && value == KERNEL_DRIVER, false),
+            Some(Some(KERNEL_DRIVER)) => (value == saved, true),
+            _ => (false, false),
         };
-        if overrides && !shown() {
+        if overrides && !fits {
+            let mut why = UNFIT;
+            if on_kernel && self.bound.get() {
+                match self.local.holds(self.record) {
+                    true => self.kernel.write(path, saved)?,
+                    false => why = HIDDEN,
+                }
+            } else if link == Some(None) && self.unbound.get() && !self.bound.get() {
+                self.kernel.write(path, KERNEL_DRIVER)?;
+                self.kernel.write(&controls[1], bdf)?;
+                self.bound.set(true);
+                match host.0.driver_link(bdf).flatten().as_deref() {
+                    Some(KERNEL_DRIVER) if self.local.holds(self.record) => {
+                        self.kernel.write(path, saved)?
+                    }
+                    Some(KERNEL_DRIVER) => why = HIDDEN,
+                    _ => why = UNTAKEN,
+                }
+            }
+            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        }
+        if overrides && on_kernel && !self.local.holds(self.record) {
             let why = "the recorded address does not show the recorded device";
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
         self.kernel.write(path, value)?;
         if path == host.0.bind_file(KERNEL_DRIVER) && value == bdf {
             self.bound.set(true);
+        }
+        if path == controls[0].as_path() {
+            self.unbound.set(true);
         }
         Ok(())
     }

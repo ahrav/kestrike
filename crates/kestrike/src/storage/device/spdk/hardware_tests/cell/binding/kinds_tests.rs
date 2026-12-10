@@ -19,7 +19,7 @@ use super::super::{
     moved, serial_admitted, spawn_quiet,
 };
 use super::{Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
-use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding};
+use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding, SysfsKernel};
 use crate::storage::CpuSet;
 
 const INSTANCE_STORAGE: (&str, &str) = ("Amazon EC2 NVMe Instance Storage", "0xcd01");
@@ -1018,11 +1018,10 @@ fn a_release_is_refused_where_the_stated_serial_shows_at_another_address_than_th
         std::fs::rename(&kept, &class).unwrap();
         assert_eq!(local.resolved(LOCAL_SERIAL), Err("NotFound".to_owned()));
         let released = freed(|| local.release(LOCAL_SERIAL, Some(&recorded)));
-        let unshown =
-            "release: override failed: the recorded address does not show the recorded device";
+        let unfit = format!("release: override failed: {UNFIT}");
         let (reached, restored) = match driver {
             Some(_) => ("release: VfioGroup(", "(null)\n"),
-            None => (unshown, "nvme"),
+            None => (unfit.as_str(), "nvme"),
         };
         let refused = released.unwrap_err();
         assert!(refused.starts_with(reached), "{driver:?}: {refused}");
@@ -1514,8 +1513,8 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
  {
     let _quiet = spawn_quiet();
     let elsewhere = "release: override failed: the write names another address than the record's";
-    let unshown =
-        "release: override failed: the recorded address does not show the recorded device";
+    let unfit = format!("release: override failed: {UNFIT}");
+    let unfit = unfit.as_str();
     type Change = fn(&mut NvmeBinding);
     let rows: [(&str, Option<Change>, &str, &str); 5] = [
         ("removed", None, "release: Mappings(", "nvme"),
@@ -1537,13 +1536,13 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         (
             "another override",
             Some(|nvme| nvme.original_override = Some("pci-stub".to_owned())),
-            unshown,
+            unfit,
             "nvme",
         ),
         (
             "another original driver, which holds the function",
             Some(|nvme| nvme.original_driver = "uio_pci_generic".to_owned()),
-            unshown,
+            unfit,
             "uio_pci_generic",
         ),
     ];
@@ -1620,7 +1619,7 @@ fn an_override_write_behind_the_release_s_own_bind_needs_the_recorded_device_sho
         if !linked {
             std::fs::remove_file(&link).unwrap();
         }
-        let found = super::Restoring::of(&handed.local, &handed.recorded, crate::bind::SysfsKernel);
+        let found = super::Restoring::of(&handed.local, &handed.recorded, SysfsKernel);
         let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
         let first = found.write(&handed.attribute, "nvme");
         let first = first.map_err(|refused| refused.kind());
@@ -1658,7 +1657,7 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
     use crate::bind::Kernel;
     let handed = Handed::new();
     let sys = handed.cell.host.sys();
-    let found = super::Restoring::of(&handed.local, &handed.recorded, crate::bind::SysfsKernel);
+    let found = super::Restoring::of(&handed.local, &handed.recorded, SysfsKernel);
     let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
     let refused = |path: &PathBuf, value: &str| found.write(path, value).map_err(|why| why.kind());
     let unshown = Err(std::io::ErrorKind::InvalidData);
@@ -1697,6 +1696,264 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
     std::os::unix::fs::symlink(&driver, &link).unwrap();
     assert_eq!(refused(&handed.attribute, "\n"), Ok(()));
     assert_eq!(read(&handed.attribute), "\n");
+}
+
+/// `Moved` stands in for the kernel behind the sysfs writer. A write of an address to a driver's `unbind` file removes that function's driver link, and a write to a driver's `bind` file links the function to that driver when `binds` is set.
+struct Moved {
+    devices: PathBuf,
+    binds: bool,
+}
+
+impl crate::bind::Kernel for Moved {
+    fn write(&self, path: &Path, value: &str) -> std::io::Result<()> {
+        SysfsKernel.write(path, value)?;
+        let link = self.devices.join(value).join("driver");
+        match path.file_name().and_then(|name| name.to_str()) {
+            Some("unbind") => std::fs::remove_file(link),
+            Some("bind") if self.binds => std::os::unix::fs::symlink(path.parent().unwrap(), link),
+            _ => Ok(()),
+        }
+    }
+
+    fn start<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> std::io::Result<Box<dyn crate::bind::Started + 'k>> {
+        SysfsKernel.start(program, args)
+    }
+
+    fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> std::io::Result<()> {
+        SysfsKernel.solicit(netdev, hop)
+    }
+
+    fn settle(&self, interval: std::time::Duration) {
+        SysfsKernel.settle(interval);
+    }
+
+    fn now(&self) -> std::time::Instant {
+        SysfsKernel.now()
+    }
+
+    fn open_group(&self, path: &Path) -> std::io::Result<std::fs::File> {
+        SysfsKernel.open_group(path)
+    }
+
+    fn group_status(&self, group: &std::fs::File) -> std::io::Result<u32> {
+        SysfsKernel.group_status(group)
+    }
+
+    fn open_device(&self, node: &Path, claim: bool) -> std::io::Result<std::fs::File> {
+        SysfsKernel.open_device(node, claim)
+    }
+
+    fn device_geometry(&self, device: &std::fs::File) -> std::io::Result<(u32, u64)> {
+        SysfsKernel.device_geometry(device)
+    }
+
+    fn block_size(&self, device: &std::fs::File) -> std::io::Result<u32> {
+        SysfsKernel.block_size(device)
+    }
+
+    fn set_block_size(&self, device: &std::fs::File, size: u32) -> std::io::Result<()> {
+        SysfsKernel.set_block_size(device, size)
+    }
+
+    fn sync_device(&self, device: &std::fs::File) -> std::io::Result<()> {
+        SysfsKernel.sync_device(device)
+    }
+}
+
+impl Handed {
+    /// `relinked` moves the recorded function's driver link to `driver`, or removes it for `None`.
+    fn relinked(&self, driver: Option<&str>) {
+        std::fs::remove_file(self.attribute.with_file_name("driver")).unwrap();
+        if let Some(driver) = driver {
+            on_driver(&self.cell.host, BDF, driver);
+        }
+    }
+
+    fn kernel(&self, binds: bool) -> Moved {
+        Moved {
+            devices: self.cell.host.sys().join("bus/pci/devices"),
+            binds,
+        }
+    }
+
+    fn driver(&self) -> Option<String> {
+        let name = |link: PathBuf| link.file_name()?.to_str().map(str::to_owned);
+        self.cell.driver().and_then(name)
+    }
+
+    fn control(&self, file: &str) -> PathBuf {
+        self.cell.host.sys().join("bus/pci/drivers").join(file)
+    }
+
+    /// `unshown` restates the controller's serial, so that the stated serial resolves nowhere.
+    fn unshown(&self) {
+        let serial = self.cell.host.sys().join("class/nvme/nvme1/serial");
+        std::fs::write(serial, format!("{SPARE_SERIAL:<20}\n")).unwrap();
+    }
+}
+
+const UNFIT: &str = "the override does not fit the driver link of the recorded address";
+const UNSHOWN: &str = "the recorded address does not show the recorded device";
+
+/// A release that starts on `vfio-pci` moves the function to the kernel driver through the guard. Behind that bind, the guard refuses every override but the admitted record's saved one, and writes the saved one ahead of the refusal while the stated serial resolves to the recorded device. Where it does not, the override keeps the kernel driver's name.
+#[test]
+fn an_override_refused_behind_the_guard_s_own_bind_leaves_the_saved_one_where_the_recorded_device_shows()
+ {
+    use crate::bind::Kernel;
+    let hidden = format!(
+        "{UNFIT}; the recorded device does not show, and the saved override stays unwritten"
+    );
+    let rows = [
+        ("\n", true, None, "\n"),
+        ("pci-stub", true, Some(UNFIT), "\n"),
+        ("nvme", true, Some(UNFIT), "\n"),
+        ("pci-stub", false, Some(hidden.as_str()), "nvme"),
+        ("\n", false, Some(UNSHOWN), "nvme"),
+    ];
+    for (last, shown, refusal, left) in rows {
+        let row = format!("{last:?} {shown}");
+        let handed = Handed::new();
+        handed.relinked(Some("vfio-pci"));
+        let record = handed.cell.record();
+        let guard = super::Restoring::of(&handed.local, &handed.recorded, handed.kernel(true));
+        guard
+            .write(&handed.control("vfio-pci/unbind"), BDF)
+            .unwrap();
+        assert_eq!(handed.driver(), None, "{row}");
+        guard.write(&handed.attribute, "nvme").unwrap();
+        guard.write(&handed.control("nvme/bind"), BDF).unwrap();
+        assert_eq!(handed.driver().as_deref(), Some("nvme"), "{row}");
+        if !shown {
+            handed.unshown();
+        }
+        let written = guard.write(&handed.attribute, last);
+        let held = handed.device();
+        assert_eq!(held.2, left, "{row}: the override behind the last write");
+        let written = written.map_err(|refused| (refused.kind(), refused.to_string()));
+        let refusal = refusal.map(|why| (std::io::ErrorKind::InvalidData, why.to_owned()));
+        assert_eq!(written.err(), refusal, "{row}");
+        assert_eq!(handed.driver().as_deref(), Some("nvme"), "{row}");
+        assert!(record.is_some() && held.0 == record, "{row}");
+    }
+}
+
+/// Behind the `vfio-pci` unbind the guard forwarded, with its own bind pending, a refused override ends with the admitted record's restore: the kernel driver's name as the override, the recorded address to the kernel driver's bind file, and the saved override once the driver link shows the kernel driver and the stated serial resolves to the recorded device. Every other refusal writes nothing.
+#[test]
+fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore()
+ {
+    use crate::bind::Kernel;
+    let untaken = format!(
+        "{UNFIT}; the kernel driver's bind behind the guard's unbind does not show on the driver link, and the saved override stays unwritten"
+    );
+    let hidden = format!(
+        "{UNFIT}; the recorded device does not show, and the saved override stays unwritten"
+    );
+    let read = |path: &Path| std::fs::read_to_string(path).ok();
+    let refused = |written: std::io::Result<()>| {
+        let refused = written.unwrap_err();
+        (refused.kind(), refused.to_string())
+    };
+    let unfit = |why: &str| (std::io::ErrorKind::InvalidData, why.to_owned());
+    let rows = [
+        (true, true, UNFIT, Some("nvme"), "\n"),
+        (false, true, untaken.as_str(), None, "nvme"),
+        (true, false, hidden.as_str(), Some("nvme"), "nvme"),
+    ];
+    for (binds, shown, why, link, left) in rows {
+        let row = format!("{binds} {shown}");
+        let handed = Handed::new();
+        handed.relinked(Some("vfio-pci"));
+        if !shown {
+            handed.unshown();
+        }
+        let record = handed.cell.record();
+        let bind = handed.control("nvme/bind");
+        let guard = super::Restoring::of(&handed.local, &handed.recorded, handed.kernel(binds));
+        guard
+            .write(&handed.control("vfio-pci/unbind"), BDF)
+            .unwrap();
+        let substituted = guard.write(&handed.attribute, "uio_pci_generic");
+        let held = handed.device();
+        assert_eq!(held.2, left, "{row}: the override behind the refusal");
+        assert_eq!(read(&bind).as_deref(), Some(BDF), "{row}: the bind's write");
+        assert_eq!(handed.driver().as_deref(), link, "{row}");
+        assert_eq!(refused(substituted), unfit(why), "{row}");
+        assert!(record.is_some() && held.0 == record, "{row}");
+        let again = guard.write(&handed.attribute, "uio_pci_generic");
+        assert_eq!(refused(again).0, std::io::ErrorKind::InvalidData, "{row}");
+        assert_eq!(read(&bind).as_deref(), Some(BDF), "{row}: one bind");
+    }
+
+    let handed = Handed::new();
+    handed.relinked(None);
+    let guard = super::Restoring::of(&handed.local, &handed.recorded, handed.kernel(true));
+    let ahead = guard.write(&handed.attribute, "uio_pci_generic");
+    assert_eq!(refused(ahead), unfit(UNFIT), "unbound ahead of the guard");
+    assert_eq!(read(&handed.control("nvme/bind")), None);
+    assert_eq!(
+        (handed.driver(), handed.device().2.as_str()),
+        (None, "(null)\n")
+    );
+
+    let handed = Handed::new();
+    handed.relinked(Some("vfio-pci"));
+    let guard = super::Restoring::of(&handed.local, &handed.recorded, handed.kernel(true));
+    guard
+        .write(&handed.control("vfio-pci/unbind"), BDF)
+        .unwrap();
+    std::fs::write(handed.attribute.with_file_name("driver"), "").unwrap();
+    let unread = guard.write(&handed.attribute, "uio_pci_generic");
+    assert_eq!(refused(unread), unfit(UNFIT), "a link that cannot be read");
+    assert_eq!(read(&handed.control("nvme/bind")), None);
+    assert_eq!(handed.device().2, "(null)\n");
+}
+
+/// A handoff copy replaced with another saved override, on a function with no driver, takes the release through its own kernel-driver bind to a refusal at the copy's override. The function ends on the kernel driver under the admitted record's saved override, the record stands, and the next release removes it.
+#[test]
+fn a_handoff_copy_with_another_override_behind_the_release_s_own_bind_ends_under_the_admitted_one()
+{
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    handed.relinked(None);
+    let (state, host) = (&handed.cell.state, &handed.cell.host);
+    let aside = state.with_file_name("aside");
+    std::fs::create_dir(&aside).unwrap();
+    let altered = changed(&Record::local().approved_on(host), |nvme| {
+        nvme.original_override = Some("pci-stub".to_owned());
+    });
+    altered.write(&aside);
+    let (staged, copy) = (mappings_path(&aside), mappings_path(&state.join(HANDOFF)));
+    let before = (handed.cell.record(), listing(state));
+    let mut pending = true;
+    let swap = move |step: RecordStep| {
+        if pending && step == RecordStep::DirectorySync && copy.exists() {
+            std::fs::rename(&staged, &copy).unwrap();
+            pending = false;
+        }
+    };
+    let release = || {
+        let (lock, kernel) = (handed.cell.lock(), handed.kernel(true));
+        (handed.local).released_through(lock, LOCAL_SERIAL, Some(&handed.recorded), kernel)
+    };
+    let (released, _) = scripted(Vec::new(), Box::new(swap), release);
+    let refused = released.unwrap_err();
+    assert_eq!(handed.device().2, "\n", "the override behind the refusal");
+    assert_eq!(handed.driver().as_deref(), Some("nvme"));
+    let unfit = format!("release: override failed: {UNFIT}");
+    assert!(refused.starts_with(&unfit), "{refused}");
+    assert!(before.0.is_some());
+    assert_eq!((handed.cell.record(), listing(state)), before);
+    let lock = handed.cell.lock();
+    let next = Owner::release_under(&handed.local, lock, LOCAL_SERIAL, Some(&handed.recorded));
+    assert_eq!(next.as_ref(), Ok(&handed.recorded));
+    assert_eq!(
+        (handed.cell.record(), handed.device().2.as_str()),
+        (None, "\n")
+    );
 }
 
 #[test]
@@ -1948,39 +2205,30 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
                 "host.0.unbind_file(bind::VFIO),host.0.bind_file(KERNEL_DRIVER),",
             ),
             (
-                "letcontrol=controls.iter().any(|file|path==file);\
-                 if!(overrides||control||path.ends_with(\"\"))\
-                 {letwhy=\"\";returnErr(io::Error::new(io::ErrorKind::InvalidInput,why));}\
-                 if!(overrides||(control&&value==bdf)){",
-                "if!(overrides||(value==bdf&&controls.iter().any(|file|path==file))){",
+                "letlink=self.host.0.driver_link(bdf);",
+                "letlink=host.0.driver_link(bdf);",
             ),
             (
-                "letlink=self.host.0.driver_link(bdf);\
-                 let(fits,on_kernel)=matchlink.as_ref().map(Option::as_deref){\
-                 Some(None)=>(!self.bound.get()&&value==KERNEL_DRIVER,false),\
-                 Some(Some(KERNEL_DRIVER))=>(value==saved,true),_=>(false,false),};\
-                 ifoverrides&&!fits\
-                 {letmutwhy=\"\";\
-                 ifon_kernel&&self.bound.get(){self.kernel.write(path,saved)?;}\
-                 elseiflink==Some(None)&&self.unbound.get()&&!self.bound.get()\
-                 {self.kernel.write(path,KERNEL_DRIVER)?;\
-                 self.kernel.write(&controls[1],bdf)?;self.bound.set(true);\
-                 matchself.host.0.driver_link(bdf).flatten().as_deref()\
-                 {Some(KERNEL_DRIVER)=>self.kernel.write(path,saved)?,_=>{why=\"\"}}}\
-                 returnErr(io::Error::new(io::ErrorKind::InvalidData,why));}\
-                 letstanding=overrides&&!self.bound.get()&&on_kernel;\
+                "letmutwhy=\"\";ifon_kernel&&self.bound.get(){self.kernel.write(path,saved)?;}",
+                "letmutwhy=UNFIT;ifon_kernel&&self.bound.get(){matchself.local.holds(self.record)\
+                 {true=>self.kernel.write(path,saved)?,false=>why=HIDDEN,}}",
+            ),
+            (
+                "matchself.host.0.driver_link(bdf).flatten().as_deref()\
+                 {Some(KERNEL_DRIVER)=>self.kernel.write(path,saved)?,_=>{why=\"\"}}",
+                "matchhost.0.driver_link(bdf).flatten().as_deref()\
+                 {Some(KERNEL_DRIVER)ifself.local.holds(self.record)=>{self.kernel.write(path,saved)?}\
+                 Some(KERNEL_DRIVER)=>why=HIDDEN,_=>why=UNTAKEN,}",
+            ),
+            (
+                "letstanding=overrides&&!self.bound.get()&&on_kernel;\
                  ifstanding&&!self.host.holds(self.record){",
-                "letshown=||matchhost.0.driver_link(bdf){\
-                 Some(None)=>!self.bound.get()&&value==KERNEL_DRIVER,\
-                 Some(Some(driver))ifdriver==KERNEL_DRIVER=>\
-                 {value==saved&&self.local.holds(self.record)}_=>false,};\
-                 ifoverrides&&!shown(){",
+                "ifoverrides&&on_kernel&&!self.local.holds(self.record){",
             ),
             (
                 "self.host.0.bind_file(KERNEL_DRIVER)",
                 "host.0.bind_file(KERNEL_DRIVER)",
             ),
-            ("ifpath==controls[0].as_path(){self.unbound.set(true);}", ""),
         ],
     );
     let ours = "let (host, bdf) = (self.local.host(), self.record.bdf());";
