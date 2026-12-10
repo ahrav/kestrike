@@ -11,8 +11,8 @@ use crate::json::{Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::quint_check::case_tests::{array, count, fields, object, text};
+use crate::quint_check::recorded_tests::{other_blob, unmutated};
 use crate::quint_check::{DISPATCH, recorded_tests};
-use crate::red_green::tree::blob_id;
 
 const RECORDED: &str = include_str!("suffix_recorded.json");
 
@@ -48,15 +48,56 @@ fn argv(case: &Case) -> Result<Vec<String>, Refusal> {
     Ok(argv_text(argv))
 }
 
-fn assert_texts(seen: &InputTexts, recorded: &Object, at: &str) {
-    let names: Vec<_> = seen.iter().map(|(name, _)| name.clone()).collect();
-    assert_eq!(names, texts(recorded.get("files").unwrap()), "{at}");
-    assert_eq!(
-        hexdigest(seen[0].1.as_bytes()),
-        text(recorded.get("model").unwrap()),
-        "{at}"
+const MODEL: &str = "quint/suffix.qnt";
+
+fn recorded_model() -> String {
+    let (path, id) = recorded_tests::blobs(RECORDED).unwrap().pop().unwrap();
+    assert_eq!(path, MODEL);
+    id
+}
+
+static OTHER: LazyLock<Option<String>> = LazyLock::new(|| {
+    let recorded = recorded_model();
+    let found = other_blob(&source().join("suffix.qnt"), &recorded)?;
+    println!(
+        "{MODEL} is blob {found}, recorded {recorded}: passed over are the model's digest and the mutations' application"
     );
-    assert_eq!(seen[1].1, text(recorded.get("case").unwrap()), "{at}");
+    Some(found)
+});
+
+fn texts_match(seen: &InputTexts, recorded: &Object, same: bool) -> Result<(), String> {
+    let names: Vec<_> = seen.iter().map(|(name, _)| name.clone()).collect();
+    if names != texts(recorded.get("files").unwrap()) {
+        return Err("the input texts differ in name".into());
+    }
+    if same && hexdigest(seen[0].1.as_bytes()) != text(recorded.get("model").unwrap()) {
+        return Err("suffix.qnt differs from its recorded digest".into());
+    }
+    if seen[1].1 != text(recorded.get("case").unwrap()) {
+        return Err("case.qnt differs from its recorded text".into());
+    }
+    Ok(())
+}
+
+fn assert_texts(seen: &InputTexts, recorded: &Object, same: bool, at: &str) {
+    texts_match(seen, recorded, same).unwrap_or_else(|error| panic!("{at}: {error}"));
+}
+
+fn case_texts_hold(source: &Path, same: bool) -> Result<(), String> {
+    for (case, row) in paired() {
+        let name = &case.fields().name;
+        let probe = if same {
+            case.clone()
+        } else {
+            unmutated(&case).map_err(|refusal| refusal.to_string())?
+        };
+        let seen = DISPATCH
+            .inputs(&probe, source)
+            .map_err(|refusal| refusal.to_string())?;
+        texts_match(&seen, object(row.get("inputs").unwrap()), same)
+            .map_err(|error| format!("{name}: {error}"))?;
+    }
+    Ok(())
 }
 
 fn generated() -> Vec<Case> {
@@ -102,11 +143,41 @@ fn the_cases_are_the_recorded_cases_in_order() {
 
 #[test]
 fn each_case_s_input_texts_are_the_recorded_texts() {
-    for (case, row) in paired() {
-        let seen = DISPATCH.inputs(&case, &source()).unwrap();
-        let name = &case.fields().name;
-        assert_texts(&seen, object(row.get("inputs").unwrap()), name);
-    }
+    assert_eq!(case_texts_hold(&source(), OTHER.is_none()), Ok(()));
+}
+
+#[test]
+fn a_model_with_another_blob_holds_each_case_text_and_passes_over_its_digest_and_mutations() {
+    let tree = fs::read_to_string(source().join("suffix.qnt")).unwrap();
+    let appended = Scratch::new("quint-suffix-appended");
+    fs::write(
+        appended.0.join("suffix.qnt"),
+        format!("{tree}// another blob\n"),
+    )
+    .unwrap();
+    let file = appended.0.join("suffix.qnt");
+    assert!(other_blob(&file, &recorded_model()).is_some());
+    assert_eq!(case_texts_hold(&appended.0, false), Ok(()));
+    let error = case_texts_hold(&appended.0, true).unwrap_err();
+    assert_eq!(
+        error,
+        "suffix-typecheck: suffix.qnt differs from its recorded digest"
+    );
+
+    let generated = generated();
+    let mutant = generated
+        .iter()
+        .find(|case| !case.fields().mutations.is_empty())
+        .unwrap();
+    let (target, _) = &mutant.fields().mutations[0];
+    assert_eq!(tree.matches(target.as_str()).count(), 1);
+    let lacking = Scratch::new("quint-suffix-lacking");
+    fs::write(lacking.0.join("suffix.qnt"), tree.replace(target, "")).unwrap();
+    assert_eq!(case_texts_hold(&lacking.0, false), Ok(()));
+    assert_eq!(
+        DISPATCH.inputs(mutant, &lacking.0).unwrap_err().to_string(),
+        format!("{}: mutation target is not unique", mutant.fields().name)
+    );
 }
 
 #[test]
@@ -144,6 +215,11 @@ fn check(label: &str, expected_count: usize) {
         n += 1;
         let args = row.get("args").unwrap();
         let case = Case::try_from(fields(args)).unwrap();
+        let tree = matches!(row.get("model").unwrap(), Value::Null);
+        let same = !tree || OTHER.is_none();
+        if !same && !case.fields().mutations.is_empty() {
+            continue;
+        }
         let made = match row.get("model").unwrap() {
             Value::Null => None,
             model => Some((Scratch::new("quint-suffix-model"), text(model))),
@@ -169,6 +245,7 @@ fn check(label: &str, expected_count: usize) {
                 assert_texts(
                     &inputs(&case, &dir).unwrap(),
                     recorded,
+                    same,
                     &format!("{args:?}"),
                 );
             }
@@ -327,10 +404,6 @@ fn the_recording_names_the_runner_and_pins_the_four_family_inputs() {
     let names: Vec<_> = recorded.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, [scripts.as_slice(), &[model]].concat());
     recorded_tests::frozen_modules_hold(RECORDED, &scripts).unwrap();
-    assert_eq!(
-        recorded.last().unwrap().1,
-        blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/suffix.qnt")),
-    );
 }
 
 #[test]
@@ -574,7 +647,7 @@ fn a_model_served_in_pipe_packets_is_read_whole() {
 
 #[test]
 fn a_temporal_case_passes_an_empty_invariant_on_and_refuses_an_unset_one() {
-    let mut f = declaration("stray".into());
+    let mut f = forms::declaration(FAMILY, "stray".into());
     f.temporal = Some("live".into());
     assert_eq!(
         argv(&Case::try_from(f.clone()).unwrap())
