@@ -3,14 +3,14 @@
 //! changes its row and the path lists that name its script.
 
 use std::collections::BTreeSet;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use regex::Regex;
 
 use crate::classes::{WORD, compiled};
 use crate::judges;
 
-use super::Members;
+use super::{Failure, Members};
 
 /// A check of [`ORDER`]; its order is the run order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -571,21 +571,32 @@ const CHAOS_LIBRARIES: [&str; 3] = [
     "crates/kestrike-tools/src/chaos_judges/",
 ];
 
-pub(super) fn contract_change<S: AsRef<str>>(paths: &[S]) -> bool {
-    chaos_change(paths)
+pub(super) fn contract_change<S: AsRef<str>>(paths: &[S]) -> Result<bool, Failure> {
+    let hashed = harness_inputs()?;
+    Ok(chaos_change(paths)
         || paths.iter().any(|path| {
-            at_or_under(&CHAOS_LIBRARIES, path.as_ref()) || CHAOS_HASHED.contains(path.as_ref())
-        })
+            at_or_under(&CHAOS_LIBRARIES, path.as_ref()) || hashed.contains(path.as_ref())
+        }))
 }
 
-/// The harness digest covers its shared source and build inputs.
-static CHAOS_HASHED: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
-    judges::files("chaos_harness")
-        .expect("the build hashes the harness")
-        .iter()
-        .map(|file| judges::below_top(file))
-        .collect()
-});
+pub(super) static CHAOS_HASHED: OnceLock<Option<BTreeSet<String>>> = OnceLock::new();
+
+pub(super) fn digest_inputs(library: &str) -> Option<BTreeSet<String>> {
+    judges::files(library)
+        .filter(|files| !files.is_empty())
+        .map(|files| files.iter().map(|file| judges::below_top(file)).collect())
+}
+
+pub(super) fn harness_inputs() -> Result<&'static BTreeSet<String>, Failure> {
+    CHAOS_HASHED
+        .get_or_init(|| digest_inputs("chaos_harness"))
+        .as_ref()
+        .ok_or_else(|| {
+            Failure::Refused(
+                "the build lists no source files for the chaos harness digest".to_owned(),
+            )
+        })
+}
 
 /// Whether the tip holds the script of a check that a change to one of its inputs runs only where it is
 /// held. [`super::Plan`] reads each field from the tip, and a field may be
@@ -632,13 +643,17 @@ impl Default for Held {
 /// they read.
 /// A changed path for which [`links_own`] holds selects `Check::LinksSelfTest` at any tip, and a changed
 /// path at or under the directory of [`LINKS_RULES`] selects `Check::Links`.
+///
+/// # Errors
+///
+/// The build must list the inputs to the chaos harness digest.
 pub fn checks_for<S: AsRef<str>>(
     paths: &[S],
     sources: Option<&Members>,
     links: Option<&Members>,
     ignore_changed: bool,
     held: Held,
-) -> Vec<Check> {
+) -> Result<Vec<Check>, Failure> {
     let any = |test: &dyn Fn(&str) -> bool| paths.iter().any(|path| test(path.as_ref()));
     let mut checks = Vec::new();
     if ignore_changed || any(&selection_input) {
@@ -663,7 +678,7 @@ pub fn checks_for<S: AsRef<str>>(
     if any(&links_own) {
         checks.push(Check::LinksSelfTest);
     }
-    let chaos = contract_change(paths);
+    let chaos = contract_change(paths)?;
     if chaos {
         checks.push(Check::Contract);
     }
@@ -687,5 +702,5 @@ pub fn checks_for<S: AsRef<str>>(
     if any(&tla_check_own) || held.tla_check && any(&tla_check_input) {
         checks.push(Check::TlaCheck);
     }
-    checks
+    Ok(checks)
 }

@@ -4,11 +4,53 @@ use std::process::{Command, Stdio};
 use crate::hook::guard::CHAOS_RECORD;
 use crate::hook::members::{Members, link_inputs, verus_sources};
 use crate::hook::reads::spans;
-use crate::hook::table::{Check, Held, LAUNCHER, ORDER, checks_for};
+use crate::hook::table::{Check, Held, LAUNCHER, ORDER};
 use crate::hook::{Plan, account_number, ignored_tests, record_values, shown};
 use crate::restart::{Start, started_again};
 use crate::rust_text::FUNCTION;
 use crate::text::Text;
+
+fn checks_for<S: AsRef<str>>(
+    paths: &[S],
+    sources: Option<&Members>,
+    links: Option<&Members>,
+    ignore_changed: bool,
+    held: Held,
+) -> Vec<Check> {
+    crate::hook::checks_for(paths, sources, links, ignore_changed, held)
+        .expect("the build lists the harness inputs")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_absent_harness_digest_list_refuses_the_push_before_its_checks() {
+    const ROLE: &str = "KESTRIKE_HOOK_MISSING_DIGEST";
+    if let Some(place) = started_again(ROLE) {
+        let missing = crate::hook::table::digest_inputs("absent-harness");
+        assert!(missing.is_none());
+        crate::hook::table::CHAOS_HASHED
+            .set(missing)
+            .expect("a fresh hook process");
+        std::process::exit(i32::from(crate::tools::pre_push_checks::run(&place, &[])));
+    }
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command
+        .args([
+            "--exact",
+            "hook::tests::an_absent_harness_digest_list_refuses_the_push_before_its_checks",
+            "--nocapture",
+        ])
+        .stdin(Stdio::null());
+    let start = Start::of(&mut command, ROLE);
+    command.env("TMPDIR", start.place());
+    let output = crate::restart::bounded(command, std::time::Duration::from_secs(30));
+    start.expect_taken();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        output.stderr,
+        b"pre-push: the build lists no source files for the chaos harness digest\n"
+    );
+}
 
 /// The run order holds the twelve checks of the hook, each at the index of its `Check`, with the argument
 /// vectors the hook runs.

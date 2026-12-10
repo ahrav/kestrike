@@ -79,6 +79,7 @@ impl Plan {
     ///
     /// The read of `git remote` fails, or `probe` reports `Err` once it returns.
     pub fn new(destination: &OsStr, probe: Probe) -> Result<Self, Failure> {
+        super::table::harness_inputs()?;
         let environ = push_environ();
         let reads = Reads {
             environ: &environ,
@@ -407,7 +408,7 @@ fn based_checks(
         select_tests: selected && holds_check(reads, local, Check::SelectTests)?,
         admit: selected && holds_check(reads, local, Check::Admit)?,
         judges: changed(&JUDGES_SOURCES) && holds_check(reads, local, Check::Judges)?,
-        replay: contract_change(paths) && holds_check(reads, local, Check::Replay)?,
+        replay: contract_change(paths)? && holds_check(reads, local, Check::Replay)?,
         gameday: any(gameday_input) && holds_check(reads, local, Check::Gameday)?,
         host_stop: !any(host_stop_own)
             && any(host_stop_input)
@@ -417,11 +418,5 @@ fn based_checks(
             && any(tla_check_input)
             && holds_check(reads, local, Check::TlaCheck)?,
     };
-    Ok(checks_for(
-        paths,
-        sources.as_ref(),
-        links,
-        ignore_changed,
-        held,
-    ))
+    checks_for(paths, sources.as_ref(), links, ignore_changed, held)
 }

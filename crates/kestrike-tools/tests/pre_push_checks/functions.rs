@@ -17,6 +17,7 @@ const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/cont
 fn selected(path: &str, held: Held) -> Vec<Check> {
     let none = Members::default();
     checks_for(&[path], Some(&none), Some(&none), false, held)
+        .expect("the build lists the harness inputs")
 }
 
 fn argv(check: Check) -> Vec<&'static str> {
