@@ -21,16 +21,59 @@ pub(super) struct Identity {
 /// `REASON` limits how many leading bytes of Git's standard error `head` decodes for an error.
 const REASON: usize = 1024;
 
+/// `HOST_BYTES` limits the accepted size of the files `host_class` and `boot_id` read; `bounded` reads one extra byte to detect a longer file.
+const HOST_BYTES: u64 = 256;
+
+/// `host_class` returns the DMI product name when `path` contains 1 to 64 printable ASCII bytes followed by a single line feed, and an error for any other content and for a failed read.
+pub(super) fn host_class(path: &Path) -> Result<String, Fault> {
+    let text = bounded(path)?;
+    let class = text
+        .strip_suffix('\n')
+        .filter(|class| (1..=64).contains(&class.len()))
+        .filter(|class| class.bytes().all(|byte| (b' '..=b'~').contains(&byte)))
+        .ok_or_else(|| format!("{path:?} holds no host class line"))?;
+    Ok(class.to_owned())
+}
+
+/// `boot_id` returns the boot ID when `path` contains five groups of 8, 4, 4, 4 and 12 lower-case hexadecimal digits joined by hyphens, followed by a single line feed, and an error for any other content and for a failed read.
+pub(super) fn boot_id(path: &Path) -> Result<String, Fault> {
+    let text = bounded(path)?;
+    let shaped = text.strip_suffix('\n').filter(|id| {
+        let groups: Vec<&str> = id.split('-').collect();
+        let lengths = groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12]);
+        let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+        lengths && groups.iter().all(|group| group.bytes().all(hex))
+    });
+    let id = shaped.ok_or_else(|| format!("{path:?} holds no boot ID line"))?;
+    Ok(id.to_owned())
+}
+
+fn bounded(path: &Path) -> Result<String, Fault> {
+    let mut text = String::new();
+    File::open(path)?
+        .take(HOST_BYTES + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > HOST_BYTES {
+        return Err(format!("{path:?} exceeds {HOST_BYTES} bytes").into());
+    }
+    Ok(text)
+}
+
 impl Identity {
+    /// `Identity::read` records the host class and boot ID in `identity.txt` alongside the commit and digests it returns.
     pub(super) fn read(
         run: &Run,
         environ: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> Result<Self, Fault> {
         let commit = head(Path::new("/usr/bin/git"), &run.checkout, environ)?;
         let (exe, tools) = (digest_file(&run.exe)?, digest_file(&run.tools)?);
+        let class = host_class(Path::new("/sys/devices/virtual/dmi/id/product_name"))?;
+        let boot = boot_id(Path::new("/proc/sys/kernel/random/boot_id"))?;
         write(
             &run.out.join("identity.txt"),
-            format!("commit {commit}\nexecutable {exe}\ntools {tools}\n"),
+            format!(
+                "commit {commit}\nexecutable {exe}\ntools {tools}\nhost_class {class}\nboot {boot}\n"
+            ),
         )?;
         Ok(Self { commit, exe, tools })
     }

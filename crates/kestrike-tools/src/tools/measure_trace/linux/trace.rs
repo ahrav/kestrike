@@ -101,23 +101,26 @@ fn write_census(out: &Path, pid: u32, census: &Census) -> io::Result<()> {
     Ok(())
 }
 
+/// The `-e trace=` set includes `rseq` and `set_robust_list` to catch glibc thread startup. After a new thread's first matching syscall, `--seccomp-bpf` limits that thread's syscall stops to the trace set.
+pub(super) const TRACER: [&str; 11] = [
+    "/usr/bin/strace",
+    "--kill-on-exit",
+    "--seccomp-bpf",
+    "-ff",
+    "-s",
+    "4096",
+    "-e",
+    "trace=socket,socketpair,execve,execveat,close_range,rseq,set_robust_list",
+    "-e",
+    "inject=execve:delay_exit=2s",
+    "-o",
+];
+
 pub(super) fn run(run: &Run) -> Result<Stops, Fault> {
     let mut child = Command::new("/usr/bin/timeout")
         .arg("--kill-after=10s")
         .arg(format!("{}s", run.seconds))
-        .args([
-            "/usr/bin/strace",
-            "--kill-on-exit",
-            "--seccomp-bpf",
-            "-ff",
-            "-s",
-            "4096",
-            "-e",
-            "trace=socket,socketpair,execve,execveat,close_range",
-            "-e",
-            "inject=execve:delay_exit=2s",
-            "-o",
-        ])
+        .args(TRACER)
         .arg(run.out.join("trace"))
         .arg("--")
         .arg(&run.exe)

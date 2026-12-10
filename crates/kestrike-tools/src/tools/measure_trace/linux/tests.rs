@@ -53,6 +53,9 @@ fn judge(tape: &str, extra: &str, inherited: bool, socket: bool) -> Result<(), S
 #[test]
 fn a_complete_trace_keeps_only_standard_descriptors() {
     assert_eq!(judge(END, "", false, false), Ok(()));
+    let started =
+        "rseq(0xffff0000, 0x20, 0, 0xd428bc00) = 0\nset_robust_list(0xffff0100, 24) = 0\n";
+    assert_eq!(judge(END, started, false, false), Ok(()));
     assert!(
         judge(END, "", true, false)
             .unwrap_err()
@@ -171,5 +174,127 @@ exit 128
     assert_eq!(
         refused("flood"),
         format!("git rev-parse: exit status: 128: {}", "0".repeat(1024))
+    );
+}
+
+#[test]
+fn a_host_class_and_a_boot_id_are_read_whole_or_refused() {
+    let scratch = Scratch::new("measure-trace-host");
+    let file = scratch.0.join("read");
+    let read = |text: &str, reader: fn(&Path) -> Result<String, super::Fault>| {
+        fs::write(&file, text).unwrap();
+        reader(&file).map_err(|error| error.to_string())
+    };
+    let class = |text: &str| read(text, evidence::host_class);
+    assert_eq!(class("r8gb.4xlarge\n"), Ok("r8gb.4xlarge".to_owned()));
+    assert_eq!(class("HVM domU\n"), Ok("HVM domU".to_owned()));
+    for refused in [
+        "",
+        "\n",
+        "r8gb.4xlarge",
+        "r8gb\n4xlarge\n",
+        "r8gb\t4xlarge\n",
+    ] {
+        assert!(class(refused).is_err(), "{refused:?}");
+    }
+    assert!(class(&format!("{}\n", "m".repeat(65))).is_err());
+    assert!(
+        class(&"m".repeat(300))
+            .unwrap_err()
+            .contains("exceeds 256 bytes")
+    );
+    let boot = |text: &str| read(text, evidence::boot_id);
+    let id = "a8283d9b-f3ed-4b74-80d3-5cd0d250e916";
+    assert_eq!(boot(&format!("{id}\n")), Ok(id.to_owned()));
+    for refused in [
+        id.to_owned(),
+        format!("{}\n", id.to_uppercase()),
+        format!("{}\n", id.replace('-', "")),
+        format!("{}0\n", id),
+        format!("{}\n", id.replacen('a', "g", 1)),
+        format!("{id}\n\n"),
+    ] {
+        assert!(boot(&refused).is_err(), "{refused:?}");
+    }
+    fs::remove_file(&file).unwrap();
+    assert!(evidence::host_class(&file).is_err(), "a missing file");
+}
+
+/// Setting `ROLE` to any value enables the probe in [`a_started_thread_s_switches_role`].
+const ROLE: &str = "KESTRIKE_MEASURE_TRACE_THREAD_ROLE";
+
+const CALLS: u64 = 2_000;
+
+/// `switches_under` sets `ROLE` to run this test as a probe and reads `SWITCHES <rise>` from stdout.
+#[test]
+fn a_started_thread_s_switches_role() {
+    if std::env::var_os(ROLE).is_none() {
+        return;
+    }
+    let switches = || {
+        let status = fs::read_to_string("/proc/thread-self/status").unwrap();
+        let line = status
+            .lines()
+            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"));
+        line.unwrap().trim().parse::<u64>().unwrap()
+    };
+    let rise = std::thread::spawn(move || {
+        let before = switches();
+        for _ in 0..CALLS {
+            // SAFETY: `getppid` takes no arguments and reads no memory of this process.
+            unsafe { libc::syscall(libc::SYS_getppid) };
+        }
+        switches() - before
+    });
+    println!("\nSWITCHES {}", rise.join().unwrap());
+}
+
+/// `tracer` uses the `trace::TRACER` layout: the program first, then its options. The result counts the voluntary context switches of the probe's thread.
+fn switches_under(tracer: &[&str]) -> u64 {
+    let scratch = Scratch::new("measure-trace-threads");
+    let role = "tools::measure_trace::linux::tests::a_started_thread_s_switches_role";
+    let mut command = std::process::Command::new(tracer[0]);
+    command
+        .args(&tracer[1..])
+        .arg(scratch.0.join("trace"))
+        .arg("--")
+        .arg(std::env::current_exe().expect("the test executable resolves"))
+        .args(["--exact", role, "--nocapture", "--test-threads=1"])
+        .env(ROLE, "1")
+        .stdin(std::process::Stdio::null());
+    let output = crate::restart::bounded(command, std::time::Duration::from_secs(120));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "the traced role ended {}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("SWITCHES "));
+    printed
+        .and_then(|rise| rise.parse().ok())
+        .unwrap_or_else(|| panic!("the role printed no rise\n{stdout}"))
+}
+
+/// Each ptrace stop contributes a voluntary context switch to the probe thread's count. With the tool's tracer, the count increases by fewer than `CALLS / 10`. With `rseq` and `set_robust_list` removed from the trace set, the probe records at least `2 * CALLS` switches: one stop at entry and one at exit for each `getppid` call.
+#[test]
+fn a_thread_the_traced_case_starts_makes_its_calls_with_no_tracer_stop() {
+    let traced = trace::TRACER
+        .iter()
+        .position(|option| option.starts_with("trace="))
+        .expect("the tracer names its trace set");
+    let mut narrow = trace::TRACER;
+    narrow[traced] = "trace=socket,socketpair,execve,execveat,close_range";
+    let stopped = switches_under(&narrow);
+    assert!(
+        stopped >= 2 * CALLS,
+        "premise: the probe reads the stops, rise {stopped}"
+    );
+    let rise = switches_under(&trace::TRACER);
+    assert!(
+        rise < CALLS / 10,
+        "the tool's tracer stopped the thread: rise {rise}"
     );
 }
