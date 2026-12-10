@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::oracle::guard_tests::{
     EXTERNAL_CRATES, FORBIDDEN_TOKENS, KEYWORDS, UNTERMINATED, attribute_names_path, depth,
-    sources, tokens, use_tree_violations,
+    is_identifier, sources, tokens, use_tree_violations,
 };
 
 /// The external crate the core hashes with.
@@ -57,7 +57,7 @@ fn violations(file: &str, source: &str) -> Vec<String> {
         if token == "::" && !matches!(next, "std" | "core" | "alloc" | HASHER) {
             let continues = i > 0
                 && !KEYWORDS.contains(&previous)
-                && (previous == ">" || previous.chars().all(|c| c.is_alphanumeric() || c == '_'));
+                && (previous == ">" || is_identifier(previous));
             if !continues {
                 found.push(format!("{file}: absolute path `::{next}`"));
             }
@@ -111,6 +111,15 @@ fn cut_core_sources_import_only_std_sha2_and_the_core() {
         .flat_map(|(name, source)| violations(name, source))
         .collect();
     assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn a_combining_mark_continues_an_identifier_before_a_path_separator() {
+    assert!(violations("identity.rs", "let item = a\u{301}::Thing;").is_empty());
+    assert_eq!(
+        violations("identity.rs", "let item = ::fixture::Thing;"),
+        ["identity.rs: absolute path `::fixture`"]
+    );
 }
 
 #[test]

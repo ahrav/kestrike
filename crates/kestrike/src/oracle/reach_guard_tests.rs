@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::guard_tests::{KEYWORDS, tokens};
+use super::guard_tests::{KEYWORDS, is_identifier, tokens};
 
 const FAMILIES: [&str; 3] = ["storage", "net", "failover"];
 
@@ -234,7 +234,7 @@ fn sets_path(attribute: &[&str]) -> bool {
 /// True when `token` is an identifier that is no keyword: the token
 /// before the `!` of a macro call. A `!` after any other token negates.
 fn names(token: &str) -> bool {
-    !KEYWORDS.contains(&token) && token.chars().all(|c| c.is_alphanumeric() || c == '_')
+    !KEYWORDS.contains(&token) && is_identifier(token)
 }
 
 /// True when `rest`, the tokens after an attribute, start a field: an
@@ -1701,6 +1701,7 @@ fn a_row_whose_fields_differ_from_the_set_of_its_state_fails() {
 fn a_macro_body_is_skipped_and_a_second_row_fails() {
     for skipped in [
         "some_macro! {\n    pub enum ProbeError { A }\n}\n",
+        "a\u{301}! {\n    pub enum ProbeError { A }\n}\n",
         "macro_rules! probe {\n    () => { pub enum ProbeError { A } };\n}\n",
         "macro_rules! probe (\n    () => { mod hidden; }\n);\n",
     ] {

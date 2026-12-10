@@ -51,8 +51,8 @@ pub(crate) fn is_pattern_space(c: char) -> bool {
     )
 }
 
-/// Raw string lexemes include their `r`, `br` or `cr` prefix. Closed string
-/// and character lexemes include their suffix.
+/// A closed literal span starts at its prefix or opening delimiter and
+/// ends after its suffix. String prefixes are `b`, `c`, `r`, `br` and `cr`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lexeme {
     /// A whitespace run ends after its first newline, so a line's first
@@ -65,7 +65,7 @@ pub(crate) enum Lexeme {
     Comment,
     /// A closed string with the byte offset past its closing delimiter.
     Str { delimiter_end: usize },
-    /// A character literal from its first tick.
+    /// A character literal spans its `b` prefix when present.
     Char,
     /// A string that stays open at the source's end.
     Unclosed,
@@ -88,13 +88,13 @@ pub(crate) enum Lexeme {
 /// # Panics
 ///
 /// `lexeme` panics if `at >= source.len()` or `at` falls inside a UTF-8
-/// code point.
+/// code point. Each returned end is a UTF-8 boundary after `at`.
 pub(crate) fn lexeme(source: &str, at: usize) -> (Lexeme, usize) {
     let first = char_at(source, at).expect("a lexeme starts inside the source");
     let second = || source.as_bytes().get(at + 1);
-    match first {
+    let (kind, end) = match first {
         c if is_pattern_space(c) => (Lexeme::Space, space_end(source, at)),
-        c if c.is_ascii_digit() || c == '_' || is_xid_start(c) => word(source, at),
+        c if c.is_ascii_digit() || identifier_start(c) => word(source, at),
         '"' => cooked(source, at),
         '\'' => ticked(source, at),
         '/' if second() == Some(&b'/') => {
@@ -104,7 +104,12 @@ pub(crate) fn lexeme(source: &str, at: usize) -> (Lexeme, usize) {
         '/' if second() == Some(&b'*') => (Lexeme::Comment, block_comment_end(source, at)),
         ':' if second() == Some(&b':') => (Lexeme::Punct, at + 2),
         c => (Lexeme::Punct, at + c.len_utf8()),
-    }
+    };
+    assert!(
+        at < end && source.is_char_boundary(end),
+        "lexeme at byte {at} ends at byte {end}"
+    );
+    (kind, end)
 }
 
 fn char_at(source: &str, at: usize) -> Option<char> {
@@ -125,6 +130,15 @@ fn space_end(source: &str, mut at: usize) -> usize {
     }
 }
 
+fn identifier_start(c: char) -> bool {
+    c == '_' || is_xid_start(c)
+}
+
+pub(crate) fn is_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(identifier_start) && chars.all(is_xid_continue)
+}
+
 fn ident_end(source: &str, mut at: usize) -> usize {
     loop {
         match char_at(source, at) {
@@ -136,7 +150,7 @@ fn ident_end(source: &str, mut at: usize) -> usize {
 
 fn suffix_end(source: &str, at: usize) -> usize {
     match char_at(source, at) {
-        Some(c) if c == '_' || is_xid_start(c) => ident_end(source, at + c.len_utf8()),
+        Some(c) if identifier_start(c) => ident_end(source, at + c.len_utf8()),
         _ => at,
     }
 }
@@ -681,6 +695,10 @@ fn a_quote_behind_a_suffix_or_a_lifetimes_name_starts_an_ordinary_string() {
         (r##"r#"a"#r"\"" x"##, vec!["\"\"", "\"\"", "x"]),
         (r#""a"br"\"" x"#, vec!["\"\"", "\"\"", "x"]),
         (r#"'a'r"\"" x"#, vec!["''", "\"\"", "x"]),
+        (
+            r##"r#"a"#tag "b"é 'c'x z"##,
+            vec!["\"\"", "\"\"", "''", "z"],
+        ),
         (r#"'r"a\"b" x"#, vec!["'", "r", "\"\"", "x"]),
         (r##"r#r#r"\" x"##, vec!["r", "#", "\"\"", "x"]),
         (
@@ -702,6 +720,16 @@ fn pattern_whitespace_separates_source_tokens() {
         tokens("use\u{200e}std::mem;\u{200f}next"),
         ["use", "std", "::", "mem", ";", "next"]
     );
+}
+
+#[test]
+fn an_unclosed_string_produces_only_the_unterminated_finding() {
+    for text in [r##"let _ = r#"open"##, r#"let _ = "open"#] {
+        assert_eq!(
+            violations("row.rs", text),
+            [format!("row.rs: {UNTERMINATED}")]
+        );
+    }
 }
 
 #[test]
