@@ -11,6 +11,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
@@ -620,6 +621,19 @@ fn answered_unless(call: libc::c_long, index: u32, word: u32, verdict: u32) {
 }
 
 fn compared(call: libc::c_long, index: u32, test: (u32, u32), same: u32, other: u32) {
+    install(&mut comparison(call, index, test, same, other));
+}
+
+/// The filter returns `same` for `call` where `test` holds of the low word
+/// of the argument at `index`, counted from 0, and `other` for `call`
+/// elsewhere. It allows every other system call.
+fn comparison(
+    call: libc::c_long,
+    index: u32,
+    test: (u32, u32),
+    same: u32,
+    other: u32,
+) -> [libc::sock_filter; 7] {
     let jump = |test: u32, k: u32, jf: u8| libc::sock_filter {
         jf,
         ..statement(libc::BPF_JMP | test | libc::BPF_K, k)
@@ -627,7 +641,7 @@ fn compared(call: libc::c_long, index: u32, test: (u32, u32), same: u32, other: 
     // `seccomp_data` holds each argument as 8 bytes from offset 16. A
     // big-endian target stores an argument's low word 4 bytes further.
     let low = if cfg!(target_endian = "big") { 4 } else { 0 };
-    let mut filter = [
+    [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
         jump(libc::BPF_JEQ, u32::try_from(call).unwrap(), 4),
         statement(
@@ -638,8 +652,7 @@ fn compared(call: libc::c_long, index: u32, test: (u32, u32), same: u32, other: 
         statement(libc::BPF_RET, same),
         statement(libc::BPF_RET, other),
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
-    ];
-    install(&mut filter);
+    ]
 }
 
 fn descriptor(child: &ExactChild) -> &OwnedFd {
@@ -1816,7 +1829,11 @@ fn listened(call: libc::c_long) -> OwnedFd {
         statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
     ];
-    let listener = installed(&mut filter, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER);
+    listener(&mut filter)
+}
+
+fn listener(filter: &mut [libc::sock_filter]) -> OwnedFd {
+    let listener = installed(filter, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER);
     let listener = RawFd::try_from(listener).unwrap();
     // SAFETY: `listener` is the new descriptor that the `seccomp` call
     // above returned, and this value alone owns it.
@@ -1980,58 +1997,102 @@ fn a_launchs_pipes_take_no_standard_descriptors_number() {
     });
 }
 
-#[cfg(target_arch = "aarch64")]
-static FORGED: [std::sync::atomic::AtomicU32; 2] = [
-    std::sync::atomic::AtomicU32::new(0),
-    std::sync::atomic::AtomicU32::new(0),
-];
-
-#[cfg(target_arch = "aarch64")]
-extern "C" fn forges(_: libc::c_int, _: *mut libc::siginfo_t, context: *mut libc::c_void) {
-    use std::sync::atomic::Ordering::Relaxed;
-    let context = context.cast::<libc::ucontext_t>();
-    // SAFETY: the kernel passes the context of the thread whose `clone3`
-    // the filter trapped. Its first argument register holds the address of
-    // the call's block, whose second word is the address of the call's
-    // descriptor word. Both live until the handler returns.
-    unsafe {
-        let registers = &mut (*context).uc_mcontext.regs;
-        let block = registers[0] as usize as *const u64;
-        let word = block.add(1).read() as usize as *mut libc::c_int;
-        word.write(FORGED[1].load(Relaxed).cast_signed());
-        registers[0] = u64::from(FORGED[0].load(Relaxed));
-    }
+/// `forged` starts a thread that answers the next call `listener` reports,
+/// a `clone3`: the thread writes `descriptor` into the descriptor word that
+/// the call's block names, leaves both thread ID words as they are and
+/// returns `pid` as the call's result.
+fn forged(
+    listener: OwnedFd,
+    pid: u32,
+    descriptor: RawFd,
+) -> std::thread::JoinHandle<Result<(), String>> {
+    std::thread::spawn(move || {
+        let failed = |step: &str| format!("{step}: {}", io::Error::last_os_error());
+        let mut reported = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let wait = libc::c_int::try_from(REAP.as_millis()).unwrap();
+        // SAFETY: `reported` provides storage for one `pollfd` throughout
+        // the `poll` call.
+        let polled = unsafe { libc::poll(&raw mut reported, 1, wait) };
+        if polled != 1 {
+            return Err(failed("the listener reports no call inside its bound"));
+        }
+        // SAFETY: both records hold integers alone, so all-zero bytes are
+        // a value of each, and the kernel takes a zeroed `seccomp_notif`.
+        let (mut call, mut answer): (libc::seccomp_notif, libc::seccomp_notif_resp) =
+            unsafe { std::mem::zeroed() };
+        // SAFETY: the `ioctl` writes `call`, storage for one
+        // `seccomp_notif`, and `listener` stays open across it.
+        let received = unsafe {
+            libc::ioctl(
+                listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_RECV,
+                &raw mut call,
+            )
+        };
+        if received != 0 {
+            return Err(failed("the listener gives no call"));
+        }
+        let block = call.data.args[0] as usize as *const u64;
+        // SAFETY: the reported thread of this process stays in its
+        // `clone3` until the answer below. The call's block and the
+        // descriptor word that the block's second word addresses live in
+        // that thread's frame through the call.
+        unsafe {
+            let word = block.add(1).read() as usize as *mut libc::c_int;
+            word.write(descriptor);
+        }
+        answer.id = call.id;
+        answer.val = i64::from(pid);
+        // SAFETY: the `ioctl` reads `answer`, which lives through the
+        // call, and `listener` stays open across it.
+        let sent = unsafe {
+            libc::ioctl(
+                listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_SEND,
+                &raw mut answer,
+            )
+        };
+        if sent != 0 {
+            return Err(failed("the listener takes no answer"));
+        }
+        Ok(())
+    })
 }
 
-#[cfg(target_arch = "aarch64")]
+/// A user-notification listener answers the start's `clone3` with the
+/// process ID of another supervised child and writes that child's
+/// descriptor number into the call's descriptor word. The answer writes no
+/// thread ID word, so the start owns nothing: the descriptor table is
+/// unchanged, and the other supervisor still kills and reaps its child
+/// through its own descriptor.
 #[test]
 fn a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id() {
     let id = "child::tests::a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id";
     run(id, DEADLINE, || {
-        use std::sync::atomic::Ordering::Relaxed;
         let stalled = control("stall");
         let (pid, held) = (stalled.id(), descriptor(&stalled).as_raw_fd());
-        FORGED[0].store(pid, Relaxed);
-        FORGED[1].store(u32::try_from(held).unwrap(), Relaxed);
-        // SAFETY: all-zero bytes are a value of `sigaction`, which holds
-        // integers and a null handler.
-        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-        action.sa_sigaction = forges as *const () as usize;
-        action.sa_flags = libc::SA_SIGINFO;
-        // SAFETY: `action` lives through the call, and `forges` makes no
-        // call and touches the trapped call's two words alone.
-        let handled =
-            unsafe { libc::sigaction(libc::SIGSYS, &raw const action, std::ptr::null_mut()) };
-        assert_eq!(handled, 0, "premise: the case handles `SIGSYS`");
-        let block = u32::try_from(size_of::<[u64; 8]>()).unwrap();
-        answered_where(libc::SYS_clone3, 1, block, libc::SECCOMP_RET_TRAP);
-
         let before = (open_descriptors(), signals_sent());
+        let block = u32::try_from(size_of::<[u64; 8]>()).unwrap();
+        let mut filter = comparison(
+            libc::SYS_clone3,
+            1,
+            (libc::BPF_JEQ, block),
+            libc::SECCOMP_RET_USER_NOTIF,
+            libc::SECCOMP_RET_ALLOW,
+        );
+        let forger = forged(listener(&mut filter), pid, held);
+
         let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
-        let after = (open_descriptors(), signals_sent());
+        let answered = forger.join().unwrap();
+        assert_eq!(answered, Ok(()), "premise: the listener answers the start");
         let Err(error) = started else {
             panic!("a start owns descriptor {held}, which another supervisor owns");
         };
+        let after = (open_descriptors(), signals_sent());
         assert_eq!(
             (error.kind(), error.to_string()),
             (
@@ -2054,5 +2115,137 @@ fn a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id(
             ),
             "{outcome:?}"
         );
+    });
+}
+
+/// The filter ends the process at each signal call that takes a process or
+/// thread ID, at `pidfd_open`, at `wait4` and at a `waitid` that names its
+/// process by anything but a descriptor. Behind it a kill, a deadline and
+/// a drop each send one `SIGKILL` and reap their child, so each signal and
+/// each wait goes through the child's process descriptor.
+#[test]
+fn a_supervisor_signals_and_reaps_its_child_by_no_process_id() {
+    let id = "child::tests::a_supervisor_signals_and_reaps_its_child_by_no_process_id";
+    run(id, DEADLINE, || {
+        let [killed, stalled, dropped] = [(); 3].map(|()| control("stall"));
+        let running = [killed.id(), stalled.id(), dropped.id()];
+        answered(
+            &[
+                libc::SYS_kill,
+                libc::SYS_tkill,
+                libc::SYS_tgkill,
+                libc::SYS_rt_sigqueueinfo,
+                libc::SYS_rt_tgsigqueueinfo,
+                libc::SYS_pidfd_open,
+                libc::SYS_wait4,
+            ],
+            libc::SECCOMP_RET_KILL_PROCESS,
+        );
+        answered_unless(
+            libc::SYS_waitid,
+            0,
+            libc::P_PIDFD,
+            libc::SECCOMP_RET_KILL_PROCESS,
+        );
+
+        let sent = signals_sent();
+        let outcome = killed.kill();
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Crashed {
+                    signal: libc::SIGKILL,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        let outcome = stalled.finish(Instant::now());
+        assert!(matches!(outcome, Outcome::Stalled { .. }), "{outcome:?}");
+        drop(dropped);
+        assert_eq!(signals_sent() - sent, 3);
+        assert_eq!(
+            running.map(state_of),
+            [None; 3],
+            "a child of {running:?} stays unreaped behind its supervisor's end"
+        );
+    });
+}
+
+static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn interrupted(_: libc::c_int) {
+    INTERRUPTS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// `interrupting` starts a thread that sends `SIGUSR1` to the calling
+/// thread after 300 ms, runs `then` 300 ms later and returns the result of
+/// its `pthread_kill`.
+fn interrupting(then: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<libc::c_int> {
+    // SAFETY: any thread may call `pthread_self` to obtain its own ID.
+    let caller = unsafe { libc::pthread_self() };
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        // SAFETY: the calling thread joins this one, so `caller` names a
+        // live thread through `pthread_kill`.
+        let sent = unsafe { libc::pthread_kill(caller, libc::SIGUSR1) };
+        std::thread::sleep(Duration::from_millis(300));
+        then();
+        sent
+    })
+}
+
+/// Under a handler installed without `SA_RESTART`, a signal fails a blocked
+/// `waitid` and a blocked `poll` with `EINTR`. The wait through a child's
+/// descriptor then still returns the child's status, and a launch still
+/// waits out its bound for its child's `execve`, which a listener holds.
+#[test]
+fn a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts() {
+    let id = "child::tests::a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts";
+    run(id, DEADLINE, || {
+        // SAFETY: all-zero bytes are a value of `sigaction`, with an empty
+        // mask and no flags.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = interrupted as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        // SAFETY: `sigaction` reads `action`, which lives through the call,
+        // and takes a null pointer for the former action. The handler
+        // calls one atomic add.
+        let handled =
+            unsafe { libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()) };
+        assert_eq!(handled, 0, "premise: the case installs a handler");
+
+        let (read, write) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(read);
+        let mut reading = launch.spawn().expect("premise: `cat` starts");
+        let sender = interrupting(move || drop(write));
+        let waited = reading.wait().map_err(|error| error.kind());
+        assert_eq!(sender.join().unwrap(), 0, "premise: the signal is sent");
+        assert_eq!(
+            INTERRUPTS.load(Ordering::SeqCst),
+            1,
+            "premise: the handler ran once"
+        );
+        assert_eq!(waited.map(|status| status.code()), Ok(Some(0)));
+
+        let listener = listened(libc::SYS_execve);
+        let bound = Duration::from_secs(1);
+        let sender = interrupting(|| {});
+        let began = Instant::now();
+        let held = Launch::of("/bin/sh").spawn_within(bound);
+        let took = began.elapsed();
+        assert_eq!(sender.join().unwrap(), 0, "premise: the signal is sent");
+        assert_eq!(
+            INTERRUPTS.load(Ordering::SeqCst),
+            2,
+            "premise: the handler ran once more"
+        );
+        assert_eq!(
+            held.map(|_| ()).map_err(|error| error.kind()),
+            Err(io::ErrorKind::TimedOut)
+        );
+        assert!(took >= bound && took < DEADLINE, "{took:?}");
+        assert!(childless(), "the launch left the child it killed unreaped");
+        drop(listener);
     });
 }
