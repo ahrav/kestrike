@@ -4,56 +4,79 @@ use std::process::{Command, Stdio};
 use crate::hook::guard::CHAOS_RECORD;
 use crate::hook::members::{Members, link_inputs, verus_sources};
 use crate::hook::reads::spans;
-use crate::hook::table::{Check, Held, LAUNCHER, ORDER};
+use crate::hook::table::{Check, Held, LAUNCHER, ORDER, checks_for};
 use crate::hook::{Plan, account_number, ignored_tests, record_values, shown};
 use crate::restart::{Start, started_again};
 use crate::rust_text::FUNCTION;
 use crate::text::Text;
 
-fn checks_for<S: AsRef<str>>(
-    paths: &[S],
-    sources: Option<&Members>,
-    links: Option<&Members>,
-    ignore_changed: bool,
-    held: Held,
-) -> Vec<Check> {
-    crate::hook::checks_for(paths, sources, links, ignore_changed, held)
-        .expect("the build lists both chaos input sets")
-}
-
 #[cfg(target_os = "linux")]
 #[test]
-fn an_absent_harness_digest_list_refuses_the_push_before_its_checks() {
+fn an_absent_chaos_digest_list_refuses_the_push_before_its_checks() {
     const ROLE: &str = "KESTRIKE_HOOK_MISSING_DIGEST";
+    const LIBRARY: &str = "KESTRIKE_HOOK_TEST_MISSING_LIBRARY";
     if let Some(place) = started_again(ROLE) {
-        let missing = crate::hook::table::combined_inputs("absent-harness", "chaos_judges");
-        assert_eq!(missing.as_ref().unwrap_err(), &"chaos harness");
-        crate::hook::table::CHAOS_HASHED
+        let missing = match std::env::var(LIBRARY).unwrap().as_str() {
+            "harness" => crate::hook::table::digest_inputs("absent-harness", "chaos_judges"),
+            "judges" => crate::hook::table::digest_inputs("chaos_harness", "absent-judges"),
+            _ => panic!("unknown missing library"),
+        };
+        assert!(missing.is_err());
+        crate::hook::table::SHARED_INPUTS
             .set(missing)
             .expect("a fresh hook process");
         std::process::exit(i32::from(crate::tools::pre_push_checks::run(&place, &[])));
     }
-    assert_eq!(
-        crate::hook::table::combined_inputs("chaos_harness", "absent-judges"),
-        Err("chaos judges")
-    );
-    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
-    command
-        .args([
-            "--exact",
-            "hook::tests::an_absent_harness_digest_list_refuses_the_push_before_its_checks",
-            "--nocapture",
-        ])
-        .stdin(Stdio::null());
-    let start = Start::of(&mut command, ROLE);
-    command.env("TMPDIR", start.place());
-    let output = crate::restart::bounded(command, std::time::Duration::from_secs(30));
-    start.expect_taken();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert_eq!(
-        output.stderr,
-        b"pre-push: the build lists no source files for the chaos harness digest\n"
-    );
+    for missing in ["harness", "judges"] {
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args([
+                "--exact",
+                "hook::tests::an_absent_chaos_digest_list_refuses_the_push_before_its_checks",
+                "--nocapture",
+            ])
+            .env(LIBRARY, missing)
+            .stdin(Stdio::null());
+        let start = Start::of(&mut command, ROLE);
+        command.env("TMPDIR", start.place());
+        let output = crate::restart::bounded(command, std::time::Duration::from_secs(30));
+        start.expect_taken();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(
+            output.stderr,
+            format!("pre-push: the build lists no source files for the chaos {missing} digest\n")
+                .as_bytes()
+        );
+    }
+}
+
+#[test]
+fn each_chaos_digest_input_selects_the_contract_and_judges_individually() {
+    let none = Members::default();
+    let files = ["chaos_harness", "chaos_judges"].map(|library| {
+        let paths = crate::judges::files(library).expect("the build lists the digest inputs");
+        assert!(!paths.is_empty());
+        paths
+    });
+    let mut missed = Vec::new();
+    for file in files.into_iter().flatten() {
+        let path = crate::judges::below_top(file);
+        let affected = crate::hook::validator_change(&[&path], &[]).expect("the build inventories");
+        let checks = checks_for(
+            &[&path],
+            Some(&none),
+            Some(&none),
+            false,
+            affected,
+            Held::default(),
+        );
+        for required in [Check::Contract, Check::Judges] {
+            if !checks.contains(&required) {
+                missed.push(format!("{path}: missing {required:?}"));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
 /// The run order holds the twelve checks of the hook, each at the index of its `Check`, with the argument
@@ -184,9 +207,16 @@ fn a_tip_without_the_inventory_skips_the_selection_check() {
         select_tests: false,
         ..Held::default()
     };
-    let skipped = checks_for(&path, Some(&none), Some(&none), false, unheld);
+    let skipped = checks_for(&path, Some(&none), Some(&none), false, false, unheld);
     assert_eq!(skipped, [Check::Admit]);
-    let held = checks_for(&path, Some(&none), Some(&none), false, Held::default());
+    let held = checks_for(
+        &path,
+        Some(&none),
+        Some(&none),
+        false,
+        false,
+        Held::default(),
+    );
     assert_eq!(held, [Check::SelectTests, Check::Admit]);
 }
 
@@ -197,8 +227,15 @@ fn a_tip_without_the_inventory_skips_the_selection_check() {
 fn a_judge_script_change_runs_selection_checks() {
     let none = Members::default();
     let selects = |path: &str| {
-        checks_for(&[path], Some(&none), Some(&none), false, Held::default())
-            .contains(&Check::SelectTests)
+        checks_for(
+            &[path],
+            Some(&none),
+            Some(&none),
+            false,
+            false,
+            Held::default(),
+        )
+        .contains(&Check::SelectTests)
     };
     for (path, expected) in [
         ("scripts/judge-kani.py", true),
@@ -415,7 +452,7 @@ fn a_chaos_record_with_an_account_number_under_a_repeated_key_is_refused() {
 
 /// `selected` is `checks_for` of `paths` with `sources`, `links` and the default `Held`.
 fn selected(paths: &[&str], sources: Option<&Members>, links: Option<&Members>) -> Vec<Check> {
-    checks_for(paths, sources, links, false, Held::default())
+    checks_for(paths, sources, links, false, false, Held::default())
 }
 
 /// The launcher and the receipt verifier select `Check::TlaCheck` where the tip holds the row and
@@ -435,11 +472,11 @@ fn the_launcher_the_verifier_and_the_restart_helper_select_the_tlc_row() {
     ] {
         let held = selected(&[path], Some(&none), Some(&none));
         assert!(held.contains(&Check::TlaCheck), "{path}");
-        let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
+        let checks = checks_for(&[path], Some(&none), Some(&none), false, false, unheld);
         assert!(!checks.contains(&Check::TlaCheck), "{path}");
     }
     let helper = "crates/kestrike-tools/tests/restart/bounded.rs";
-    let checks = checks_for(&[helper], Some(&none), Some(&none), false, unheld);
+    let checks = checks_for(&[helper], Some(&none), Some(&none), false, false, unheld);
     assert!(checks.contains(&Check::TlaCheck), "{checks:?}");
 }
 
@@ -519,6 +556,7 @@ fn each_admission_input_runs_its_checks() {
         "scripts/test-registry.json",
         "verification/obligations.json",
         "verification/control-less.json",
+        ".github/workflows/agent-checks.yml",
         "verification/atomics/census.json",
         "quint/session.qnt",
         "verification/intake/dsw-4.json",
@@ -532,29 +570,35 @@ fn each_admission_input_runs_its_checks() {
             tla_check: false,
             ..Held::default()
         };
-        let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
+        let checks = checks_for(&[path], Some(&none), Some(&none), false, false, unheld);
         assert_eq!(checks, both, "{path:?}");
     }
-    assert_eq!(
-        selected(
-            &[".github/workflows/agent-checks.yml"],
-            Some(&none),
-            Some(&none)
-        ),
-        [Check::SelectTests, Check::Admit, Check::Contract]
-    );
     for path in [
         "crates/kestrike-tools/src/verify_receipts/catalog.rs",
         "crates/kestrike-tools/src/control_text/walk.rs",
     ] {
-        let checks = checks_for(&[path], Some(&none), Some(&none), false, Held::default());
+        let checks = checks_for(
+            &[path],
+            Some(&none),
+            Some(&none),
+            false,
+            false,
+            Held::default(),
+        );
         assert!(
             both.iter().all(|check| checks.contains(check)),
             "{path:?}: {checks:?}"
         );
     }
     let outside = "crates/kestrike-tools/src/verify_receiptsx/catalog.rs";
-    let checks = checks_for(&[outside], Some(&none), Some(&none), false, Held::default());
+    let checks = checks_for(
+        &[outside],
+        Some(&none),
+        Some(&none),
+        false,
+        false,
+        Held::default(),
+    );
     assert!(!checks.contains(&Check::Admit), "{checks:?}");
     let inventory = selected(
         &["verification/verus/inventory.json"],
@@ -585,7 +629,7 @@ fn each_admission_input_runs_its_checks() {
             suite: false,
             ..Held::default()
         };
-        let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
+        let checks = checks_for(&[path], Some(&none), Some(&none), false, false, unheld);
         assert!(checks.contains(&Check::Suite), "{path}: {checks:?}");
     }
     let beside = selected(
@@ -601,6 +645,8 @@ fn each_admission_input_runs_its_checks() {
         "crates/kestrike-tools/src/control_text/reader.rs",
         "crates/kestrike-tools/src/tools/classify_atomics.rs",
         "crates/kestrike-tools/src/production_text.rs",
+        "crates/kestrike-tools/src/rust_text.rs",
+        "crates/kestrike-tools/src/bounded_start.rs",
         "crates/kestrike-tools/src/tools/bounded_start.rs",
     ] {
         let checks = selected(&[path], Some(&none), Some(&none));
@@ -618,36 +664,13 @@ fn each_admission_input_runs_its_checks() {
         assert_eq!(checks, expected, "{path:?}");
     }
     for path in [
-        "crates/kestrike-tools/src/rust_text.rs",
-        "crates/kestrike-tools/src/bounded_start.rs",
-    ] {
-        let checks = selected(&[path], Some(&none), Some(&none));
-        assert_eq!(
-            checks,
-            [
-                Check::SelectTests,
-                Check::Admit,
-                Check::Links,
-                Check::Contract
-            ],
-            "{path:?}"
-        );
-    }
-    for path in [
         "crates/kestrike-tools/src/classify_atomics_x.rs",
+        "crates/kestrike-tools/src/classes.rs",
         "crates/kestrike-tools/src/bounded_start_tests.rs",
     ] {
         let checks = selected(&[path], Some(&none), Some(&none));
         assert_eq!(checks, [Check::Links], "{path:?}");
     }
-    assert_eq!(
-        selected(
-            &["crates/kestrike-tools/src/classes.rs"],
-            Some(&none),
-            Some(&none)
-        ),
-        [Check::Links, Check::Contract]
-    );
     let outside = selected(
         &["verification/intake-old/dsw-4.json"],
         Some(&none),
@@ -808,7 +831,7 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     );
     for path in [
         "crates/kestrike-tools/src",
-        "crates/kestrike-tools/src/acceptance/mod.rs",
+        "crates/kestrike-tools/src/classes.rs",
         "crates/kestrike-tools/src/linksx/check.rs",
         "crates/kestrike-tools/src/links_tests.rs.orig",
         "crates/kestrike-tools/src/tools/model_linksx/a.rs",
@@ -821,6 +844,7 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     }
     for path in [
         "crates/kestrike-tools/srcx/classes.rs",
+        "crates/kestrike-tools/Cargo.toml",
         "crates/kestrike-tools/tests/model_links.rs",
         "crates/kestrike-tools/tests/linksx/a.rs",
         "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
@@ -829,22 +853,6 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     ] {
         assert_eq!(selected(&[path], Some(&none), Some(&links)), [], "{path}");
     }
-    assert_eq!(
-        selected(
-            &["crates/kestrike-tools/src/classes.rs"],
-            Some(&none),
-            Some(&links)
-        ),
-        [Check::Links, Check::Contract]
-    );
-    assert_eq!(
-        selected(
-            &["crates/kestrike-tools/Cargo.toml"],
-            Some(&none),
-            Some(&links)
-        ),
-        [Check::Contract]
-    );
 }
 
 /// A change at or under either directory of the start helper selects the links cases at any tip and
@@ -874,7 +882,7 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
             "{path}"
         );
         assert_eq!(
-            checks_for(&[path], Some(&none), Some(&none), false, unheld),
+            checks_for(&[path], Some(&none), Some(&none), false, false, unheld),
             [Check::Links, Check::LinksSelfTest, Check::Judges],
             "{path}"
         );
@@ -899,7 +907,7 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
             "{path}"
         );
         assert_eq!(
-            checks_for(&[path], Some(&none), Some(&none), false, unheld),
+            checks_for(&[path], Some(&none), Some(&none), false, false, unheld),
             [
                 Check::LinksSelfTest,
                 Check::Judges,
@@ -940,73 +948,24 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
             Some(&none),
             Some(&none),
             false,
+            false,
             held
         ),
         []
     );
     let chaos = checks_for(
-        &["chaos/loop/log.md"],
+        &["chaos/survey.md"],
         Some(&none),
         Some(&none),
+        false,
         false,
         held,
     );
     assert_eq!(chaos, [Check::Contract, Check::Replay]);
     assert_eq!(
-        selected(&["chaos/loop/log.md"], Some(&none), Some(&none)),
+        selected(&["chaos/survey.md"], Some(&none), Some(&none)),
         [Check::Contract]
     );
-}
-
-#[test]
-fn a_change_to_a_file_the_chaos_digests_hash_runs_the_contract_check_and_the_replay() {
-    let none = Members::default();
-    let held = Held {
-        replay: true,
-        ..Held::default()
-    };
-    let contract = |path: &str| {
-        checks_for(&[path], Some(&none), Some(&none), false, held)
-            .into_iter()
-            .filter(|check| matches!(check, Check::Contract | Check::Replay))
-            .collect::<Vec<_>>()
-    };
-    for path in [
-        "crates/kestrike-tools/Cargo.toml",
-        "crates/kestrike-tools/src/lib.rs",
-        ".cargo/config.toml",
-        ".github/workflows/agent-checks.yml",
-        "Cargo.lock",
-        "Cargo.toml",
-        "scripts/tool.sh",
-        "crates/kestrike-tools/src/json.rs",
-        "crates/kestrike-tools/src/chaos_replay/replay.rs",
-    ] {
-        assert_eq!(contract(path), [Check::Contract, Check::Replay], "{path}");
-    }
-    for path in [
-        "crates/kestrike-tools/src/acceptance/mod.rs",
-        "crates/kestrike-tools/src/lib_tests.rs",
-        "Cargo.toml.orig",
-    ] {
-        assert_eq!(contract(path), [], "{path}");
-    }
-}
-
-#[test]
-fn each_hashed_file_of_the_chaos_judges_selects_the_contract_check() {
-    let none = Members::default();
-    for judge in ["chaos_harness", "chaos_judges"] {
-        let files = crate::judges::files(judge).expect("a chaos judge of the build");
-        assert!(files.len() > 100, "{judge}: {}", files.len());
-        for file in files {
-            let path = crate::judges::below_top(file);
-            assert!(
-                selected(&[path.as_str()], Some(&none), Some(&none)).contains(&Check::Contract),
-                "{path}"
-            );
-        }
-    }
 }
 
 /// Each ignore attribute's span runs through the name of the next fn past the attributes between them, a

@@ -190,9 +190,8 @@ fn each_links_input_runs_its_checks() {
     );
 }
 
-/// Removing the registry selects `Links`. Removing it with the links module selects `Links`,
-/// `LinksSelfTest` and `Contract`, since the chaos judges' digests hash the module's root. Moving the
-/// registry unchanged selects `Links`, because the planner reads the source
+/// Removing the registry selects `Links`. Removing it with the links module selects `Links` and
+/// `LinksSelfTest`. Moving the registry unchanged selects `Links`, because the planner reads the source
 /// and the destination as separate changed paths.
 #[test]
 fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_keeps_it() {
@@ -225,10 +224,7 @@ fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_kee
         &[(&kept, &base), (&gone, &base), (&renamed, &base)],
         &[
             (&kept, &[Check::Links]),
-            (
-                &gone,
-                &[Check::Links, Check::LinksSelfTest, Check::Contract],
-            ),
+            (&gone, &[Check::Links, Check::LinksSelfTest]),
             (&renamed, &[Check::Links]),
         ],
     );
@@ -283,10 +279,80 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     );
 }
 
+#[test]
+fn each_validator_dependency_alone_selects_both_rows_at_the_pushed_tip() {
+    if child().is_some() {
+        return plan_row();
+    }
+    let (repository, _) = fixture("validator-input");
+    contract(&repository);
+    let frozen = "frozen_paths:\n  - ./outside//contract/\n";
+    let mut base = repository.commit(&[("chaos/project.yaml", frozen)]);
+    let mut pairs = Vec::new();
+    for path in [
+        "crates/kestrike-tools/src/json.rs",
+        "crates/kestrike-tools/src/args.rs",
+        "crates/kestrike-tools/src/git.rs",
+        "crates/kestrike-tools/src/paths.rs",
+        "crates/kestrike-tools/src/main.rs",
+        "crates/kestrike-tools/src/future/input.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/kestrike-tools/Cargo.toml",
+        "crates/kestrike-tools/build.rs",
+        ".cargo/changed.toml",
+        "scripts/tool.sh",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+        ".github/workflows/agent-checks.yml",
+        "outside/contract/member",
+        "crates/kestrike-tools/src/tools/chaos_judge_validity.rs",
+        "crates/campaign-supervisor/src/campaign/calibration/controls.rs",
+        "crates/campaign-supervisor/src/campaign/seeds/required.rs",
+        "crates/campaign-supervisor/src/campaign/seeds.rs",
+        "crates/campaign-supervisor/src/protocol/summary.rs",
+        "chaos/READINESS.md",
+    ] {
+        let head = repository.commit(&[(path, "one change\n")]);
+        let mut checks = Vec::new();
+        if path == ".github/workflows/agent-checks.yml" {
+            checks.extend(SELECTION);
+        }
+        if path.starts_with("crates/kestrike-tools/src/") {
+            checks.push(Check::Links);
+        }
+        checks.push(Check::Contract);
+        if path.starts_with("chaos/") {
+            checks.push(Check::Replay);
+        }
+        checks.push(Check::Judges);
+        pairs.push((head.clone(), base, checks));
+        base = head;
+    }
+    // The checkout names another freeze while the child plans the earlier tips.
+    repository.commit(&[("chaos/project.yaml", super::chaos_checks::PROJECT)]);
+    let lines: Vec<_> = pairs
+        .iter()
+        .map(|(h, b, _)| (h.as_str(), b.as_str()))
+        .collect();
+    let expected: Vec<_> = pairs
+        .iter()
+        .map(|(h, _, c)| (h.as_str(), c.as_slice()))
+        .collect();
+    assert_plan(
+        &repository,
+        &id(
+            module_path!(),
+            "each_validator_dependency_alone_selects_both_rows_at_the_pushed_tip",
+        ),
+        &lines,
+        &expected,
+    );
+}
+
 const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
 
-/// A change to the calibration controls runs the judges' test at a tip that holds it and not at one cut
-/// after its removal.
+/// A change to the controls selects the contract row and, while the tip holds the judges, their cases.
 #[test]
 fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds_it() {
     if child().is_some() {
@@ -306,7 +372,10 @@ fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds
             "a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds_it",
         ),
         &[(&held, &base), (&lacking, &start)],
-        &[(&held, &[Check::Judges])],
+        &[
+            (&held, &[Check::Contract, Check::Judges]),
+            (&lacking, &[Check::Contract]),
+        ],
     );
 }
 
@@ -465,7 +534,10 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
         ("scripts/tool.sh", super::chaos_checks::TOOL),
     ]);
     let before = repository.commit(&[("chaos/survey.md", "s\n\n")]);
-    let held = repository.commit(&[("chaos/ledger.json", "r\n")]);
+    let held = repository.commit(&[
+        ("chaos/ledger.json", "r\n"),
+        ("chaos/project.yaml", super::chaos_checks::PROJECT),
+    ]);
     let head = repository.commit(&[("chaos/survey.md", "s\n\n\n")]);
     assert_plan(
         &repository,

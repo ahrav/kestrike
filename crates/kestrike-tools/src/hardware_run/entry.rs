@@ -221,7 +221,7 @@ fn prepare<'a>(
     };
     let request = request(args)?;
     let run_artifacts = request.artifacts.clone();
-    let run = Run::new(request, interrupt, ambient);
+    let run = Run::new(request, interrupt, ambient).locked();
     Ok(Prepared {
         wait,
         environment,

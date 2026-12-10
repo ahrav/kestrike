@@ -473,6 +473,19 @@ fn default_path() -> io::Result<Vec<u8>> {
 const OVERLONG: &str =
     "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last";
 
+/// `Overlong` governs how [`candidates`] handles entries of `PATH_MAX` bytes or more in the
+/// child's `PATH`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Overlong {
+    /// [`candidates`] returns [`OVERLONG`] for a nonfinal overlong entry, even if an earlier
+    /// entry contains the program. If the final entry is overlong, [`candidates`] returns only
+    /// the candidates collected before it.
+    Refused,
+    /// [`candidates`] omits every overlong entry and keeps the order of the others. It returns
+    /// `ENAMETOOLONG` for a search path whose entries are all overlong.
+    Skipped,
+}
+
 /// `candidates` lists the paths a search for `program` tries, in order: `program` itself where it
 /// is empty or holds a `/`; otherwise each entry of `path`, or of [`default_path`] where the child
 /// has no `PATH`, joined with `program` by [`crate::paths::join`]: a `/` stands between them, the
@@ -489,6 +502,11 @@ const OVERLONG: &str =
 /// `program` alone in the working directory; such an entry ends the list where it is the last,
 /// as in glibc. The list includes paths regardless of whether they exist.
 ///
+/// [`Overlong::Refused`] rejects a nonfinal `PATH` entry of `PATH_MAX` bytes or more. A final
+/// entry of that size ends the search. [`Overlong::Skipped`] omits each entry of that size and
+/// keeps the order of the others. An entry of `PATH_MAX - 1` bytes gives its candidate under
+/// both rules.
+///
 /// # Errors
 ///
 /// `candidates` returns `ENAMETOOLONG` ahead of the start for a searched `program` of more than
@@ -501,8 +519,13 @@ const OVERLONG: &str =
 /// over with its error kept and tries the next one. A
 /// caller builds the list ahead of its start, so the refusal comes back with no child started.
 /// `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and
-/// propagates errors from [`default_path`].
-pub(crate) fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
+/// propagates errors from [`default_path`]. The [`OVERLONG`] error applies under
+/// [`Overlong::Refused`].
+pub(crate) fn candidates(
+    program: &OsStr,
+    path: Option<&OsStr>,
+    overlong: Overlong,
+) -> io::Result<Vec<CString>> {
     let name = program.as_bytes();
     if name.is_empty() || name.contains(&b'/') {
         return Ok(vec![c_text(name)?]);
@@ -518,13 +541,19 @@ pub(crate) fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Ve
     let mut found = Vec::new();
     while let Some(entry) = entries.next() {
         if entry.len() >= libc::PATH_MAX as usize {
-            if entries.peek().is_none() {
-                break;
+            match overlong {
+                Overlong::Skipped => continue,
+                Overlong::Refused if entries.peek().is_none() => break,
+                Overlong::Refused => {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, OVERLONG));
+                }
             }
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, OVERLONG));
         }
         let entry = if entry.is_empty() { &b"./"[..] } else { entry };
         found.push(c_text(&crate::paths::join(entry, name))?);
+    }
+    if found.is_empty() && overlong == Overlong::Skipped {
+        return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
     }
     Ok(found)
 }
@@ -626,7 +655,7 @@ impl Image {
     /// `of` propagates errors from [`candidates`] and returns `InvalidInput` for a NUL byte in a
     /// variable's name or value. The standard library replaces a program or an argument that
     /// holds a NUL byte before an accessor returns it, and refuses the command at its start.
-    fn of(command: &Command, environment: Environment) -> io::Result<Self> {
+    fn of(command: &Command, environment: Environment, overlong: Overlong) -> io::Result<Self> {
         let cleared = environment == Environment::Cleared;
         let mut texts = vec![c_text(command.get_program().as_bytes())?];
         for argument in command.get_args() {
@@ -663,7 +692,7 @@ impl Image {
                 .collect()
         };
         Ok(Self {
-            candidates: candidates(command.get_program(), path.as_deref())?,
+            candidates: candidates(command.get_program(), path.as_deref(), overlong)?,
             argv: array(&texts[..arguments]),
             envp: changed.then(|| array(&texts[arguments..])),
             _texts: texts,
@@ -790,6 +819,10 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool 
 /// byte in an argument occurs at startup; the empty search returns `ENOENT` first. On the hook
 /// path, that search path also fails with `ENOENT`.
 ///
+/// [`candidates`] applies `overlong` to the list for both the per-candidate search and the hook
+/// path. The `ENOENT` of a search path whose one entry is overlong is the result under
+/// [`Overlong::Refused`].
+///
 /// `spawned` calls `set` once on each candidate's command, ahead of its start. On a host where
 /// `spawnable` returns `false` for a command with a working directory, it first calls `set` once
 /// on a command named by `program`: it starts that command on the hook path when `spawnable`
@@ -809,16 +842,24 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool 
 pub(crate) fn spawned(
     program: &OsStr,
     environ: &Environ,
+    overlong: Overlong,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
 ) -> io::Result<Child> {
+    started_by(program, environ, overlong, set, &host_spawns)
+}
+
+fn host_spawns(command: &Command) -> bool {
     #[cfg(target_env = "gnu")]
-    // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text of static lifetime.
-    let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
-    #[cfg(target_env = "gnu")]
-    let spawns = |command: &Command| spawnable(version, CRT_STATIC, command);
+    {
+        // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text of static lifetime.
+        let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+        spawnable(version, CRT_STATIC, command)
+    }
     #[cfg(not(target_env = "gnu"))]
-    let spawns = |_: &Command| cfg!(target_env = "musl");
-    started_by(program, environ, set, &spawns)
+    {
+        let _ = command;
+        cfg!(target_env = "musl")
+    }
 }
 
 /// `started_by` is [`spawned`] with its detection handed in: `spawns` holds for a command that
@@ -827,6 +868,7 @@ pub(crate) fn spawned(
 fn started_by(
     program: &OsStr,
     environ: &Environ,
+    overlong: Overlong,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
     spawns: &dyn Fn(&Command) -> bool,
 ) -> io::Result<Child> {
@@ -835,7 +877,7 @@ fn started_by(
     }
     let path = crate::environ::get(environ, "PATH").map(OsString::as_os_str);
     let searched = !program.as_bytes().contains(&b'/');
-    let list = candidates(program, path)?;
+    let list = candidates(program, path, overlong)?;
     let mut settled = |file: &OsStr| -> io::Result<Command> {
         let mut command = Command::new(file);
         command.arg0(program).env_clear();
@@ -866,7 +908,7 @@ fn started_by(
             if refuse_ignored_sigchld().is_err_and(|sentence| sentence == SIGCHLD_IGNORED) {
                 return Err(io::Error::other(SIGCHLD_IGNORED));
             }
-            exec_last(&mut command, Environment::Cleared)?;
+            hooked(&mut command, Environment::Cleared, overlong)?;
             return command.spawn();
         }
     }
@@ -959,8 +1001,12 @@ fn inherited() -> *const *const libc::c_char {
 /// which refuses the command at its start; for a command that holds such an argument and a
 /// searched program of more than `NAME_MAX` bytes, `exec_last` returns `ENAMETOOLONG` first.
 pub(crate) fn exec_last(command: &mut Command, environment: Environment) -> io::Result<()> {
+    hooked(command, environment, Overlong::Refused)
+}
+
+fn hooked(command: &mut Command, environment: Environment, overlong: Overlong) -> io::Result<()> {
     agreed(command, environment)?;
-    let image = Image::of(command, environment)?;
+    let image = Image::of(command, environment, overlong)?;
     // SAFETY: the hook runs in the forked child and calls `Image::exec` alone, which calls
     // `execve` and reads `errno`, both async-signal-safe, allocates nothing, takes no lock and
     // has no panicking path. The image was built before the fork and the child only reads it;

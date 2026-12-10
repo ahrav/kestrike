@@ -340,7 +340,10 @@ pub fn registry(top: &Path) -> Result<(Object, String), Error> {
 pub fn model_files(top: &Path) -> Result<Vec<PathBuf>, Error> {
     let folder = top.join(MODELS);
     let names = match fs::metadata(&folder) {
-        Ok(status) if status.is_dir() => listed(&folder, true),
+        Ok(status) if status.is_dir() => match listed(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
+            result => result,
+        },
         Ok(_) => Ok(Vec::new()),
         Err(error) if missing(&error) => Ok(Vec::new()),
         Err(error) => Err(error),
@@ -375,21 +378,10 @@ fn sorted_paths(mut names: Vec<OsString>) -> Vec<OsString> {
     names
 }
 
-fn listed(folder: &Path, allow_denied: bool) -> io::Result<Vec<OsString>> {
-    let denied =
-        |error: &io::Error| allow_denied && error.kind() == io::ErrorKind::PermissionDenied;
-    let entries = match fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(error) if denied(&error) => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
+fn listed(folder: &Path) -> io::Result<Vec<OsString>> {
     let mut names = Vec::new();
-    for entry in entries {
-        let name = match entry {
-            Ok(entry) => entry.file_name(),
-            Err(error) if denied(&error) => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
+    for entry in fs::read_dir(folder)? {
+        let name = entry?.file_name();
         if name.as_bytes().ends_with(b".tla") || name.as_bytes().ends_with(b".cfg") {
             names.push(name);
         }
@@ -435,7 +427,7 @@ fn held_models(top: &Path, models: &File, bound: u64) -> Result<Vec<Model>, Erro
     let listing = PathBuf::from(format!("/proc/thread-self/fd/{}", models.as_raw_fd()));
     fs::metadata(&listing)
         .map_err(|error| unreadable(SystemError::of(&error, &[&listing]).to_string()))?;
-    let names = listed(&listing, false).map_err(|error| {
+    let names = listed(&listing).map_err(|error| {
         unreadable(SystemError::of(&error, &[&shown(top, Path::new(MODELS))]).to_string())
     })?;
     sorted_paths(names)

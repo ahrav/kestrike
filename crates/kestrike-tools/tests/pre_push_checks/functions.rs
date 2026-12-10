@@ -16,8 +16,69 @@ const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/cont
 /// `selected` is `checks_for` of one path with no Verus source, no links input and `held`.
 fn selected(path: &str, held: Held) -> Vec<Check> {
     let none = Members::default();
-    checks_for(&[path], Some(&none), Some(&none), false, held)
-        .expect("the build lists the chaos inputs")
+    checks_for(&[path], Some(&none), Some(&none), false, false, held)
+}
+
+#[test]
+fn each_shared_input_alone_selects_contract_and_judges() {
+    let project = fs::read_to_string(super::push::top().join("chaos/project.yaml"))
+        .expect("the project reads");
+    let frozen =
+        kestrike_tools::chaos_contract::yaml_list(&Text::from(project), "frozen_paths", None);
+    let mut paths = std::collections::BTreeSet::new();
+    for library in ["chaos_harness", "chaos_judges"] {
+        for file in kestrike_tools::judges::files(library).expect("the build lists the inputs") {
+            paths.insert(kestrike_tools::judges::below_top(file));
+        }
+    }
+    for entry in &frozen {
+        let path = entry.to_str().expect("a project path is UTF-8");
+        paths.insert(path.trim_end_matches('/').to_owned());
+        if path.ends_with('/') {
+            paths.insert(format!("{path}coverage-fixture.rs"));
+        }
+    }
+    paths.extend(
+        [
+            ".cargo/config",
+            "chaos/ledger.json",
+            "chaos/READINESS.md",
+            "chaos/runs/example/run.json",
+            "chaos/receipts/example/row.json",
+            CONTROLS,
+            "crates/campaign-supervisor/src/campaign/seeds/required.rs",
+            "crates/campaign-supervisor/src/campaign/seeds.rs",
+            "crates/campaign-supervisor/src/protocol/summary.rs",
+        ]
+        .map(str::to_owned),
+    );
+    for entry in &paths {
+        let path = entry.as_str();
+        let changed =
+            kestrike_tools::hook::validator_change(&[path], &frozen).expect("the build inventory");
+        let none = Members::default();
+        let checks = checks_for(
+            &[path],
+            Some(&none),
+            Some(&none),
+            false,
+            changed,
+            Held {
+                replay: true,
+                ..Held::default()
+            },
+        );
+        assert!(
+            checks.contains(&Check::Contract) && checks.contains(&Check::Judges),
+            "{path}: {checks:?}"
+        );
+        assert_eq!(
+            checks.contains(&Check::Replay),
+            path.starts_with("chaos/"),
+            "{path}"
+        );
+        println!("{path}: {checks:?}");
+    }
 }
 
 fn argv(check: Check) -> Vec<&'static str> {
@@ -464,6 +525,8 @@ fn fleet_bound_paths() -> Vec<String> {
     paths
 }
 
+/// `owning_paths` returns, for each judge of `OWNING.judges`, its script's path, its module's
+/// directory and every entry below that directory.
 #[cfg(target_os = "linux")]
 fn owning_paths() -> Vec<String> {
     let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

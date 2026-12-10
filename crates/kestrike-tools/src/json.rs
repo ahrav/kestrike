@@ -30,7 +30,7 @@
 use std::alloc::{Layout as Request, handle_alloc_error};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::ops::Range;
 
@@ -338,6 +338,12 @@ impl PartialOrd for Integer {
 /// A JSON object: its members in order, each key once.
 #[derive(Debug, Default, PartialEq)]
 pub struct Object(Vec<(Text, Value)>);
+
+impl From<BTreeMap<Text, Value>> for Object {
+    fn from(members: BTreeMap<Text, Value>) -> Self {
+        Self(members.into_iter().collect())
+    }
+}
 
 impl Clone for Value {
     fn clone(&self) -> Self {

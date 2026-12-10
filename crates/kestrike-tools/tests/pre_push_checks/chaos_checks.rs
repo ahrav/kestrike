@@ -33,6 +33,8 @@ var=$(printf '%s' \"$1\" | tr 'abcdefghijklmnopqrstuvwxyz-' 'ABCDEFGHIJKLMNOPQRS
 eval \"code=\\${STUB_$var:-0}\"\n\
 exit \"$code\"\n";
 
+pub const PROJECT: &str = "out_of_scope:\n  - p\nfrozen_paths:\n  - chaos/project.yaml\n";
+
 pub const RUN: &str =
     "{\"system_build\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n";
 
@@ -46,25 +48,102 @@ pub fn contract(fx: &Fixture) -> String {
         (JUDGES, "j\n"),
         ("chaos/receipts/fences/row.json", "{}\n"),
         ("chaos/runs/run/run.json", RUN),
-        ("chaos/project.yaml", "out_of_scope:\n  - p\n"),
+        ("chaos/project.yaml", PROJECT),
         ("chaos/approval-policy.md", "a\n"),
         ("chaos/survey.md", "s\n"),
     ])
 }
 
-/// A change to a chaos file that no judges' case reads runs the contract check alone.
 #[test]
-fn a_chaos_change_runs_the_contract_check() {
+fn a_build_change_before_the_contract_exists_runs_neither_chaos_check() {
     let fx = Fixture::new();
-    let base = contract(&fx);
-    let head = fx.commit(&[("chaos/survey.md", "s\n\n")]);
-    let run = fx.push(&[(&head, &base)]);
+    let head = fx.commit(&[("crates/kestrike-tools/build.rs", "build input\n")]);
+    let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK]);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(!run.stderr.contains("chaos-validate-contract") && !run.stderr.contains(JUDGES_RUN));
 }
 
-/// A change to the calibration controls runs the judges' test at a tip that holds it and nothing at a tip
-/// that lacks it.
+#[test]
+fn an_unreadable_or_malformed_freeze_refuses_the_push_before_checks_start() {
+    let fx = Fixture::new();
+    let base = contract(&fx);
+    fx.git(&["rm", "-q", "--", "chaos/project.yaml"]);
+    let missing = fx.commit(&[("unrelated", "missing project\n")]);
+    let run = fx.push(&[(&missing, &base)]);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("the contract requires a regular project file"),
+        "{}",
+        run.stderr
+    );
+    for source in [
+        "p\n",
+        "frozen_paths:\n",
+        "frozen_paths: []\n",
+        "frozen_paths:\n  - ../outside\n",
+        "frozen_paths:\n  - dir/\n    continuation\n",
+        "frozen_paths:\n  - one/\nfrozen_paths:\n  - two/\n",
+    ] {
+        let head = fx.commit(&[("chaos/project.yaml", source)]);
+        let run = fx.push(&[(&head, &base)]);
+        assert_eq!(run.code, Some(2), "{}", run.stderr);
+        let reason = format!(
+            "pre-push: chaos/project.yaml at {}: frozen_paths must be one nonempty block list of paths inside the repository",
+            &head[..12]
+        );
+        assert!(run.stderr.contains(&reason), "{}", run.stderr);
+    }
+    let head = fx.commit(&[("chaos/project.yaml", PROJECT), ("other", "shared input\n")]);
+    fx.wrap_git_around("case \"$3:$4:$5\" in cat-file:blob:*:chaos/project.yaml) echo cannot-read-project >&2; exit 1;; esac");
+    let run = fx.push(&[(&head, &base)]);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert!(run.stderr.contains("cannot-read-project"), "{}", run.stderr);
+    assert!(fx.ran().is_empty());
+}
+
+#[test]
+fn a_launcher_change_runs_each_chaos_check_whose_marker_the_tip_holds() {
+    let fx = Fixture::new();
+    let base = contract(&fx);
+    for (removed, expected) in [
+        (None, vec![CONTRACT_CHECK, JUDGES_RUN]),
+        (Some(JUDGES), vec![CONTRACT_CHECK]),
+        (Some("chaos/ledger.json"), vec![JUDGES_RUN]),
+    ] {
+        fx.git(&["checkout", "-q", "--detach", &base]);
+        let before = match removed {
+            None => base.clone(),
+            Some(path) => {
+                fx.git(&["rm", "-q", "--", path]);
+                fx.commit(&[])
+            }
+        };
+        let head = fx.commit(&[("scripts/tool.sh", &format!("# launch\n{TOOL}"))]);
+        fx.clear();
+        let run = fx.push(&[(&head, &before)]);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(fx.ran(), expected, "{removed:?}");
+        assert!(
+            !run.stderr.contains("chaos-receipt-replay"),
+            "{}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
+fn a_claim_change_runs_the_validator_and_the_judges_test() {
+    let fx = Fixture::new();
+    let base = contract(&fx);
+    let head = fx.commit(&[("chaos/READINESS.md", "r\n\n")]);
+    let run = fx.push(&[(&head, &base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+}
+
+/// The controls select each chaos row whose marker the pushed tip holds.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds_it() {
@@ -78,7 +157,7 @@ fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds
     let lacking = fx.commit(&[(CONTROLS, "depth, n and k\n")]);
     let run = fx.push(&[(&held, &base), (&lacking, &start)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [JUDGES_RUN]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN, CONTRACT_CHECK]);
 }
 
 /// A chaos change at a tip that holds `chaos/ledger.json` runs the replay after the contract check, and

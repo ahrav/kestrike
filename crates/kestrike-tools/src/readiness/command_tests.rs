@@ -5,8 +5,8 @@
 //! and standard error. The rows marked `twin` the script gave for `judge` over the committed record;
 //! their case runs them over the judge twin, a committed tree whose head stands for the recorded
 //! commit. The row marked `lane` the script gave for `judge` over that commit with one line printed
-//! in the lane file's registry check; its case runs it over a judge twin whose lane file prints that
-//! line. A row of `pin` or `digest`, and a row of `check` or `judge` that ends ahead of the
+//! in the lane file's registry check; `judge` runs that check in its own process, where no lane file
+//! prints, so no case reads the row. A row of `pin` or `digest`, and a row of `check` or `judge` that ends ahead of the
 //! context, runs over a scratch tree whose `Sources` name a `PATH` of one empty directory, so
 //! executable lookups through `PATH` fail.
 
@@ -1951,8 +1951,8 @@ const TWIN_SCRIPTS: [&str; 7] = [
 const TOUCHED: &str = "docs/agents/writing.md";
 
 /// The `judge` fixture commits every file of the check's twin, [`TWIN_SCRIPTS`] under `scripts/`
-/// and [`TOUCHED`] among them. Its `git` is the stand-in of [`git_stand_in`]. Its Python command
-/// recognizes the registry's child by its five arguments and runs `registry` for it.
+/// and [`TOUCHED`] among them. Its `git` is the stand-in of [`git_stand_in`], and
+/// [`registry_files`] writes the inventory and the registry that the judge's registry check reads.
 struct Judging {
     twin: Twin,
     head: String,

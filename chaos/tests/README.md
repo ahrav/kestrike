@@ -14,6 +14,10 @@ one sweep of the scripted history `h1-get-stale`, and the history invariant
 `a qualified GET missed the visible version's exact bytes`, obligation 2. The judges read it in
 a temporary tree whose `chaos/ledger.json` it is.
 
+## Pre-push checks
+
+For a change to a shared input, run the Rust contract validator if the tip holds the ledger and the chaos library cases if it holds the judges’ library. Shared inputs include the tools crate’s sources and build inputs, the harness and judges’ digest inputs, launcher, manifests, lockfile, Cargo configuration, toolchain file and workflow pin, ledger, claim, run and receipt data, the four supervisor tables listed in `AGENTS.md`, and every path covered by the pushed project’s `frozen_paths`. Receipt replay runs separately for a change under `chaos/` at a tip with the ledger. `AGENTS.md` gives the commands.
+
 ## The recorded runs
 
 Each run is one harness invocation on the aarch64 worker (an r8gb.8xlarge share of a Graviton4,

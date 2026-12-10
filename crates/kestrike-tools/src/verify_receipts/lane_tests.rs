@@ -14,7 +14,7 @@ use super::lane::{
 };
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
-use crate::process::spawned;
+use crate::process::{Overlong, spawned};
 
 fn written(scratch: &Scratch, files: &[(&str, &[u8])]) {
     for (name, bytes) in files {
@@ -461,14 +461,19 @@ fn the_lane_values_are_the_ones_rustc_prints_for_each_architecture() {
     let environ: Environ = std::env::vars_os().collect();
     for arch in Arch::LANE {
         let target = format!("{}-unknown-linux-gnu", arch.name());
-        let started = spawned(OsStr::new("rustc"), &environ, &mut |command| {
-            command
-                .args(["--print", "cfg", "--target", &target])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            Ok(())
-        });
+        let started = spawned(
+            OsStr::new("rustc"),
+            &environ,
+            Overlong::Refused,
+            &mut |command| {
+                command
+                    .args(["--print", "cfg", "--target", &target])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                Ok(())
+            },
+        );
         let child = match started {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 println!("PATH holds no rustc: the lane values are not compared");
