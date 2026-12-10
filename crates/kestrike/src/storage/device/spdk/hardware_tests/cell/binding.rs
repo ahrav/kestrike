@@ -1128,9 +1128,36 @@ pub(crate) fn detached(disk: SpdkDisk<'_>, undone: &crate::native::Unregistered)
 }
 
 pub(crate) use crate::failover::records::Reach;
-pub(crate) use crate::soak::{
-    Draw, Records, Tenancy, begin_replay, draw, format, read_step, window_open,
-};
+use crate::soak::{CLOSED_READS, SoakFailure, Step};
+pub(crate) use crate::soak::{Draw, Records, Tenancy, begin_replay, draw, format, window_open};
+
+/// `read_step` runs the soak's read step and counts in `closed` the consecutive due reads that found the record
+/// window closed. A renewing read resets the count, and a read that is not due leaves it.
+///
+/// # Errors
+///
+/// The soak's read step's errors, and [`SoakFailure::Unrenewed`] at `CLOSED_READS` consecutive closed reads, the
+/// bound at which the soak ends a run whose window stays closed.
+pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    records: &mut Records,
+    closed: &mut u32,
+) -> Result<(), SoakFailure> {
+    let store = match crate::soak::read_step(volume, records)? {
+        Step::Idle => return Ok(()),
+        Step::Renewed => {
+            *closed = 0;
+            return Ok(());
+        }
+        Step::Closed { store } => store,
+    };
+    *closed = closed.saturating_add(1);
+    let reads = *closed;
+    match reads >= CLOSED_READS {
+        true => Err(SoakFailure::Unrenewed { reads, store }),
+        false => Ok(()),
+    }
+}
 
 macro_rules! head_form {
     ($($tokens:tt)*) => {

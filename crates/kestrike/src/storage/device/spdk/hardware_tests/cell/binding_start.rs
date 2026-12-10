@@ -1028,6 +1028,7 @@ pub(crate) fn draw(lock: &mut bind::OwnerLock, _own: Pair) -> Draw {
 pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(
     _volume: &mut crate::storage::Volume<'_, '_, P, D>,
     records: &mut Records,
+    _closed: &mut u32,
 ) -> Result<(), crate::soak::SoakFailure> {
     match *records {}
 }

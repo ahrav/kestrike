@@ -321,6 +321,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             pair: crate::storage::gate_fixture::own(),
             records: None,
             failed: None,
+            closed: 0,
             serial: self.serial.clone(),
             run: self.run.clone(),
             cycle: self.cycle,
@@ -383,6 +384,8 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) pair: Pair,
     pub(crate) records: Option<super::binding::Records>,
     pub(crate) failed: Option<String>,
+    /// The consecutive due reads that found the record window closed, which `binding::read_step` counts.
+    pub(crate) closed: u32,
     pub(crate) serial: String,
     pub(crate) run: String,
     pub(crate) cycle: u64,
@@ -557,7 +560,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
         if self.failed.is_none()
             && let Some(records) = &mut self.records
-            && let Err(failure) = super::binding::read_step(volume, records)
+            && let Err(failure) = super::binding::read_step(volume, records, &mut self.closed)
         {
             noted("read-step", &failure);
             self.failed = Some(format!("{failure:?}"));

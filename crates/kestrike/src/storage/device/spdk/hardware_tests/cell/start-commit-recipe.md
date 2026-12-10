@@ -39,7 +39,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `authority_pair` | the pair of the token an authority's machine holds, read through the gate fixture | the fixture pair, which the token of the start form's one authority holds |
 | `Records` | the soak's store handle | a type with no value, so no start-form rig holds a handle |
 | `Reach` | the shard record's reach | a type with no value |
-| `read_step` | the soak's read step, run where the rig holds a handle | never called, since no handle exists |
+| `read_step` | the soak's read step, run where the rig holds a handle, with the rig's count of consecutive closed reads: it fails at the soak's bound of them | never called, since no handle exists |
 | `format` | the soak's format: the volume's format, under a pending label on single reach | the volume's `format` |
 | `begin_replay` | the soak's replay transition behind the record window | the volume's `begin_replay` from `Loaded` |
 | `window_open` | the soak's record-window check | `true` |

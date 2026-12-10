@@ -1175,6 +1175,7 @@ fn tenure(
         pair: crate::storage::gate_fixture::own(),
         records: None,
         failed: None,
+        closed: 0,
         serial: serial.to_owned(),
         run: base.run.clone(),
         cycle: base.cycle,
