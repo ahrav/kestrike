@@ -139,7 +139,7 @@ judge does, the `no_pass` floor that `chaos/project.yaml` prints and the judges 
 in no CI suite.
 `test_judges.py` runs it in a process of its own, started as `python3 -I`. The pre-push hook runs `test_judges.py` on a
 push that changes a path at or under `chaos/harness/`, `chaos/judges/`, `chaos/tests/`,
-`chaos/tools/` or `chaos/receipts/`, or `chaos/ledger.json`, `chaos/project.yaml` or
+`chaos/receipts/`, in the validator libraries or its tool root listed in `AGENTS.md`, or `chaos/ledger.json`, `chaos/project.yaml` or
 `chaos/approval-policy.md`, and on a push that changes `controls.rs`, `required.rs`, `seeds.rs` or
 `summary.rs` under `crates/campaign-supervisor/src/`. In a clone without the hook, run
 `test_judges.py` by hand after such a change, as `AGENTS.md` says.

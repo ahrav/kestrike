@@ -453,7 +453,8 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
     let (repository, _) = fixture("replay");
     let base = repository.commit(&[
         ("chaos/READINESS.md", "r\n"),
-        ("chaos/tools/validate_contract.py", STUB),
+        ("scripts/tool.sh", super::push::LAUNCHER_STUB),
+        (super::push::VALIDATOR, STUB),
     ]);
     let before = repository.commit(&[("chaos/READINESS.md", "r\n\n")]);
     let held = repository.commit(&[("chaos/ledger.json", "r\n")]);

@@ -40,7 +40,8 @@ differs_from_production:
 tools:
   - campaign, the supervisor binary built from crates/campaign-supervisor on the worker
   - the simulation archive that campaign sim archive writes, with its build digest
-  - python3, for the validator, the probes and the judges
+  - the tools binary built by scripts/tool.sh for the validator
+  - python3 for the harness, probes and judges
   - the AWS CLI and gh, for the credential probes of chaos/harness/reach.py
 telemetry:
   - the sweep status document that campaign sweep-status prints for a root
@@ -61,7 +62,11 @@ trusted_base:
   - the commit that the reach control's binary was built from stands in the session's dated note in chaos/loop/log.md alone, as control.how of ks-required-events-reached states; a receipt binds that binary to its run through the SHA-256 in run.json and binds no line of the log, the log lies outside frozen_paths, later campaigns append to it and the campaign's identity can edit it, and no judge or freeze check reads it, so the note's commit rests on the session that wrote it and a receipt stays current when the note changes
   - the profiles that the scenario rows name, their default counts and fault rates, their controls, the rule texts the invariants quote and campaign's classification of a run live in crates/ outside frozen_paths, so a commit can change what a run offers or records and no freeze check reports it; the approval policy stops such a change for the owner
   - the copy's build path: campaign sim archive builds the worker from the checkout and campaign sweep verifies the archive before its first run and after its last, which ties a receipt to the worker; the campaign binary that classifies each run is built from the checkout and lies outside that digest
-  - the worker binary with what the archive records beside it, and the validator by its SHA-256, are pinned, and the campaign binary, python3, the AWS CLI, gh and the installed skill's scripts (probe_fence.py, the writer of every fence receipt, and later render_loop.py and vacuity_check.py) float
+  - the archive pins the worker binary and the files it records beside it
+  - the freeze pins the validator sources and build inputs
+  - the campaign binary, python3, the AWS CLI and gh float
+  - the installed probe_fence.py that writes each fence receipt floats
+  - the installed render_loop.py and vacuity_check.py float
   - the simulated datagram links both apply each link fault and write its record, so the injection oracle of ks-cluster-link-faults reads the injector's own report
   - ruled by the workstream's lead on the owner's delegation of 25 November 2026, OQ-6 of #297: each invariant row whose property.source.ref cites docs/agents/simulation.md, An agreed property, place 2, stands as property.agreed owner because an existing profile judges its rule text
   - the fleet fences probe the role's own account and this worker's own instance, since the worker's configuration names no bucket or instance of a live fleet and the workstream's lead ruled that the account-level probes stand; a grant of a named fleet bucket, by an identity-based policy or a bucket policy, and a stop permission scoped to fleet instances stay unprobed, and only the owner can name the fleets for a probe
@@ -102,5 +107,51 @@ frozen_paths:
   - chaos/judges/
   - chaos/project.yaml
   - chaos/approval-policy.md
-  - chaos/tools/validate_contract.py
+  - crates/kestrike-tools/src/chaos_contract/
+  - crates/kestrike-tools/src/chaos_judges/
+  - crates/kestrike-tools/Cargo.toml
+  - crates/kestrike-tools/build.rs
+  - crates/kestrike-tools/src/args.rs
+  - crates/kestrike-tools/src/bounded_start.rs
+  - crates/kestrike-tools/src/classes.rs
+  - crates/kestrike-tools/src/cpuinfo.rs
+  - crates/kestrike-tools/src/decimal.rs
+  - crates/kestrike-tools/src/environ.rs
+  - crates/kestrike-tools/src/fixtures/args.rs
+  - crates/kestrike-tools/src/fixtures/case.rs
+  - crates/kestrike-tools/src/fixtures/mod.rs
+  - crates/kestrike-tools/src/fixtures/quint.rs
+  - crates/kestrike-tools/src/fixtures/write.rs
+  - crates/kestrike-tools/src/git.rs
+  - crates/kestrike-tools/src/hardware_lane/constants.rs
+  - crates/kestrike-tools/src/hardware_lane/mod.rs
+  - crates/kestrike-tools/src/hook/failure.rs
+  - crates/kestrike-tools/src/hook/guard.rs
+  - crates/kestrike-tools/src/hook/members.rs
+  - crates/kestrike-tools/src/hook/mod.rs
+  - crates/kestrike-tools/src/hook/plan.rs
+  - crates/kestrike-tools/src/hook/reads.rs
+  - crates/kestrike-tools/src/hook/table.rs
+  - crates/kestrike-tools/src/json.rs
+  - crates/kestrike-tools/src/lib.rs
+  - crates/kestrike-tools/src/links/mod.rs
+  - crates/kestrike-tools/src/links/registry.rs
+  - crates/kestrike-tools/src/main.rs
+  - crates/kestrike-tools/src/ownership.rs
+  - crates/kestrike-tools/src/paths.rs
+  - crates/kestrike-tools/src/process.rs
+  - crates/kestrike-tools/src/python.rs
+  - crates/kestrike-tools/src/python_errors.rs
+  - crates/kestrike-tools/src/red_green/mod.rs
+  - crates/kestrike-tools/src/red_green/tree.rs
+  - crates/kestrike-tools/src/rust_text.rs
+  - crates/kestrike-tools/src/stream.rs
+  - crates/kestrike-tools/src/text.rs
+  - crates/kestrike-tools/src/tools/chaos_validate_contract.rs
+  - crates/kestrike-tools/src/tools/mod.rs
+  - .cargo/
+  - .github/workflows/agent-checks.yml
+  - Cargo.lock
+  - Cargo.toml
+  - scripts/tool.sh
 freeze: the owner's merge of a change to chaos/, named by its full commit id

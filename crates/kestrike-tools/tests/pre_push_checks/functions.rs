@@ -36,7 +36,14 @@ fn each_contract_input_selects_its_checks() {
         ("chaos/judges/core/common.py", &both),
         ("chaos/tests/test_judges.py", &both),
         ("chaos/tests/runs/fixture/run.json", &both),
-        ("chaos/tools/validate_contract.py", &both),
+        (
+            "crates/kestrike-tools/src/tools/chaos_validate_contract.rs",
+            &vec![Check::Links, Check::Contract, Check::Judges],
+        ),
+        (
+            "crates/kestrike-tools/src/chaos_contract/entry.rs",
+            &vec![Check::Links, Check::Contract, Check::Judges],
+        ),
         ("chaos/receipts/run/row.json", &both),
         ("chaos/ledger.json", &both),
         ("chaos/project.yaml", &both),
@@ -66,9 +73,9 @@ fn each_contract_input_selects_its_checks() {
     assert_eq!(
         argv(Check::Contract),
         [
-            "python3",
-            "-I",
-            "chaos/tools/validate_contract.py",
+            "bash",
+            "scripts/tool.sh",
+            "chaos-validate-contract",
             "chaos/ledger.json",
             "--root",
             ".",
@@ -553,6 +560,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
                     other.check,
                     Check::HostStop
                         | Check::Gameday
+                        | Check::Contract
                         | Check::Suite
                         | Check::LinksSelfTest
                         | Check::TlaCheck
