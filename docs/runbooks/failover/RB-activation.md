@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
@@ -491,9 +491,23 @@ and approvals.
   deployed code that builds the report identity. A new release id, target digest or whole format list needs
   its own format comparison record. Reuse an entry's artifact comparison only when both the digest and listed
   set are unchanged. When the deployment revision, listed hosts, reported digests or process builds change,
-  repeat the deployment and compatibility checks before the send. If a rollout relies on a planned rollback,
+  repeat the deployment and compatibility checks before the send. Part-way through a wave a host can run the
+  target in one process and an earlier build in another. A send of the descriptor the gate has installed, as
+  a renewal of its authorization, a `Start` for a later color or a resend, sets no new reference build: the
+  acceptance that installed the release set each host's. The repeated checks admit such a host where each
+  process that reads or writes a format family runs, and its supervisor would start, the release's target or
+  the build the record shows it ran at that acceptance, the reference build or a listed build with an equal
+  set, and the
+  record shows that build and the target compatible in both directions. A process or a supervisor binding
+  outside those builds fails the check. If a rollout relies on a planned rollback,
   prepare that rollback's format comparison record before starting the rollout. Confirm the actual outgoing
-  descriptor and current deployment at each send. The descriptor, format
+  descriptor and current deployment at each send. **Last deployment check:** the current deployment check
+  that counts for a send is the last one, made for the command about to be queued, behind the sending step's
+  reads of its two history lists and behind any return to its step 1. It counts only with the controller's
+  evidence that the deployment revision, listed hosts, reported digests and process builds it checked hold
+  through the tick that decides the queued command, apart from a process's move to the release's target that
+  the record admits: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be
+  shown, withhold the send. The descriptor, format
   comparison record and current deployment evidence reads are `TBD - BLOCKS EXECUTION`. This read-only entry
   grants no activation approval. A change subject to activation still needs the applicable steps and step
   13's signature. The first isolated GD-13 submission takes the format comparison record and current

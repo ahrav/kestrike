@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | The wave admits nothing once its authorization ends, its unreleased actions are abandoned, the zone's deploy dispatch stays stopped until each abandoned action is accounted for, and the decision on closing the zone and color's writable traffic is recorded; where step 3's recorded decision is to close, that traffic is closed, or the step that would close it stops at `TBD - BLOCKS EXECUTION`. |
-| Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty; and an installed wave that [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2 stops because a history list cannot be read or a stop holds, also where it reads `Done` and no host is in flight, a stop that needs no alarm and no faulty release. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5). A halted wave whose `Resume` is withheld ([RB-wave](RB-wave.md) step 6, [RB-rollback](RB-rollback.md) step 3), because the read of the two history lists failed or met a stop or because an abandoned restart of it holds no proof of step 4, is stopped here with its halt left latched. A halted wave whose cause is repaired, with both lists read clear and no such restart, is resumed there and not stopped here, and a halt with no wave installed has no release target and takes neither that read nor this stop. |
+| Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty; and an installed wave that [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2 stops because a pre-send check of that step fails or cannot be completed, its format comparison record check, its current deployment check or its read of the two history lists with their stops, also where it reads `Done` and no host is in flight, a stop that needs no alarm and no faulty release. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5). A halted wave whose `Resume` is withheld ([RB-wave](RB-wave.md) step 6, [RB-rollback](RB-rollback.md) step 3), because the read of the two history lists failed or met a stop or because an abandoned restart of it holds no proof of step 4, is stopped here with its halt left latched. A halted wave whose `Resume` is withheld there at a failed format comparison record check or current deployment check stays halted and is escalated there. A halted wave whose cause is repaired, with those two checks passed, both lists read clear and no such restart, is resumed there and not stopped here, and a halt with no wave installed has no release target and takes neither that read nor this stop. |
 | Entry conditions | A wave in flight in `{zone_name}` and a color, or an installed wave that [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2 stops, also where it reads `Done` and no host is in flight. |
 | Global abort | A step would restart hosts cold, create a volume, or roll back without the gate. |
 | Required access | As [RB-wave](RB-wave.md); control of the controller `{deploy_controller}` and its stop command `{controller_stop}`: `TBD - BLOCKS EXECUTION` (O-12). The control that closes a zone and color to writable traffic, which step 3 needs: `TBD - BLOCKS EXECUTION`. |
@@ -205,9 +205,11 @@ abandoned action is accounted for.
   halted ([RB-wave](RB-wave.md) step 6): the wave
   proposes an abandoned shard again only once its record moves to a new tenure.
   Whichever is chosen, send each `Start` through [RB-wave](RB-wave.md) step 2 and each `Rollback` through
-  [RB-rollback](RB-rollback.md) step 2: each of those actions reads, ahead of the send, the list of the builds
+  [RB-rollback](RB-rollback.md) step 2: each of those Actions makes its pre-send checks ahead of the send, of
+  the release's format comparison record, of the current deployment and of the list of the builds
   that ran against `{store_table}` and the list of the builds that attached a device of the zone, and withholds
-  the send at a stop. A `Resume` of an installed wave goes behind RB-wave step 6's read of the same two lists.
+  the send where a check fails or a stop holds. A `Resume` of an installed wave goes behind RB-wave step 6's
+  two checks and its read of the same two lists.
 - **Expected invariant:** every in-flight action ends by its evidence or an `Abandon`, and no deploy command is
   sent in the zone while an abandoned action's request can still withdraw its owner. The gate itself would accept
   a command after the abandons: the controller's stop is the hold.

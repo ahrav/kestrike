@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave an earlier send of the rollback installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -232,7 +232,11 @@ generations only rise across it.
   lists again and apply its stops on those lists here, ahead of any return to step 1. If a pre-send check
   fails, withhold the pending send and take this end: record the check and why it failed. Where an earlier
   send of this rollback was accepted, the wave it installed goes on past that end: stop it by
-  [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the earlier artifact. Only
+  [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the earlier artifact. That
+  stop follows a failed format comparison record check or current deployment check as it follows a stop on a
+  list: RB-emergency-stop ends the controller's commands for the zone (its step 1) and, at the end of the
+  wave's authorization, the wave's admission (its step 2, whose limit is that nothing at the gate stops
+  admissions sooner). A request already delivered is not recalled. Only
   where both lists are read and neither history-list stop holds, and a list changed, return to step 1 for its
   comparison, which asks no state of the gate. If a check in step 1 then stops the procedure and a wave of
   this rollback is installed, this step's end applies: the pending command is withheld and the installed
@@ -278,6 +282,10 @@ generations only rise across it.
   Example: an accepted rollback is stopped, and one abandoned restart shows none of the three proofs; a host
   whose build declares writes of `0x8005` is then about to attach a device of the zone. The hold still stops that
   attach: the abandoned request can yet move its owner to an artifact that decodes no `0x8005` root.
+  Last, behind the reads of the two lists and any return to step 1, make the current deployment check again
+  for the command about to be sent, under the last deployment check rule of RB-activation step 11's
+  per-release entry. Where the controller's evidence that the checked deployment holds through the tick that
+  decides the command cannot be shown, withhold the send and take this step's end.
   The send: `TBD - BLOCKS EXECUTION`. The
   rollback is `Command::Rollback { release, authorization }` through
   `ZoneLoop::command`.
@@ -363,7 +371,11 @@ generations only rise across it.
 - **Target proof:** as [RB-wave](RB-wave.md) step 3.
 - **Action:** follow [RB-wave](RB-wave.md) from step 3. Its steps read neither list of step 1 while the wave
   admits and delivers restarts: the hold of step 2's action stands until the end that step 2's action states for
-  it. Ahead of a `Resume` of this wave,
+  it. Ahead of a `Resume` of this wave, alone or in a batch, apply step 1's format comparison record check and
+  the current deployment check of step 2's Action to this rollback's release, as [RB-wave](RB-wave.md) step 6
+  states; where either check fails or cannot be completed, send no `Resume`, withhold the whole batch where
+  the `Resume` goes in one, leave the halt latched, move no host of the color outside the gate and escalate to
+  `{escalation_owner}`. Ahead of a `Resume` of this wave,
   alone or in a batch, read both lists of step 1 again and apply its two history-list stops to the earlier artifact, as
   [RB-wave](RB-wave.md) step 6 states; where a list cannot be read or a stop holds, send no `Resume`, leave
   the halt latched and escalate to `{escalation_owner}`.
@@ -380,7 +392,13 @@ generations only rise across it.
   (`TBD - BLOCKS EXECUTION`), and that act reads neither list. Ahead of each such move read both lists of step 1
   again and apply its two history-list stops to the earlier artifact, with the hold of step 2's action standing from
   before that read until the move has ended; where a list cannot be read, a stop holds or the hold is not shown
-  to stand, the host is not moved.
+  to stand, the host is not moved. Behind that read and under the same hold, each such move has four more
+  preconditions: step 1's format comparison record check passes for this rollback's release; the current
+  deployment check of step 2's Action passes for it; the host's report is fresh and the record holds a
+  verified set for the digest the host reports now and for every digest a fresh host of the zone reports now;
+  and step 1's comparison of each of those sets with the earlier artifact's passes in both directions, family
+  by family. Where a check fails or cannot be completed, the report is not fresh, the record lacks a verified
+  set for one of those digests or a family fails in either direction, the host is not moved.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.
 - **Timeout:** as that runbook.
 - **Deviation:** as that runbook.
@@ -388,7 +406,9 @@ generations only rise across it.
 - **Rollback or roll-forward:** roll forward.
 - **Evidence:** as that runbook, and both lists as read ahead of each `Resume` and ahead of each move of a host
   outside the gate; for a `Resume` withheld at that read, the stop it met and each host the wave had restarted
-  toward the earlier artifact.
+  toward the earlier artifact. For each `Resume` and each such move, keep the format comparison record and the
+  proof of the current deployment as checked ahead of it, and for a move the digest the host reported, or the
+  check that withheld the `Resume` or kept the host from moving.
 
 ## Rehearsal (game day GD-13)
 
