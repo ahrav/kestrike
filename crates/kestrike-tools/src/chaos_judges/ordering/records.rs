@@ -4,20 +4,23 @@
 //! agree across the run record, the status and the history; and the control totals and the alarm equal
 //! what the entries call for.
 
-use std::collections::BTreeSet;
+use super::storage::{formatted, joined, push, put, slots, write};
+use crate::chaos_judges::core::forms::identity_class_is;
+use crate::text::try_text;
 
 use crate::chaos_judges::core::values::{
-    Count, count, counted, cut, fault, held, member, natural, object, string,
+    Count, count, counted, fault, held, member, object, string, try_cut, try_natural, try_quoted,
+    try_shown as shown,
 };
 use crate::chaos_judges::core::{
-    Evidence, INVALID, SWEEP_FLAGS, Verdict, distinct, identity, kinds, scenario_profiles,
+    Evidence, INVALID, SWEEP_FLAGS, Verdict, kinds, scenario_profiles, try_distinct,
 };
 use crate::json::{Object, Text, Value};
 use crate::python;
-use crate::text::text;
 
 /// The suspect classes of a missed control run.
 pub const MISSED: [&str; 2] = ["control passed", "control met no check"];
+
 /// The `uncredited` key of a control run whose plant took no effect.
 pub const NO_EFFECT: &str = "unsuccessful: the control's plant took no effect";
 /// The totals keys that give a sweep its exit 1: each of [`SWEEP_FLAGS`], then `no_window`.
@@ -39,32 +42,36 @@ fn entries(status: &Object) -> Result<&Object, Verdict> {
     object(held(status, "profiles")).ok_or_else(|| fault("the status lost its profiles"))
 }
 
-/// `shown` writes `value` as Python 3.9's `repr` writes it, with each code point that Unicode 13.0
-/// leaves unassigned as its `\u` or `\U` escape.
-pub(super) fn shown(value: &Value) -> String {
-    python::repr_3_9(value)
+pub fn listed<'a>(names: impl IntoIterator<Item = &'a Text>) -> Result<String, Verdict> {
+    let mut out = String::new();
+    write(&mut out, format_args!("["))?;
+    for (at, name) in names.into_iter().enumerate() {
+        let sep = if at == 0 { "" } else { ", " };
+        write(&mut out, format_args!("{sep}{}", try_quoted(name)?))?;
+    }
+    write(&mut out, format_args!("]"))?;
+    Ok(out)
 }
 
-/// `named` writes a string as it stands and every other value as [`shown`] writes it, which is Python
-/// 3.9's `str` of the value.
-pub(super) fn named(value: &Value) -> Text {
-    python::str_3_9(value)
-}
-
-pub fn listed<'a>(names: impl IntoIterator<Item = &'a Text>) -> String {
-    let names = names.into_iter().map(|name| Value::String(name.clone()));
-    shown(&Value::Array(names.collect()))
+/// The names in `FLAGS` are plain ASCII identifiers.
+pub(super) fn flag_detail(flags: &[&str]) -> Result<String, Verdict> {
+    if flags.is_empty() {
+        return formatted(format_args!("[]"));
+    }
+    formatted(format_args!("['{}']", joined("', '", flags)?))
 }
 
 /// `flags` gives the keys of [`FLAGS`] that the status's totals carry, whatever their values, in code
 /// point order.
-pub fn flags(status: &Object) -> Vec<&'static str> {
-    let mut carried: Vec<&str> = FLAGS
-        .into_iter()
-        .filter(|flag| status.get(flag).is_some())
-        .collect();
+pub fn flags(status: &Object) -> Result<Vec<&'static str>, Verdict> {
+    let mut carried = Vec::new();
+    for name in FLAGS {
+        if status.get(name).is_some() {
+            push(&mut carried, name)?;
+        }
+    }
     carried.sort_unstable();
-    carried
+    Ok(carried)
 }
 
 /// `controls` gives the scenario's sweep list once the run swept exactly those profiles, each is a
@@ -87,27 +94,36 @@ pub fn controls(
     status: &Object,
 ) -> Result<Vec<String>, Verdict> {
     let names = scenario_profiles(scenario)?;
-    let texts = |names: &[String]| {
-        names
-            .iter()
-            .map(|name| Text::from(name.as_str()))
-            .collect::<Vec<_>>()
-    };
-    let swept = evidence.profiles();
-    let sorted = |names: &[String]| {
-        let mut names = names.to_vec();
-        names.sort();
-        names
-    };
-    if sorted(&swept) != sorted(&names) {
-        let (swept, names) = (listed(&texts(&swept)), listed(&texts(&names)));
-        let detail = text!(
+    fn texts<'a>(names: impl Iterator<Item = &'a String>) -> Result<Vec<Text>, Verdict> {
+        let mut items = slots(names.size_hint().0)?;
+        for name in names {
+            let mut text = Text::new();
+            text.try_push_str(name)?;
+            push(&mut items, text)?;
+        }
+        Ok(items)
+    }
+    let swept = evidence.try_profiles()?;
+    fn sorted(names: &[String]) -> Result<Vec<&String>, Verdict> {
+        let mut order = slots(names.len())?;
+        order.extend(names);
+        order.sort_unstable();
+        Ok(order)
+    }
+    let sorted_swept = sorted(&swept)?;
+    let sorted_names = sorted(&names)?;
+    if sorted_swept != sorted_names {
+        let (swept, names) = (
+            listed(&texts(swept.iter())?)?,
+            listed(&texts(names.iter())?)?,
+        );
+        let detail = try_text!(
             "run.json records the swept profiles ",
             swept,
             ", and the scenario sweeps ",
             names
-        );
-        return Err(invalid(cut(&detail, 600)));
+        )?;
+        return Err(invalid(try_cut(&detail, 600)?));
     }
     let entries = entries(status)?;
     for name in &names {
@@ -117,83 +133,92 @@ pub fn controls(
         );
         if object(entry).is_none() {
             let head = "the status holds no entry for the scenario's control ";
-            return Err(invalid(text!(head, name)));
+            return Err(invalid(try_text!(head, name)?));
         }
         let control = string(member(line, "class")).is_some_and(|class| *class == "control");
         if object(line).is_none() || !control {
-            let detail = text!(
+            let line = shown(line)?;
+            let detail = try_text!(
                 "run.json's listing does not list ",
                 name,
                 " as a control: ",
-                shown(line)
-            );
-            return Err(invalid(cut(&detail, 300)));
+                line
+            )?;
+            return Err(invalid(try_cut(&detail, 300)?));
         }
         if *member(entry, "control") != Value::Bool(true) {
-            let marker = shown(member(entry, "control"));
-            let detail = text!(
+            let marker = shown(member(entry, "control"))?;
+            let detail = try_text!(
                 "the status does not count ",
                 name,
                 " as a control: control ",
                 marker
-            );
-            return Err(invalid(cut(&detail, 300)));
+            )?;
+            return Err(invalid(try_cut(&detail, 300)?));
         }
         kinds(evidence, status, name)?;
     }
-    let mut runs: Vec<(&Text, &Value, Count)> = Vec::new();
+    let mut runs = slots(entries.len())?;
     for (profile, entry) in entries.iter().filter(|(_, entry)| object(entry).is_some()) {
         runs.push((
             profile,
             entry,
-            count(entry, "runs", &text!("profile ", profile))?,
+            count(entry, "runs", &try_text!("profile ", profile)?)?,
         ));
     }
     let history = |entry: &Value| {
         *member(entry, "history") == Value::Bool(true)
             && *member(entry, "control") == Value::Bool(false)
     };
-    let mut ran: BTreeSet<Text> = BTreeSet::new();
+    let mut ran = Vec::new();
+    let mut outside = false;
     for (profile, entry, runs) in runs.iter().filter(|(_, entry, _)| !history(entry)) {
-        if *runs > 0 || count(entry, "next", &text!("profile ", *profile))? > 0 {
-            ran.insert((*profile).clone());
+        if *runs > 0 || count(entry, "next", &try_text!("profile ", *profile)?)? > 0 {
+            outside |= profile.to_str().is_none_or(|s| {
+                sorted_names
+                    .binary_search_by(|name| name.as_str().cmp(s))
+                    .is_err()
+            });
+            push(&mut ran, *profile)?;
         }
     }
-    let named: BTreeSet<Text> = texts(&names).into_iter().collect();
-    if !ran.is_subset(&named) {
-        let (ran, swept) = (listed(ran.union(&named)), listed(&texts(&sorted(&swept))));
-        let detail = text!(
+    if outside {
+        let named = texts(names.iter())?;
+        for name in &named {
+            push(&mut ran, name)?;
+        }
+        ran.sort_unstable();
+        ran.dedup();
+        let (ran, swept) = (listed(ran)?, listed(&texts(sorted_swept.into_iter())?)?);
+        let detail = try_text!(
             "scope: the status shows the profiles ",
             ran,
             " ran, and run.json records ",
             swept
-        );
-        return Err(invalid(cut(&detail, 600)));
+        )?;
+        return Err(invalid(try_cut(&detail, 600)?));
     }
-    let what = Text::from("the status's histories");
+    let what = try_text!("the status's histories")?;
     let totals = held(status, "histories");
-    let mut reported = Vec::new();
-    for key in ["profiles", "ran", "runs"] {
-        reported.push(count(totals, key, &what)?);
-    }
-    let marked: Vec<&Count> = runs
-        .iter()
-        .filter(|(_, entry, _)| history(entry))
-        .map(|(_, _, runs)| runs)
-        .collect();
-    let with_runs = marked.iter().filter(|runs| ***runs > 0).count();
-    let runs = marked.iter().map(|runs| runs.capped());
-    let summed = [
-        marked.len() as u64,
-        with_runs as u64,
-        runs.fold(0, u64::saturating_add),
+    let reported = [
+        count(totals, "profiles", &what)?,
+        count(totals, "ran", &what)?,
+        count(totals, "runs", &what)?,
     ];
+    let mut summed = [0_u64; 3];
+    for (_, entry, runs) in runs {
+        if history(entry) {
+            summed[0] += 1;
+            summed[1] += u64::from(runs > 0);
+            summed[2] = summed[2].saturating_add(runs.capped());
+        }
+    }
     if reported != summed {
-        let detail = format!(
+        let detail = formatted(format_args!(
             "scope: the status's histories count {} profiles, {} with runs and {} runs, and its entries \
              marked as histories hold {}, {} and {}",
             reported[0], reported[1], reported[2], summed[0], summed[1], summed[2]
-        );
+        ))?;
         return Err(Verdict::new(INVALID, detail));
     }
     Ok(names)
@@ -206,23 +231,26 @@ fn span(value: &Value, what: &Text) -> Result<Object, Verdict> {
     };
     if object(value).filter(pair).is_none() {
         let rule = ", which is no pair of run numbers first and next";
-        return Err(invalid(cut(
-            &text!("scope: ", what, " is ", shown(value), rule),
+        let shown = shown(value)?;
+        return Err(invalid(try_cut(
+            &try_text!("scope: ", what, " is ", shown, rule)?,
             600,
-        )));
+        )?));
     }
-    let what = text!("scope: ", what);
-    Ok(range(
+    let what = try_text!("scope: ", what)?;
+    range(
         &count(value, "first", &what)?,
         &count(value, "next", &what)?,
-    ))
+    )
 }
 
-fn range(first: &Count, next: &Count) -> Object {
+fn range(first: &Count, next: &Count) -> Result<Object, Verdict> {
     let mut range = Object::new();
-    range.insert("first", Value::Integer(first.integer()));
-    range.insert("next", Value::Integer(next.integer()));
-    range
+    for (key, count) in [("first", first), ("next", next)] {
+        let value = Value::Integer(count.try_integer()?);
+        put(&mut range, key, value)?;
+    }
+    Ok(range)
 }
 
 /// `ranges` holds the status and the history to what replays the run in the run record: the root holds
@@ -243,54 +271,59 @@ pub fn ranges(evidence: &mut Evidence, status: &Object) -> Result<(), Verdict> {
     let history = evidence.history()?;
     let entries = entries(status)?;
     let mut differs: Option<Text> = None;
-    let mut hold = |field: &dyn Fn() -> Text, seen: &Value, recorded: &Value| {
-        if differs.is_none() && !python::equal(seen, recorded) {
-            let (seen, recorded) = (shown(seen), shown(recorded));
-            let head = text!("scope: the evidence shows ", field(), " ", seen);
-            differs = Some(cut(&text!(head, " and run.json records ", recorded), 600));
+    let mut hold = |field: &dyn Fn() -> Result<Text, Verdict>, seen: &Value, recorded: &Value| {
+        if differs.is_none() && !python::try_equal(seen, recorded)? {
+            let (seen, recorded) = (shown(seen)?, shown(recorded)?);
+            let field = field()?;
+            let head = try_text!("scope: the evidence shows ", field, " ", seen)?;
+            differs = Some(try_cut(
+                &try_text!(head, " and run.json records ", recorded)?,
+                600,
+            )?);
         }
+        Ok::<_, Verdict>(())
     };
     hold(
-        &|| Text::from("root build"),
+        &|| Ok(try_text!("root build")?),
         evidence.field("root_build")?,
         evidence.field("system_build")?,
-    );
+    )?;
     // A weighted scenario repeats a name, and each repeat holds the same fields.
-    for profile in distinct(&evidence.profiles()) {
+    for profile in try_distinct(&evidence.try_profiles()?)? {
         let line = history
             .get(&profile)
             .ok_or_else(|| fault("the history lost a swept profile"))?;
         let entry = held(entries, &profile);
-        let what = text!("profile ", profile);
+        let what = try_text!("profile ", profile)?;
         let next = count(entry, "next", &what)?;
         let recorded = member(evidence.field("runs")?, &profile);
-        let recorded = span(recorded, &text!("run.json's run range of ", profile))?;
+        let recorded = span(recorded, &try_text!("run.json's run range of ", profile)?)?;
         let listed = span(
             held(line, "runs"),
-            &text!("history line's run range of ", profile),
+            &try_text!("history line's run range of ", profile)?,
         )?;
         let runs = count(entry, "runs", &what)?;
         if runs != next {
-            let detail = format!(
+            let detail = formatted(format_args!(
                 "scope: the status counts {runs} runs of {profile}, and its run range holds {next}"
-            );
+            ))?;
             return Err(Verdict::new(INVALID, detail));
         }
-        let seen = Value::Object(range(&Count::ZERO, &next));
+        let seen = Value::Object(range(&Count::ZERO, &next)?);
         hold(
-            &|| text!("run range of ", profile),
+            &|| Ok(try_text!("run range of ", profile)?),
             &seen,
             &Value::Object(recorded),
-        );
-        let name = || text!("history line's run range of ", profile);
-        hold(&name, &Value::Object(listed), &seen);
+        )?;
+        let name = || Ok(try_text!("history line's run range of ", profile)?);
+        hold(&name, &Value::Object(listed), &seen)?;
         for (key, member) in [
             ("build", "system_build"),
             ("campaign", "campaign"),
             ("counts", "counts"),
         ] {
-            let name = || text!("history line's ", key, " of ", profile);
-            hold(&name, held(line, key), evidence.field(member)?);
+            let name = || Ok(try_text!("history line's ", key, " of ", profile)?);
+            hold(&name, held(line, key), evidence.field(member)?)?;
         }
     }
     differs.map_or(Ok(()), |detail| Err(invalid(detail)))
@@ -312,9 +345,9 @@ pub fn totals(status: &Object) -> Result<(), Verdict> {
             continue;
         }
         let Some(endings) = object(member(entry, "uncredited")) else {
-            return Err(invalid(text!(profile, " records no uncredited map")));
+            return Err(invalid(try_text!(profile, " records no uncredited map")?));
         };
-        let what = text!("control ", profile);
+        let what = try_text!("control ", profile)?;
         missed = missed.saturating_add(count(entry, "missed", &what)?.capped());
         for (key, value) in endings.iter() {
             let ended = counted(value, key, &what)?.capped();
@@ -327,18 +360,19 @@ pub fn totals(status: &Object) -> Result<(), Verdict> {
     let held_sums = [missed, no_effect, other];
     let (controls, what) = (
         held(status, "controls"),
-        Text::from("the status's controls"),
+        try_text!("the status's controls")?,
     );
-    let mut reported = Vec::new();
-    for key in ["missed", "no_effect", "other"] {
-        reported.push(count(controls, key, &what)?);
-    }
+    let reported = [
+        count(controls, "missed", &what)?,
+        count(controls, "no_effect", &what)?,
+        count(controls, "other", &what)?,
+    ];
     if reported != held_sums {
-        let detail = format!(
+        let detail = formatted(format_args!(
             "the status's controls count {} missed, {} with no effect and {} under other endings, and its \
              entries marked as controls hold {} missed, {} with no effect and {} under other endings",
             reported[0], reported[1], reported[2], held_sums[0], held_sums[1], held_sums[2]
-        );
+        ))?;
         return Err(Verdict::new(INVALID, detail));
     }
     Ok(())
@@ -354,10 +388,14 @@ pub fn totals(status: &Object) -> Result<(), Verdict> {
 pub fn alarm(status: &Object) -> Result<Option<Text>, Verdict> {
     let mut missed = 0_u64;
     for (profile, entry) in entries(status)?.iter() {
-        let count = count(entry, "missed", &text!("profile ", profile))?;
+        let count = count(entry, "missed", &try_text!("profile ", profile)?)?;
         missed = missed.saturating_add(count.capped());
     }
-    Ok((missed > 0).then(|| Text::from(format!("{missed} control runs were missed"))))
+    if missed == 0 {
+        Ok(None)
+    } else {
+        Ok(Some(try_text!(missed, " control runs were missed")?))
+    }
 }
 
 /// # Errors
@@ -367,13 +405,15 @@ pub fn alarm(status: &Object) -> Result<Option<Text>, Verdict> {
 pub fn alarmed(status: &Object) -> Result<(), Verdict> {
     let expected = alarm(status)?.map_or(Value::Null, Value::String);
     let carried = held(status, "alarm");
-    if !python::equal(carried, &expected) {
-        let head = text!(
+    if !python::try_equal(carried, &expected)? {
+        let (expected, carried) = (shown(&expected)?, shown(carried)?);
+        let detail = try_text!(
             "the status's profiles call for the alarm ",
-            shown(&expected)
-        );
-        let detail = text!(head, ", and its totals carry the alarm ", shown(carried));
-        return Err(invalid(cut(&detail, 400)));
+            expected,
+            ", and its totals carry the alarm ",
+            carried
+        )?;
+        return Err(invalid(try_cut(&detail, 400)?));
     }
     Ok(())
 }
@@ -384,26 +424,26 @@ pub fn alarmed(status: &Object) -> Result<(), Verdict> {
 /// [`MISSED`], as a sweep records each missed run.
 pub fn missed_shown(status: &Object, control: &str) -> Result<(), Verdict> {
     let keys = object(member(held(entries(status)?, control), "suspect_keys"));
-    let missed = |(key, count): &(Text, Value)| {
-        let class = identity(key).0;
-        MISSED.iter().any(|missed| class == *missed)
-            && natural(count).is_some_and(|count| count > 0)
-    };
-    if keys.is_some_and(|keys| keys.iter().any(missed)) {
-        return Ok(());
+    for (key, count) in keys.into_iter().flat_map(Object::iter) {
+        if MISSED.iter().any(|missed| identity_class_is(key, missed))
+            && try_natural(count)?.is_some_and(|count| count > 0)
+        {
+            return Ok(());
+        }
     }
-    let mut names: Vec<&Text> =
-        keys.map_or_else(Vec::new, |keys| keys.iter().map(|(key, _)| key).collect());
-    names.sort();
-    let first = listed(names.into_iter().take(2));
-    let head = text!(
+    let names = || keys.into_iter().flat_map(Object::iter).map(|(key, _)| key);
+    let first = names().min();
+    let second = first.and_then(|first| names().filter(|key| *key > first).min());
+    let first = listed(first.into_iter().chain(second))?;
+    let head = try_text!(
         control,
         " counts missed runs, and its suspect_keys count no suspect of the classes "
-    );
-    Err(invalid(cut(
-        &text!(head, MISSED.join(", "), ": ", first),
+    )?;
+    let classes = joined(", ", &MISSED)?;
+    Err(invalid(try_cut(
+        &try_text!(head, classes, ": ", first)?,
         400,
-    )))
+    )?))
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 mod bound;
 pub mod figure;
 pub mod records;
+pub(super) mod storage;
 #[cfg(test)]
 pub(crate) mod sweep_support;
 pub mod validity;

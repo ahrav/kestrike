@@ -9,7 +9,9 @@
 
 use std::cmp::Ordering;
 
-use crate::python::{format_g, repr_float};
+use super::storage::formatted;
+use crate::chaos_judges::core::Verdict;
+use crate::python::{try_format_g, try_repr_float};
 
 const LANCZOS_G: f64 = 6.024_680_040_776_73;
 
@@ -121,20 +123,22 @@ pub(super) fn lower_bound(caught: u64, runs: u64, confidence: f64) -> f64 {
 /// # Panics
 ///
 /// `shortest` panics if `value` is non-finite or at most zero.
-fn shortest(value: f64) -> (String, i64) {
+fn shortest(value: f64) -> Result<(String, i64), Verdict> {
     assert!(
         value.is_finite() && value > 0.0,
         "{value} is no positive finite proportion"
     );
-    let written = repr_float(value);
+    let written = try_repr_float(value)?;
     let (mantissa, exponent) = written.split_once('e').unwrap_or((&written, "0"));
     let exponent: i64 = exponent.parse().expect("a signed decimal exponent");
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits = format!("{whole}{fraction}");
+    let mut digits = formatted(format_args!("{whole}{fraction}"))?;
     let zeros = digits.len() - digits.trim_start_matches('0').len();
     let ahead = i64::try_from(whole.len()).expect("a digit count");
     let first = ahead - 1 - i64::try_from(zeros).expect("a digit count") + exponent;
-    (digits.trim_matches('0').to_owned(), first)
+    digits.drain(..zeros);
+    digits.truncate(digits.trim_end_matches('0').len());
+    Ok((digits, first))
 }
 
 /// [`written`] uses `Rounding` to decide whether to increment the last kept digit.
@@ -153,20 +157,20 @@ pub(super) enum Rounding {
 /// # Panics
 ///
 /// `written` panics on positive infinity. A figure's proportions are finite.
-pub(super) fn written(value: f64, rounding: Rounding) -> f64 {
+pub(super) fn written(value: f64, rounding: Rounding) -> Result<f64, Verdict> {
     if value.is_nan() {
-        return value;
+        return Ok(value);
     }
     if value <= 0.0 {
-        return 0.0;
+        return Ok(0.0);
     }
-    let (digits, first) = shortest(value);
+    let (digits, first) = shortest(value)?;
     let kept = if first >= -4 { first + 10 } else { 9 };
     let Some(kept) = usize::try_from(kept)
         .ok()
         .filter(|&kept| kept < digits.len())
     else {
-        return value;
+        return Ok(value);
     };
     let (head, rest) = digits.split_at(kept);
     let head: u64 = head.parse().expect("at most sixteen digits");
@@ -181,15 +185,27 @@ pub(super) fn written(value: f64, rounding: Rounding) -> f64 {
         },
     };
     let quantum = first - i64::try_from(kept).expect("a digit count") + 1;
-    let text = format!("{}e{quantum}", head + u64::from(up));
-    text.parse()
-        .expect("digits and a power of ten read as a float")
+    let text = formatted(format_args!("{}e{quantum}", head + u64::from(up)))?;
+    Ok(text
+        .parse()
+        .expect("digits and a power of ten read as a float"))
 }
 
-/// `limbs` reads the decimal digits of an integer of at least 0 as 32-bit limbs, least significant
-/// first, with a nonzero last limb; zero is the empty list.
-fn limbs(digits: &str) -> Vec<u32> {
-    let mut limbs: Vec<u32> = Vec::new();
+/// A denominator above 1075 bits rounds its reciprocal to zero. One extra bit holds a
+/// doubled remainder during division.
+const LIMBS: usize = 1076_usize.div_ceil(32);
+type Limbs = [u32; LIMBS];
+
+fn used(limbs: &Limbs) -> usize {
+    limbs
+        .iter()
+        .rposition(|&limb| limb != 0)
+        .map_or(0, |i| i + 1)
+}
+
+/// `None` denotes a denominator too large for a nonzero rounded reciprocal.
+fn limbs(digits: &str) -> Option<Limbs> {
+    let mut limbs = [0_u32; LIMBS];
     for digit in digits.bytes() {
         let mut carry = u64::from(digit - b'0');
         for limb in &mut limbs {
@@ -197,52 +213,50 @@ fn limbs(digits: &str) -> Vec<u32> {
             (*limb, carry) = (wide as u32, wide >> 32);
         }
         if carry > 0 {
-            limbs.push(carry as u32);
+            return None;
         }
     }
-    limbs
+    Some(limbs)
 }
 
-/// `product` multiplies two integers in [`limbs`] format and returns their product in the same format.
-fn product(left: &[u32], right: &[u32]) -> Vec<u32> {
-    let mut product = vec![0_u32; left.len() + right.len()];
-    for (at, &a) in left.iter().enumerate() {
+/// `product` returns `None` when the product exceeds the limb array.
+fn product(left: &Limbs, right: &Limbs) -> Option<Limbs> {
+    let mut product = [0_u32; LIMBS];
+    let right = &right[..used(right)];
+    for (at, &a) in left[..used(left)].iter().enumerate() {
+        if a == 0 {
+            continue;
+        }
         let mut carry = 0_u64;
         for (by, &b) in right.iter().enumerate() {
             // (2^32 - 1)^2 + 2 (2^32 - 1) = 2^64 - 1, so the sum fits a u64.
-            let wide = u64::from(a) * u64::from(b) + u64::from(product[at + by]) + carry;
-            (product[at + by], carry) = (wide as u32, wide >> 32);
+            let limb = product.get_mut(at + by)?;
+            let wide = u64::from(a) * u64::from(b) + u64::from(*limb) + carry;
+            (*limb, carry) = (wide as u32, wide >> 32);
         }
-        product[at + right.len()] = carry as u32;
+        if carry > 0 {
+            *product.get_mut(at + right.len())? = carry as u32;
+        }
     }
-    while product.last() == Some(&0) {
-        product.pop();
-    }
-    product
+    Some(product)
 }
 
 /// Given `rest < orders`, `step` sets `rest` to `(2 * rest) % orders`. `step` returns the next
 /// quotient bit: `true` if twice the original `rest` is at least `orders`.
-fn step(rest: &mut Vec<u32>, orders: &[u32]) -> bool {
+fn step(rest: &mut Limbs, orders: &Limbs) -> bool {
     let mut carry = 0;
     for limb in rest.iter_mut() {
         (*limb, carry) = (*limb << 1 | carry, *limb >> 31);
     }
-    if carry > 0 {
-        rest.push(carry);
-    }
-    let lengths = rest.len().cmp(&orders.len());
-    if lengths.then_with(|| rest.iter().rev().cmp(orders.iter().rev())) == Ordering::Less {
+    debug_assert_eq!(carry, 0, "a doubled remainder fits in 1076 bits");
+    if rest.iter().rev().cmp(orders.iter().rev()) == Ordering::Less {
         return false;
     }
     let mut borrow = false;
-    for (at, limb) in rest.iter_mut().enumerate() {
-        let (partial, first) = limb.overflowing_sub(orders.get(at).copied().unwrap_or(0));
+    for (limb, order) in rest.iter_mut().zip(orders) {
+        let (partial, first) = limb.overflowing_sub(*order);
         let (total, second) = partial.overflowing_sub(u32::from(borrow));
         (*limb, borrow) = (total, first || second);
-    }
-    while rest.last() == Some(&0) {
-        rest.pop();
     }
     true
 }
@@ -255,13 +269,22 @@ fn step(rest: &mut Vec<u32>, orders: &[u32]) -> bool {
 ///
 /// `yardstick` panics when the product is 0.
 pub(super) fn yardstick(n: &str, k: &str, depth: u64) -> f64 {
-    let (mut orders, k) = (limbs(n), limbs(k));
-    for _ in 1..depth {
-        orders = product(&orders, &k);
+    let Some(mut orders) = limbs(n) else {
+        return 0.0;
+    };
+    if depth > 1 {
+        let Some(k) = limbs(k) else { return 0.0 };
+        for _ in 1..depth {
+            let Some(next) = product(&orders, &k) else {
+                return 0.0;
+            };
+            orders = next;
+        }
     }
-    let last = *orders.last().expect("n and k are at least 1");
+    let used = used(&orders);
+    let last = orders[..used].last().expect("n and k are at least 1");
     // `length` is the product's bit length: 2^(length - 1) <= orders < 2^length.
-    let length = orders.len() as u64 * 32 - u64::from(last.leading_zeros());
+    let length = used as u64 * 32 - u64::from(last.leading_zeros());
     // The reciprocal of 2^1075 is half the least positive double, a tie that rounds to 0, and the
     // reciprocal of every greater product lies below it.
     if length > 1075 {
@@ -273,8 +296,8 @@ pub(super) fn yardstick(n: &str, k: &str, depth: u64) -> f64 {
         false => f64::from_bits(((exponent + 1023) as u64) << 52),
     };
     let scale = |bits: u64| 1 - i64::try_from(length + bits).expect("at most 1128");
-    let mut rest = vec![0_u32; ((length - 1) / 32) as usize + 1];
-    *rest.last_mut().expect("one limb or more") = 1 << ((length - 1) % 32);
+    let mut rest = [0_u32; LIMBS];
+    rest[used - 1] = 1 << ((length - 1) % 32);
     if rest == orders {
         return power(scale(0));
     }
@@ -286,23 +309,23 @@ pub(super) fn yardstick(n: &str, k: &str, depth: u64) -> f64 {
         bits = bits << 1 | u64::from(step(&mut rest, &orders));
     }
     let half = step(&mut rest, &orders);
-    let up = half && (!rest.is_empty() || bits & 1 == 1);
+    let up = half && (rest != [0; LIMBS] || bits & 1 == 1);
     // The rounded bits are at most 2^53 and lie on the double's grid, so the product is exact.
     (bits + u64::from(up)) as f64 * power(scale(kept))
 }
 
 /// `fixed` writes `digits` with the first digit at the power of ten `first` in plain notation.
-fn fixed(digits: &str, first: i64) -> String {
+fn fixed(digits: &str, first: i64) -> Result<String, Verdict> {
     let whole = first + 1;
     match usize::try_from(whole) {
-        Ok(whole) if whole >= digits.len() => {
-            format!("{digits}{}", "0".repeat(whole - digits.len()))
+        Ok(whole) if whole >= digits.len() => formatted(format_args!("{digits:0<whole$}")),
+        Ok(whole) if whole > 0 => {
+            formatted(format_args!("{}.{}", &digits[..whole], &digits[whole..]))
         }
-        Ok(whole) if whole > 0 => format!("{}.{}", &digits[..whole], &digits[whole..]),
-        _ => format!(
-            "0.{}{digits}",
-            "0".repeat(usize::try_from(-whole).expect("a count"))
-        ),
+        _ => {
+            let zeros = usize::try_from(-whole).expect("a count");
+            formatted(format_args!("0.{:0<zeros$}{digits}", ""))
+        }
     }
 }
 
@@ -312,16 +335,16 @@ fn fixed(digits: &str, first: i64) -> String {
 /// # Panics
 ///
 /// `percent` panics on positive infinity. A figure's confidence is finite.
-pub(super) fn percent(confidence: f64) -> String {
-    let held = written(confidence, Rounding::Down);
+pub(super) fn percent(confidence: f64) -> Result<String, Verdict> {
+    let held = written(confidence, Rounding::Down)?;
     if held.is_nan() {
-        return "NaN%".to_owned();
+        return formatted(format_args!("NaN%"));
     }
     if held <= 0.0 {
-        return "0%".to_owned();
+        return formatted(format_args!("0%"));
     }
-    let (digits, first) = shortest(held);
-    format!("{}%", fixed(&digits, first + 2))
+    let (digits, first) = shortest(held)?;
+    formatted(format_args!("{}%", fixed(&digits, first + 2)?))
 }
 
 /// `floored` writes a lower bound cut down to four significant digits of its exact binary value, in
@@ -331,34 +354,32 @@ pub(super) fn percent(confidence: f64) -> String {
 /// # Panics
 ///
 /// `floored` panics on positive infinity. A figure's bounds are finite.
-pub(super) fn floored(bound: f64) -> String {
+pub(super) fn floored(bound: f64) -> Result<String, Verdict> {
     if bound.is_nan() {
-        return "NaN".to_owned();
+        return formatted(format_args!("NaN"));
     }
     if bound <= 0.0 {
-        return "0".to_owned();
+        return formatted(format_args!("0"));
     }
     assert!(bound.is_finite(), "{bound} is no finite bound");
-    let exact = format!("{bound:.800e}");
+    let exact = formatted(format_args!("{bound:.800e}"))?;
     let (mantissa, exponent) = exact
         .split_once('e')
         .expect("`{:e}` writes a finite float with an exponent");
     let first: i64 = exponent.parse().expect("`{:e}` writes a decimal exponent");
-    let digits: String = mantissa
-        .chars()
-        .filter(char::is_ascii_digit)
-        .take(4)
-        .collect();
+    // The positive mantissa has one digit, a point and 800 fraction digits.
+    let digits = formatted(format_args!("{}{}", &mantissa[..1], &mantissa[2..5]))?;
     if first >= -4 {
         return fixed(&digits, first);
     }
-    format!("{}.{}e{first}", &digits[..1], &digits[1..])
+    formatted(format_args!("{}.{}e{first}", &digits[..1], &digits[1..]))
 }
 
 /// `ceiling` is the bound `-ln(1 - confidence)` on the count a control with zero caught runs stays
 /// below, rounded up to one decimal and written without trailing zeros.
-pub(super) fn ceiling(confidence: f64) -> String {
-    format_g((-(1.0 - confidence).ln() * 10.0).ceil() / 10.0)
+pub(super) fn ceiling(confidence: f64) -> Result<String, Verdict> {
+    let rounded = (-(1.0 - confidence).ln() * 10.0).ceil() / 10.0;
+    Ok(try_format_g(rounded)?)
 }
 
 #[cfg(test)]
