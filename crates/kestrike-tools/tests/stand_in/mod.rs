@@ -13,7 +13,6 @@ mod linux;
 mod sigchld;
 mod stage;
 
-#[cfg(test)]
 mod cases;
 
 pub(crate) use sigchld::waitable;
@@ -33,8 +32,8 @@ pub(crate) fn executable_private(path: &Path, text: &str) {
     executable_mode(path, text, 0o700);
 }
 
-pub(crate) fn executable_mode(path: &Path, text: &str, mode: u32) {
-    assert_written(path, install(path, text.as_bytes(), mode, |_| {}));
+pub(crate) fn executable_mode(path: &Path, text: impl AsRef<[u8]>, mode: u32) {
+    assert_written(path, install(path, text.as_ref(), mode, |_| {}));
 }
 
 pub(crate) fn assert_written(path: &Path, result: io::Result<()>) {
@@ -63,6 +62,19 @@ pub(crate) fn install_with(
 ) -> io::Result<()> {
     waitable().map_err(io::Error::other)?;
     let leaf = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let last = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .rsplit(|byte| *byte == b'/')
+        .next();
+    if last != Some(leaf.as_encoded_bytes()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if let Some(max) = rustix::process::getrlimit(rustix::process::Resource::Fsize).current
+        && u64::try_from(bytes.len()).is_ok_and(|len| len > max)
+    {
+        return Err(io::Error::from_raw_os_error(libc::EFBIG));
+    }
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
     let stage = Stage::beside(parent.unwrap_or_else(|| Path::new(".")))?;
     let mut input = stage.create("input")?;

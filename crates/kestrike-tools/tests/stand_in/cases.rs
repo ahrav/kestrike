@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{executable, executable_private, install, install_with};
 
@@ -47,7 +47,8 @@ fn replacing_a_leaf_link_keeps_the_target_and_installs_a_regular_executable() {
     fs::write(&target, b"held bytes").unwrap();
     fs::set_permissions(&target, Permissions::from_mode(0o640)).unwrap();
     for (install, mode) in [(executable as fn(_, _), 0o755), (executable_private, 0o700)] {
-        symlink(&target, &leaf).unwrap();
+        symlink("target", &leaf).unwrap();
+        assert_eq!(fs::read(&leaf).unwrap(), b"held bytes");
         install(&leaf, SCRIPT);
         assert_eq!(fs::read(&target).unwrap(), b"held bytes");
         assert_eq!(fs::metadata(&target).unwrap().mode() & 0o7777, 0o640);
@@ -101,20 +102,32 @@ fn a_moved_stage_keeps_its_output_and_cleanup_keeps_the_directory_at_its_old_nam
 }
 
 #[test]
-fn a_stopped_writer_times_out_without_replacing_the_leaf() {
+fn directory_form_suffixes_refuse_before_staging() {
     let scratch = Scratch::new();
     let leaf = scratch.0.join("executable");
     executable(&leaf, SCRIPT);
     let before = fs::metadata(&leaf).unwrap();
-    let error = install_with(
-        &leaf,
-        b"",
-        0o711,
-        "kill -STOP $$",
-        Duration::from_millis(100),
-        |_, _| {},
-    )
-    .expect_err("the stopped writer needs to be killed");
+    for spelling in ["executable/", "executable/."] {
+        let error = install(&scratch.0.join(spelling), b"new", 0o700, |_| {}).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        let after = fs::metadata(&leaf).unwrap();
+        assert_eq!((after.ino(), after.mode()), (before.ino(), before.mode()));
+        assert_eq!(fs::read(&leaf).unwrap(), SCRIPT.as_bytes());
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn a_slow_writer_times_out_without_replacing_the_leaf() {
+    let scratch = Scratch::new();
+    let leaf = scratch.0.join("executable");
+    executable(&leaf, SCRIPT);
+    let before = fs::metadata(&leaf).unwrap();
+    let began = Instant::now();
+    let limit = Duration::from_millis(100);
+    let error = install_with(&leaf, b"", 0o711, "exec /bin/sleep 3", limit, |_, _| {})
+        .expect_err("the slow writer needs to be killed");
+    assert!(began.elapsed() >= limit);
     assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
     let after = fs::metadata(&leaf).unwrap();
     assert_eq!((after.ino(), after.mode()), (before.ino(), before.mode()));

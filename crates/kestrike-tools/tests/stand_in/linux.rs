@@ -9,7 +9,16 @@ use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
 pub(super) fn wait_until(child: &mut Child, cutoff: Instant) -> io::Result<Option<ExitStatus>> {
     let pid = Pid::from_child(child);
-    let descriptor = pidfd_open(pid, PidfdFlags::empty())?;
+    use rustix::io::Errno;
+    let descriptor = match pidfd_open(pid, PidfdFlags::empty()) {
+        Ok(descriptor) => descriptor,
+        Err(
+            Errno::NOSYS | Errno::PERM | Errno::ACCESS | Errno::MFILE | Errno::NFILE | Errno::NOMEM,
+        ) => {
+            return super::polled(child, cutoff);
+        }
+        Err(error) => return Err(error.into()),
+    };
     let mut fds = [PollFd::new(&descriptor, PollFlags::IN)];
     loop {
         if let Some(status) = child.try_wait()? {

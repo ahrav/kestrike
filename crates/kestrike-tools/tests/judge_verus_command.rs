@@ -137,8 +137,7 @@ fn write(path: &Path, bytes: &[u8], mode: u32) {
         .create(path.parent().expect("a file has a parent"))
         .expect("the parents are made");
     if mode & 0o111 != 0 {
-        let result = crate::stand_in::install(path, bytes, mode, |_| {});
-        crate::stand_in::assert_written(path, result);
+        crate::stand_in::executable_mode(path, bytes, mode);
         return;
     }
     OpenOptions::new()

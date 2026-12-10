@@ -1,6 +1,5 @@
 //! The forked holder retains the descriptors it inherits until the release pipe closes.
 
-#[cfg(target_os = "linux")]
 mod cases {
     use std::fs::{self, File};
     use std::io::{self, Write};
@@ -291,6 +290,33 @@ mod cases {
         assert!(childless());
         assert!(absent(&file));
         assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        fs::write(&file, b"kept").unwrap();
+        let parent = File::open(place).unwrap();
+        parent
+            .set_times(fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
+        let saved = getrlimit(Resource::Fsize);
+        setrlimit(
+            Resource::Fsize,
+            Rlimit {
+                current: Some(4),
+                ..saved
+            },
+        )
+        .unwrap();
+        let too_large = install(&file, b"long!", 0o755, |_| panic!("unexpected child"));
+        assert_eq!(too_large.unwrap_err().raw_os_error(), Some(libc::EFBIG));
+        assert_eq!(fs::read(&file).unwrap(), b"kept");
+        assert_eq!(
+            parent.metadata().unwrap().modified().unwrap(),
+            std::time::UNIX_EPOCH
+        );
+        install(&file, b"fits", 0o755, |_| {}).unwrap();
+        setrlimit(Resource::Fsize, saved).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"fits");
+        assert_eq!(fs::read_dir(place).unwrap().count(), 1);
     }
 
     const REFUSED: &str =
@@ -301,7 +327,7 @@ mod cases {
     fn a_write_that_fails_and_a_writer_that_cannot_start_are_named() {
         match started_again(REFUSED_AT) {
             Some(place) => refused(&place),
-            None => restarted(REFUSED, REFUSED_AT, "refused", &[]),
+            None => restarted(REFUSED, REFUSED_AT, "refused", &["--default-signal=XFSZ"]),
         }
     }
 

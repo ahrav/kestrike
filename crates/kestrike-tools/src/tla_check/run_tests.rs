@@ -39,46 +39,7 @@ fn java_fixture(path: &Path, script: &str) -> io::Result<Environ> {
             format!("java fixture directory must be one PATH entry: {error}"),
         )
     })?;
-    process::refuse_ignored_sigchld().map_err(io::Error::other)?;
-    let stage = Scratch::under(path, "java-writer");
-    let staged = stage.0.join("script");
-    // The child holds the write descriptor until it exits. A hard link publishes only to a vacant name.
-    let program = format!(
-        r#"test -z "${{{FIXTURE_ROLE}+x}}" || {{ printf '%s\n' 'fixture writer inherited the role variable' >&2; exit 98; }}
-          umask 077; printf '%s' "$2" > "$1""#
-    );
-    let mut writer = Command::new("/bin/sh");
-    writer
-        .env_clear()
-        .args(["-c", &program, "sh"])
-        .arg(&staged)
-        .arg(script)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let mut child = writer.spawn()?;
-    let pinned = crate::process_support::Pinned::child(&child);
-    let status = match process::exited_within(&mut child, Duration::from_secs(10), None) {
-        Ok(Some(status)) => status,
-        failure => {
-            pinned.signal(libc::SIGKILL)?;
-            let _ = process::exited_within(&mut child, Duration::from_secs(2), None);
-            return Err(failure.err().unwrap_or_else(|| {
-                io::Error::new(io::ErrorKind::TimedOut, "the stand-in's writer timed out")
-            }));
-        }
-    };
-    pinned.released();
-    let output = child.wait_with_output()?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "the stand-in's writer ended with {}: {:?}",
-            status,
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o700))?;
-    fs::hard_link(&staged, path.join("java"))?;
+    crate::stand_in::install(&path.join("java"), script.as_bytes(), 0o700, |_| {})?;
     Ok(vec![("PATH".into(), path_value)])
 }
 
@@ -178,7 +139,10 @@ fn java_fixture_refuses_automatic_reaping_before_staging() {
             std::time::UNIX_EPOCH,
             "automatic reaping: fixture started setup"
         );
-        assert_eq!(error.to_string(), process::SIGCHLD_IGNORED);
+        assert_eq!(
+            error.to_string(),
+            "SIGCHLD is ignored, so the kernel reaps the child"
+        );
         return;
     }
     let scratch = Scratch::new("tlc-java-reap");
@@ -196,7 +160,7 @@ fn java_fixture_refuses_automatic_reaping_before_staging() {
 }
 
 #[test]
-fn java_fixture_preserves_occupied_leaves_in_private_children() {
+fn java_fixture_replaces_leaves_and_preserves_link_targets() {
     let root = Scratch::new("tlc-java-leaves");
     let first = Scratch::under(&root.0, "bin");
     let second = Scratch::under(&root.0, "bin");
@@ -206,7 +170,8 @@ fn java_fixture_preserves_occupied_leaves_in_private_children() {
         private_dir(&first.0).unwrap_err().kind(),
         io::ErrorKind::AlreadyExists
     );
-    let placeholder = first.0.join("java");
+    let placeholder = root.0.join("original");
+    fs::hard_link(first.0.join("java"), &placeholder).unwrap();
     fs::set_permissions(&placeholder, fs::Permissions::from_mode(0o600)).unwrap();
     let mode = fs::metadata(&placeholder).unwrap().permissions().mode();
     let symlink = second.0.join("java");
@@ -225,17 +190,14 @@ fn java_fixture_preserves_occupied_leaves_in_private_children() {
             0o700,
             "{label}: private child"
         );
-        let result = java_fixture(child, "#!/bin/sh\nexit 99\n");
-        assert_eq!(
-            fs::read(first.0.join("java")).unwrap(),
-            b"first",
-            "{label}: occupied leaf contents"
-        );
-        assert_eq!(
-            result.expect_err(label).kind(),
-            io::ErrorKind::AlreadyExists,
-            "{label}"
-        );
+        let script = "#!/bin/sh\nexit 99\n";
+        java_fixture(child, script).expect(label);
+        let published = child.join("java");
+        let metadata = fs::symlink_metadata(&published).unwrap();
+        assert!(metadata.is_file(), "{label}");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::read(published).unwrap(), script.as_bytes());
+        assert_eq!(fs::read(&placeholder).unwrap(), b"first");
         assert_eq!(
             fs::metadata(&placeholder).unwrap().permissions().mode(),
             mode,
@@ -243,8 +205,6 @@ fn java_fixture_preserves_occupied_leaves_in_private_children() {
         );
         assert_eq!(names_in(child), ["java"], "{label}: staging is cleaned");
     }
-    assert_eq!(fs::read_link(&symlink).unwrap(), placeholder);
-    assert_eq!(fs::read_link(&dangling).unwrap(), absent);
     assert_eq!(
         fs::symlink_metadata(absent).unwrap_err().kind(),
         io::ErrorKind::NotFound
