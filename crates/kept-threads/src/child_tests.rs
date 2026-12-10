@@ -1924,6 +1924,33 @@ fn a_start_opens_no_process_by_number_and_no_record_of_the_process_file_system()
     });
 }
 
+/// The filter ends the process at each open of a file by name. The child
+/// of a start, which inherits the filter, ends at its loader's first open,
+/// and the start behind the filter returns, waits for and classifies that
+/// child, so it opens no file by name.
+#[test]
+fn a_start_opens_no_file_by_name() {
+    let id = "child::tests::a_start_opens_no_file_by_name";
+    run(id, DEADLINE, || {
+        #[cfg(target_arch = "x86_64")]
+        let opens = [libc::SYS_openat, libc::SYS_openat2, libc::SYS_open];
+        #[cfg(not(target_arch = "x86_64"))]
+        let opens = [libc::SYS_openat, libc::SYS_openat2];
+        answered(&opens, libc::SECCOMP_RET_KILL_PROCESS);
+        let outcome = control("pass").finish(Instant::now() + DEADLINE);
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Crashed {
+                    signal: libc::SIGSYS,
+                    ..
+                }
+            ),
+            "premise: the filter ends the child at its loader's first open: {outcome:?}"
+        );
+    });
+}
+
 fn listened(call: libc::c_long) -> OwnedFd {
     let mut filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
