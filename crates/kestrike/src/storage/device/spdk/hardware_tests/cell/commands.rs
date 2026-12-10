@@ -30,10 +30,10 @@ use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::{Case, Event, Opening, Peer};
 use super::state;
-use super::tools::{children_awaited, limits_as_errors, sha256_of};
+use super::tools::{Clock, children_awaited, limits_as_errors, sha256_of};
 use super::units::{
     OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
-    ended, none_above, prefix, ready_name, ready_record, stop_exit, unit_name,
+    ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -81,7 +81,16 @@ fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Option<u64> {
 const NOT_ROOT: &str = "the command runs as root";
 const NOT_HOST_PID: &str = "the command runs in the host's PID namespace";
 
+enum StatePath {
+    UnitEnvironment,
+    Recovery,
+}
+
 pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
+    state_path_ruled(base, owner, StatePath::UnitEnvironment)
+}
+
+fn state_path_ruled(base: &Base, owner: u32, form: StatePath) -> Result<(), String> {
     let stated = |why: String| format!("{}: {why}", Reader::name("STATE"));
     let spelled: std::path::PathBuf = base.state.components().collect();
     if spelled.as_os_str() != base.state.as_os_str() {
@@ -94,11 +103,25 @@ pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
     {
         return Err(stated("a path with no parent step".to_owned()));
     }
-    let spaced = |text: &str| text.chars().any(char::is_whitespace);
-    if base.state.to_str().is_none_or(spaced) {
+    let Some(text) = base
+        .state
+        .to_str()
+        .filter(|text| !text.chars().any(char::is_whitespace))
+    else {
         return Err(stated(
             "a path of UTF-8 text with no white space".to_owned(),
         ));
+    };
+    if matches!(form, StatePath::UnitEnvironment) {
+        if text.chars().any(char::is_control) {
+            return Err(stated("a path with no control character".to_owned()));
+        }
+        if text.chars().any(|ch| {
+            let point = u32::from(ch);
+            matches!(point, 0xfdd0..=0xfdef) || matches!(point & 0xffff, 0xfffe | 0xffff)
+        }) {
+            return Err(stated("a path with no Unicode noncharacter".to_owned()));
+        }
     }
     state_rule(&base.state, owner).map_err(stated)?;
     if !placed(&base.state) {
@@ -108,14 +131,19 @@ pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
         .map_err(|shared| stated(format!("{} is writable by another user", shared.display())))
 }
 
-/// `ruled` requires effective UID 0 in the initial PID namespace before reading `base.state`.
-pub(crate) fn ruled(base: &Base, owner: u32, (euid, host): (u32, &Host)) -> Result<(), String> {
+fn caller_ruled((euid, host): (u32, &Host)) -> Result<(), String> {
     if euid != 0 {
         return Err(NOT_ROOT.to_owned());
     }
     if !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return Err(NOT_HOST_PID.to_owned());
     }
+    Ok(())
+}
+
+/// Requires effective UID 0 in the initial PID namespace before reading `base.state`.
+pub(crate) fn ruled(base: &Base, owner: u32, caller: (u32, &Host)) -> Result<(), String> {
+    caller_ruled(caller)?;
     ruled_by(base, owner)
 }
 
@@ -1504,45 +1532,39 @@ pub(crate) fn held_beside(dir: &Path, (name, line): (&str, &str)) -> Result<std:
     }
 }
 
-/// `prelaunch` attempts to restore the volume to its kernel driver after a failed custody mark or a bind refusal with
-/// `Standing::Unrestored` or [`Standing::Misbound`]. For a misbound refusal it passes `release` the record the bind
-/// wrote. `Err` holds `start`'s exit code, 1, after a failed custody mark or any bind refusal.
 pub(crate) fn prelaunch<T>(
     bound: Result<T, (String, Standing)>,
     custody: impl FnOnce() -> Result<(), String>,
     release: impl FnOnce(Option<&Recorded>) -> bool,
-) -> Result<T, i32> {
-    match bound {
+) -> Result<T, String> {
+    let why = match bound {
         Ok(bound) => {
             let Err(why) = custody() else {
                 return Ok(bound);
             };
-            told(format_args!("{why}"));
             release(None);
+            why
         }
         Err((why, standing)) => {
-            told(format_args!("{why}"));
             let _ = handed_back(standing, |wrote| Ok(release(wrote)));
+            why
         }
-    }
-    Err(1)
+    };
+    Err(why)
 }
 
-/// `opened_by` returns `true` exactly when `tagged` writes and flushes the `OPEN` line to `out` successfully and
-/// `opening.open != Opened::Refused`.
-pub(crate) fn opened_by(
-    opened: Result<Option<(Opening, String)>, String>,
-    out: &mut impl Write,
-) -> bool {
+type OpenResult = Result<Option<(Opening, String)>, String>;
+
+pub(crate) fn opened_by(opened: OpenResult, out: &mut impl Write) -> Result<(), Option<String>> {
     match opened {
         Ok(Some((opening, line))) => match tagged(out, "OPEN", line.trim_end()) {
-            Ok(()) => return opening.open != Opened::Refused,
-            Err(error) => told(format_args!("standard output: {:?}", error.kind())),
+            Ok(()) if opening.open != Opened::Refused => Ok(()),
+            Ok(()) => Err(None),
+            Err(error) => Err(Some(format!("standard output: {:?}", error.kind()))),
         },
-        Ok(None) => told(format_args!("the unit ended with no open record")),
-        Err(error) => told(format_args!("{error}")),
+        Ok(None) => Err(Some("the unit ended with no open record".to_owned())),
+        Err(error) => Err(Some(error)),
     }
-    false
 }
 
 fn start_command(var: Var<'_>) -> i32 {
@@ -1563,11 +1585,11 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
         (0, (own_euid(), &host)),
         kind,
         |base| Systemd::new(base.limit_s),
-        |exercise, manifest, units, binder| {
+        |exercise, manifest, units, binder, workload_sha256| {
             launched(
                 var,
                 binder,
-                (exercise, manifest),
+                (exercise, manifest, workload_sha256),
                 units,
                 (clocks, host_time),
                 (0, &host),
@@ -1582,22 +1604,29 @@ pub(crate) fn start_as<U: Units>(
     units: impl FnOnce(&Base) -> U,
     launch: impl FnOnce(&Exercise, &Manifest, &mut U) -> i32,
 ) -> i32 {
-    start_by(var, caller, &ebs, units, |exercise, manifest, units, _| {
-        launch(exercise, manifest, units)
-    })
+    start_by(
+        var,
+        caller,
+        &ebs,
+        units,
+        |exercise, manifest, units, _, _| launch(exercise, manifest, units),
+    )
 }
 
-fn worded(exercise: &Exercise) -> Result<(String, Shape), String> {
-    let (word, _, shape) = exercise.kinded(&exercise.snapshot()?)?;
-    Ok((word, shape))
+/// `worded` returns the workload's kind word and the SHA-256 of the one snapshot the word was read from.
+fn worded(exercise: &Exercise) -> Result<(String, String), String> {
+    let snapshot = exercise.snapshot()?;
+    let (word, _, _) = exercise.kinded(&snapshot)?;
+    Ok((word, sha256_of(&snapshot)))
 }
 
+/// `start_by` passes `launch` the SHA-256 of the workload snapshot whose kind word selected the binder.
 pub(crate) fn start_by<U: Units>(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
     kind: Kind<'_>,
     units: impl FnOnce(&Base) -> U,
-    launch: impl FnOnce(&Exercise, &Manifest, &mut U, &dyn Owner) -> i32,
+    launch: impl FnOnce(&Exercise, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
     let read = Exercise::read(var).and_then(|exercise| {
         ruled(&exercise.base, owner, caller)?;
@@ -1608,13 +1637,13 @@ pub(crate) fn start_by<U: Units>(
         ];
         outside_state(&exercise.base.state, &given)?;
         reserved(&exercise.base.state, "start", START_RESERVE)?;
-        let (word, _) = worded(&exercise)?;
+        let (word, workload_sha256) = worded(&exercise)?;
         let manifest = Manifest::read(&exercise.base.wc_manifest, owner)
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
         let binder = kind(binder(&exercise.base), Some(&word))?;
-        Ok((exercise, manifest, binder))
+        Ok((exercise, manifest, binder, workload_sha256))
     });
-    let (exercise, manifest, binder) = match read {
+    let (exercise, manifest, binder, workload_sha256) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -1622,7 +1651,7 @@ pub(crate) fn start_by<U: Units>(
     if let Err(exit) = idle(&mut units, &exercise.base) {
         return exit;
     }
-    launch(&exercise, &manifest, &mut units, &*binder)
+    launch(&exercise, &manifest, &mut units, &*binder, &workload_sha256)
 }
 
 type Clocks = (Option<u64>, Option<u64>, Option<u64>);
@@ -1649,7 +1678,7 @@ pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<Strin
 pub(crate) fn launched(
     var: Var<'_>,
     binder: &dyn Owner,
-    (exercise, manifest): (&Exercise, &Manifest),
+    (exercise, manifest, workload_sha256): (&Exercise, &Manifest, &str),
     units: &mut impl Runner,
     ((first, booted, wall), host_time): (Clocks, bool),
     (owner, host): (u32, &Host),
@@ -1675,7 +1704,7 @@ pub(crate) fn launched(
         }
         Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
     };
-    let _cycle = match idle_with_room(cycle, units, base) {
+    let cycle = match idle_with_room(cycle, units, base) {
         Ok(cycle) => cycle,
         Err(exit) => return exit,
     };
@@ -1708,30 +1737,65 @@ pub(crate) fn launched(
     };
     let admitted = match prelaunch(bound, custody, release) {
         Ok(admitted) => admitted,
-        Err(exit) => return exit,
+        Err(reason) => {
+            drop(cycle);
+            return failed(&reason);
+        }
     };
-    submitted(
+    let unopened = submit_bound(
         var,
         binder,
-        (base, ordinal, &executable),
+        (base, ordinal, &executable, workload_sha256),
         &admitted,
         units,
         &clock_us,
-    )
+    );
+    drop(cycle);
+    exit_told(unopened)
 }
 
-/// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
-/// record. It returns 0 when [`opened_by`] accepts the record and writes its `OPEN` line. Otherwise `submitted` passes
-/// [`unwound`] a callback that releases the volume against `admitted`, and `submitted` returns 1.
-pub(crate) fn submitted(
+pub(crate) fn exit_told(unopened: Result<(), Vec<String>>) -> i32 {
+    let Err(reasons) = unopened else {
+        return 0;
+    };
+    for why in reasons {
+        told(format_args!("{why}"));
+    }
+    1
+}
+
+pub(crate) fn submit_bound(
     var: Var<'_>,
     binder: &dyn Owner,
-    (base, ordinal, executable): (&Base, u64, &str),
+    given: (&Base, u64, &str, &str),
     admitted: &Recorded,
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
-) -> i32 {
-    let (dir, serial) = (base.state.as_path(), admitted.serial());
+) -> Result<(), Vec<String>> {
+    let write_open = |opened| opened_by(opened, &mut std::io::stdout().lock());
+    let release = |limit| {
+        released(
+            binder,
+            admitted.serial(),
+            Some(admitted),
+            (&mut || clock(), limit),
+        )
+    };
+    submitted(var, binder, given, units, clock, write_open, release)
+}
+
+/// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
+/// record.
+pub(crate) fn submitted(
+    var: Var<'_>,
+    binder: &dyn Owner,
+    (base, ordinal, executable, workload_sha256): (&Base, u64, &str, &str),
+    units: &mut impl Runner,
+    clock: &dyn Fn() -> Option<u64>,
+    write_open: impl FnOnce(OpenResult) -> Result<(), Option<String>>,
+    release: impl FnOnce(u64) -> bool,
+) -> Result<(), Vec<String>> {
+    let dir = base.state.as_path();
     let mut env = unit_env(var, ordinal);
     env.extend(binder.passed());
     if no_iommu_allowed() {
@@ -1743,16 +1807,16 @@ pub(crate) fn submitted(
     let opened = (ran.as_ref())
         .map_err(ToString::to_string)
         .and_then(|()| units.deadline())
-        .and_then(|limit| awaited((dir, base, ordinal), units, (&mut || clock(), limit)));
-    if opened_by(opened, &mut std::io::stdout().lock()) {
-        return 0;
-    }
+        .and_then(|limit| {
+            let clock: Clock<'_> = (&mut || clock(), limit);
+            awaited((dir, base, ordinal), workload_sha256, units, clock)
+        });
+    let Err(unopened) = write_open(opened) else {
+        return Ok(());
+    };
     let ceasing = ceasing(ran.as_ref().err(), || units.shows(&unit, dir, ordinal));
-    let release = |limit| released(binder, serial, Some(admitted), (&mut || clock(), limit));
-    if let Err(why) = unwound(ceasing, (units, base, ordinal), &mut || clock(), release) {
-        told(format_args!("{why}"));
-    }
-    1
+    let unwound = unwound(ceasing, (units, base, ordinal), &mut || clock(), release);
+    Err(unopened.into_iter().chain(unwound.err()).collect())
 }
 
 fn stop_command(var: Var<'_>) -> i32 {
@@ -1769,8 +1833,7 @@ pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     stop_by(&base, (0, caller), kind, &mut units, &mut clock_us)
 }
 
-/// `stop_by` returns exit 2 where `ruled` refuses the caller or `kind` refuses the binder, ahead of any call of
-/// `units` or of the release.
+/// Recovery uses the cycle's unit names and reads the state path directly.
 pub(crate) fn stop_by(
     base: &Base,
     (owner, caller): (u32, (u32, &Host)),
@@ -1778,7 +1841,9 @@ pub(crate) fn stop_by(
     units: &mut dyn Units,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> i32 {
-    if let Err(reason) = ruled(base, owner, caller) {
+    if let Err(reason) =
+        caller_ruled(caller).and_then(|()| state_path_ruled(base, owner, StatePath::Recovery))
+    {
         return usage(&reason);
     }
     let binder = match kind(binder(base), None) {
@@ -1971,12 +2036,7 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
         ));
     }
     match super::units::ready_state(dir, last, base)? {
-        Some((loaded, _)) if loaded != sha256_of(workload) => {
-            let name = Reader::name("WORKLOAD");
-            Err(format!(
-                "{name}: the owner of start {last} loaded another workload"
-            ))
-        }
+        Some((loaded, _)) if loaded != sha256_of(workload) => Err(loaded_another(last)),
         Some((_, true)) => Ok((last, opening)),
         _ if opening.open != Opened::Refused => Err(format!(
             "the owner of start {last} left no ready record behind its open"
