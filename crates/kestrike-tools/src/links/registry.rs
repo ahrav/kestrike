@@ -380,7 +380,6 @@ pub(super) fn model_bytes(mut file: File) -> io::Result<Vec<u8>> {
             "not a regular file",
         ));
     }
-    super::anchor::blocking(&file)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     Ok(bytes)

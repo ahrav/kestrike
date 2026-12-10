@@ -162,6 +162,35 @@ fn confined_open_supplies_six_native_syscall_words() {
 }
 
 #[test]
+fn reading_a_regular_model_keeps_its_descriptor_nonblocking() {
+    use std::io::Write;
+    use std::path::Path;
+
+    let scratch = Scratch::new("model-read-flags");
+    let name = Path::new("Regular.tla");
+    fs::File::create_new(scratch.0.join(name))
+        .unwrap()
+        .write_all(b"Next == TRUE\n")
+        .unwrap();
+    let file = super::registry::open_model(&scratch.0, name)
+        .unwrap()
+        .unwrap();
+    let witness = file.try_clone().unwrap();
+    let flags = || {
+        // SAFETY: The witness keeps the descriptor open, and F_GETFL takes only its number.
+        let found = unsafe { libc::fcntl(witness.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(found, -1, "{}", std::io::Error::last_os_error());
+        found
+    };
+    assert_ne!(flags() & libc::O_NONBLOCK, 0, "opened nonblocking");
+    assert_eq!(
+        super::registry::model_bytes(file).unwrap(),
+        b"Next == TRUE\n"
+    );
+    assert_ne!(flags() & libc::O_NONBLOCK, 0, "read nonblocking");
+}
+
+#[test]
 fn a_nonregular_model_descriptor_supplies_no_bytes() {
     let (reader, writer) = std::io::pipe().unwrap();
     drop(writer);
