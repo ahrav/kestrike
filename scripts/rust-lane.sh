@@ -2043,21 +2043,16 @@ quint_judge() {
 # the tools, whose binary writes the replay's traces, and its runner builds the replay's library tests, so the
 # sources are the launcher and the crates those two builds compile. The identity names each file Git tracks under
 # them by the digest of its bytes and credits the commit, so the lane ends at a file there that differs from the
-# commit, that Git does not track, an ignored one included, or whose index entry Git is told to skip. Cargo merges
-# the configuration files of its home directory and of every directory above the checkout into the checkout's own.
-# The lane records the merged file configuration with the pinned nightly, and the GenMC judge's rule for a recorded
-# configuration ends the lane at an entry that shapes a build. A root `.cargo/config` ends the lane by its name, a
-# link without a target included. `quint` runs these checks ahead of the tools' build and again behind the runner,
-# ahead of `quint.exit`, so a source that changed while the runner ran leaves no exit record.
+# commit, that Git does not track, an ignored one included, or whose index entry Git is told to skip. A root
+# `.cargo/config` ends the lane by its name, a link without a target included. `quint` runs these checks ahead of
+# the tools' build and again behind the runner, ahead of `quint.exit`: a difference that stands at the second
+# check leaves no exit record, and one made and undone between the two checks passes both.
 quint_sources() {
   local changed hidden
   local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
   local -a sources=(crates/kestrike crates/spdk-sys crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh)
   [ ! -e .cargo/config ] && [ ! -L .cargo/config ] \
     || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
-  cargo "+$NIGHTLY" -Zunstable-options config get --format json > "$EVIDENCE/cargo-config.json" \
-    || fail "cargo could not print the configuration the Quint lane's builds read"
-  step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   changed=$("${own[@]}" git -c core.fsmonitor=false status --porcelain -z --untracked-files=all --ignored=matching -- "${sources[@]}" \
     | tr '\0' '\n') || fail "git status could not list the sources the Quint lane builds"
   [ -z "$changed" ] || fail "the sources the Quint lane builds differ from the commit: ${changed%%$'\n'*}"

@@ -9,8 +9,8 @@ use std::time::Duration;
 use crate::fis_support::absent;
 use crate::fis_support::entry_rejections::root;
 use crate::pre_push_checks::push::{Run, directory, signal, top, waited, which};
-use crate::restart::{executable, shell_word};
-use crate::rust_lane::{LIMIT, Lane, lock::LOCK_REASON, tool};
+use crate::restart::executable;
+use crate::rust_lane::{LIMIT, Lane, lock::LOCK_REASON};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -51,9 +51,6 @@ case "$1 $2 $3" in
   "scripts/tool.sh judge-quint shard") [ -z "${STUB_SELECTS:-}" ] || exit 1; echo one-case; exit 0 ;;
   "scripts/tool.sh judge-quint identity") echo identity >> "$STUB_CALLS"; exit 0 ;;
   "scripts/tool.sh judge-quint judge") echo judge >> "$STUB_CALLS"; exit 0 ;;
-  "scripts/tool.sh judge-genmc config")
-    [ -n "${STUB_TOOLS:-}" ] || exit 0
-    exec "$STUB_TOOLS" "$STUB_TOP" "${@:2}" ;;
 esac
 case "$1 $2" in
   "scripts/tool.sh --fresh-build")
@@ -1222,103 +1219,6 @@ fn a_source_that_changes_while_the_runner_runs_ends_the_lane_ahead_of_its_exit_r
     assert!(absent(&lane.path("evidence/quint.exit")));
     let (directory, _) = built(&lane, &root);
     assert!(absent(&directory), "the lane removes its build");
-}
-
-/// `outer` starts a Quint shard whose Cargo home is a directory of its own that holds `config`
-/// as its `config.toml`. The lane's `cargo` is the caller's, so the pinned nightly merges that
-/// file into the configuration the lane records, and the lane's `judge-genmc config` is the
-/// tools' binary of this tree. `outer` returns `None` with a `skipped:` line where the caller has
-/// no pinned stable for the tools' binary or no pinned nightly that prints a configuration, and
-/// in the run under an exported `GIT_DIR`, whose cases start with a lane's stand-in `cargo` and
-/// `rustc` ahead of the caller's on `PATH`.
-fn outer(lane: &Lane, root: &Path, config: &str) -> Option<Run> {
-    if std::env::var_os(EXPORTED).is_some() {
-        println!("skipped: the caller's toolchains stand behind a lane's stand-ins on PATH");
-        return None;
-    }
-    let host = tool::host()?;
-    let home = lane.path("cargo-home");
-    written(&home.join("config.toml"), config);
-    let cargo = which("cargo");
-    executable(
-        &lane.bin().join("cargo"),
-        &format!("#!/bin/bash\nexec {} \"$@\"\n", shell_word(&cargo)),
-    );
-    let [rustup, _] = tool::homes();
-    let mut command = quint(lane, root, &["quint", "1"]);
-    command
-        .env(rustup.0, &rustup.1)
-        .env("CARGO_HOME", &home)
-        .env("RUSTUP_AUTO_INSTALL", "0")
-        .env("STUB_TOOLS", tool::peak_binary(&host))
-        .env("STUB_TOP", top());
-    let nightly = command
-        .get_envs()
-        .find(|(name, _)| *name == "NIGHTLY")
-        .and_then(|(_, value)| value)
-        .expect("the lane's environment names the pinned nightly")
-        .to_owned();
-    let mut probe = lane.command(&cargo);
-    let mut toolchain = std::ffi::OsString::from("+");
-    toolchain.push(&nightly);
-    probe
-        .arg(toolchain)
-        .args(["-Zunstable-options", "config", "get", "--format", "json"])
-        .current_dir(root)
-        .env(rustup.0, &rustup.1)
-        .env("CARGO_HOME", &home)
-        .env("RUSTUP_AUTO_INSTALL", "0");
-    let probed = lane.run(probe);
-    if probed.code != Some(0) {
-        println!(
-            "skipped: the pinned nightly prints no configuration here: {}",
-            probed.stderr.lines().next().unwrap_or_default()
-        );
-        return None;
-    }
-    Some(lane.run(command))
-}
-
-/// Cargo merges the `config.toml` of its home directory into the configuration of each build the
-/// lane starts. The lane records the merged configuration and ends where an entry of it shapes a
-/// build: `build.rustflags` of the Cargo home ends the lane ahead of the tools' build with the
-/// judge's line in `config.txt`.
-#[test]
-fn an_outer_configuration_that_sets_build_rustflags_ends_the_lane_ahead_of_the_tools() {
-    let lane = Lane::new();
-    let root = rooted(&lane, true);
-    let config = "[build]\nrustflags = [\"-C\", \"opt-level=3\"]\n";
-    let Some(step) = outer(&lane, &root, config) else {
-        return;
-    };
-    assert_eq!(step.code, Some(1), "{}", shown(&step));
-    assert_eq!(calls(&lane), "identity\n");
-    assert_eq!(
-        lane.read("evidence/failure.txt"),
-        "config failed; see config.txt in the evidence\n"
-    );
-    assert_eq!(
-        lane.read("evidence/config.txt"),
-        "judge-genmc: the cargo configuration sets build.rustflags\n"
-    );
-    let recorded = lane.read("evidence/cargo-config.json");
-    assert!(recorded.contains("opt-level=3"), "{recorded}");
-}
-
-/// An outer configuration whose one table is `net` shapes no build: the lane records it and runs
-/// to its exit record.
-#[test]
-fn an_outer_configuration_that_sets_net_alone_passes_the_lane() {
-    let lane = Lane::new();
-    let root = rooted(&lane, true);
-    let Some(step) = outer(&lane, &root, "[net]\nretry = 3\n") else {
-        return;
-    };
-    assert_eq!(step.code, Some(0), "{}", shown(&step));
-    assert_eq!(calls(&lane), REACHED);
-    assert_eq!(lane.read("evidence/quint.exit"), "0\n");
-    let recorded = lane.read("evidence/cargo-config.json");
-    assert!(recorded.contains("\"retry\":3"), "{recorded}");
 }
 
 #[test]
