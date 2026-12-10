@@ -22,7 +22,7 @@ use crate::hit_gate::write_receipt;
 use crate::install_digest::{DigestError, install_digest};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
-use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld, spawned};
+use crate::process::{Interrupt, Overlong, captured_within, refuse_ignored_sigchld, spawned};
 use crate::text::{self, Text};
 use crate::tla_check::{Archive, member};
 
@@ -93,14 +93,19 @@ fn decoded(bytes: Vec<u8>, stream: &str) -> Result<String, Error> {
 /// child's exit status.
 fn java_version(java: &Path, environ: &Environ) -> Result<Text, Error> {
     refuse_ignored_sigchld().map_err(tool_failure)?;
-    let child = spawned(java.as_os_str(), environ, &mut |command| {
-        command
-            .arg("-version")
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        Ok(())
-    })
+    let child = spawned(
+        java.as_os_str(),
+        environ,
+        Overlong::Refused,
+        &mut |command| {
+            command
+                .arg("-version")
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            Ok(())
+        },
+    )
     .map_err(|error| os(&error, java))?;
     let interrupt = Interrupt::new();
     let limit = Duration::from_secs(JAVA_VERSION_SECONDS);

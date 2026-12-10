@@ -181,7 +181,12 @@ pub fn spawned(
     mut set: impl FnMut(&mut Command) -> io::Result<()>,
 ) -> io::Result<Child> {
     #[cfg(target_os = "linux")]
-    return crate::process::spawned(program.as_ref(), environ, &mut set);
+    return crate::process::spawned(
+        program.as_ref(),
+        environ,
+        crate::process::Overlong::Refused,
+        &mut set,
+    );
     #[cfg(not(target_os = "linux"))]
     {
         let own: Environ = std::env::vars_os().collect();

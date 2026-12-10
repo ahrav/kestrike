@@ -11,7 +11,7 @@ use super::push::{
 };
 use super::sent::tracks_an_unrelated_root;
 #[cfg(target_os = "linux")]
-use crate::links::support::declared_models;
+use crate::links::support::{abstraction_row, declared_models, rows};
 
 fn strings(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
@@ -409,14 +409,14 @@ const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 
 #[cfg(target_os = "linux")]
 fn links(fx: &Fixture) -> String {
-    let (models, registry) = declared_models("crates/cited.rs", "fn a(");
+    let (models, registry) = declared_models("crates/cited.rs", "fn a(", None);
     let mut files: Vec<_> = models
         .iter()
         .map(|(path, body)| (path.as_str(), body.as_str()))
         .collect();
     files.extend([
         (REGISTRY, registry.as_str()),
-        ("tla/Other.tla", "o\n"),
+        ("tla/Other.fixture", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
     ]);
     fx.commit(&files)
@@ -451,38 +451,57 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
     fx.clear();
     fx.git(&["checkout", "-q", "--detach", &head]);
-    let (models, _) = declared_models("crates/cited.rs", "fn a(");
-    let model =
-        models["tla/Lifecycle.tla"].replace("Next == ", "Planted == TRUE\nNext == Planted \\/ ");
-    let uncovered = fx.commit(&[("tla/Lifecycle.tla", &model)]);
+    let model_path = "tla/Lifecycle.tla";
+    let model = fs::read_to_string(fx.repo.join(model_path)).expect("the model reads");
+    let registry = fs::read_to_string(fx.repo.join(REGISTRY)).expect("the registry reads");
+    let mut action = String::from("Planted");
+    while model.contains(&action) || registry.contains(&action) {
+        action.push('X');
+    }
+    let model = model.replacen(
+        "Next == ",
+        &format!("{action} == TRUE\nNext == {action} \\/ "),
+        1,
+    );
+    let mut registry = kestrike_tools::json::parse_unique(&registry).expect("the registry parses");
+    rows(&mut registry).push(abstraction_row(model_path, &action));
+    let uncovered = fx.commit(&[
+        (model_path, &model),
+        (REGISTRY, &kestrike_tools::json::line(&registry)),
+    ]);
     fx.git(&["checkout", "-q", "--detach", &head]);
     let run = fx.push(&[(&uncovered, &head)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(run.linked(&uncovered), "{}", run.stderr);
-    assert!(
-        run.stderr.contains(
-            "\nmodel-links: tla/Lifecycle.tla: action Planted of Next is in no completing case's \
-             coverage in the TLC runner\n"
-        ),
+    assert_eq!(
+        run.stderr
+            .lines()
+            .filter(|line| line.starts_with("model-links: "))
+            .collect::<Vec<_>>(),
+        [format!(
+            "model-links: {model_path}: action {action} of Next is in no completing case's coverage in the TLC runner"
+        )],
         "{}",
         run.stderr
     );
     assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
 }
 
-/// Each input of the links check runs it, and a model or file the registry names nowhere runs no check. A
-/// change under the links module or the tool's root runs the check and the links cases, a change to
-/// `crates/kestrike-tools/src/classes.rs` runs the links check alone, and a change under the tool's cases
-/// runs the links cases alone. No row runs the receipt admission.
+/// Among the TLA fixtures, only enrolled models select a links row: the links check.
+/// Changes to the links module or the tool's root select both links rows. `classes.rs` selects
+/// the check alone. The tool's cases and their shared helpers select the case row alone.
 #[cfg(target_os = "linux")]
 #[test]
 fn each_links_input_runs_its_checks() {
     let fx = Fixture::admitting();
     let base = links(&fx);
-    let cases: [(&str, bool, Vec<String>, bool); 8] = [
+    let cases = [
         (REGISTRY, false, vec![], true),
         ("tla/Lifecycle.tla", false, vec![], true),
-        ("tla/Other.tla", false, vec![], false),
+        ("tla/Identity.tla", false, vec![], true),
+        ("tla/Recovery.tla", false, vec![], true),
+        ("tla/Device.tla", false, vec![], true),
+        ("tla/Other.fixture", false, vec![], false),
         ("crates/plain.rs", false, vec![], false),
         (
             "crates/kestrike-tools/src/links/check.rs",
@@ -497,7 +516,31 @@ fn each_links_input_runs_its_checks() {
             true,
         ),
         ("crates/kestrike-tools/src/classes.rs", false, vec![], true),
+        (
+            "crates/kestrike-tools/src/acceptance/mod.rs",
+            false,
+            vec![],
+            true,
+        ),
         (LINKS_CASES, false, strings(&[LINKS_RUN]), false),
+        (
+            "crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs",
+            false,
+            strings(&[LINKS_RUN]),
+            false,
+        ),
+        (
+            "crates/kestrike-tools/tests/pre_push_checks/file_size.rs",
+            false,
+            strings(&[LINKS_RUN]),
+            false,
+        ),
+        (
+            "crates/kestrike-tools/tests/pre_push_checks/push.rs",
+            false,
+            strings(&[LINKS_RUN]),
+            false,
+        ),
     ];
     for (path, admits, expected, links) in cases {
         fx.clear();

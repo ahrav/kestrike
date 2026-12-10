@@ -375,7 +375,8 @@ fn changed(before: &Listing, after: &Listing) -> Value {
 /// `mode` is not an integer.
 fn planted(row: &Value, name: &str) -> Result<Tree, String> {
     let mut tree = Tree::new("replay");
-    let (models, registry) = declared_models("crates/planted/item.rs", "fn braces(");
+    let (models, registry) =
+        declared_models("crates/planted/item.rs", "fn braces(", Some("CAbandon"));
     for (path, model) in models {
         fs::write(tree.path(&path), model).expect("the model is written");
     }

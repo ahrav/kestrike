@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -73,14 +73,19 @@ pub(super) fn anchor(
         )));
     }
     let no_file = || Ok(Some(text!(label, ": ", cited, " is no file of the tree")));
-    let Some(resolved) = resolved_under(root, cited) else {
+    let Some(resolved) =
+        resolved_under(root, cited).map_err(|error| unread(label, cited, &error.to_string()))?
+    else {
         return no_file();
     };
     let Some(joined) = cited.to_os().map(|path| root.join(path)) else {
         return no_file();
     };
-    if joined.canonicalize().ok().as_ref() != Some(&resolved) {
-        return no_file();
+    match joined.canonicalize() {
+        Ok(found) if found == resolved => {}
+        Ok(_) => return no_file(),
+        Err(error) if absent(&error) => return no_file(),
+        Err(error) => return Err(unread(label, cited, &error.to_string())),
     }
     let rust = cited.ends_with(&Text::from(".rs"));
     let read: Vec<u32>;
@@ -176,22 +181,33 @@ pub(super) fn spelled(path: &Text) -> bool {
         && !bytes.split(|&byte| byte == b'/').any(|part| part == b"..")
 }
 
-/// `resolved_under` resolves `cited` under `root`, the caller's resolved root, and returns the
-/// resolved path where its components stand under `root` with the same root spelling. A NUL, a
-/// surrogate that no file name encodes and a resolve that fails give `None`. So does a walk that
-/// stops at a symlink cycle: the walk leaves the remaining components as written, and a remaining
-/// symlink can lead outside `root`. The walk follows every symlink that `lstat` reports and keeps
-/// a component whose `lstat` fails as written.
-pub(super) fn resolved_under(root: &Path, cited: &Text) -> Option<PathBuf> {
-    let file = cited.to_os().filter(|file| !file.as_bytes().contains(&0))?;
+/// Returns `Ok(Some(path))` when `cited` resolves to `path` under `root`.
+pub(super) fn resolved_under(root: &Path, cited: &Text) -> io::Result<Option<PathBuf>> {
+    let Some(file) = cited.to_os().filter(|file| !file.as_bytes().contains(&0)) else {
+        return Ok(None);
+    };
     let joined = root.join(file);
-    if !crate::paths::walks_whole(joined.as_os_str().as_bytes()).ok()? {
-        return None;
-    }
-    let resolved = crate::paths::resolve(&joined).ok()?;
+    let result = crate::paths::walks_whole(joined.as_os_str().as_bytes()).and_then(|whole| {
+        if whole {
+            crate::paths::resolve(&joined).map(Some)
+        } else {
+            Ok(None)
+        }
+    });
+    let resolved = match result {
+        Ok(Some(path)) => path,
+        Ok(None) => return Ok(None),
+        Err(error)
+            if absent(&error)
+                || matches!(error.get_ref(), Some(reason) if reason.is::<crate::paths::Loop>()) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
     let same_root = crate::paths::root(resolved.as_os_str().as_bytes())
         == crate::paths::root(root.as_os_str().as_bytes());
-    (same_root && resolved.starts_with(root)).then_some(resolved)
+    Ok((same_root && resolved.starts_with(root)).then_some(resolved))
 }
 
 /// `source` reads the Rust file `cited` at the path's first anchor and keeps its two texts in
@@ -215,21 +231,24 @@ fn source<'a>(
             unread(
                 label,
                 cited,
-                &text!(refusal.path(), " is not UTF-8: ", words),
+                &text!(
+                    line_path(&Text::from_os(refusal.path().as_os_str())),
+                    " is not UTF-8: ",
+                    words
+                ),
             )
         })?;
         let code = rust_text::code_text(&text, resolved).map_err(|open| {
-            let line = open.line();
-            End::Line(text!(
+            unread(
                 label,
-                ": ",
                 cited,
-                " cannot be read: ",
-                cited,
-                ":",
-                line,
-                " opens a block comment that never closes"
-            ))
+                &text!(
+                    line_path(cited),
+                    ":",
+                    open.line(),
+                    " opens a block comment that never closes"
+                ),
+            )
         })?;
         let points = Points {
             masked: code_points(&rust_text::masked_literals(&code)),
@@ -261,7 +280,21 @@ fn bytes_of(
 /// `unread` is the line that ends the check at a cited file whose bytes or text the check cannot
 /// take.
 fn unread(label: &Text, cited: &Text, reason: &(impl crate::text::Piece + ?Sized)) -> End {
-    End::Line(text!(label, ": ", cited, " cannot be read: ", reason))
+    End::Line(text!(
+        line_path(label),
+        ": ",
+        line_path(cited),
+        " cannot be read: ",
+        reason
+    ))
+}
+
+pub(super) fn line_path(path: &Text) -> Text {
+    if path.code_points().any(|point| matches!(point, 10 | 13)) {
+        Text::from(path.repr())
+    } else {
+        path.clone()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -312,22 +345,14 @@ pub(super) enum Step {
 /// gives the lease up or the kernel removes it at the system's lease-break time. The retry has no
 /// bound of its own: where a holder takes its write lease again inside each pause, `opened` retries
 /// until `stop` returns `true`.
-///
-/// A failed open is [`Opened::NoFile`] where the name is missing, stands below a file, is a link
-/// or is too long. For remaining open errors, `opened` returns [`Opened::NoFile`] if `resolved` no
-/// longer names a regular file or its status lookup fails. For a regular file, `opened` retries
-/// `EWOULDBLOCK` and returns [`Opened::Failed`] for other errors. A failed status of the
-/// descriptor, a failed change of its status flags and a failed read are [`Opened::Failed`].
 pub(super) fn opened(
     resolved: &Path,
     stop: &mut dyn FnMut() -> bool,
     step: &mut dyn FnMut(Step, Option<&File>),
 ) -> Opened {
-    let regular_by_name =
-        || std::fs::symlink_metadata(resolved).is_ok_and(|status| status.is_file());
     let mut file = loop {
-        if !regular_by_name() {
-            return Opened::NoFile;
+        if let Err(outcome) = regular_by_name(resolved) {
+            return outcome;
         }
         step(Step::Named, None);
         let open = OpenOptions::new()
@@ -336,15 +361,17 @@ pub(super) fn opened(
             .open(resolved);
         match open {
             Ok(file) => break file,
-            Err(error) => match error.raw_os_error() {
-                Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENAMETOOLONG) => {
-                    return Opened::NoFile;
+            Err(error) if absent(&error) => return Opened::NoFile,
+            Err(error) => {
+                if let Err(outcome) = regular_by_name(resolved) {
+                    return outcome;
                 }
-                _ if !regular_by_name() => return Opened::NoFile,
-                Some(libc::EWOULDBLOCK) if stop() => return Opened::Stopped,
-                Some(libc::EWOULDBLOCK) => std::thread::sleep(LEASE_PAUSE),
-                _ => return Opened::Failed(error.to_string()),
-            },
+                match error.raw_os_error() {
+                    Some(libc::EWOULDBLOCK) if stop() => return Opened::Stopped,
+                    Some(libc::EWOULDBLOCK) => std::thread::sleep(LEASE_PAUSE),
+                    _ => return Opened::Failed(error.to_string()),
+                }
+            }
         }
     };
     step(Step::Opened, Some(&file));
@@ -364,8 +391,24 @@ pub(super) fn opened(
     }
 }
 
+fn absent(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENAMETOOLONG)
+    )
+}
+
+fn regular_by_name(path: &Path) -> Result<(), Opened> {
+    match std::fs::symlink_metadata(path) {
+        Ok(status) if status.is_file() => Ok(()),
+        Ok(_) => Err(Opened::NoFile),
+        Err(error) if absent(&error) => Err(Opened::NoFile),
+        Err(error) => Err(Opened::Failed(error.to_string())),
+    }
+}
+
 /// `blocking` clears `O_NONBLOCK` in the status flags of `file` and keeps its other flags.
-fn blocking(file: &File) -> std::io::Result<()> {
+pub(super) fn blocking(file: &File) -> std::io::Result<()> {
     let fd = file.as_raw_fd();
     // SAFETY: `file` keeps `fd` open across both calls, and `fcntl` with `F_GETFL` or `F_SETFL`
     // takes integer arguments and touches no memory of the process.
