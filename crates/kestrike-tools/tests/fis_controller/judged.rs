@@ -5,8 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kestrike_tools::hardware_host::registry_rows;
 use kestrike_tools::hardware_lane::judge_profile;
+use kestrike_tools::hardware_lane::registry_rows;
 use kestrike_tools::hit_gate::{Form, Lane, Refusal, read_file};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::{hexdigest, repr};

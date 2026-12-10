@@ -37,6 +37,7 @@ const HEADER_DIGEST: &str = "222222222222222222222222222222222222222222222222222
 const PREFLIGHT: Duration = Duration::from_secs(120);
 
 const INSTALL: &str = "crates/spdk-sys/native/install.sh";
+const PATCHES: &str = "crates/spdk-sys/native/patches";
 const SCRIPT: &str = "scripts/rust-lane.sh";
 const ARCHIVES: [&str; 2] = ["libspdk_nvme.a", "librte_eal.a"];
 
@@ -308,6 +309,8 @@ fn preflight_in(
     if let Some(patch) = patch {
         made(&native.join("patches"));
         written(&native.join("patches/0001-fix.patch"), patch);
+    } else {
+        linked(&top().join(PATCHES), &native.join("patches"));
     }
     let generated = root.join("crates/spdk-sys/src/generated");
     made(&generated.join("outputs/o"));

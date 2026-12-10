@@ -5,17 +5,18 @@ use std::path::Path;
 
 use super::document;
 use crate::json::Value;
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 use crate::tla_check::Case;
+use crate::tla_check::recorded_support::write_fixture;
 
 const MODEL: &str = "---- MODULE Small ----\r\nSafe == TRUE\r\nRebound == TRUE\r\nSafety == Safe /\\ Rebound\r\nLive == TRUE\r\n====\r\n";
 const CONFIG: &str = "SPECIFICATION Spec\nINVARIANTS Safety Rebound Missing\nPROPERTY Live\nCONSTANT Rebound <- Safe\n";
 
-fn fixture() -> (Scratch, Case) {
+fn fixture(model: &str, config: &str) -> (Scratch, Case) {
     let scratch = Scratch::new("tla-properties");
-    fs::create_dir(scratch.0.join("tla")).unwrap();
-    fs::write(scratch.0.join("tla/Small.tla"), MODEL).unwrap();
-    fs::write(scratch.0.join("tla/Small.cfg"), CONFIG).unwrap();
+    private_dir(&scratch.0.join("tla")).unwrap();
+    write_fixture(&scratch.0.join("tla/Small.tla"), model.as_bytes());
+    write_fixture(&scratch.0.join("tla/Small.cfg"), config.as_bytes());
     let plan = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
     (scratch, plan)
 }
@@ -38,9 +39,7 @@ fn the_checked_properties_are_bound_to_the_raw_model_bytes() {
         let [name, model, base, case] = row.arguments.as_slice() else {
             panic!("a properties row")
         };
-        let (scratch, _) = fixture();
-        fs::write(scratch.0.join("tla/Small.tla"), text_of(model)).unwrap();
-        fs::write(scratch.0.join("tla/Small.cfg"), text_of(base)).unwrap();
+        let (scratch, _) = fixture(text_of(model), text_of(base));
         let actual = answer(&scratch.0, case_of(object_of(case)));
         assert_eq!(actual, row.result.unwrap(), "{}", text_of(name));
     }
@@ -48,15 +47,13 @@ fn the_checked_properties_are_bound_to_the_raw_model_bytes() {
 
 #[test]
 fn plural_rebinding_and_the_safety_selection_change_the_property_set() {
-    let (scratch, plan) = fixture();
-    let base = scratch.0.join("tla/Small.cfg");
     let plural = CONFIG.replace("CONSTANT ", "CONSTANTS ");
     for (config, expected) in [
         (plural.clone(), &["Live", "Safe", "Safety"][..]),
         (plural.replace("Safety Rebound", "Rebound"), &["Live"][..]),
     ] {
-        fs::write(&base, config).expect("the base is written");
-        let Value::Object(found) = answer(&scratch.0, plan.clone()) else {
+        let (scratch, plan) = fixture(MODEL, &config);
+        let Value::Object(found) = answer(&scratch.0, plan) else {
             panic!("a properties document");
         };
         let wanted = Value::Array(
@@ -71,7 +68,7 @@ fn plural_rebinding_and_the_safety_selection_change_the_property_set() {
 
 #[test]
 fn a_base_outside_the_models_is_an_unreadable_document() {
-    let (scratch, plan) = fixture();
+    let (scratch, plan) = fixture(MODEL, CONFIG);
     let source = scratch.0.join("tla/Small.cfg");
     assert!(
         matches!(answer(&scratch.0, plan.clone()), Value::Object(value) if value.get("unreadable").is_none())
