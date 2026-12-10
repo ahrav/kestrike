@@ -206,7 +206,7 @@ fn made_inputs_and_commands_give_the_recorded_texts_and_refusals() {
         match (script, label) {
             ("ok", "temporal") => assert_eq!(
                 refusal.unwrap_err(),
-                format!("stray: the {family} command checks an invariant, and the case names none"),
+                format!("stray: the {family} command needs an invariant"),
                 "{label}: the recorded argv holds null at the invariant"
             ),
             ("ok", _) => assert_eq!(refusal.unwrap(), get("value"), "{family}: {label}"),

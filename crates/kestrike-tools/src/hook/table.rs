@@ -2,13 +2,16 @@
 //! [`checks_for`] names rows of [`ORDER`] and no command's words, so a check that changes its command
 //! changes its row and the path lists that name its script.
 
-use std::sync::LazyLock;
+use std::collections::HashSet;
+use std::sync::{LazyLock, OnceLock};
 
 use regex::Regex;
 
 use crate::classes::{WORD, compiled};
 
-use super::Members;
+use super::{Failure, Members};
+use crate::chaos_contract::under;
+use crate::text::Text;
 
 /// A check of [`ORDER`]; its order is the run order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -50,7 +53,10 @@ pub const TOOLS_TARGET: &str = "target/tools";
 pub const LAUNCHER: [&str; 2] = ["bash", "scripts/tool.sh"];
 
 const CONTRACT: &str = "chaos/ledger.json";
-const JUDGES: &str = "chaos/tests/test_judges.py";
+const PROJECT: &str = "chaos/project.yaml";
+const RECEIPTS: &str = "chaos/receipts";
+const CLAIM: &str = "chaos/READINESS.md";
+const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
@@ -124,21 +130,21 @@ pub const ORDER: [Row; 12] = [
     Row {
         check: Check::Contract,
         argv: &[
-            "python3",
-            "-I",
-            "chaos/tools/validate_contract.py",
+            "bash",
+            "scripts/tool.sh",
+            "chaos-validate-contract",
             CONTRACT,
             "--root",
             ".",
             "--project",
-            "chaos/project.yaml",
+            PROJECT,
             "--receipts",
-            "chaos/receipts",
+            RECEIPTS,
             "--check-claim",
-            "chaos/READINESS.md",
+            CLAIM,
         ],
         held: Some(CONTRACT),
-        tools_target: false,
+        tools_target: true,
         image: false,
     },
     Row {
@@ -150,9 +156,18 @@ pub const ORDER: [Row; 12] = [
     },
     Row {
         check: Check::Judges,
-        argv: &["python3", "-I", JUDGES],
+        argv: &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--",
+            "chaos_",
+        ],
         held: Some(JUDGES),
-        tools_target: false,
+        tools_target: true,
         image: false,
     },
     Row {
@@ -357,16 +372,31 @@ const RESTART: [&str; 4] = [
 /// every crate module they call. A change at or under it runs the links check on the tip's tree.
 const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 
+const VALIDATOR: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
+
 /// The directories whose change, at or under them, selects the judges' test.
-const JUDGES_DIRS: [&str; 5] = [
-    "chaos/harness/",
-    "chaos/judges/",
-    "chaos/tests/",
-    "chaos/tools/",
+const JUDGES_DIRS: [&str; 10] = [
     "chaos/receipts/",
+    "crates/kestrike-tools/src/chaos_contract/",
+    "crates/kestrike-tools/src/chaos_harness/",
+    "crates/kestrike-tools/src/chaos_judges/",
+    "crates/kestrike-tools/src/chaos_replay/",
+    "crates/kestrike-tools/src/chaos_replay_tests.rs",
+    RESTART[0],
+    RESTART_CASES,
+    RESTART_CORE,
+    STAND_IN,
 ];
 
-const JUDGES_FILES: [&str; 3] = [CONTRACT, "chaos/project.yaml", "chaos/approval-policy.md"];
+const JUDGES_FILES: [&str; 7] = [
+    CONTRACT,
+    PROJECT,
+    "chaos/approval-policy.md",
+    "chaos/READINESS.md",
+    "crates/kestrike-tools/src/tools/chaos_run_scenario.rs",
+    "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
+    VALIDATOR,
+];
 
 /// The Rust sources that the judges' test reads, which select it only at a tip that holds it.
 pub(super) const JUDGES_SOURCES: [&str; 4] = [
@@ -560,11 +590,91 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
         .any(|path| path.as_ref() == "chaos" || path.as_ref().starts_with("chaos/"))
 }
 
+type BuildInputs = Result<HashSet<String>, &'static str>;
+pub(super) static SHARED_INPUTS: OnceLock<BuildInputs> = OnceLock::new();
+
+pub(super) fn digest_inputs(harness: &str, judges: &str) -> BuildInputs {
+    let inputs = crate::judges::TOOL_BUILD_INPUTS;
+    if inputs.is_empty() {
+        return Err("the build lists no inputs for the contract validator");
+    }
+    let mut paths: HashSet<_> = inputs
+        .iter()
+        .map(|path| path.trim_end_matches('/').to_owned())
+        .collect();
+    for (name, missing) in [
+        (
+            harness,
+            "the build lists no source files for the chaos harness digest",
+        ),
+        (
+            judges,
+            "the build lists no source files for the chaos judges digest",
+        ),
+    ] {
+        let files = crate::judges::files(name)
+            .filter(|files| !files.is_empty())
+            .ok_or(missing)?;
+        paths.extend(files.iter().map(|path| crate::judges::below_top(path)));
+    }
+    Ok(paths)
+}
+
+pub(super) fn build_inputs() -> Result<&'static HashSet<String>, Failure> {
+    SHARED_INPUTS
+        .get_or_init(|| digest_inputs("chaos_harness", "chaos_judges"))
+        .as_ref()
+        .map_err(|message| Failure::Refused((*message).to_owned()))
+}
+
+/// Build-time inputs include the tools build and both chaos digests. Directory entries cover
+/// files added or removed at the pushed tip. The tip's project supplies the frozen paths.
+///
+/// # Errors
+///
+/// The push requires each build inventory to be present and nonempty.
+pub fn validator_change<S: AsRef<str>>(paths: &[S], frozen: &[Text]) -> Result<bool, Failure> {
+    let inputs = build_inputs()?;
+    if frozen.iter().any(|entry| entry.as_bytes() == b".") {
+        return Ok(!paths.is_empty());
+    }
+    let evidence =
+        crate::chaos_contract::receipt_files::evidence_root(std::path::Path::new(RECEIPTS));
+    Ok(paths.iter().any(|path| {
+        let path = path.as_ref();
+        if [CONTRACT, PROJECT, CLAIM].contains(&path)
+            || std::path::Path::new(path).starts_with(RECEIPTS)
+            || std::path::Path::new(path).starts_with(&evidence)
+            || at_or_under(
+                &[
+                    "chaos/tests/",
+                    "crates/kestrike-tools/tests/chaos_recorded/",
+                    "crates/kestrike-tools/tests/chaos_contract_streams/",
+                ],
+                path,
+            )
+            || JUDGES_SOURCES.contains(&path)
+            || under(&Text::from(path), frozen)
+        {
+            return true;
+        }
+        let mut prefix = Some(path);
+        while let Some(at) = prefix {
+            if inputs.contains(at) {
+                return true;
+            }
+            prefix = at.rsplit_once('/').map(|(parent, _)| parent);
+        }
+        false
+    }))
+}
+
 /// Whether the tip holds the script of a check that a change to one of its inputs runs only where it is
 /// held. [`super::Plan`] reads each field from the tip, and a field may be
 /// `false` wherever none of its check's inputs changed, since the selection then asks nothing of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
+    pub contract: bool,
     pub select_tests: bool,
     pub admit: bool,
     pub judges: bool,
@@ -578,6 +688,7 @@ pub struct Held {
 impl Default for Held {
     fn default() -> Self {
         Self {
+            contract: true,
             select_tests: true,
             admit: true,
             judges: true,
@@ -595,7 +706,9 @@ impl Default for Held {
 /// `sources` are the paths the Verus inventory names and `links` the paths whose change needs the links
 /// check; `None` stands for a file whose bytes Git printed but the selector cannot decode or iterate, and
 /// then any change runs that check, which reports the defect. `ignore_changed` says an ignore attribute of a Rust test, or the name of the fn it
-/// marks, changed. The replay runs on a chaos change at a tip that holds `chaos/ledger.json`. A
+/// marks, changed. `validator_changed` is [`validator_change`] for a tip with a project and false
+/// for a pre-contract tip. It selects the contract and judges' rows where the tip holds their files.
+/// The replay runs on a chaos-tree change at a tip that holds `chaos/ledger.json`. A
 /// change at or under a directory of the host stop controller's Rust modules or cases runs its cases at
 /// any tip, where a tip that lacks them matches no case and the weakened-test scan reports the removal.
 /// The suite tool's cases run the same way: at any tip for a change at or under the tool's directory or
@@ -610,6 +723,7 @@ pub fn checks_for<S: AsRef<str>>(
     sources: Option<&Members>,
     links: Option<&Members>,
     ignore_changed: bool,
+    validator_changed: bool,
     held: Held,
 ) -> Vec<Check> {
     let any = |test: &dyn Fn(&str) -> bool| paths.iter().any(|path| test(path.as_ref()));
@@ -637,14 +751,29 @@ pub fn checks_for<S: AsRef<str>>(
         checks.push(Check::LinksSelfTest);
     }
     let chaos = chaos_change(paths);
-    if chaos {
+    if chaos
+        || (validator_changed && held.contract)
+        || any(&|path| {
+            path == VALIDATOR
+                || path == "crates/kestrike-tools/src/tools/chaos_reach_probe.rs"
+                || path == "crates/kestrike-tools/src/tools/chaos_run_scenario.rs"
+                || at_or_under(
+                    &[
+                        "crates/kestrike-tools/src/chaos_contract/",
+                        "crates/kestrike-tools/src/chaos_judges/",
+                        "crates/kestrike-tools/src/chaos_harness/",
+                    ],
+                    path,
+                )
+        })
+    {
         checks.push(Check::Contract);
     }
     if held.replay && chaos {
         checks.push(Check::Replay);
     }
     if any(&|path| at_or_under(&JUDGES_DIRS, path) || JUDGES_FILES.contains(&path))
-        || held.judges && any(&|path| JUDGES_SOURCES.contains(&path))
+        || held.judges && (validator_changed || any(&|path| JUDGES_SOURCES.contains(&path)))
     {
         checks.push(Check::Judges);
     }

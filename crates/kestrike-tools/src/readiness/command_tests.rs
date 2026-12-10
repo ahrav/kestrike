@@ -1671,8 +1671,7 @@ fn kept_behavior_control_pin_writes_a_record_at_its_limit_that_pin_and_check_the
 /// A record behind a chain of one link more than [`crate::paths::DEPTH`] does not resolve, so `pin`
 /// refuses it with the path and the resolver's reason and leaves the record's bytes. Behind the chain
 /// one link shorter, `pin` writes the record at the chain's end with an empty standard error and
-/// leaves every link. The
-/// resolver walks one level a link, so the case runs on a stack of the main thread's size.
+/// leaves every link.
 #[test]
 fn a_record_behind_links_past_the_resolver_s_depth_is_refused() {
     crate::paths::tests::on_main_thread_stack(|| {
@@ -1798,7 +1797,9 @@ fn an_owning_judge_off_the_receipts_keys_ends_the_import() {
 }
 
 /// `UNOWNED` lists the judge modules of the build that are exempt from a key in `OWNING.judges`.
-const UNOWNED: [&str; 6] = [
+const UNOWNED: [&str; 8] = [
+    "chaos_harness",
+    "chaos_judges",
     "judge_quint",
     "kani",
     "readiness",
@@ -1811,7 +1812,7 @@ const UNOWNED: [&str; 6] = [
 /// module's name with each `_` as `-`, the selector's being `select-tests` and the test run's
 /// `reproduce-test`; a new judge owes a key in `OWNING.judges` or a place in [`UNOWNED`].
 #[test]
-fn the_owning_judges_are_the_build_s_judges_but_readiness() {
+fn the_owning_judges_are_the_build_s_judges_outside_unowned() {
     let modules: Vec<&str> = OWNING.judges.iter().map(|(_, module)| *module).collect();
     for name in judges::NAMES
         .into_iter()
