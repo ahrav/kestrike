@@ -27,6 +27,7 @@ use std::os::unix::ffi::OsStringExt;
 pub struct Text(Vec<u8>);
 
 impl Clone for Text {
+    #[inline(never)]
     fn clone(&self) -> Self {
         self.try_clone().unwrap_or_else(no_memory)
     }
@@ -255,12 +256,14 @@ impl Text {
         self.try_slice(0..end)
     }
 
+    #[inline(never)]
     pub(crate) fn try_push_text(&mut self, piece: &Text) -> Result<(), TryReserveError> {
         self.try_reserve(piece.0.len())?;
         self.0.extend_from_slice(&piece.0);
         Ok(())
     }
 
+    #[inline(never)]
     pub(crate) fn try_push_str(&mut self, piece: &str) -> Result<(), TryReserveError> {
         self.try_reserve(piece.len())?;
         self.0.extend_from_slice(piece.as_bytes());
@@ -598,6 +601,7 @@ impl fmt::Debug for Text {
 }
 
 impl From<&str> for Text {
+    #[inline(never)]
     fn from(text: &str) -> Self {
         try_text!(text).unwrap_or_else(no_memory)
     }
