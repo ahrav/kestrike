@@ -910,6 +910,16 @@ impl Outcome {
         };
         for (part, key, gave) in streams {
             match adapt(row, part, tree.fill(text_of(row, key)), gave) {
+                Ok(owed) if text_of(row, "tool") == "chaos/tools/validate_contract.py" => {
+                    let expected = super::freeze_help::current(owed.as_bytes());
+                    if expected.as_ref() != gave {
+                        found.push(format!(
+                            "{key}: owed {}, gave {}",
+                            shown(&expected),
+                            shown(gave)
+                        ));
+                    }
+                }
                 Ok(owed) if normal(owed.as_bytes()) == normal(gave) => {}
                 Ok(owed) => found.push(format!(
                     "{key}: owed {}, gave {}",

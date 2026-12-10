@@ -27,6 +27,7 @@ mod contract;
 mod contract_child;
 mod contract_freeze;
 mod contract_host;
+pub(crate) mod freeze_help;
 mod harness;
 mod judges;
 mod limit_streams;
