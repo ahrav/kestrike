@@ -169,6 +169,12 @@ fn the_tool_refuses_each_change_in_the_index_in_a_pushed_tip_and_in_a_named_comm
                 change.name
             );
         }
+        // The commit below the tip and a push of it alone still pass: each verdict is its tree's.
+        assert_eq!(read(tool(&repo, &["--commit", &base], "")), passed(&base));
+        assert_eq!(
+            read(tool(&repo, &["--pushed"], &pushed(&base))),
+            passed(&base)
+        );
         restored(&repo, &base);
         assert_eq!(read(tool(&repo, &["--staged"], "")), passed("the index"));
     }

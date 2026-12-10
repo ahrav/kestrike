@@ -392,7 +392,7 @@ build with `the package moved after its build script ran; remove the build direc
 
 The change that makes a tool startable deletes its script and the script's self-test with `git rm`, and
 edits each caller's command text; for a script switched one starter at a time, that change is the one that switches its last starter, as the entry of 2026-12-07 on Python self-test cases in `docs/DECISIONS.md` states. Where other scripts load the script, that change lands in one merge with the removal or the switch of each loader. Each change that turns a caller's command text from a script to its
-tool is a switch, in the words of the entry of 2026-12-07 on the row files in `docs/DECISIONS.md`. The
+tool is a switch. The
 same change removes each row of
 [Rules held twice](#rules-held-twice) that names a file it deletes. No tree holds a Python file:
 [the no-Python rule](#the-no-python-rule) fails each entry's tree for one, and a change that ports a
@@ -473,7 +473,7 @@ The tool `judge-genmc` states its commands with their options, exits and written
 
 ## Rules held twice
 
-Each row names a Rust module and a file that stays in the tree: a Python file, a lane script, the
+Each row names a Rust module and a file that stays in the tree: a lane script, the
 launcher or a Rust module of another crate. The two hold the same rules. Some rows name a test that
 holds the pair or a part of it. For every rule a row lists that no test named in its row holds, an
 editor of one file reads the other.
@@ -482,7 +482,7 @@ on recorded inputs, or port the second file and remove its rows.
 A second file stays while it stands in
 the tree, and a port's own script is listed until the change that deletes it.
 
-| Rust module | File that stays: Python, lane script, launcher or a Rust module of another crate | Rules held in both |
+| Rust module | File that stays: lane script, launcher or a Rust module of another crate | Rules held in both |
 | --- | --- | --- |
 | `crates/kestrike-tools/build.rs` | `scripts/tool.sh` | The files above the package that the launcher's build reads, which both chaos judges hash: `CHAOS_INPUTS` in the build script lists `.cargo/config.toml`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, the root `Cargo.lock`, the root `Cargo.toml` and `scripts/tool.sh`, and `CHAOS_ABSENT` lists `.cargo/config`, which Cargo reads in place of `.cargo/config.toml`. `INPUTS` of `crates/kestrike-tools/tests/judge_digests.rs` and `frozen_paths` of `chaos/project.yaml` name the same files, the last with the directory `.cargo/`. The cases of `judge_digests` hold the three lists to one another and the workflow to one `STABLE` line with a pin; no case reads the launcher for the files its build reads. |
 | `crates/kestrike-tools/src/chaos_judges/ordering/records.rs` | `crates/campaign-supervisor/src/campaign/seeds.rs` | The suspect classes of a missed control run, the totals keys that give a sweep its exit 1 and the `uncredited` key of a plant that took no effect: `MISSED`, `FLAGS` and `NO_EFFECT` in the Rust module; `MISSED` and the keys `carries_verdict` tests in the supervisor's file, which writes an `uncredited` key as `unsuccessful: ` and its rule, with `NO_EFFECT` of `crates/campaign-supervisor/src/campaign/calibration/controls.rs` as that rule. `the_suspect_classes_the_no_effect_ending_and_the_flags_are_the_supervisor_s` in `crates/kestrike-tools/src/chaos_judges/ordering/records_tests.rs` compares the literals of the three sources; it runs no code of the supervisor. |
@@ -1329,7 +1329,7 @@ it and, for a relative path, the working directory.
 bash scripts/tool.sh no-python (--staged | --pushed | --commit COMMIT)
 ```
 
-No tree of `main` holds Python. One function, `judged` of
+No tree that an entry below reads holds Python. One function, `judged` of
 `crates/kestrike-tools/src/tools/no_python/tree.rs`, reads one tree and returns its faults, and every
 entry below calls it. It reads the tree alone: it takes no base commit and compares no count, and the
 one list it reads is the rule's own source file in the tree it judges. A tree fails:
@@ -1346,9 +1346,18 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   and dots and then by one `t` behind a digit, as a whole word: `python`, `python3`,
   `python3.12 -m venv`, `python3.13t`, `env python3` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none.
 
-The rule reads text. A line that starts Python by a word spelled in pieces (`pyth''on3`) or built at
-run time passes it, and so does a line of a here-document that a listed line feeds to an interpreter;
-both stay the reviewer's, as [the review policy](../../REVIEW.md) states.
+The rule reads text, and these pass it. Each stays the reviewer's, as
+[the review policy](../../REVIEW.md) states:
+
+- a line that starts Python by a word spelled in pieces (`pyth''on3`) or built at run time;
+- an interpreter under another name or behind another program, as `pypy3` or `uv run`;
+- a line of a here-document that a listed line feeds to an interpreter, and a `#!` line inside a
+  here-document that writes a helper, which the rule reads as a comment line;
+- a start of Python in a file outside the classes above, as a Rust source that starts `python3` through
+  `Command::new`;
+- a new helper written in shell that starts no Python: the rule fails no file for being a shell file,
+  and [What gets committed](../../AGENTS.md#what-gets-committed) has every new script, helper and tool
+  written in Rust.
 
 ### The port list
 
@@ -1380,6 +1389,11 @@ readings of the checkout's list to the same rows.
 | `no-python --pushed` | The tree of each ref line's local commit on standard input, a deleted ref's line aside | `.githooks/pre-push`, ahead of `pre-push-checks` |
 | The build script of `crates/no-python` | The index of the checkout Cargo builds, read as `--staged` reads it | Every build of the workspace: `cargo check --workspace`, `cargo clippy --workspace` and `cargo test --workspace` among them |
 | `no-python --commit HEAD` | The tree of the checkout's head, a pull request's test merge | The step `No Python` of the job `comment-policy` of `.github/workflows/agent-checks.yml` |
+
+The hosted step runs on a pull request of this repository, on a push to `main`, on the workflow's
+schedule and on a manual start, and reads the head each time: of a push that adds several commits to
+`main` it reads the last one's tree, after the push. `main` moves by one merge for each pull request,
+whose test merge the step read ahead of it.
 
 The package `no-python` holds the build script and a library with no item, whose test target holds
 no case and makes a test build of the workspace build the package. The script compiles the rule's three source
