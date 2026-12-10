@@ -19,7 +19,7 @@ use crate::python::less;
 use crate::text::text;
 
 use super::evidence::Evidence;
-use super::forms::same_within;
+use super::forms::try_same_within;
 use super::record::recorded_exit;
 use super::rows::{distinct, is_count_key, is_decimal, scenario_counts, scenario_profiles};
 use super::values::{
@@ -109,7 +109,7 @@ pub fn sweep_options(argv: &Value) -> Result<(BTreeMap<&'static str, Text>, Sets
 /// [`sweep_options`] where one fails. Otherwise `INVALID` names the first field that fails its
 /// comparison, in the order `workers`, `batch_s`, `for_s`, `deadline_s`, `counts`, `profiles`,
 /// `campaign`, `root`, `archive`. A compared value that the script's `same` cannot encode at its
-/// depth ([`same_within`]) causes `swept_setup` to return an `INVALID` judge fault before
+/// depth ([`super::forms::same_within`]) causes `swept_setup` to return an `INVALID` judge fault before
 /// reporting any field mismatch.
 pub fn swept_setup(scenario: &Object, evidence: &Evidence) -> Result<(), Verdict> {
     let load = held(scenario, "load");
@@ -120,7 +120,7 @@ pub fn swept_setup(scenario: &Object, evidence: &Evidence) -> Result<(), Verdict
     // `same` encodes 995 nested arrays and objects less the depth of its caller.
     let levels = 994usize.saturating_sub(evidence.frames.recorded);
     let alike = |left: &Value, right: &Value, levels: usize| {
-        same_within(left, right, levels).map_err(|words| fault(&format!("RecursionError: {words}")))
+        crate::tools::chaos_validate_contract::fallible(|| try_same_within(left, right, levels))
     };
     let option = |flag: &str| options.get(flag);
     let agrees = |key: &str, flag: &str| -> Result<bool, Verdict> {
