@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use super::super::evidence_support::{Run, merged, object, scenario, told, value};
 use super::super::{Code, Evidence, INCOMPLETE, INVALID, Verdict, row_digest};
@@ -173,7 +173,7 @@ fn the_recorded_command_is_option_and_value_pairs_each_option_once() {
     assert_eq!(options.get("--for"), Some(&Text::from("10")));
     assert_eq!(options.get("--root"), Some(&Text::from("a=1")));
     let count = |key: &str, number: u64| (key.to_owned(), Integer::from(number));
-    assert_eq!(sets, BTreeMap::from([count("a", 1), count("b_2", 0)]));
+    assert_eq!(sets, HashMap::from([count("a", 1), count("b_2", 0)]));
     let none = Err("run.json records no sweep command line of option and value pairs".to_owned());
     for argv in [
         "null",
