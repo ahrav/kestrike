@@ -438,3 +438,22 @@ fn a_text_nested_to_the_budget_is_scanned_on_a_small_stack() {
         );
     }
 }
+
+#[test]
+fn a_refused_reservation_for_an_open_container_is_the_memory_fault() {
+    let (shallow, deep) = (
+        nested(Shape::Arrays, 2, "1"),
+        nested(Shape::Arrays, MAX_DEPTH, "1"),
+    );
+    let limit = 1 << 10;
+    assert!(MAX_DEPTH * size_of::<super::Open>() > limit);
+    let scanned = crate::heap::limited(limit, || {
+        [fault(&shallow, MAX_DEPTH), fault(&deep, MAX_DEPTH)]
+    });
+    assert_eq!(
+        scanned,
+        [None, Some(Fault::Memory)],
+        "each request is refused past {limit} bytes, which the entries of {MAX_DEPTH} open arrays pass"
+    );
+    assert_eq!(fault(&deep, MAX_DEPTH), None);
+}
