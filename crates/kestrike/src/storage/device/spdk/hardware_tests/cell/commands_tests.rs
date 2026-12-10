@@ -470,6 +470,7 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
             binder: &binder,
             early: false,
             clock: &|| stepped(&now),
+            read: &super::measure::kernel_read,
         };
         let host = binder.host();
         let moved = std::cell::RefCell::new(None);
@@ -537,6 +538,7 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
         binder: &binder,
         early: false,
         clock: &|| stepped(&now),
+        read: &super::measure::kernel_read,
     };
     taken(state, 1, boot, false).unwrap();
     assert!(hand.parted(boot.to_owned(), &binding, Clean, (locked(state), None)));
@@ -563,6 +565,7 @@ fn a_hand_back_opens_the_window_of_its_node_wait_after_the_release() {
         binder: &binder,
         early: false,
         clock: &clock,
+        read: &super::measure::kernel_read,
     };
     hand.back(locked(&bound.state), Some(&binding), false);
     assert_eq!(bound.record(), None, "the release removed the record");
@@ -602,6 +605,7 @@ fn a_hand_back_whose_window_s_opening_reading_fails_reads_no_node() {
         binder: &binder,
         early: false,
         clock: &clock,
+        read: &super::measure::kernel_read,
     };
     hand.back(locked(&bound.state), Some(&binding), false);
     assert_eq!(bound.record(), None, "the release removed the record");
@@ -628,6 +632,7 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
         binder: &binder,
         early: false,
         clock: &|| stepped(&now),
+        read: &super::measure::kernel_read,
     };
     hand.back(locked(&bound.state), Some(&binding), false);
     assert_eq!(bound.record(), None, "the release removed the record");
@@ -639,9 +644,12 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
     let source = include_str!("commands.rs");
     let back = &source[source.find("    pub(crate) fn back(").unwrap()..];
     let back = &back[..back.find("\n    }\n").unwrap()];
-    let read = "|admitted| kernel_read(self.binder, self.serial, admitted),";
+    let read = "|admitted| (self.read)(self.binder, self.serial, admitted),";
     assert_eq!(back.matches(read).count(), 1, "{back}");
     assert!(!back.contains("unrecorded_read"), "{back}");
+    let tenure = &source[source.find("\nfn tenure(").unwrap()..];
+    let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
+    assert_eq!(tenure.matches("        read: &kernel_read,\n").count(), 1);
 }
 
 /// `held_last` publishes `Opened::Refused` with reason `superseded` for a later start or `history` for an unreadable
@@ -7715,6 +7723,7 @@ fn a_refused_ready_hold_stops_the_driver_and_hands_back_ahead_of_a_stalled_diagn
             binder: &binder,
             early: false,
             clock: &|| stepped(&now),
+            read: &super::measure::kernel_read,
         };
         taken(state, 1, boot, false).unwrap();
         let shape = super::owner_tests::shape();
@@ -9017,7 +9026,7 @@ fn the_tenure_hands_back_through_its_hand_with_the_admitted_record() {
     let hand = &source[source.find("impl Hand<'_> {").unwrap()..];
     let hand = tokens(&hand[..hand.find("\n}\n").unwrap()]);
     let releases = [
-        "(self.binder).release_under(lock,self.serial,whole,&whole_limit)",
+        "(self.binder).release_under(lock,self.serial,whole,&span)",
         "self.back(lock,Some(binding),false)",
         "(self.binder).release_under(lock,self.serial,Some(binding),&left)",
     ];
@@ -10423,6 +10432,7 @@ fn owner_cleanup(blocked_end: bool) -> String {
             binder: &binder,
             early: true,
             clock: &stepped,
+            read: &super::measure::kernel_read,
         };
         owned(&exercise.base, ordinal, |lock| {
             let dir = exercise.base.state.as_path();

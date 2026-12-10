@@ -2127,7 +2127,7 @@ fn the_restore_behind_a_refused_override_waits_for_a_controller_that_lists_late(
     }
 }
 
-/// A release's wait behind its own bind ends with the time its caller had left when the wait opened. With 200 ms left, the release polls four times, refuses with the 200 ms named and keeps its record, though the controller's listing would complete at later polls. The caller's time is read once.
+/// A release's wait behind its own bind ends with the time its caller had left when the wait opened. With 200 ms left and a controller that is listed at none of those polls, the release polls four times, refuses with the 200 ms named and keeps its record. The caller's time is read once. The next release finishes once the controller is listed.
 #[test]
 fn a_release_refuses_at_its_caller_s_deadline_behind_its_own_bind() {
     use super::super::super::commands::parting_end;
@@ -2266,48 +2266,80 @@ fn a_release_ends_its_wait_at_an_answer_that_no_later_listing_changes() {
     }
 }
 
-/// The owner's parting hand of these kinds reads the block node of the released record back ahead of a clean end. This tree holds no node under the host's device root, so a parting whose release returned the admitted record polls for the node until the parting's end and reports a failed end, with the record released.
+/// The owner's parting hand of these kinds reads the block node of the released record back ahead of a clean end. It hands the read the stated serial and the record the release returned, polls until the read answers or the parting's end, and reports a clean end only behind an answer. The first row runs the owner's own read over this tree, which holds no node under the host's device root.
 #[test]
-fn a_parting_hand_that_reads_no_block_node_of_the_released_record_reports_no_clean_end() {
+fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_s_block_node() {
     use super::super::super::commands::{Hand, taken};
     use super::super::super::exercise::{record_name, start_record};
+    use super::super::super::measure::kernel_read;
     use super::super::super::state as files;
     let _quiet = spawn_quiet();
-    let handed = Handed::new();
-    assert!(handed.local.parts_by_read());
-    let state = &handed.cell.state;
-    let base = handed.cell.inputs("nvme1n1").base();
-    let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
-    files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
-    taken(state, 1, &handed.boot, false).unwrap();
-    let now = std::cell::Cell::new(0u64);
-    let clock = || {
-        now.set(now.get() + 100_000);
-        Some(now.get())
-    };
-    let hand = Hand {
-        base: &base,
-        ordinal: 1,
-        serial: LOCAL_SERIAL,
-        binder: &handed.local,
-        early: false,
-        clock: &clock,
-    };
-    let parting = (handed.cell.lock(), Some(1_000_000));
-    let clean = hand.parted(
-        handed.boot.clone(),
-        &handed.recorded,
-        Stopped::Clean,
-        parting,
-    );
-    assert!(!clean, "no node of the released record was read");
-    assert!(now.get() >= 1_000_000, "the read ran to the parting's end");
-    let back = handed.device();
-    assert_eq!(
-        (back.0, back.2.as_str()),
-        (None, "\n"),
-        "the release itself"
-    );
+    let rows = [
+        ("the owner's read", None),
+        ("no answer", None),
+        ("an answer", Some(3)),
+    ];
+    for (row, answers_at) in rows {
+        let handed = Handed::new();
+        assert!(handed.local.parts_by_read());
+        let state = &handed.cell.state;
+        let base = handed.cell.inputs("nvme1n1").base();
+        let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
+        files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+        taken(state, 1, &handed.boot, false).unwrap();
+        let now = std::cell::Cell::new(0u64);
+        let clock = || {
+            now.set(now.get() + 100_000);
+            Some(now.get())
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let scripted = |_: &dyn Reads, serial: &str, whole: &Recorded| {
+            asked.borrow_mut().push((serial.to_owned(), whole.clone()));
+            (Some(asked.borrow().len()) == answers_at).then(|| "ok".to_owned())
+        };
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: LOCAL_SERIAL,
+            binder: &handed.local,
+            early: false,
+            clock: &clock,
+            read: match row {
+                "the owner's read" => &kernel_read,
+                _ => &scripted,
+            },
+        };
+        let parting = (handed.cell.lock(), Some(1_000_000));
+        let clean = hand.parted(
+            handed.boot.clone(),
+            &handed.recorded,
+            Stopped::Clean,
+            parting,
+        );
+        assert_eq!(clean, answers_at.is_some(), "{row}");
+        let back = handed.device();
+        assert_eq!(
+            (back.0, back.2.as_str()),
+            (None, "\n"),
+            "{row}: the release"
+        );
+        let asked = asked.take();
+        let released = (LOCAL_SERIAL.to_owned(), handed.recorded.clone());
+        assert!(
+            asked.iter().all(|read| *read == released),
+            "{row}: {asked:?}"
+        );
+        match answers_at {
+            Some(at) => assert_eq!(asked.len(), at, "{row}"),
+            None => assert!(
+                now.get() >= 1_000_000,
+                "{row}: the read ran to the parting's end"
+            ),
+        }
+        if row == "no answer" {
+            assert!(asked.len() > 1, "{row}: the read is polled");
+        }
+    }
 }
 
 /// A handoff copy replaced with another saved override, on a function with no driver, takes the release through its own kernel-driver bind to a refusal at the copy's override. The function ends on the kernel driver under the admitted record's saved override, the record stands, and the next release removes it.
