@@ -9,6 +9,7 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::process::Command;
 
 use kestrike_tools::tools::no_python::{LEFT, NAME, Start, Tree, judged, tips};
@@ -238,16 +239,21 @@ fn the_hooks_refuse_each_change_and_the_pre_push_hook_starts_no_later_check_behi
     }
 }
 
-/// `built` runs `cargo check --workspace` in the repository with a target directory under the
+/// `built_in` runs `cargo check --workspace` in `directory` with a target directory under the
 /// repository's scratch directory, and returns its exit code and its standard error.
-fn built(repo: &Repo) -> (Option<i32>, String) {
+fn built_in(repo: &Repo, directory: &Path) -> (Option<i32>, String) {
     let mut cargo = repo.command(env!("CARGO"));
     cargo
+        .current_dir(directory)
         .args(["check", "--workspace", "--offline", "--quiet"])
         .env("CARGO_TARGET_DIR", repo.temp.join("target"))
         .env_remove("CARGO_BUILD_BUILD_DIR");
     let run = finished(spawn_with_input(&mut cargo, ""));
     (run.code, run.stderr)
+}
+
+fn built(repo: &Repo) -> (Option<i32>, String) {
+    built_in(repo, &repo.repo)
 }
 
 /// The workspace of the scratch repository is the package `no-python` alone, with the three
@@ -283,6 +289,27 @@ fn a_build_of_the_workspace_fails_on_each_change_in_the_index_and_passes_without
         }
         restored(&repo, &base);
         assert_eq!(built(&repo), (Some(0), String::new()), "{}", change.name);
+    }
+    // A copy of the workspace below the repository's top, and one outside every repository, has
+    // no index of its own for the script to judge.
+    let copies = [
+        (repo.repo.join("below"), "is not the top of a Git work tree"),
+        (repo.temp.join("outside"), "git rev-parse --show-cdup"),
+    ];
+    for (copy, sentence) in copies {
+        for (path, text) in &files {
+            let at = copy.join(path);
+            fs::create_dir_all(at.parent().expect("a file has a parent"))
+                .expect("the parent is made");
+            fs::write(at, text).expect("the copy is written");
+        }
+        let (code, said) = built_in(&repo, &copy);
+        assert_eq!(code, Some(101), "{copy:?}: {said}");
+        let line = format!("  {NAME}: the index has no verdict: ");
+        assert!(
+            said.contains(&line) && said.contains(sentence),
+            "{copy:?}: {said}"
+        );
     }
 }
 

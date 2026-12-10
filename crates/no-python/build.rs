@@ -5,8 +5,8 @@
 //! Git runs in the checkout's top directory without the variables that point it at another
 //! repository, work tree, index or object store, so the script reads the index of the checkout
 //! Cargo builds whatever the caller's environment names. Cargo runs the script again when that
-//! index file changes. A directory that Git reads no index of gets no verdict and stops the
-//! build.
+//! index file changes. A directory that is not the top of a Git work tree gets no verdict and
+//! stops the build.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -64,6 +64,11 @@ fn judged() -> Result<Vec<String>, String> {
         }
         git.spawn()
     };
+    // An empty answer says that the directory is the top of a work tree. In a directory below
+    // one, the listing of the index would hold that directory's paths alone.
+    if tree::output(&start, &["rev-parse", "--show-cdup"])? != b"\n" {
+        return Err("the checkout's top directory is not the top of a Git work tree".to_owned());
+    }
     let args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
     let reply = tree::output(&start, &args)?;
     let index = reply
