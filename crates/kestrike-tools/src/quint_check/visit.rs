@@ -1,3 +1,6 @@
+//! `cases` returns the typecheck, `safety` and one reach case for each `WITNESSES` name, in that order.
+//! The two directed cases of each `RUNS` row follow, and the `MUTANTS` rows come last.
+
 use super::dispatch::Module;
 use super::{Case, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;

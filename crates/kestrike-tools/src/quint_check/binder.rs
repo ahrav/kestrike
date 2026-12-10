@@ -10,18 +10,15 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::fs::File;
-use std::io::Read as _;
 use std::path::Path;
 
-use super::dispatch::{Family, Module};
+use super::dispatch::{Family, Module, read_model};
 use super::{
     Case, CaseFields, Command, DISPATCH, Declaration, Expected, InputTexts, Refusal, Settings,
     Trace, Traces, forms,
 };
-use crate::fixtures::{self, case::module};
+use crate::fixtures::case::module;
 use crate::json::{Object, Value};
-use crate::text::newlines;
 
 #[cfg(test)]
 #[path = "binder_tests.rs"]
@@ -579,15 +576,6 @@ fn cases() -> Result<Vec<Case>, Refusal> {
         cases.push(Case::try_from(f)?);
     }
     Ok(cases)
-}
-
-fn read_model(path: &Path) -> Result<String, Refusal> {
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut file = File::open(path).map_err(failed)?;
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
-    fixtures::close(file).map_err(failed)?;
-    read.map(|_| newlines(text)).map_err(failed)
 }
 
 fn recipe_action(recipe: &[impl AsRef<str>]) -> String {
