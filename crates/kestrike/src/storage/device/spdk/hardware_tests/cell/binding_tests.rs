@@ -810,19 +810,25 @@ const REPLACEMENTS: [(&str, &str, &str); 43] = [
         ADAPTER,
         concat!(
             "\n",
-            "/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds the stated serial beside the cache's name.\n",
+            "/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds a serial of the form `bind::is_serial` accepts, the one an entry of that kind takes its stated serial in, under any cache name.\n",
             "fn exercised(mappings: &Mappings) -> Result<String, String> {\n",
             "    if !boot_id(&mappings.boot) {\n",
             "        return Err(\"the mappings record: a stored boot ID that is empty or malformed\".to_owned());\n",
             "    }\n",
             "    let nvme = volume_alone(mappings)?;\n",
-            "    let named = match nvme.kind {\n",
-            "        DeviceKind::Ebs | DeviceKind::Hdd => serial_of(&nvme.volume),\n",
-            "        DeviceKind::Nvme => Some(nvme.serial.clone()),\n",
+            "    let (held, rule) = match nvme.kind {\n",
+            "        DeviceKind::Ebs | DeviceKind::Hdd => (\n",
+            "            serial_of(&nvme.volume).as_deref() == Some(nvme.serial.as_str()),\n",
+            "            \"a serial of another volume ID\",\n",
+            "        ),\n",
+            "        DeviceKind::Nvme => (\n",
+            "            bind::is_serial(&nvme.serial),\n",
+            "            \"a serial outside a stated serial's form\",\n",
+            "        ),\n",
             "    };\n",
-            "    match named {\n",
-            "        Some(serial) if serial == nvme.serial => Ok(serial),\n",
-            "        _ => Err(\"the mappings file records a serial of another volume ID\".to_owned()),\n",
+            "    match held {\n",
+            "        true => Ok(nvme.serial.clone()),\n",
+            "        false => Err(format!(\"the mappings file records {rule}\")),\n",
             "    }\n",
             "}\n",
             "\n",
@@ -6479,6 +6485,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
     let regrouped = "6f2a9a1c0-000-4000-8000-000000000002";
     let longer = format!("{BOOT}0");
     let fewer = "6f2a9a1c-0000-4000-8000";
+    let more = format!("{BOOT}-0000");
     assert_eq!(regrouped.len(), BOOT.len());
     for boot in [
         "the boot",
@@ -6489,6 +6496,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
         regrouped,
         &longer,
         fewer,
+        &more,
     ] {
         assert!(!boot_id(boot), "{boot}");
         let host = made_host(scratch.path(), INSTANCE, boot);
@@ -7246,6 +7254,7 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
         assert_ne!(text, format_3, "{key}={value}");
         std::fs::write(&path, &text).unwrap();
         let refusal = Record::refusal_of_format_3(key, value);
+        assert_eq!(read(), Err(refusal.clone()), "{key}={value}");
         assert_eq!(held(), Err(refusal), "{key}={value}");
     }
     let broken = [

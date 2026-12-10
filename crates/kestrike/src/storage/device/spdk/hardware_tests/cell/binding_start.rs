@@ -95,11 +95,11 @@ fn instance_id(text: &str) -> bool {
 }
 
 pub(crate) fn boot_id(text: &str) -> bool {
-    let groups: Vec<&str> = text.split('-').collect();
-    let widths = [8, 4, 4, 4, 12];
-    groups.len() == widths.len()
-        && (groups.iter().zip(widths))
-            .all(|(group, width)| group.len() == width && lower_hex(group))
+    let mut groups = text.split('-');
+    let formed = |width: usize| {
+        (groups.next()).is_some_and(|group| group.len() == width && lower_hex(group))
+    };
+    [8, 4, 4, 4, 12].into_iter().all(formed) && groups.next().is_none()
 }
 
 impl OwnerLock {

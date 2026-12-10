@@ -94,11 +94,11 @@ fn instance_id(text: &str) -> bool {
 }
 
 pub(crate) fn boot_id(text: &str) -> bool {
-    let groups: Vec<&str> = text.split('-').collect();
-    let widths = [8, 4, 4, 4, 12];
-    groups.len() == widths.len()
-        && (groups.iter().zip(widths))
-            .all(|(group, width)| group.len() == width && lower_hex(group))
+    let mut groups = text.split('-');
+    let formed = |width: usize| {
+        (groups.next()).is_some_and(|group| group.len() == width && lower_hex(group))
+    };
+    [8, 4, 4, 4, 12].into_iter().all(formed) && groups.next().is_none()
 }
 
 impl OwnerLock {
@@ -586,19 +586,25 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds the stated serial beside the cache's name.
+/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds a serial of the form `bind::is_serial` accepts, the one an entry of that kind takes its stated serial in, under any cache name.
 fn exercised(mappings: &Mappings) -> Result<String, String> {
     if !boot_id(&mappings.boot) {
         return Err("the mappings record: a stored boot ID that is empty or malformed".to_owned());
     }
     let nvme = volume_alone(mappings)?;
-    let named = match nvme.kind {
-        DeviceKind::Ebs | DeviceKind::Hdd => serial_of(&nvme.volume),
-        DeviceKind::Nvme => Some(nvme.serial.clone()),
+    let (held, rule) = match nvme.kind {
+        DeviceKind::Ebs | DeviceKind::Hdd => (
+            serial_of(&nvme.volume).as_deref() == Some(nvme.serial.as_str()),
+            "a serial of another volume ID",
+        ),
+        DeviceKind::Nvme => (
+            bind::is_serial(&nvme.serial),
+            "a serial outside a stated serial's form",
+        ),
     };
-    match named {
-        Some(serial) if serial == nvme.serial => Ok(serial),
-        _ => Err("the mappings file records a serial of another volume ID".to_owned()),
+    match held {
+        true => Ok(nvme.serial.clone()),
+        false => Err(format!("the mappings file records {rule}")),
     }
 }
 
