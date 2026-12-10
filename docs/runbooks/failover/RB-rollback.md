@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave an earlier send of the rollback installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -372,13 +372,13 @@ generations only rise across it.
 - **Target proof:** as [RB-wave](RB-wave.md) step 3.
 - **Action:** follow [RB-wave](RB-wave.md) from step 3. Its steps read neither list of step 1 while the wave
   admits and delivers restarts: the hold of step 2's action stands until the end that step 2's action states for
-  it. Ahead of a `Resume` of this wave, alone or in a batch, apply step 1's format comparison record check and
+  it. Ahead of a `Resume` of this wave, apply step 1's format comparison record check and
   the current deployment check of step 2's Action to this rollback's release, as [RB-wave](RB-wave.md) step 6
-  states; where either check fails or cannot be completed, send no `Resume`, withhold the whole batch where
-  the `Resume` goes in one, leave the halt latched, move no host of the color outside the gate and escalate to
+  states; where either check fails or cannot be completed, send no `Resume`,
+  leave the halt latched, move no host of the color outside the gate and escalate to
   `{escalation_owner}`. The read below and the stop it can call for are made in both cases, whether or not
   these checks withheld the `Resume`. Ahead of a `Resume` of this wave,
-  alone or in a batch, read both lists of step 1 again and apply its two history-list stops to the earlier artifact, as
+  read both lists of step 1 again and apply its two history-list stops to the earlier artifact, as
   [RB-wave](RB-wave.md) step 6 states; where a list cannot be read or a stop holds, send no `Resume`, leave
   the halt latched and escalate to `{escalation_owner}`.
   The stop below applies in two cases and in no other: that read could not read a list or met a stop, or an
