@@ -287,17 +287,22 @@ fn a_control_s_label_names_an_excused_pair_of_the_table() {
 fn an_unreached_entry_disagrees_under_the_floor_then_on_a_reaching_pass_then_on_an_excuse() {
     let floor = "the profile is under the row's covered-pass floor, where the gate is not armed";
     let (none, three) = (Count::ZERO, Count::from(3));
-    assert_eq!(disagreement(&three, false, false).as_deref(), Some(floor));
     assert_eq!(
-        disagreement(&three, true, false).as_deref(),
+        disagreement(&three, false, false).unwrap().as_deref(),
+        Some(floor)
+    );
+    assert_eq!(
+        disagreement(&three, true, false).unwrap().as_deref(),
         Some("3 covered passes reached it")
     );
-    let excused = disagreement(&none, true, false).expect("an excused event");
+    let excused = disagreement(&none, true, false)
+        .unwrap()
+        .expect("an excused event");
     assert!(
         excused.starts_with("the committed table excuses it"),
         "{excused}"
     );
-    assert_eq!(disagreement(&none, true, true), None);
+    assert_eq!(disagreement(&none, true, true).unwrap(), None);
 }
 
 #[test]
@@ -305,15 +310,15 @@ fn a_break_clause_names_the_profile_s_planted_event_once_and_first() {
     let events = [Text::from("hits"), Text::from("invalidated")];
     let plant = Some(("cluster-pressure", "invalidated"));
     assert_eq!(
-        listed("cluster-pressure", &events, plant),
+        listed("cluster-pressure", &events, plant).expect("clause fits"),
         "unreached cluster-pressure: invalidated, hits"
     );
     assert_eq!(
-        listed("cluster-swarm", &events, plant),
+        listed("cluster-swarm", &events, plant).expect("clause fits"),
         "unreached cluster-swarm: hits, invalidated"
     );
     assert_eq!(
-        listed("cluster-swarm", &events[..1], None),
+        listed("cluster-swarm", &events[..1], None).expect("clause fits"),
         "unreached cluster-swarm: hits"
     );
 }

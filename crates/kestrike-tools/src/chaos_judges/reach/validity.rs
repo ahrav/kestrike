@@ -2,10 +2,11 @@
 //! invariant judges the sweep's reach verdict, so a sweep that carries `no_pass` or `unreached` stays
 //! valid.
 
+use super::super::ordering::storage::joined;
 use crate::json::{Object, Text};
-use crate::python::str_3_9 as named;
+use crate::text::try_text;
 
-use super::super::core::values::{held, member};
+use super::super::core::values::{held, member, try_named};
 use super::super::core::{Code, Evidence, Family, HELD, Section, Verdict, scenario_profiles};
 use super::shared::{FRAMES, SCOPE, entries, reach_keys, sound};
 
@@ -29,26 +30,30 @@ impl Family for Validity {
     ) -> Result<(Code, Text), Verdict> {
         let sweep = sound(scenario, evidence)?;
         let entries = entries(&sweep.status)?;
-        let mut parts = Vec::new();
-        for profile in scenario_profiles(scenario)? {
+        let mut detail = try_text!("valid: campaign sweep exited ", sweep.code, "; ")?;
+        for (at, profile) in scenario_profiles(scenario)?.into_iter().enumerate() {
             let entry = held(entries, &profile);
             let (runs, replays) = (
-                named(member(entry, "runs")),
-                named(member(entry, "replays")),
+                try_named(member(entry, "runs"))?,
+                try_named(member(entry, "replays"))?,
             );
-            parts.push(format!("{profile} {runs} runs, {replays} replays"));
+            if at > 0 {
+                detail.try_push_str("; ")?;
+            }
+            detail.try_push_str(&profile)?;
+            detail.try_push_str(" ")?;
+            detail.try_push_text(&runs)?;
+            detail.try_push_str(" runs, ")?;
+            detail.try_push_text(&replays)?;
+            detail.try_push_str(" replays")?;
         }
-        let keys = reach_keys(&sweep.status);
-        let verdict = match keys.is_empty() {
-            true => String::new(),
-            false => format!(
-                "; the sweep's reach verdict {} is the reach invariant's",
-                keys.join(", ")
-            ),
-        };
-        let (code, parts) = (sweep.code, parts.join("; "));
-        let detail = format!("valid: campaign sweep exited {code}; {parts}{verdict}");
-        Ok((HELD, Text::from(detail)))
+        let keys = reach_keys(&sweep.status)?;
+        if !keys.is_empty() {
+            detail.try_push_str("; the sweep's reach verdict ")?;
+            detail.try_push_str(&joined(", ", &keys)?)?;
+            detail.try_push_str(" is the reach invariant's")?;
+        }
+        Ok((HELD, detail))
     }
 
     fn scope(&self) -> Option<&'static str> {

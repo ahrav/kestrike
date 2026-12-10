@@ -259,7 +259,7 @@ fn the_gate_is_armed_at_the_ledger_row_s_floor_and_reads_an_absent_counter_as_un
     let row = rows.iter().find(|row| *super::member(row, "id") == id);
     let row = row.expect("the ledger holds the required-event row");
     let stated = super::member(super::member(row, "threshold"), "min_covered_passes");
-    assert_eq!(format!("{};", quoted(stated)), floor);
+    assert_eq!(format!("{};", quoted(stated).unwrap()), floor);
     let gate = between(&required, "pub(super) fn unreached(", "\n}").expect("the gate");
     let armed = "    if totals.control || totals.covered < REQUIRED_PASSES {\n        return Vec::new();\n    }\n";
     assert!(gate.contains(armed), "{gate}");
@@ -319,12 +319,12 @@ fn refusal<T>(result: Result<T, super::Verdict>) -> String {
 #[test]
 fn a_quoted_value_is_one_line_of_ascii_json_cut_at_200_characters() {
     assert_eq!(
-        quoted(&value(r#"{"a": [1, null, "\u00e9\n"]}"#)),
+        quoted(&value(r#"{"a": [1, null, "\u00e9\n"]}"#)).unwrap(),
         r#"{"a": [1, null, "\u00e9\n"]}"#
     );
-    assert_eq!(quoted(&value("NaN")), "NaN");
+    assert_eq!(quoted(&value("NaN")).unwrap(), "NaN");
     let long = Value::String(Text::from("x".repeat(300)));
-    assert_eq!(quoted(&long), format!("\"{}", "x".repeat(199)));
+    assert_eq!(quoted(&long).unwrap(), format!("\"{}", "x".repeat(199)));
     let numbers: Vec<String> = (0..300).map(|number| number.to_string()).collect();
     let accents = "\u{e9}".repeat(300);
     for document in [
@@ -341,21 +341,27 @@ fn a_quoted_value_is_one_line_of_ascii_json_cut_at_200_characters() {
     ] {
         let value = value(&document);
         let whole: String = crate::json::line(&value).chars().take(200).collect();
-        assert_eq!(quoted(&value), whole, "{document}");
+        assert_eq!(quoted(&value).unwrap(), whole, "{document}");
         if let Value::Array(items) = &value {
             let texts: Vec<Text> = items
                 .iter()
                 .filter_map(|item| super::string(item).cloned())
                 .collect();
             let listed = Value::Array(texts.iter().cloned().map(Value::String).collect());
-            assert_eq!(quoted_names(&texts), quoted(&listed), "{document}");
+            assert_eq!(
+                quoted_names(&texts).unwrap(),
+                quoted(&listed).unwrap(),
+                "{document}"
+            );
         }
     }
 }
 
 #[test]
 fn names_are_a_list_of_at_least_one_string_each_once() {
-    let listed = names(&value(r#"["b", "a"]"#)).expect("two names");
+    let listed = names(&value(r#"["b", "a"]"#))
+        .expect("names fit")
+        .expect("two names");
     assert_eq!(listed, [Text::from("b"), Text::from("a")]);
     for other in [
         "[]",
@@ -365,7 +371,7 @@ fn names_are_a_list_of_at_least_one_string_each_once() {
         "null",
         r#"{"a": 1}"#,
     ] {
-        assert_eq!(names(&value(other)), None, "{other}");
+        assert_eq!(names(&value(other)).expect("names fit"), None, "{other}");
     }
 }
 
@@ -620,7 +626,7 @@ fn a_status_that_carries_no_window_is_judged_as_one_without_that_key() {
     let both = merged(&object(CONTROL.1), &object(flagged));
     let both = crate::json::line(&Value::Object(both));
     let sweep = sound_on(CONTROL.0, &both, "").expect("a reach key beside no_window");
-    assert_eq!(reach_keys(&sweep.status), ["unreached"]);
+    assert_eq!(reach_keys(&sweep.status).unwrap(), ["unreached"]);
 }
 
 #[test]
@@ -731,17 +737,20 @@ fn the_reach_counts_read_an_absent_counter_as_zero_and_name_the_excused_pairs_re
     assert_eq!(counts[0].1, [0, 7, 0, 0, 0, 2, 0, 0, 0, 0].map(Count::from));
     assert_eq!(counts[1].1, [0, 0, 0, 0, 9, 0, 0, 0, 0, 0].map(Count::from));
     assert_eq!(
-        excused_reached(&counts),
+        excused_reached(&counts).unwrap(),
         "excused pairs reached: cluster-pressure: cancelled by 2 covered passes"
     );
     let ones = [const { Count::ZERO }; COVERAGE.len()].map(|_| Count::from(1));
     let both = vec![("cluster-pressure".to_owned(), ones)];
     assert_eq!(
-        excused_reached(&both),
+        excused_reached(&both).unwrap(),
         "excused pairs reached: cluster-pressure: invalidated by 1 covered passes, cluster-pressure: \
          cancelled by 1 covered passes"
     );
-    assert_eq!(excused_reached(&Vec::new()), "excused pairs reached: none");
+    assert_eq!(
+        excused_reached(&Vec::new()).unwrap(),
+        "excused pairs reached: none"
+    );
     assert_eq!(
         refusal(of(&["odd"])),
         "profile odd records no reached map of coverage counters: {\"nope\": {\"runs\": 1}}"
