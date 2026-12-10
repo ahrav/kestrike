@@ -28,10 +28,10 @@
 //! fails either check stays open and unowned, and the supervisor sends no
 //! signal through it. A launch whose child executes nothing inside 60
 //! seconds kills and reaps it, and keeps it in the module's list of
-//! unreaped children where the kernel refuses the kill. If the launch or
-//! the first wait for the child fails, `start` returns the error and drops
-//! the child's handle, and a child that is still running continues
-//! unsupervised. A child can remain running after a wait error.
+//! unreaped children where the kernel refuses the kill. If the launch
+//! fails, `start` returns its error. If the first wait for the child
+//! fails, `start` keeps the child in that list, sends it no signal and
+//! returns the error. A child can remain running after a wait error.
 //!
 //! A start needs Linux 5.4 and a seccomp policy that admits `clone3`. The
 //! default profiles of Docker and containerd answer `clone3` with `ENOSYS`
@@ -304,7 +304,9 @@ impl ExactChild {
     ///
     /// - If the current executable's path cannot be resolved.
     /// - If the child process fails to spawn.
-    /// - If the first wait for the child fails.
+    /// - If the first wait for the child fails. The module then keeps the
+    ///   child, and a later start reaps it once a wait returns its exit
+    ///   record.
     pub fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
         Self::spawn_through(Launch::spawn, id, env)
     }
@@ -358,15 +360,19 @@ impl ExactChild {
         reap_unreaped(None);
         let mut launched = start(&mut launch)?;
         let pid = launched.id();
-        let settled = launched
-            .try_wait()
-            .map_err(|error| {
-                io::Error::new(
+        let settled = match launched.try_wait() {
+            Ok(status) => status.is_some(),
+            // The child may still run. The module's list retains it with
+            // its descriptor until a wait returns its exit record.
+            Err(error) => {
+                drop(launched.pipes());
+                reap_unreaped(Some(launched));
+                return Err(io::Error::new(
                     error.kind(),
                     format!("make the first wait for child {pid}: {error}"),
-                )
-            })?
-            .is_some();
+                ));
+            }
+        };
         let (stdout, stderr) = launched.pipes();
         let mut supervised = Self {
             started: Some(launched),

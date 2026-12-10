@@ -997,13 +997,23 @@ fn first_wait_refused(id: &'static str, verdict: u32, kind: io::ErrorKind) {
             .and_then(|rest| rest.split_once(": "))
             .and_then(|(pid, _)| pid.parse().ok())
             .unwrap_or_else(|| panic!("{text}"));
-        let mut unreaped = Unreaped {
+        let mut reaped = Unreaped {
             case: id,
             pid,
             status: None,
         };
-        assert_eq!(after, before, "{text}");
-        let status = unreaped
+        assert_eq!(after.1, before.1, "{text}");
+        assert_eq!(
+            unreaped(),
+            1,
+            "the start drops the child whose first wait failed"
+        );
+        let kept: Vec<_> = after.0.difference(&before.0).collect();
+        assert!(
+            before.0.is_subset(&after.0) && kept.len() == 1,
+            "the start keeps the descriptors {kept:?}: {text}"
+        );
+        let status = reaped
             .reap()
             .unwrap_or_else(|outstanding| panic!("{outstanding}"));
         assert!(
