@@ -1272,6 +1272,63 @@ fn a_terminal_capture_wakes_the_final_wait_at_the_original_cutoff() {
 }
 
 #[test]
+fn the_cutoff_rechecks_capture_published_after_the_last_receive() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &Vec::new(),
+        limit: Duration::from_secs(1),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let started = Instant::now();
+    let cutoff = started + job.limit;
+    let tick = Duration::from_nanos(1);
+    let exit = ExitStatus::from_raw(3 << 8);
+    for (stamp, timely) in [
+        (Some(cutoff - tick), true),
+        (Some(cutoff), true),
+        (Some(cutoff + tick), false),
+        (None, false),
+    ] {
+        let (send, ended) = mpsc::channel();
+        let mut capture = Capture {
+            cancel: Arc::default(),
+            task: None,
+            ended,
+            ready: None,
+            bytes: None,
+        };
+        let mut status = Some((exit, started));
+        let mut remaining = stamp;
+        let outcome = job.observe(
+            started,
+            &mut status,
+            || panic!("the child has already been reaped"),
+            Some(&mut capture),
+            (
+                || {
+                    if let Some(finished) = remaining.take() {
+                        send.send((finished, Ok(b"captured".to_vec()))).unwrap();
+                    }
+                    cutoff + tick
+                },
+                |_, _| panic!("the cutoff has passed"),
+            ),
+        );
+        if timely {
+            assert_eq!(outcome.unwrap(), exit);
+            assert_eq!(capture.bytes.as_deref(), Some(b"captured".as_slice()));
+        } else {
+            assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+            assert!(capture.bytes.is_none());
+        }
+    }
+}
+
+#[test]
 fn a_writer_that_finishes_after_its_parent_was_reaped_contributes_its_bytes() {
     let scratch = Scratch::new("tlc-late-capture");
     let env = java(

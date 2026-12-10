@@ -471,8 +471,9 @@ impl Java<'_> {
         ),
     ) -> Result<ExitStatus, RunFailure> {
         let mut pause = process::FIRST_PAUSE;
+        let mut final_capture = false;
         loop {
-            if status.is_none() {
+            if !final_capture && status.is_none() {
                 *status = poll()?.map(|status| (status, now()));
             }
             check_interrupt(self.interrupt)?;
@@ -494,10 +495,17 @@ impl Java<'_> {
             {
                 return Ok(status);
             }
-            let left = self
-                .limit
-                .saturating_sub(now().saturating_duration_since(started));
+            let left = if final_capture {
+                Duration::ZERO
+            } else {
+                self.limit
+                    .saturating_sub(now().saturating_duration_since(started))
+            };
             if left.is_zero() {
+                if !final_capture && capture.as_ref().is_some_and(|call| call.bytes.is_none()) {
+                    final_capture = true;
+                    continue;
+                }
                 return Err(RunFailure::Limit(self.expiry.to_owned()));
             }
             let pending = capture
