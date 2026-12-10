@@ -1,8 +1,6 @@
 //! These self-test cases call the hook's functions directly.
 
 use std::fs;
-#[cfg(target_os = "linux")]
-use std::io::ErrorKind;
 use std::path::Path;
 
 use kestrike_tools::hook::{
@@ -461,24 +459,20 @@ fn fleet_bound_paths() -> Vec<String> {
     paths
 }
 
-/// `owning_paths` returns `scripts/<key>.py` for each key of `OWNING.judges` whose file exists.
+/// `owning_paths` returns `scripts/<key>.py` for every key of `OWNING.judges`, sorted. The selection
+/// is a function of a path's text, so each path stands for its key at every tree.
 #[cfg(target_os = "linux")]
 fn owning_paths() -> Vec<String> {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut owning: Vec<String> = Vec::new();
-    for (key, _) in OWNING.judges {
-        let path = format!("scripts/{key}.py");
-        let held = match fs::metadata(top.join(&path)) {
-            Ok(status) if status.is_file() => true,
-            Err(error) if error.kind() == ErrorKind::NotFound => false,
-            other => panic!("{path} is a file or absent, not {other:?}"),
-        };
-        if held {
-            owning.push(path);
-        }
-    }
-    // An absent script adds no path, so the exact count is what fails when a held script drops out.
-    assert_eq!(owning.len(), 0, "{owning:?}");
+    let mut owning: Vec<String> = OWNING
+        .judges
+        .iter()
+        .map(|(key, _)| format!("scripts/{key}.py"))
+        .collect();
+    owning.sort_unstable();
+    owning.dedup();
+    assert!(!owning.is_empty(), "OWNING.judges names a judge");
+    // Each key yields a path of its own, so the caller's loop asserts once for every owning judge.
+    assert_eq!(owning.len(), OWNING.judges.len(), "{owning:?}");
     owning
 }
 
