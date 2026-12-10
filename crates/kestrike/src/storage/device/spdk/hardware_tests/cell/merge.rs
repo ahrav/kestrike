@@ -30,7 +30,7 @@ use super::tape::Header;
 use super::tools::sha256_of;
 use crate::storage::geometry::OBJECT_LIMIT;
 use crate::storage::os::HugepageSize;
-use crate::storage::{IO_UNIT, MAX_CPUS, MAX_READ_AHEAD};
+use crate::storage::{IO_UNIT, MAX_CPUS, MAX_READ_AHEAD, TEST_CHUNK_LEN};
 
 pub(crate) const USAGE: &str = "\
 merge: the samples of N measure units of one run, merged into one samples file and one record of the run.
@@ -116,7 +116,8 @@ judge runs on the merged file.
 Exit 0: the merged cell-samples and the run's cell-record of exit 0 stand and RECORD is printed. Exit 1: a
 refusal, a write that failed or a print of RECORD that failed; the cell-record that stands reads exit 1 with
 its refusal and a samples_sha256 of null, and no cell-samples stands, but for two cases stated below: a record
-of exit 0 that can be neither written again nor removed, and a samples file whose removal fails. Behind a
+that can be neither written again nor removed, which may read exit 0 or be gone, and a samples file whose
+removal fails. Behind a
 record's write that failed, or
 a print of RECORD that failed, the merge writes the record again
 with exit 1, or removes it, before it removes the samples
@@ -130,7 +131,8 @@ then stay. Where
 the record was
 written again and the samples file's removal then fails, the merge writes the record once more with that
 refusal. Where the failed record can be neither written again nor removed, it stands as the failed write or
-the failed print left it, a record of exit 0 among the cases, the samples file stays beside it, and the
+the failed print left it, a record of exit 0 among the cases, or is gone where its removal failed behind the
+unlink; the samples file stays, and the
 command ends with exit 1 and names the record's failed removal on standard error; where the record that then
 stands is the one written again, whose write failed behind its rename, the merge tries the samples file's
 removal as well. Exit 2: this text, for a
@@ -607,9 +609,6 @@ impl Shaped {
         let depth = u32::from(self.table_depth);
         let pools = values.pools().and_then(Result::ok);
         let pooled = pools.is_some_and(|pools| budgeted(&pools).is_ok());
-        let chunk = crate::storage::test_volume_with(IO_UNIT, 1, 1)
-            .record
-            .chunk_len;
         let table = granted(IO_UNIT as u64, &values).is_ok_and(|granted| depth <= granted.depth);
         let shares = limits().is_ok_and(|limits| {
             let taken = [
@@ -622,7 +621,7 @@ impl Shaped {
         self.read_ops > 0
             && self.read_commands > 0
             && pooled
-            && self.buffer_bytes.is_multiple_of(chunk)
+            && self.buffer_bytes.is_multiple_of(TEST_CHUNK_LEN)
             && depth >= TICK.submit_burst.max(TICK.terminal_burst)
             && table
             && shares
@@ -1201,7 +1200,11 @@ struct Closing<'c, 'e> {
     given: &'c Given,
     publish: &'c mut Publish<'e>,
     remove: &'c mut Remove<'e>,
+    /// The record the command prints. It also holds the notes of the removals that failed behind the last
+    /// publication.
     written: Value,
+    /// The line `put` last handed to `publish`. `stands` compares the stored file with it.
+    sent: String,
     why: Vec<String>,
     left: Vec<String>,
     unstated: bool,
@@ -1255,13 +1258,13 @@ impl Closing<'_, '_> {
                 line = self.unitless();
             }
         }
-        (self.publish)(&self.given.state, RECORD, line.as_bytes())
+        self.sent = line;
+        (self.publish)(&self.given.state, RECORD, self.sent.as_bytes())
     }
 
     fn stands(&self) -> bool {
-        let line = format!("{}\n", self.written);
         let read = read_text(&self.given.state, RECORD);
-        read.is_ok_and(|read| read.as_deref() == Some(line.as_bytes()))
+        read.is_ok_and(|read| read.as_deref() == Some(self.sent.as_bytes()))
     }
 
     fn retract(&mut self, failure: String) {
@@ -1334,6 +1337,7 @@ pub(crate) fn command(
         publish,
         remove,
         written: Value::Null,
+        sent: String::new(),
         why: Vec::new(),
         left: Vec::new(),
         unstated: false,

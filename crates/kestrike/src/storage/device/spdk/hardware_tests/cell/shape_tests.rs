@@ -454,6 +454,7 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     let order = [
         "    if bookkeeping > ENGINE_BUDGET {\n        return Err(",
         "    if backing > DRY_BACKING {\n        return Err(",
+        "    budgeted(&shape.pools()?)?;\n",
         "    let storage = shape.storage(warm)?;\n",
         "    let arena = shape.try_arena(TestPlatform::heap(PAGE))?;\n",
     ];
