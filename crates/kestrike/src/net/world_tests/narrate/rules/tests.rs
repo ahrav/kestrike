@@ -3,6 +3,8 @@
 //! raises, and the scan fails closed on a sink whose rule it cannot
 //! resolve and on each spelling `scan` names that would hide a sink.
 //! Search starts follow lexeme boundaries from the start of each source.
+//! `Source::code` panics with the source path and 1-based line number of
+//! the first raw identifier.
 //! Lookup selects a text by its full hash, then checks the recorded
 //! length and prefix.
 
@@ -37,10 +39,21 @@ impl Source {
     }
 
     fn code(&self) -> Code<'_> {
+        let indexed = || {
+            let spans = spans(&self.path, &self.text);
+            let raw = |span: &&Span| {
+                span.kind == Lexeme::Word && self.text[span.start..span.end].starts_with("r#")
+            };
+            if let Some(span) = spans.iter().find(raw) {
+                let line = self.text[..span.start].matches('\n').count() + 1;
+                panic!("{}:{line}: a raw identifier", self.path);
+            }
+            spans
+        };
         Code {
             path: &self.path,
             text: &self.text,
-            spans: self.spans.get_or_init(|| spans(&self.path, &self.text)),
+            spans: self.spans.get_or_init(indexed),
         }
     }
 }
@@ -1758,15 +1771,113 @@ fn check() {
 }
 
 #[test]
-fn constant_uses_respect_raw_names() {
-    for (text, raises) in [
-        ("check(r#K_RULE);", true),
-        ("use super::r#K_RULE as RENAMED;", true),
-        ("use super::r#K_RULE;", false),
-        ("Expect::Violation(obligation, r#K_RULE)", false),
+fn a_raw_identifier_fails_the_scan_where_lexemes_are_indexed() {
+    const PATH: &str = "net/world_tests/added.rs";
+    fn refusal(read: impl FnOnce()) -> String {
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read))
+            .expect_err("the source was read");
+        failed.downcast_ref::<String>().unwrap().clone()
+    }
+    let named = |line: usize| format!("{PATH}:{line}: a raw identifier");
+    const HELPER: &str = "fn raise(first: &FirstFailure, rule: &'static str) {\n    first.record(\
+        Failure::Violation(Obligation::Bytes, rule));\n}\n";
+    for (text, line) in [
+        (
+            "fn f(first: &FirstFailure) {\n    first.record(r#Failure::Violation(\
+                Obligation::Bytes, \"new rule\"));\n}\n"
+                .to_owned(),
+            2,
+        ),
+        (
+            "fn f(first: &FirstFailure) {\n    first.record(Failure::r#Violation(\
+                Obligation::Bytes, \"new rule\"));\n}\n"
+                .to_owned(),
+            2,
+        ),
+        (
+            "fn judge() -> Violation {\n    r#Violation { op, rule: \"new rule\" }\n}\n".to_owned(),
+            2,
+        ),
+        (
+            format!("{HELPER}fn g(first: &FirstFailure) {{\n    r#raise(first, \"new rule\");\n}}\n"),
+            5,
+        ),
+        (
+            format!(
+                "{}fn g(first: &FirstFailure) {{\n    raise(first, \"new rule\");\n}}\n",
+                HELPER.replace("fn raise", "fn r#raise")
+            ),
+            1,
+        ),
+        (
+            format!(
+                "{}fn g(first: &FirstFailure) {{\n    r#match(first, \"new rule\");\n}}\n",
+                HELPER.replace("fn raise", "fn r#match")
+            ),
+            1,
+        ),
+        ("use super::r#Failure as F;\nfn f() {}\n".to_owned(), 1),
+        ("use r#Failure::*;\nfn f() {}\n".to_owned(), 1),
+        (
+            "use super::r#Failure::{Violation};\nfn f() {}\n".to_owned(),
+            1,
+        ),
+        ("fn f() {}\ntype F = r#Failure;\n".to_owned(), 2),
+        (
+            "fn f(first: &FirstFailure) {\n    first.record(Failure::Violation(\
+                Obligation::Bytes, r#K));\n}\n"
+                .to_owned(),
+            2,
+        ),
+        (
+            "fn f(first: &FirstFailure, k: u8) {\n    let rule = match k {\n        0 => \"x\",\n        \
+                _ => r#break,\n    };\n    first.record(Failure::Violation(Obligation::Bytes, \
+                rule));\n}\n"
+                .to_owned(),
+            4,
+        ),
+        (
+            "fn f() {\n    m!(r#r\"\\\"\", Failure::Violation(Obligation::Bytes, \"new rule\"), \
+                \"\\\"\");\n}\n"
+                .to_owned(),
+            2,
+        ),
     ] {
-        let source = Source::new("fixture.rs", text.into());
-        assert_eq!(raises_by_name(source.code(), "K_RULE"), raises, "{text}");
+        let source = Source::new(PATH, text.clone());
+        assert_eq!(refusal(|| drop(scan(&[source]))), named(line), "{text}");
+    }
+    for text in [
+        "check(r#K_RULE);",
+        "use super::r#K_RULE as RENAMED;",
+        "use super::r#K_RULE;",
+        "Expect::Violation(obligation, r#K_RULE)",
+    ] {
+        let source = Source::new(PATH, text.into());
+        let read = || {
+            let _ = raises_by_name(source.code(), "K_RULE");
+        };
+        assert_eq!(refusal(read), named(1), "{text}");
+    }
+    let mut unnamed = [Source::new(
+        PATH,
+        "fn r#raise(first: &FirstFailure) {\n    first.record(Failure::Violation(\
+            Obligation::Bytes, \"new rule\"));\n}\npub(crate) fn run(first: &FirstFailure) {\n    \
+            raise(first);\n}\n"
+            .into(),
+    )];
+    assert_eq!(refusal(|| blank_unnamed(&mut unnamed)), named(1));
+    let blanked = blank_source(
+        PATH,
+        "// r#note\nfn f() {}\n#[test]\nfn t() {\n    let r#type = 1;\n}\n",
+    );
+    for text in [
+        "const NOTE: &str = r#\"r#Failure::Violation\"#;\n",
+        "const NOTE: &str = \"r#raise\";\n",
+        "fn f<'r#a>(note: &'r#a str) {}\n",
+        blanked.as_str(),
+    ] {
+        let scan = scan(&[Source::new(PATH, text.into())]);
+        assert_eq!(scan.failures, Vec::<String>::new(), "{text}");
     }
 }
 
@@ -1988,8 +2099,7 @@ fn raises_by_name(code: Code<'_>, name: &str) -> bool {
         .iter()
         .filter(|span| span.kind == Lexeme::Word)
         .any(|span| {
-            let word = &text[span.start..span.end];
-            word.strip_prefix("r#").unwrap_or(word) == name
+            text[span.start..span.end] == *name
                 && !endings.iter().any(|range| range.contains(&span.start))
                 && (!imports.iter().any(|range| range.contains(&span.start))
                     || text[span.end..].trim_start().starts_with("as "))
