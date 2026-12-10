@@ -31,8 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -69,6 +69,11 @@ const OUTSIDE: [&str; 4] = [
 
 /// The evidence directory's files by their path under it.
 type Files = BTreeMap<String, Vec<u8>>;
+
+/// `ONE_BUILD` serializes launcher runs that can build tools from an empty build directory.
+/// libtest's case threads share `ONE_BUILD` within the test process.
+/// If a case panics while holding `ONE_BUILD`, the next case acquires the poisoned lock.
+static ONE_BUILD: Mutex<()> = Mutex::new(());
 
 fn host_name(host: Host) -> String {
     format!("h{}", host.get())
@@ -1194,6 +1199,7 @@ fn admission(files: Files, state: impl FnOnce(&mut Value), pinned: &str, absent:
         std::fs::remove_dir_all(&evidence).expect("the evidence directory is removed");
     }
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    let built = ONE_BUILD.lock().unwrap_or_else(PoisonError::into_inner);
     let output = output_quiet(
         Command::new("bash")
             .arg(&launcher)
@@ -1207,6 +1213,7 @@ fn admission(files: Files, state: impl FnOnce(&mut Value), pinned: &str, absent:
             .env_remove("BASH_ENV"),
     )
     .expect("bash starts the launcher");
+    drop(built);
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(output.status.success(), "the admission ran: {stderr}");
     serde_json::from_slice(&output.stdout).expect("the admission prints JSON")
@@ -1232,6 +1239,7 @@ fn fresh_image() -> String {
     let build = top.join("build");
     std::fs::create_dir(&build).expect("the build directory is made");
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    let built = ONE_BUILD.lock().unwrap_or_else(PoisonError::into_inner);
     let output = output_quiet(
         Command::new("bash")
             .arg(&launcher)
@@ -1244,6 +1252,7 @@ fn fresh_image() -> String {
             .env_remove("BASH_ENV"),
     )
     .expect("bash starts the launcher");
+    drop(built);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     let printed = String::from_utf8(output.stdout).expect("the tool writes UTF-8");
