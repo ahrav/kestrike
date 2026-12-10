@@ -13,8 +13,8 @@ use crate::red_green::tree::blob_id;
 use crate::text::Text;
 use crate::tla_check::Error;
 use crate::tla_check::recorded_support::{
-    self, Raised, Row, SCRIPT, case_of, fields, member, object_of, replay, text_of, top, value,
-    values,
+    self, Raised, Row, SCRIPT, assert_refused, case_of, fields, member, object_of, replay, text_of,
+    top, value, values,
 };
 use crate::tla_check::{device, identity, lifecycle, recovery};
 
@@ -427,16 +427,18 @@ fn a_made_case_checks_coverage_liveness_and_the_mutation_outcome() {
     assert!(!completes(&case).unwrap());
     assert_eq!(killing(&case).unwrap().as_deref(), Some("Safe"));
     case.coverage = vec!["Act with spaces".into()];
-    assert_eq!(
-        case.clone().checked().unwrap_err().to_string(),
-        "made: coverage ('Act with spaces',) is not a tuple of action names"
+    assert_refused(
+        "malformed coverage on a mutation",
+        case.clone().checked(),
+        "made: coverage ('Act with spaces',) is not a tuple of action names",
     );
     case.coverage = vec!["Act".into()];
     case.ends = vec!["Act".into()];
     case.liveness = true;
-    assert_eq!(
-        case.checked().unwrap_err().to_string(),
-        "made: ends names a last step, and a temporal counterexample is a lasso"
+    assert_refused(
+        "last step on a liveness check",
+        case.checked(),
+        "made: ends names a last step, and a temporal counterexample is a lasso",
     );
 }
 
@@ -444,23 +446,41 @@ fn a_made_case_checks_coverage_liveness_and_the_mutation_outcome() {
 fn made_ends_names_precede_coverage_and_require_a_finite_trace() {
     let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &["bad coverage"]);
     case.ends = vec!["bad end".into()];
-    assert_eq!(
-        case.clone().checked().unwrap_err().to_string(),
-        "made: ends ('bad end',) is not a tuple of action names"
+    assert_refused(
+        "both action-name lists are malformed",
+        case.clone().checked(),
+        "made: ends ('bad end',) is not a tuple of action names",
     );
-    case.coverage = vec!["Act".into()];
-    for outcome in [
-        "Error: Temporal property Live was violated.",
-        "Error: Temporal properties were violated.",
+    for (label, liveness, outcome) in [
+        ("liveness flag", true, "Model checking completed."),
+        (
+            "singular temporal",
+            false,
+            "Error: Temporal property Live was violated.",
+        ),
+        (
+            "plural temporal",
+            false,
+            "Error: Temporal properties were violated.",
+        ),
     ] {
         case.expected = outcome.into();
-        case.ends.clear();
-        assert!(case.clone().checked().is_ok());
+        case.liveness = liveness;
         case.ends = vec!["Act".into()];
-        assert_eq!(
-            case.clone().checked().unwrap_err().to_string(),
-            "made: ends names a last step, and a temporal counterexample is a lasso"
+        case.coverage = vec!["bad coverage".into()];
+        assert_refused(
+            format!("{label}: coverage precedes the lasso check"),
+            case.clone().checked(),
+            "made: coverage ('bad coverage',) is not a tuple of action names",
         );
+        case.coverage = vec!["Act".into()];
+        assert_refused(
+            label,
+            case.clone().checked(),
+            "made: ends names a last step, and a temporal counterexample is a lasso",
+        );
+        case.ends.clear();
+        assert_eq!(case.clone().checked().unwrap(), case, "{label}");
     }
 }
 
@@ -517,12 +537,10 @@ fn made_action_name_spellings_match_the_recorded_case_shape() {
         let diagnostic = recorded_support::unescaped(diagnostic, &['\u{378}', '\u{870}']);
         let expected =
             format!("successor-keeps-label: {diagnostic} is not a tuple of action names");
-        assert_eq!(
-            case.checked().map_err(|error| match error {
-                Error::Refused(reason) => reason.to_string(),
-                other => panic!("expected an action-name refusal, got {other:?}"),
-            }),
-            Err(expected)
+        assert_refused(
+            format!("ends {ends:?}, coverage {coverage:?}, liveness {liveness}"),
+            case.checked(),
+            expected,
         );
     }
 
@@ -531,8 +549,14 @@ fn made_action_name_spellings_match_the_recorded_case_shape() {
         mutation: Some(("TRUE".into(), "FALSE".into())),
         ..base
     };
-    mutated.expected = "Error: Invariant Capacity² is violated.".into();
-    assert_eq!(killing(&mutated).unwrap().as_deref(), Some("Capacity²"));
+    for kind in ["Invariant", "Action property"] {
+        mutated.expected = format!("Error: {kind} Capacity² is violated.");
+        assert_eq!(
+            killing(&mutated).unwrap().as_deref(),
+            Some("Capacity²"),
+            "{kind}"
+        );
+    }
     mutated.expected = "xError: Invariant Capacity is violated.".into();
     assert_eq!(killing(&mutated).unwrap(), None);
     for (outcome, written) in [
@@ -550,15 +574,48 @@ fn made_action_name_spellings_match_the_recorded_case_shape() {
         ),
     ] {
         mutated.expected = outcome.into();
-        let expected = format!(
-            "admit-over-share: the kill rules read no violated property in the outcome '{written}'"
+        assert_refused(
+            written,
+            killing(&mutated),
+            format!(
+                "admit-over-share: the kill rules read no violated property in the outcome '{written}'"
+            ),
         );
-        assert_eq!(
-            killing(&mutated).map_err(|error| match error {
-                Error::Refused(reason) => reason.to_string(),
-                other => panic!("expected an outcome refusal, got {other:?}"),
-            }),
-            Err(expected)
+    }
+    for (label, tail, written) in [
+        (
+            "two words",
+            "Capacity Two is violated.",
+            "Capacity Two is violated.",
+        ),
+        (
+            "hyphen",
+            "Capacity-1 is violated.",
+            "Capacity-1 is violated.",
+        ),
+        (
+            "missing period",
+            "Capacity is violated",
+            "Capacity is violated",
+        ),
+        (
+            "trailing line feed",
+            "Capacity is violated.\n",
+            r"Capacity is violated.\n",
+        ),
+        (
+            "initial state",
+            "Capacity is violated by the initial state",
+            "Capacity is violated by the initial state",
+        ),
+    ] {
+        mutated.expected = format!("Error: Action property {tail}");
+        assert_refused(
+            format!("action property: {label}"),
+            killing(&mutated),
+            format!(
+                "admit-over-share: the kill rules read no violated property in the outcome 'Error: Action property {written}'"
+            ),
         );
     }
 }

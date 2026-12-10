@@ -1,3 +1,6 @@
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
@@ -151,6 +154,27 @@ pub(super) fn raised(error: &Error) -> Raised {
         class: class.to_owned(),
         sentence,
     }
+}
+
+pub(super) fn write_fixture(path: &Path, bytes: &[u8]) {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    file.write_all(bytes).unwrap();
+}
+
+pub(super) fn assert_refused<T: std::fmt::Debug>(
+    label: impl std::fmt::Display,
+    result: Result<T, Error>,
+    expected: impl AsRef<str>,
+) {
+    let Err(Error::Refused(reason)) = result else {
+        panic!("{label}: expected Error::Refused, got {result:?}");
+    };
+    assert_eq!(reason.to_string(), expected.as_ref(), "{label}");
 }
 
 /// `replay` asserts that `call` gives each row of `function` its recorded value or raised class and
