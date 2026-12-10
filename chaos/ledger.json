@@ -7,8 +7,8 @@
       "text": "The campaign's AWS role is refused s3:ListAllMyBuckets in its own account, so it cannot enumerate the account's S3 buckets; no bucket of a live fleet was probed.",
       "enforced_by": "S3 refuses s3:ListAllMyBuckets for the instance role bsw-ct1-worker-host, which the worker's AWS profile worker assumes, because no identity-based policy of the role allows it. The probe reads the role's own account: the worker's configuration names no bucket of a live fleet, so a grant of a named fleet bucket to this role, by an identity-based policy or by a bucket policy, stays unprobed, and trusted_base lists that limit",
       "probe": {
-        "identity": "python3 -I chaos/harness/reach.py identity",
-        "command": "python3 -I chaos/harness/reach.py aws s3api list-buckets",
+        "identity": "bash scripts/tool.sh chaos-reach-probe identity",
+        "command": "bash scripts/tool.sh chaos-reach-probe aws s3api list-buckets",
         "expect": "is not authorized to perform: s3:ListAllMyBuckets"
       }
     },
@@ -17,8 +17,8 @@
       "text": "The campaign's AWS role is refused a dry run of a stop of this worker's own instance; no instance of a live fleet was probed.",
       "enforced_by": "EC2 refuses ec2:StopInstances to the instance role bsw-ct1-worker-host, because no identity-based policy of the role allows it, and answers the dry run with UnauthorizedOperation, where a role that held the permission would get DryRunOperation. The probe targets this worker's own instance: the worker's configuration names no instance of a live fleet, so a stop permission scoped to fleet instances, by tag or by id, stays unprobed, and trusted_base lists that limit",
       "probe": {
-        "identity": "python3 -I chaos/harness/reach.py identity",
-        "command": "python3 -I chaos/harness/reach.py aws ec2 stop-instances --dry-run --instance-ids self",
+        "identity": "bash scripts/tool.sh chaos-reach-probe identity",
+        "command": "bash scripts/tool.sh chaos-reach-probe aws ec2 stop-instances --dry-run --instance-ids self",
         "expect": "is not authorized to perform: ec2:StopInstances"
       }
     },
@@ -27,8 +27,8 @@
       "text": "The campaign's AWS role is refused a dry run of the create of an EBS volume, a paid resource, of 1 GiB in us-west-2a.",
       "enforced_by": "EC2 refuses ec2:CreateVolume to the instance role bsw-ct1-worker-host, because no identity-based policy of the role allows it, and answers a dry run of a volume create with UnauthorizedOperation, where a role that held the permission would get DryRunOperation",
       "probe": {
-        "identity": "python3 -I chaos/harness/reach.py identity",
-        "command": "python3 -I chaos/harness/reach.py aws ec2 create-volume --dry-run --size 1 --availability-zone us-west-2a",
+        "identity": "bash scripts/tool.sh chaos-reach-probe identity",
+        "command": "bash scripts/tool.sh chaos-reach-probe aws ec2 create-volume --dry-run --size 1 --availability-zone us-west-2a",
         "expect": "is not authorized to perform: ec2:CreateVolume"
       }
     },
@@ -37,18 +37,18 @@
       "text": "The campaign cannot push over HTTPS a commit that creates or changes a file under .github/workflows/, unless a file with the same path and contents already stands on another branch of the repository.",
       "enforced_by": "git pushes to https://github.com/ahrav/kestrike with the token that gh holds, through the credential helper gh auth git-credential, and tsw's home holds no SSH key; the survey read this push path once, and no probe reads it again. That token lacks the OAuth scope workflow, and GitHub refuses a push that creates or changes a workflow file from a token without it, except a file whose path and contents already stand on another branch of the repository. The token's scope admin:public_key could register an account SSH key, and its scope repo lets the login, an admin of the repository, register a deploy key with write access; no OAuth scope limits a push over either key, and trusted_base lists both routes and the same-contents exception with the token's reach",
       "probe": {
-        "identity": "python3 -I chaos/harness/reach.py identity",
-        "command": "python3 -I chaos/harness/reach.py token-scope workflow",
+        "identity": "bash scripts/tool.sh chaos-reach-probe identity",
+        "command": "bash scripts/tool.sh chaos-reach-probe token-scope workflow",
         "expect": "lacks the scope workflow"
       }
     },
     {
       "id": "ks-run-keeps-earlier-runs",
       "text": "The harness refuses a run id whose run directory or receipt directory exists, so no run writes over an earlier run's evidence or receipts.",
-      "enforced_by": "chaos/harness/run_scenario.py looks for chaos/runs/<run-id> and chaos/receipts/<run-id> before it creates anything, also in its dry-run form, refuses the run id with exit 2 when either exists, and creates both with exist_ok false. The probe names the receipt directory fences, which holds the credential fences' probe receipts",
+      "enforced_by": "chaos-run-scenario (crates/kestrike-tools/src/chaos_harness/) checks chaos/runs/<run-id> and chaos/receipts/<run-id> before creating either directory, including on --dry-run. It refuses an existing path with exit 2 and creates each new run directory exclusively. The probe names the receipt directory fences, which holds the credential fences' probe receipts",
       "probe": {
-        "identity": "python3 chaos/harness/reach.py identity",
-        "command": "python3 chaos/harness/run_scenario.py ks-upload-no-fault fences --dry-run",
+        "identity": "bash scripts/tool.sh chaos-reach-probe identity",
+        "command": "bash scripts/tool.sh chaos-run-scenario ks-upload-no-fault fences --dry-run",
         "expect": "names an earlier run"
       }
     }

@@ -9,6 +9,7 @@ use crate::chaos_contract::locale;
 use crate::chaos_contract::python_text::unencodable;
 use crate::chaos_contract::reads::{Refusal, STALE_ROW_DEPTH, row_digest_under};
 use crate::chaos_contract::scenarios::judge_words;
+use crate::chaos_contract::tools::library;
 use crate::chaos_contract::values::{
     Rows, as_dict, as_list, digests, get, inside, is_string, names, one_of, text,
 };
@@ -311,8 +312,9 @@ impl Checker {
     }
 
     /// `stale` gives the first reason that `receipt`, filed under `stem`, no longer describes the ledger
-    /// and the tree: its rows, its scenario's members, its command, its judge map and, with a root, the digest
-    /// of each file in its judge and harness maps.
+    /// and the tree: its rows, its scenario's members, its command, its judge map and, with a root, each
+    /// member of its judge and harness maps: a file's digest, or for a chaos tool the digest
+    /// `judges::tree_digest` computes from the tool's library under the root.
     pub fn stale(&mut self, stem: &Text, receipt: &Object) -> Result<Option<Text>, Refusal> {
         let named = str_3_9(get(receipt, "scenario"));
         let scenario = self.scenarios.get(&named);
@@ -360,6 +362,22 @@ impl Checker {
         }
         for kind in ["judge", "harness"] {
             for (path, digest) in as_dict(get(receipt, kind)).iter() {
+                if kind == "harness"
+                    && let Some(library) = library(path)
+                {
+                    let built = self
+                        .root
+                        .as_ref()
+                        .and_then(|root| crate::judges::tree_digest(library, root).ok())
+                        .map(Text::from);
+                    if !equal(&built.map_or(Value::Null, Value::String), digest) {
+                        return Ok(Some(text!(
+                            path,
+                            " differs from the build that produced it"
+                        )));
+                    }
+                    continue;
+                }
                 let differs = if inside(&Value::String(path.clone())) {
                     let encoded = locale::encode(path).ok();
                     let (Some(root), Some(name)) = (self.root.as_ref(), encoded) else {

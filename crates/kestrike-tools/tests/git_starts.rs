@@ -51,6 +51,9 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/verify_receipts/command.rs", "git_revision"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),
+    ("src/chaos_harness/judging.rs", "started"),
+    ("src/chaos_harness/reach.rs", "run"),
+    ("src/chaos_harness/stopper.rs", "run"),
     ("src/chaos_replay/receipt.rs", "started"),
     ("src/fis_controller/lane_case.rs", "start"),
     ("src/guest_binder/supervise.rs", "start"),

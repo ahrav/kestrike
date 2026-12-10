@@ -1,0 +1,1504 @@
+{
+ "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+ "python": "3.9.25",
+ "command": "python3 -I -B record_limits.py",
+ "sources": {
+  "probe": "fcb258d619accd33e1a1fa226551cc8367b562b2279549d774075bd97b7c38d1",
+  "run": "6a764f8492d7b6f96357f5dfb0036802078c7266a03444c6a759c9d667036857"
+ },
+ "ledger": "{\"invariants\": [], \"scenarios\": [{\"id\": \"alpha\", \"judge\": \"chaos/judges/sample/check.py alpha\", \"invariants\": [], \"load\": {\"reference\": \"upload; fixture\", \"workers\": 1, \"batch_s\": 1, \"for_s\": 1}, \"deadline_s\": 12}]}",
+ "rows": [
+  {
+   "group": "answer-limit",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": false,
+   "limit": true,
+   "absent": false,
+   "out": "file",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d277574662d38273e0a4f534572726f723a205b4572726e6f2032375d2046696c6520746f6f206c617267650a",
+   "child_file": false
+  },
+  {
+   "group": "child-signal",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": false,
+   "limit": true,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "/usr/bin/head -c 1 /dev/zero > child-output\ncase $? in 153) printf '%s\\n' reader;; *) exit 3;; esac\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 0,
+   "stdout": "756e69782075736572207265616465723b2061777320726f6c652073616d706c653b20676974687562206c6f67696e206578616d706c650a",
+   "stderr": "",
+   "child_file": true
+  },
+  {
+   "group": "run-limit",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 0,
+   "stdout": "616c7068613a20776f756c642073776565702075706c6f616420696e746f206368616f732f72756e732f747269616c0a",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "run-limit",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": false,
+   "limit": true,
+   "absent": false,
+   "out": "file",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 0,
+   "stdout": "",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "run-limit",
+   "tool": "run",
+   "args": [
+    "6d697373696e67",
+    "747269616c",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": false,
+   "limit": true,
+   "absent": false,
+   "out": "pipe",
+   "err": "file",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "readonly",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "ro",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d277574662d38273e0a4f534572726f723a205b4572726e6f20395d204261642066696c652064657363726970746f720a",
+   "child_file": false
+  },
+  {
+   "group": "readonly",
+   "tool": "run",
+   "args": [
+    "2d2d68656c70"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "ro",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d277574662d38273e0a4f534572726f723a205b4572726e6f20395d204261642066696c652064657363726970746f720a",
+   "child_file": false
+  },
+  {
+   "group": "readonly",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "ro",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 0,
+   "stdout": "",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "readonly",
+   "tool": "probe",
+   "args": [
+    "617773",
+    "756e737570706f72746564"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "ro",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "readonly",
+   "tool": "run",
+   "args": [],
+   "locale": "C.UTF-8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "ro",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "readonly",
+   "tool": "run",
+   "args": [
+    "6d697373696e67",
+    "747269616c",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "ro",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "child-exit",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\nexit 4\n",
+    "gh": "printf '%s\\n' example\nexit 5\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\nexit 6\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72656163683a2063616e6e6f7420726561642074686520556e697820757365722066726f6d206964202d756e0a",
+   "child_file": false
+  },
+  {
+   "group": "child-exit",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": true,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\nexit 4\n",
+    "gh": "printf '%s\\n' example\nexit 5\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\nexit 6\n"
+   },
+   "exit": 0,
+   "stdout": "756e69782075736572207265616465723b2061777320726f6c652073616d706c653b20676974687562206c6f67696e206578616d706c650a",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "missing-exec",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "C.UTF-8",
+   "ignore": true,
+   "limit": false,
+   "absent": true,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72656163683a2063616e6e6f742072756e2069643a2046696c654e6f74466f756e644572726f720a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "en_US.iso88591",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
+   },
+   "exit": 0,
+   "stdout": "756e69782075736572207265616465723b2061777320726f6c652073616d706c65f13b20676974687562206c6f67696e206578616d706c650a",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "en_US.iso88591",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d2769736f383835392d31273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "en_US.iso88591",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72656163683a2073746f7070656420627920556e69636f6465456e636f64654572726f720a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "en_US.iso88591",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72656163683a2073746f7070656420627920556e69636f6465456e636f64654572726f720a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "run",
+   "args": [
+    "2d2d68656c70"
+   ],
+   "locale": "en_US.iso88591",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d2769736f383835392d31273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "72e9",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "en_US.iso88591",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a2072756e206964202772c3a927206973206e6f2069643a206c6f77657263617365206c65747465727320616e6420646967697473206a6f696e65642062792073696e676c652068797068656e730a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "e9",
+    "747269616c",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "en_US.iso88591",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a206e6f207363656e6172696f2027c3a92720696e206368616f732f6c65646765722e6a736f6e0a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d6472792d72756e",
+    "2d2d636f6e74726f6c",
+    "64e9"
+   ],
+   "locale": "en_US.iso88591",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a20646566656374202764c3a927206973206e6f2070726f66696c65206e616d65206f72206c6162656c3a206c6f77657263617365206c65747465727320616e6420646967697473206a6f696e65642062792073696e676c652068797068656e730a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d61726368697665",
+    "61e9",
+    "2d2d63616d706169676e",
+    "63",
+    "2d2d726f6f7473",
+    "72"
+   ],
+   "locale": "en_US.iso88591",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a203c747265653e2f61c3a920686f6c6473206e6f206275696c64207265636f72643a202d2d61726368697665206e616d657320776861742063616d706169676e2073696d20617263686976652077726f74650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "ru_RU.koi8r",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72656163683a2073746f7070656420627920556e69636f6465456e636f64654572726f720a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "ru_RU.koi8r",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72656163683a2073746f7070656420627920556e69636f6465456e636f64654572726f720a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "ru_RU.koi8r",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
+   },
+   "exit": 0,
+   "stdout": "756e69782075736572207265616465723b2061777320726f6c652073616d706c65d63b20676974687562206c6f67696e206578616d706c650a",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "ru_RU.koi8r",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d276b6f69382d72273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "run",
+   "args": [
+    "2d2d68656c70"
+   ],
+   "locale": "ru_RU.koi8r",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d276b6f69382d72273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "72e9",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "ru_RU.koi8r",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a2072756e206964202772d09827206973206e6f2069643a206c6f77657263617365206c65747465727320616e6420646967697473206a6f696e65642062792073696e676c652068797068656e730a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "e9",
+    "747269616c",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "ru_RU.koi8r",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a206e6f207363656e6172696f2027d0982720696e206368616f732f6c65646765722e6a736f6e0a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d6472792d72756e",
+    "2d2d636f6e74726f6c",
+    "64e9"
+   ],
+   "locale": "ru_RU.koi8r",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a20646566656374202764d09827206973206e6f2070726f66696c65206e616d65206f72206c6162656c3a206c6f77657263617365206c65747465727320616e6420646967697473206a6f696e65642062792073696e676c652068797068656e730a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d61726368697665",
+    "61e9",
+    "2d2d63616d706169676e",
+    "63",
+    "2d2d726f6f7473",
+    "72"
+   ],
+   "locale": "ru_RU.koi8r",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a203c747265653e2f61d09820686f6c6473206e6f206275696c64207265636f72643a202d2d61726368697665206e616d657320776861742063616d706169676e2073696d20617263686976652077726f74650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "zh_CN.gb2312",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72656163683a2073746f7070656420627920556e69636f6465456e636f64654572726f720a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "zh_CN.gb2312",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72656163683a2073746f7070656420627920556e69636f6465456e636f64654572726f720a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "zh_CN.gb2312",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
+   },
+   "exit": 0,
+   "stdout": "756e69782075736572207265616465723b2061777320726f6c652073616d706c65a7d83b20676974687562206c6f67696e206578616d706c650a",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "zh_CN.gb2312",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d27676232333132273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "run",
+   "args": [
+    "2d2d68656c70"
+   ],
+   "locale": "zh_CN.gb2312",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d27676232333132273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "72e9",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "zh_CN.gb2312",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a2072756e2069642027725c756463653927206973206e6f2069643a206c6f77657263617365206c65747465727320616e6420646967697473206a6f696e65642062792073696e676c652068797068656e730a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "e9",
+    "747269616c",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "zh_CN.gb2312",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a206e6f207363656e6172696f20275c75646365392720696e206368616f732f6c65646765722e6a736f6e0a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d6472792d72756e",
+    "2d2d636f6e74726f6c",
+    "64e9"
+   ],
+   "locale": "zh_CN.gb2312",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a206465666563742027645c756463653927206973206e6f2070726f66696c65206e616d65206f72206c6162656c3a206c6f77657263617365206c65747465727320616e6420646967697473206a6f696e65642062792073696e676c652068797068656e730a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d61726368697665",
+    "61e9",
+    "2d2d63616d706169676e",
+    "63",
+    "2d2d726f6f7473",
+    "72"
+   ],
+   "locale": "zh_CN.gb2312",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a203c747265653e2f615c756463653920686f6c6473206e6f206275696c64207265636f72643a202d2d61726368697665206e616d657320776861742063616d706169676e2073696d20617263686976652077726f74650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "C",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
+   },
+   "exit": 0,
+   "stdout": "756e69782075736572207265616465723b2061777320726f6c652073616d706c65c3b13b20676974687562206c6f67696e206578616d706c650a",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "C",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d277574662d38273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "C",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
+   },
+   "exit": 0,
+   "stdout": "756e69782075736572207265616465723b2061777320726f6c652073616d706c65d0b63b20676974687562206c6f67696e206578616d706c650a",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "C",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d277574662d38273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "run",
+   "args": [
+    "2d2d68656c70"
+   ],
+   "locale": "C",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d277574662d38273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "72e9",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "C",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a2072756e2069642027725c756463653927206973206e6f2069643a206c6f77657263617365206c65747465727320616e6420646967697473206a6f696e65642062792073696e676c652068797068656e730a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "e9",
+    "747269616c",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "C",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a206e6f207363656e6172696f20275c75646365392720696e206368616f732f6c65646765722e6a736f6e0a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d6472792d72756e",
+    "2d2d636f6e74726f6c",
+    "64e9"
+   ],
+   "locale": "C",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a206465666563742027645c756463653927206973206e6f2070726f66696c65206e616d65206f72206c6162656c3a206c6f77657263617365206c65747465727320616e6420646967697473206a6f696e65642062792073696e676c652068797068656e730a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d61726368697665",
+    "61e9",
+    "2d2d63616d706169676e",
+    "63",
+    "2d2d726f6f7473",
+    "72"
+   ],
+   "locale": "C",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a203c747265653e2f615c756463653920686f6c6473206e6f206275696c64207265636f72643a202d2d61726368697665206e616d657320776861742063616d706169676e2073696d20617263686976652077726f74650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "POSIX",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
+   },
+   "exit": 0,
+   "stdout": "756e69782075736572207265616465723b2061777320726f6c652073616d706c65c3b13b20676974687562206c6f67696e206578616d706c650a",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "POSIX",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d277574662d38273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "POSIX",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
+   },
+   "exit": 0,
+   "stdout": "756e69782075736572207265616465723b2061777320726f6c652073616d706c65d0b63b20676974687562206c6f67696e206578616d706c650a",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "POSIX",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d277574662d38273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "run",
+   "args": [
+    "2d2d68656c70"
+   ],
+   "locale": "POSIX",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d277574662d38273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "en_US.utf8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
+   },
+   "exit": 0,
+   "stdout": "756e69782075736572207265616465723b2061777320726f6c652073616d706c65c3b13b20676974687562206c6f67696e206578616d706c650a",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "en_US.utf8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d277574662d38273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "en_US.utf8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
+   },
+   "exit": 0,
+   "stdout": "756e69782075736572207265616465723b2061777320726f6c652073616d706c65d0b63b20676974687562206c6f67696e206578616d706c650a",
+   "stderr": "",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "probe",
+   "args": [
+    "6964656e74697479"
+   ],
+   "locale": "en_US.utf8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d277574662d38273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-stream",
+   "tool": "run",
+   "args": [
+    "2d2d68656c70"
+   ],
+   "locale": "en_US.utf8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "full",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 120,
+   "stdout": "",
+   "stderr": "457863657074696f6e2069676e6f72656420696e3a203c5f696f2e54657874494f57726170706572206e616d653d273c7374646f75743e27206d6f64653d27772720656e636f64696e673d277574662d38273e0a4f534572726f723a205b4572726e6f2032385d204e6f207370616365206c656674206f6e206465766963650a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "72e9",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "en_US.utf8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a2072756e2069642027725c756463653927206973206e6f2069643a206c6f77657263617365206c65747465727320616e6420646967697473206a6f696e65642062792073696e676c652068797068656e730a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "e9",
+    "747269616c",
+    "2d2d6472792d72756e"
+   ],
+   "locale": "en_US.utf8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a206e6f207363656e6172696f20275c75646365392720696e206368616f732f6c65646765722e6a736f6e0a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d6472792d72756e",
+    "2d2d636f6e74726f6c",
+    "64e9"
+   ],
+   "locale": "en_US.utf8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a206465666563742027645c756463653927206973206e6f2070726f66696c65206e616d65206f72206c6162656c3a206c6f77657263617365206c65747465727320616e6420646967697473206a6f696e65642062792073696e676c652068797068656e730a",
+   "child_file": false
+  },
+  {
+   "group": "codec-args",
+   "tool": "run",
+   "args": [
+    "616c706861",
+    "747269616c",
+    "2d2d61726368697665",
+    "61e9",
+    "2d2d63616d706169676e",
+    "63",
+    "2d2d726f6f7473",
+    "72"
+   ],
+   "locale": "en_US.utf8",
+   "ignore": false,
+   "limit": false,
+   "absent": false,
+   "out": "pipe",
+   "err": "pipe",
+   "scripts": {
+    "id": "printf '%s\\n' reader\n",
+    "gh": "printf '%s\\n' example\n",
+    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample'\n"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "72756e5f7363656e6172696f3a203c747265653e2f615c756463653920686f6c6473206e6f206275696c64207265636f72643a202d2d61726368697665206e616d657320776861742063616d706169676e2073696d20617263686976652077726f74650a",
+   "child_file": false
+  }
+ ]
+}

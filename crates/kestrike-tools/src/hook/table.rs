@@ -3,7 +3,7 @@
 //! changes its row and the path lists that name its script.
 
 use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use regex::Regex;
 
@@ -362,7 +362,7 @@ const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 
 /// The directories whose change, at or under them, selects the judges' test.
 const JUDGES_DIRS: [&str; 6] = [
-    "chaos/harness/",
+    "crates/kestrike-tools/src/chaos_harness/",
     "chaos/judges/",
     "chaos/tests/",
     "crates/kestrike-tools/src/chaos_contract/",
@@ -371,7 +371,14 @@ const JUDGES_DIRS: [&str; 6] = [
 ];
 
 const VALIDATOR: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
-const JUDGES_FILES: [&str; 4] = [CONTRACT, PROJECT, "chaos/approval-policy.md", VALIDATOR];
+const JUDGES_FILES: [&str; 6] = [
+    CONTRACT,
+    PROJECT,
+    "chaos/approval-policy.md",
+    VALIDATOR,
+    "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
+    "crates/kestrike-tools/src/tools/chaos_run_scenario.rs",
+];
 
 /// The Rust sources that the judges' test reads, which select it only at a tip that holds it.
 pub(super) const JUDGES_SOURCES: [&str; 4] = [
@@ -562,19 +569,39 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
         .any(|path| path.as_ref() == "chaos" || path.as_ref().starts_with("chaos/"))
 }
 
-/// Build-time inputs are repository paths; a directory covers files added or removed at
-/// the pushed tip. `frozen` contains the entries from that tip's project file.
+type BuildInputs = Result<HashSet<String>, &'static str>;
+pub(super) static SHARED_INPUTS: OnceLock<BuildInputs> = OnceLock::new();
+
+pub(super) fn digest_inputs(library: &str) -> BuildInputs {
+    let inputs = crate::judges::TOOL_BUILD_INPUTS;
+    if inputs.is_empty() {
+        return Err("the build lists no inputs for the contract validator");
+    }
+    let files = crate::judges::files(library)
+        .filter(|files| !files.is_empty())
+        .ok_or("the build lists no source files for the chaos harness digest")?;
+    Ok(inputs
+        .iter()
+        .map(|path| path.trim_end_matches('/').to_owned())
+        .chain(files.iter().map(|path| crate::judges::below_top(path)))
+        .collect())
+}
+
+pub(super) fn build_inputs() -> Result<&'static HashSet<String>, Failure> {
+    SHARED_INPUTS
+        .get_or_init(|| digest_inputs("chaos_harness"))
+        .as_ref()
+        .map_err(|message| Failure::Refused((*message).to_owned()))
+}
+
+/// Build-time inputs include the tools build and the harness digest. Directory entries cover
+/// files added or removed at the pushed tip. The tip's project supplies the frozen paths.
+///
+/// # Errors
+///
+/// The push requires both build inventories to be present and nonempty.
 pub fn validator_change<S: AsRef<str>>(paths: &[S], frozen: &[Text]) -> Result<bool, Failure> {
-    static INPUTS: LazyLock<Option<HashSet<&'static str>>> = LazyLock::new(|| {
-        let inputs: HashSet<_> = crate::judges::TOOL_BUILD_INPUTS
-            .iter()
-            .map(|path| path.trim_end_matches('/'))
-            .collect();
-        (!inputs.is_empty()).then_some(inputs)
-    });
-    let inputs = INPUTS.as_ref().ok_or_else(|| {
-        Failure::Refused("the build lists no inputs for the contract validator".into())
-    })?;
+    let inputs = build_inputs()?;
     if frozen.iter().any(|entry| entry.as_bytes() == b".") {
         return Ok(!paths.is_empty());
     }
@@ -689,10 +716,13 @@ pub fn checks_for<S: AsRef<str>>(
         || (validator_changed && held.contract)
         || any(&|path| {
             path == VALIDATOR
+                || path == "crates/kestrike-tools/src/tools/chaos_reach_probe.rs"
+                || path == "crates/kestrike-tools/src/tools/chaos_run_scenario.rs"
                 || at_or_under(
                     &[
                         "crates/kestrike-tools/src/chaos_contract/",
                         "crates/kestrike-tools/src/chaos_judges/",
+                        "crates/kestrike-tools/src/chaos_harness/",
                     ],
                     path,
                 )

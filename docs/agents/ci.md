@@ -3175,7 +3175,7 @@ require:
   `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`), the contract check
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
   which builds the validator at the tip. Shared inputs are the tools crate's sources and
-  build inputs from the build inventory, including the launcher, manifests, lockfile,
+  build inputs from the build inventory and the files in the harness digest, including the launcher, manifests, lockfile,
   Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked
   claim `chaos/READINESS.md`, the receipts and their run evidence under `chaos/runs/`, and
   every path covered by `frozen_paths` in the pushed tip's `chaos/project.yaml`. A change
@@ -3255,8 +3255,8 @@ require:
   lacks. On a host that is not Linux the row prints that this host does not
   run the replay and starts nothing, and the tool run by hand exits 1; neither
   is a replay that passed, so the replay of a tree pushed from such a host
-  runs on a Linux host. A change at or under `chaos/harness`,
-  `chaos/judges`, `chaos/tests` or `chaos/receipts`, in the validator libraries or its tool root, or to
+  runs on a Linux host. A change at or under `chaos/judges`, `chaos/tests` or `chaos/receipts`, in the harness or validator libraries,
+  to the scenario, probe or validator tool root, or to
   `chaos/ledger.json`, `chaos/project.yaml` or `chaos/approval-policy.md`,
   also runs the judges' test, `python3 -I chaos/tests/test_judges.py`;
 - the judges' test, at a tip that holds it, for a change to

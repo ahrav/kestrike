@@ -9,6 +9,8 @@ pub mod args;
 #[cfg(target_os = "linux")]
 pub mod bounded_start;
 pub mod chaos_contract;
+#[cfg(target_os = "linux")]
+pub mod chaos_harness;
 pub mod chaos_judges;
 #[cfg(target_os = "linux")]
 pub mod chaos_replay;

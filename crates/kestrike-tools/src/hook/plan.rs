@@ -80,6 +80,7 @@ impl Plan {
     ///
     /// The read of `git remote` fails, or `probe` reports `Err` once it returns.
     pub fn new(destination: &OsStr, probe: Probe) -> Result<Self, Failure> {
+        super::table::build_inputs()?;
         let environ = push_environ();
         let reads = Reads {
             environ: &environ,
