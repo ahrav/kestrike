@@ -31,6 +31,7 @@ enum Case {
     Uninstrumented,
     RefusedEnvelope,
     UnmeasuredThirdBuild,
+    UnmeasuredFourthBuild,
     MissingControl,
     CutRun,
     FailedControl,
@@ -150,12 +151,17 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
         )
         .unwrap();
     }
-    if case == Case::UnmeasuredThirdBuild {
+    let unmeasured = match case {
+        Case::UnmeasuredThirdBuild => Some("build_failover_seconds"),
+        Case::UnmeasuredFourthBuild => Some("build_storage_seconds"),
+        _ => None,
+    };
+    if let Some(figure) = unmeasured {
         let measurement = "top/verification/asan/measurement.json";
         let Value::Object(mut record) = parsed(&fx.lane.read(measurement)) else {
             panic!("the ASan measurement is an object");
         };
-        assert!(record.remove("build_failover_seconds").is_some());
+        assert!(record.remove(figure).is_some());
         let (parent, name) = fx
             .lane
             .tree()
@@ -332,7 +338,7 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
             ["build", "63m"],
             ["build-net", "63m"],
             ["build-failover", "21m"],
-            ["build-storage", "63m"]
+            ["build-storage", "31m"]
         ],
         "{}",
         lane.stdout
@@ -462,7 +468,10 @@ fn refuses(case: Case, failure: &str, codes: &[&str]) {
             "no build step ran"
         );
     }
-    if matches!(case, RefusedEnvelope | UnmeasuredThirdBuild) {
+    if matches!(
+        case,
+        RefusedEnvelope | UnmeasuredThirdBuild | UnmeasuredFourthBuild
+    ) {
         contains(&fx.lane.read("evidence/failure.txt"), failure);
         assert!(
             !fx.lane
@@ -494,6 +503,11 @@ fn the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_enve
         (
             UnmeasuredThirdBuild,
             "the sanitized build of failover_unit has no measured deadline",
+            &MID,
+        ),
+        (
+            UnmeasuredFourthBuild,
+            "the sanitized build of storage_unit has no measured deadline",
             &MID,
         ),
         (MissingControl, "select-tests listing", &MID),
@@ -538,26 +552,57 @@ fn the_asan_step_budget_holds_the_builds_the_listings_and_the_run() {
             ["build", "ASAN_BUILD_MINUTES"],
             ["build-net", "ASAN_BUILD_MINUTES"],
             ["build-failover", "failover"],
-            ["build-storage", "ASAN_BUILD_MINUTES"],
+            ["build-storage", "storage"],
         ]
     );
-    let measured = "\n  failover=$(bash scripts/tool.sh qualified-envelope minutes asan build-failover) \\\n    || fail \"";
-    assert_eq!(
-        lane.matches(measured).count(),
-        1,
-        "the lane reads the third build's minutes from the measurement, or fails"
-    );
-    assert!(
-        lane.find(measured).unwrap()
-            < lane
-                .find("\n  envelope=$(bash scripts/tool.sh qualified-envelope asan ")
+    let envelope = lane
+        .find("\n  envelope=$(bash scripts/tool.sh qualified-envelope asan ")
+        .unwrap();
+    let mut measured = Vec::new();
+    for (name, step) in [("failover", "build-failover"), ("storage", "build-storage")] {
+        let read = format!(
+            "\n  {name}=$(bash scripts/tool.sh qualified-envelope minutes asan {step}) \\\n    || fail \""
+        );
+        assert_eq!(
+            lane.matches(&read).count(),
+            1,
+            "the lane reads the minutes of {step} from the measurement, or fails"
+        );
+        assert!(
+            lane.find(&read).unwrap() < envelope,
+            "a lane without the figure of {step} stops ahead of its envelope"
+        );
+        assert_eq!(
+            Regex::new(&format!(r"\b{name}="))
+                .unwrap()
+                .find_iter(lane)
+                .count(),
+            1
+        );
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let argv = ["minutes", "asan", step].map(OsString::from);
+        let context = qualified_envelope::Run {
+            attempt: None,
+            id: None,
+        };
+        assert_eq!(
+            qualified_envelope::command(&argv, top(), &context, &mut out, &mut err),
+            0,
+            "the step's budget stands on no measure of {step}: {}",
+            String::from_utf8_lossy(&err)
+        );
+        measured.push(
+            std::str::from_utf8(&out)
+                .unwrap()
+                .trim()
+                .parse::<u64>()
                 .unwrap(),
-        "a lane without the figure stops ahead of its envelope"
-    );
-    assert_eq!(
-        Regex::new(r"\bfailover=").unwrap().find_iter(lane).count(),
-        1
-    );
+        );
+    }
+    let [failover, storage] = measured[..] else {
+        panic!("two measured deadlines");
+    };
     contains(lane, "\n  LIST=(deadline \"${ASAN_LIST_MINUTES}m\" ");
     assert!(
         lane.ends_with("\n  judge \"${ASAN_RUN_MINUTES}m\" --cfg asan"),
@@ -567,25 +612,7 @@ fn the_asan_step_budget_holds_the_builds_the_listings_and_the_run() {
         Regex::new(r"\bdeadline ").unwrap().find_iter(lane).count(),
         5
     );
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let argv = ["minutes", "asan", "build-failover"].map(OsString::from);
-    let context = qualified_envelope::Run {
-        attempt: None,
-        id: None,
-    };
-    assert_eq!(
-        qualified_envelope::command(&argv, top(), &context, &mut out, &mut err),
-        0,
-        "the step's budget stands on no measure of the third build: {}",
-        String::from_utf8_lossy(&err)
-    );
-    let failover = std::str::from_utf8(&out)
-        .unwrap()
-        .trim()
-        .parse::<u64>()
-        .unwrap();
-    let nested = [build, build, failover, build, list, list, run];
+    let nested = [build, build, failover, storage, list, list, run];
     let total = nested.into_iter().try_fold(5u64, u64::checked_add).unwrap();
     let jobs = workflow_jobs(&read(WORKFLOW));
     let budgets: Vec<u64> = Regex::new(r"--kill-after=\d+s (\d+)m")

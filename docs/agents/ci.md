@@ -853,28 +853,34 @@ when the step's test selection or the nightly pin changes.
   behind the two steps that had built the standard library, `spdk-sys`
   and every dependency in the same target directory, so the figure serves
   the step in this lane and no build of the target from an empty
-  directory. `build-storage` runs under `ASAN_BUILD_MINUTES`, 63 minutes,
-  as `build-net` does: the record holds no measure of a sanitized build of
-  `storage_unit`, and none was taken on x86-64 for it. That is a stated
-  limit and a departure from the rule below, which the maintainers rule on;
-  a first measured run on the runner gives the record its
-  `build_storage_seconds` and the step a deadline read from it, as
-  `build-failover` has. The seven deadlines sum to 333 minutes. The
-  workflow's step holds five minutes beyond them, 338, and the case
+  directory. The lane reads `build-storage`'s deadline from the record in
+  the same way, four times its field `build_storage_seconds` rounded up to
+  whole minutes
+  (`bash scripts/tool.sh qualified-envelope minutes asan build-storage`),
+  and with a record that lacks the field it fails ahead of its envelope
+  and of any build, naming the field. The field holds 453 s, of a third
+  run on 10 December 2026 at revision `a2e7eaae2185` that built the four
+  targets in the lane's order from an empty target directory on an x86-64
+  host under the same mask: `build` 885.5 s, `build-net` 784.4 s,
+  `build-failover` 334.7 s and `build-storage` 453.0 s, which gives that
+  step 31 minutes. It built behind the three steps ahead of it, so the
+  figure serves the step in this lane and no build of the target from an
+  empty directory. The seven deadlines sum to 301 minutes. The
+  workflow's step holds five minutes beyond them, 306, and the case
   `rust_lane_asan_qemu::asan::the_asan_step_budget_holds_the_builds_the_listings_and_the_run`
   of `crates/kestrike-tools/tests/rust_lane_asan_qemu/` holds it.
   The job holds the toolchain step and ten minutes of margin beyond that,
-  358, and the case
+  326, and the case
   `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
   of `crates/kestrike-tools/tests/rust_lane_workflows/` holds that margin at
   ten minutes or more. A build
   step stays in the `asan` job while each deadline of the
   lane is its factor times a figure the record holds and the job's limit
-  holds their sum with those margins; `build-failover` stays by that
-  rule. A build leaves the job for a job of its own only with that job's
+  holds their sum with those margins; `build-failover` and `build-storage`
+  stay by that rule. A build leaves the job for a job of its own only with that job's
   own measure in the record first: a sanitized build of its target from
   an empty target directory, which such a job starts from, and a run of
-  that target's tests alone. The 312 s serve no such job.
+  that target's tests alone. The 312 s and the 453 s serve no such job.
   Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with

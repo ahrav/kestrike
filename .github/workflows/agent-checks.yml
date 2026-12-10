@@ -606,7 +606,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 358
+    timeout-minutes: 326
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       SPDK_PKG_CONFIG_PATH: /opt/spdk-v25.05.1-asan/lib/pkgconfig
@@ -618,12 +618,12 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
-      # The 338-minute timeout covers the lane's four build deadlines (63, 63,
-      # 21 and 63 minutes), its two listing deadlines (2 minutes each) and its
-      # run deadline (119 minutes), with five minutes beyond their sum of 333.
+      # The 306-minute timeout covers the lane's four build deadlines (63, 63,
+      # 21 and 31 minutes), its two listing deadlines (2 minutes each) and its
+      # run deadline (119 minutes), with five minutes beyond their sum of 301.
       - name: Address-sanitized library tests
         run: >-
-          exec timeout --kill-after=60s 338m
+          exec timeout --kill-after=60s 306m
           bash scripts/rust-lane.sh asan
       - name: Summary
         if: always()

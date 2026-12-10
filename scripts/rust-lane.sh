@@ -964,10 +964,7 @@ ASAN_BUILD_JOBS=2
 # `build-failover`, has no constant here: the lane reads that step's
 # deadline from the record, as `asan` states, four times the 312 s of a
 # second run that built `failover_unit` behind the other two steps, 21
-# minutes. The fourth build step, `build-storage`, runs under
-# ASAN_BUILD_MINUTES. The lane's self-test holds the workflow's step to five
-# minutes beyond the seven deadlines, 333 in sum, so a step that runs out of
-# time ends at its own deadline.
+# minutes.
 ASAN_BUILD_MINUTES=63
 ASAN_LIST_MINUTES=2
 ASAN_RUN_MINUTES=119
@@ -982,7 +979,7 @@ ASAN_RUN_MINUTES=119
 # builds for ASAN_TARGET, and the sanitized install records are of x86-64
 # installs.
 asan() {
-  local sysroot runtime llvm symbolizer version envelope archive sanitized failover
+  local sysroot runtime llvm symbolizer version envelope archive sanitized failover storage
   [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -1022,6 +1019,8 @@ asan() {
   # build: no other step's minutes stand in for a build nobody measured.
   failover=$(bash scripts/tool.sh qualified-envelope minutes asan build-failover) \
     || fail "the sanitized build of failover_unit has no measured deadline; verification/asan/measurement.json needs build_failover_seconds"
+  storage=$(bash scripts/tool.sh qualified-envelope minutes asan build-storage) \
+    || fail "the sanitized build of storage_unit has no measured deadline; verification/asan/measurement.json needs build_storage_seconds"
   envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
@@ -1038,7 +1037,7 @@ asan() {
   step build deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --lib --no-run
   step build-net deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test net_unit --no-run
   step build-failover deadline "${failover}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test failover_unit --no-run
-  step build-storage deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test storage_unit --no-run
+  step build-storage deadline "${storage}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test storage_unit --no-run
   LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit)
   listings --cfg asan
   RUN=("${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit --no-fail-fast)
