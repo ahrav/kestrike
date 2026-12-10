@@ -295,9 +295,11 @@ impl Disks {
         Ok(soft_size(&self.host, &namespace))
     }
 
-    /// Sets the size as the kernel does: for a process with
-    /// `CAP_SYS_ADMIN`, through a descriptor that holds the claim, to a
-    /// power of two from the logical block size to 64 KiB.
+    /// Sets the size for a process with `CAP_SYS_ADMIN`, through a
+    /// descriptor that holds the claim, to a power of two from the logical
+    /// block size to 64 KiB. A set through a descriptor without the claim
+    /// answers `EINVAL` here; the kernel takes it while no other holder
+    /// claims the device.
     pub(super) fn set_size(&self, device: &File, size: u32) -> io::Result<()> {
         let namespace = self.device(device)?;
         self.enter(format!("set {namespace} {size}"))?;
