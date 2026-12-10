@@ -154,14 +154,11 @@ fn create(stage: &Stage<'_>) -> io::Result<(u32, RawFd)> {
         tls: 0,
     };
     let size = Word::try_from(size_of::<Creation>()).map_err(io::Error::other)?;
-    // SAFETY: all-zero bytes are a value of `sigset_t`.
-    let (mut every, mut saved): (libc::sigset_t, libc::sigset_t) = unsafe { std::mem::zeroed() };
-    // SAFETY: `sigfillset` writes `every`, storage for one `sigset_t`.
-    unsafe { libc::sigfillset(&raw mut every) };
-    // SAFETY: `pthread_sigmask` reads `every` and writes `saved`, each
-    // storage for one `sigset_t` that lives through the call.
-    let blocked =
-        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &raw const every, &raw mut saved) };
+    let mut saved: Signals = [0; size_of::<Signals>() / size_of::<u64>()];
+    let blocked = masked(
+        &[u64::MAX; size_of::<Signals>() / size_of::<u64>()],
+        Some(&mut saved),
+    );
     if blocked != 0 {
         return Err(io::Error::from_raw_os_error(blocked));
     }
@@ -187,14 +184,8 @@ fn create(stage: &Stage<'_>) -> io::Result<(u32, RawFd)> {
         // 0 and writes the word also satisfies the check.
         unsafe { executes(stage, in_child, &saved) }
     }
-    // SAFETY: `pthread_sigmask` reads `saved`, which the call above wrote
-    // and which lives through this call.
-    let restored =
-        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &raw const saved, ptr::null_mut()) };
-    assert_eq!(
-        restored, 0,
-        "`pthread_sigmask` refused the mask it returned"
-    );
+    let restored = masked(&saved, None);
+    assert_eq!(restored, 0, "the kernel refused the mask it returned");
     if created < 0 {
         return Err(failed);
     }
@@ -226,10 +217,107 @@ fn create(stage: &Stage<'_>) -> io::Result<(u32, RawFd)> {
     Ok((pid, descriptor))
 }
 
+/// The kernel's signal set: 64 signals, and 128 on MIPS.
+#[cfg(any(
+    target_arch = "mips",
+    target_arch = "mips64",
+    target_arch = "mips32r6",
+    target_arch = "mips64r6"
+))]
+type Signals = [u64; 2];
+#[cfg(not(any(
+    target_arch = "mips",
+    target_arch = "mips64",
+    target_arch = "mips32r6",
+    target_arch = "mips64r6"
+)))]
+type Signals = [u64; 1];
+
+/// The kernel's `sigaction` record holds its handler in this `usize` word:
+/// behind the flags word on MIPS, and first elsewhere.
+const HANDLER: usize = if cfg!(any(
+    target_arch = "mips",
+    target_arch = "mips64",
+    target_arch = "mips32r6",
+    target_arch = "mips64r6"
+)) {
+    1
+} else {
+    0
+};
+
+/// `masked` sets the calling thread's signal mask to `set` through the
+/// kernel's call, which blocks glibc's two reserved signals as well as the
+/// others, and writes the former mask to `former` when it is given. It
+/// returns 0 or the call's error number.
+fn masked(set: &Signals, former: Option<&mut Signals>) -> libc::c_int {
+    let former = former.map_or(ptr::null_mut(), ptr::from_mut);
+    // SAFETY: `rt_sigprocmask` reads `set` and writes `former`, each
+    // storage for one kernel signal set whose size the fourth word gives,
+    // and takes a null pointer for an absent former set. Both live
+    // through the call.
+    let done = unsafe {
+        raw(
+            libc::SYS_rt_sigprocmask,
+            [
+                Word::from(libc::SIG_SETMASK),
+                ptr::from_ref(set) as usize as Word,
+                former as usize as Word,
+                SIGNALS_SIZE,
+                0,
+                0,
+            ],
+        )
+    };
+    if done < 0 {
+        return io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    }
+    0
+}
+
+/// The size of [`Signals`], which the kernel's signal calls take.
+const SIGNALS_SIZE: Word = size_of::<Signals>() as Word;
+
+/// `ignored` gives `signal` the action `SIG_IGN` through the kernel's call
+/// and returns 0 or the call's error number.
+///
+/// # Safety
+///
+/// The caller is the single thread of its process.
+unsafe fn ignored(signal: libc::c_int) -> libc::c_int {
+    let mut record = [0_usize; 8];
+    if let Some(handler) = record.get_mut(HANDLER) {
+        *handler = libc::SIG_IGN;
+    }
+    // SAFETY: `rt_sigaction` reads one kernel `sigaction` record from
+    // `record`, whose 8 words hold more bytes than the record on each
+    // architecture, with the handler word at `SIG_IGN` and every flag,
+    // the restorer and the mask at zero, and takes a null pointer for the
+    // former action.
+    let done = unsafe {
+        raw(
+            libc::SYS_rt_sigaction,
+            [
+                Word::from(signal),
+                record.as_ptr() as usize as Word,
+                0,
+                SIGNALS_SIZE,
+                0,
+                0,
+            ],
+        )
+    };
+    if done < 0 {
+        return io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    }
+    0
+}
+
 /// `defaults` gives `SIGPIPE` and each signal whose action is a handler of
-/// the parent the default action. It returns 0, or the error number of the
-/// first `sigaction` that failed. glibc refuses its two reserved signals
-/// with `EINVAL`, and `defaults` passes over them.
+/// the parent the default action, and the signals that glibc reserves,
+/// which its `sigaction` refuses with `EINVAL`, the action `SIG_IGN`, as
+/// glibc's `posix_spawn` gives them. It returns 0, or the error number of
+/// the first call that failed.
 ///
 /// # Safety
 ///
@@ -249,10 +337,16 @@ unsafe fn defaults() -> libc::c_int {
         // `sigaction`, and takes a null pointer for the new action.
         if unsafe { libc::sigaction(signal, ptr::null(), &raw mut action) } != 0 {
             let errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
-            if errno == libc::EINVAL {
-                continue;
+            // SAFETY: the caller is the single thread of its process.
+            let errno = if errno == libc::EINVAL {
+                unsafe { ignored(signal) }
+            } else {
+                errno
+            };
+            if errno != 0 {
+                return errno;
             }
-            return errno;
+            continue;
         }
         let handled = action.sa_sigaction != libc::SIG_DFL && action.sa_sigaction != libc::SIG_IGN;
         // SAFETY: `sigaction` reads `default`, which lives through the
@@ -280,7 +374,7 @@ unsafe fn defaults() -> libc::c_int {
 /// blocked. `executes` allocates
 /// nothing and takes no lock, since a lock that another thread of the
 /// parent held at the creation stays held in the child.
-unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t, mask: &libc::sigset_t) -> ! {
+unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t, mask: &Signals) -> ! {
     let thread = thread.to_ne_bytes();
     // SAFETY: `thread.as_ptr()` remains valid for reads of `thread.len()`
     // bytes throughout `write`.
@@ -304,9 +398,7 @@ unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t, mask: &libc::sigset_t
         ready = errno == 0;
     }
     if ready {
-        // SAFETY: `pthread_sigmask` reads `mask`, which lives through the
-        // call, and changes the child's own mask.
-        errno = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, mask, ptr::null_mut()) };
+        errno = masked(mask, None);
         ready = errno == 0;
     }
     if ready {

@@ -2188,9 +2188,15 @@ fn a_launchs_program_starts_with_its_launchers_mask_and_the_launcher_keeps_it() 
             "premise: the case blocks `SIGUSR2`"
         );
         let mut launch = Launch::of("sh");
-        launch.args(["-c", "grep '^SigBlk:' /proc/self/status"]);
+        launch.args(["-c", "grep -E '^Sig(Blk|Ign):' /proc/self/status"]);
         let usr2 = 1_u64 << (libc::SIGUSR2 - 1);
-        assert_eq!(output_of(&mut launch), format!("SigBlk:\t{usr2:016x}\n"));
+        // glibc's two reserved signals, 32 and 33, which glibc's spawn
+        // ignores in its child.
+        let reserved = 0b11_u64 << 31;
+        assert_eq!(
+            output_of(&mut launch),
+            format!("SigBlk:\t{usr2:016x}\nSigIgn:\t{reserved:016x}\n")
+        );
         assert_eq!(blocked_signals(), before);
     });
 }
