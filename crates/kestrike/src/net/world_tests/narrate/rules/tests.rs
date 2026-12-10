@@ -1552,6 +1552,7 @@ fn a_raw_string_is_one_literal() {
         (r##"(br#"a"#r"\"")"##, vec![(1, 7), (9, 12)], 13),
         (r##"('r#r"\" '"')"##, vec![(4, 7), (9, 11)], 12),
         (r#"(/* /* /* */ */ */)"#, vec![(1, 17)], 18),
+        (r#"("", x)"#, vec![(1, 2)], 6),
     ] {
         assert_eq!(passed(text), literals, "{text}");
         let open = text.find(['(', '[', '{']).unwrap();
