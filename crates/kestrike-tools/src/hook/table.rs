@@ -630,7 +630,16 @@ pub fn validator_change<S: AsRef<str>>(paths: &[S], frozen: &[Text]) -> Result<b
     Ok(paths.iter().any(|path| {
         let path = path.as_ref();
         if matches!(path, "chaos/READINESS.md" | "chaos/ledger.json")
-            || at_or_under(&["chaos/runs/", "chaos/receipts/"], path)
+            || at_or_under(
+                &[
+                    "chaos/runs/",
+                    "chaos/receipts/",
+                    "chaos/tests/",
+                    "crates/kestrike-tools/tests/chaos_recorded/",
+                    "crates/kestrike-tools/tests/chaos_contract_streams/",
+                ],
+                path,
+            )
             || JUDGES_SOURCES.contains(&path)
             || under(&Text::from(path), frozen)
         {

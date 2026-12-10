@@ -3188,7 +3188,8 @@ require:
   which builds the validator at the tip. Shared inputs are the tools crate's sources and
   build inputs from the build inventory and the harness and judges’ digest lists, including the launcher, manifests, lockfile,
   Cargo configuration, toolchain file and workflow pin, the checked claim `chaos/READINESS.md`, and
-  the run and receipt data, the four supervisor tables listed below, and every path covered by `frozen_paths` in the pushed tip's `chaos/project.yaml`. A change
+  data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`, `crates/kestrike-tools/tests/chaos_recorded/`
+  and `crates/kestrike-tools/tests/chaos_contract_streams/`, the four supervisor tables listed below, and every path covered by `frozen_paths` in the pushed tip's `chaos/project.yaml`. A change
   to any shared input selects the contract check where the tip holds the ledger and the
   judges' cases where it holds their library. A tip with neither ledger nor project
   uses the pre-contract triggers. An unreadable project or malformed frozen list,

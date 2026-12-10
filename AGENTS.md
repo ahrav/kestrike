@@ -72,7 +72,9 @@ block device.
   A pass prints nothing and exits 0. At a tip with a contract, shared inputs are the
   tools crate's sources and build inputs and the files in the harness and judge digests, including the launcher, manifests, lockfile,
   Cargo configuration, toolchain file and workflow pin, the checked claim `chaos/READINESS.md`, and
-  each run and receipt, the four supervisor tables below, and all paths covered by `frozen_paths` in that tip's `chaos/project.yaml`. After a change to
+  run, receipt and fixture data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`,
+  `crates/kestrike-tools/tests/chaos_recorded/` and `crates/kestrike-tools/tests/chaos_contract_streams/`,
+  the four supervisor tables below, and all paths covered by `frozen_paths` in that tip's `chaos/project.yaml`. After a change to
   any shared input, run the validator where the tip holds the ledger and
   `cargo test -p kestrike-tools --lib -- chaos_` where it holds the judges' library.
   For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,

@@ -45,6 +45,9 @@ fn each_shared_input_alone_selects_contract_and_judges() {
             "chaos/READINESS.md",
             "chaos/runs/example/run.json",
             "chaos/receipts/example/row.json",
+            "chaos/tests/runs/example/run.json",
+            "crates/kestrike-tools/tests/chaos_recorded/judges_limit_command_recorded.json",
+            "crates/kestrike-tools/tests/chaos_contract_streams/recorded.json",
             CONTROLS,
             "crates/campaign-supervisor/src/campaign/seeds/required.rs",
             "crates/campaign-supervisor/src/campaign/seeds.rs",
@@ -85,9 +88,12 @@ fn argv(check: Check) -> Vec<&'static str> {
     check.row().argv.to_vec()
 }
 
-/// Each path under `chaos/` runs the contract check, and each input the judges' test reads also runs that
-/// test; a path that only starts like such an input runs the contract check alone, and the controls run
-/// the judges' test only at a tip that holds it.
+fn on_contract(path: &str, held: Held) -> Vec<Check> {
+    let none = Members::default();
+    let affected = kestrike_tools::hook::validator_change(&[path], &[]).expect("the build inputs");
+    checks_for(&[path], Some(&none), Some(&none), false, affected, held)
+}
+
 #[test]
 fn each_contract_input_selects_its_checks() {
     let contract = vec![Check::Contract];
@@ -100,11 +106,8 @@ fn each_contract_input_selects_its_checks() {
         ("crates/kestrike-tools/src/chaos_judges", &judged),
         ("crates/kestrike-tools/src/chaos_harness/run.rs", &judged),
         ("crates/kestrike-tools/src/chaos_contract/run.rs", &judged),
-        (
-            "crates/kestrike-tools/src/chaos_contracts/run.rs",
-            &vec![Check::Links],
-        ),
-        ("chaos/tests/runs/fixture/run.json", &contract),
+        ("crates/kestrike-tools/src/chaos_contracts/run.rs", &judged),
+        ("chaos/tests/runs/fixture/run.json", &both),
         ("chaos/receipts/run/row.json", &both),
         ("chaos/ledger.json", &both),
         ("chaos/project.yaml", &both),
@@ -114,21 +117,21 @@ fn each_contract_input_selects_its_checks() {
         ("chaos/project.yaml.example", &contract),
         ("chaos/READINESS.md.bak", &contract),
         ("chaos/survey.md", &contract),
-        ("chaos/runs/run/run.json", &contract),
+        ("chaos/runs/run/run.json", &both),
         ("crates/plain.rs", &vec![]),
-        (CONTROLS, &vec![Check::Judges]),
+        (CONTROLS, &both),
         (
             &CONTROLS.replace("controls.rs", "controls_tests.rs"),
             &vec![],
         ),
     ] {
-        assert_eq!(&selected(path, Held::default()), expected, "{path}");
+        assert_eq!(&on_contract(path, Held::default()), expected, "{path}");
     }
     let unheld = Held {
         judges: false,
         ..Held::default()
     };
-    assert_eq!(selected(CONTROLS, unheld), []);
+    assert_eq!(on_contract(CONTROLS, unheld), [Check::Contract]);
     assert_eq!(
         argv(Check::Contract),
         [
@@ -148,8 +151,6 @@ fn each_contract_input_selects_its_checks() {
     );
 }
 
-/// Each source the judges' test reads beside the controls runs it at a tip that holds it and not
-/// elsewhere, and a file beside them that it does not read runs nothing.
 #[test]
 fn each_rust_source_beside_the_controls_runs_the_judges_test_of_a_tip_that_holds_it() {
     let crate_ = "crates/campaign-supervisor/src";
@@ -160,14 +161,26 @@ fn each_rust_source_beside_the_controls_runs_the_judges_test_of_a_tip_that_holds
     for (path, held) in [
         (
             format!("{crate_}/campaign/seeds/required.rs"),
-            vec![Check::Judges],
+            vec![Check::Contract, Check::Judges],
         ),
-        (format!("{crate_}/campaign/seeds.rs"), vec![Check::Judges]),
-        (format!("{crate_}/protocol/summary.rs"), vec![Check::Judges]),
+        (
+            format!("{crate_}/campaign/seeds.rs"),
+            vec![Check::Contract, Check::Judges],
+        ),
+        (
+            format!("{crate_}/protocol/summary.rs"),
+            vec![Check::Contract, Check::Judges],
+        ),
         (format!("{crate_}/campaign/seeds/pen.rs"), vec![]),
     ] {
-        assert_eq!(selected(&path, Held::default()), held, "{path}");
-        assert_eq!(selected(&path, unheld), [], "{path}");
+        assert_eq!(on_contract(&path, Held::default()), held, "{path}");
+        assert_eq!(
+            on_contract(&path, unheld),
+            held.into_iter()
+                .filter(|c| *c != Check::Judges)
+                .collect::<Vec<_>>(),
+            "{path}"
+        );
     }
 }
 
