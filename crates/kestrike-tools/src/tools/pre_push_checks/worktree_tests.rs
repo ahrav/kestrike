@@ -3303,9 +3303,11 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
                 | Check::Suite
                 | Check::LinksSelfTest
                 | Check::TlaCheck
+                | Check::Contract
         );
+        let anywhere = row.check == Check::Contract;
         assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
-        assert!(!placed(row.check, false), "{:?}", row.check);
+        assert_eq!(placed(row.check, false), anywhere, "{:?}", row.check);
     }
 }
 

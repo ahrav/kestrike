@@ -1,0 +1,235 @@
+//! The cases run [`Refusing`] over the process's registered allocator, which in this test
+//! executable is `heap::Counting`: under `heap::limited` it returns null for a request above the
+//! thread's limit before it reaches the system allocator.
+
+use std::alloc::{GlobalAlloc, Layout};
+use std::io::Read as _;
+
+use super::{EXHAUSTED, Refusing, arm};
+use crate::heap::limited;
+
+/// `Registered` forwards `GlobalAlloc` calls to the test executable's registered allocator.
+struct Registered;
+
+// SAFETY: each method passes its arguments to the function of `std::alloc` of the same name, whose
+// contract is that of the registered allocator.
+unsafe impl GlobalAlloc for Registered {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        unsafe { std::alloc::alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        unsafe { std::alloc::alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        unsafe { std::alloc::realloc(block, layout, size) }
+    }
+
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        unsafe { std::alloc::dealloc(block, layout) }
+    }
+}
+
+fn page() -> Layout {
+    Layout::from_size_align(4096, 8).expect("a layout")
+}
+
+/// The armed case calls [`arm`] only in a forked child, so the parent stays unarmed. Each result
+/// passes through `black_box`, so the optimizer keeps the call it comes from.
+#[test]
+fn an_unarmed_allocator_gives_its_caller_the_null_of_each_entry_point() {
+    use std::hint::black_box;
+
+    let heap = Refusing(Registered);
+    let small = Layout::from_size_align(16, 8).expect("a layout");
+    // SAFETY: each layout has a nonzero size. A block reaches `realloc` and `dealloc` only where
+    // its pointer is non-null, and is released once under the layout it was last granted with.
+    let nulls = limited(64, || unsafe {
+        let block = black_box(heap.alloc(small));
+        let whole = black_box(heap.alloc(black_box(page())));
+        let zeroed = black_box(heap.alloc_zeroed(black_box(page())));
+        let grown =
+            (!block.is_null()).then(|| black_box(heap.realloc(block, small, black_box(4096))));
+        let nulls = [
+            block.is_null(),
+            whole.is_null(),
+            zeroed.is_null(),
+            grown.is_some_and(|grown| grown.is_null()),
+        ];
+        for extra in [whole, zeroed] {
+            if !extra.is_null() {
+                heap.dealloc(extra, page());
+            }
+        }
+        match grown {
+            Some(grown) if !grown.is_null() => heap.dealloc(grown, page()),
+            Some(_) => heap.dealloc(block, small),
+            None => {}
+        }
+        nulls
+    });
+    assert_eq!(nulls, [false, true, true, true]);
+    // SAFETY: `page()` has nonzero size. `heap` releases a non-null `block` exactly once with the
+    // same layout.
+    let granted = unsafe {
+        let block = black_box(heap.alloc(black_box(page())));
+        if !block.is_null() {
+            heap.dealloc(block, page());
+        }
+        !block.is_null()
+    };
+    assert!(granted, "the same request is granted with the limit lifted");
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Entry {
+    Alloc,
+    Zeroed,
+    Realloc,
+}
+
+/// `ended` forks under a limit of 64 bytes. The child puts `sink` on descriptor `on`, marks each
+/// descriptor of `closed` as closed at the start, arms the allocator and asks a [`Refusing`] for
+/// a page through `entry`. `ended` gives the child's exit status: 2 or 120 from the armed
+/// allocator, 97 where the child's setup failed, 98 or 99 where the allocator returned.
+fn ended(
+    sink: &impl std::os::fd::AsRawFd,
+    on: libc::c_int,
+    closed: &[usize],
+    entry: Entry,
+) -> Option<i32> {
+    let heap = Refusing(Registered);
+    let small = Layout::from_size_align(16, 8).expect("a layout");
+    let sink = sink.as_raw_fd();
+    // SAFETY: If `heap.alloc(small)` returns a non-null pointer, the parent releases the block
+    // exactly once with its original layout.
+    // The child of the fork calls `dup2`, atomic stores, `arm` (one `OnceLock` store of a
+    // constant), the allocator, which handles the over-limit request on the armed refusal path
+    // before it reaches the system allocator, and `_exit`. Each is safe in the child of a process
+    // with other threads.
+    let child = limited(64, || unsafe {
+        let block = heap.alloc(small);
+        let child = libc::fork();
+        if child == 0 {
+            if block.is_null() || libc::dup2(sink, on) != on {
+                libc::_exit(97);
+            }
+            for fd in closed {
+                super::CLOSED[*fd].store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            arm(EXHAUSTED);
+            let got = match entry {
+                Entry::Alloc => heap.alloc(page()),
+                Entry::Zeroed => heap.alloc_zeroed(page()),
+                Entry::Realloc => heap.realloc(block, small, 4096),
+            };
+            libc::_exit(if std::hint::black_box(got).is_null() {
+                98
+            } else {
+                99
+            });
+        }
+        if !block.is_null() {
+            heap.dealloc(block, small);
+        }
+        child
+    });
+    assert!(child > 0, "the fork");
+    exit_of(child)
+}
+
+/// `exit_of` waits for `child` and gives its exit status, or `None` where a signal ended it.
+fn exit_of(child: libc::pid_t) -> Option<i32> {
+    let mut status = 0;
+    loop {
+        // SAFETY: `waitpid` writes one integer behind the pointer, which points to `status`.
+        let waited = unsafe { libc::waitpid(child, &raw mut status, 0) };
+        if waited == child {
+            break;
+        }
+        let error = std::io::Error::last_os_error();
+        assert_eq!(error.raw_os_error(), Some(libc::EINTR), "the wait: {error}");
+    }
+    libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status))
+}
+
+fn read(mut reader: std::io::PipeReader) -> String {
+    let mut line = String::new();
+    reader.read_to_string(&mut line).expect("the line is read");
+    line
+}
+
+/// Under a limit of address space the frozen script ends with [`EXHAUSTED`] on standard error and
+/// the exit status 2 (Python 3.9.25, a ledger of 120 MiB under 150,000 and 300,000 KiB).
+#[test]
+fn an_armed_allocator_ends_the_process_with_the_script_s_line_at_a_null() {
+    for entry in [Entry::Alloc, Entry::Zeroed, Entry::Realloc] {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        assert_eq!(
+            ended(&writer, libc::STDERR_FILENO, &[], entry),
+            Some(2),
+            "{entry:?}"
+        );
+        drop(writer);
+        assert_eq!(read(reader), EXHAUSTED, "{entry:?}");
+    }
+    assert_eq!(
+        EXHAUSTED,
+        "validate_contract: the check itself failed and decided nothing: MemoryError: \n"
+    );
+}
+
+/// The script's `print(file=sys.stderr)` writes on standard output where `sys.stderr` is `None`
+/// and nowhere where both streams are.
+#[test]
+fn an_armed_allocator_writes_where_the_script_s_print_does_for_a_closed_stream() {
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    assert_eq!(
+        ended(&writer, libc::STDOUT_FILENO, &[2], Entry::Alloc),
+        Some(2)
+    );
+    drop(writer);
+    assert_eq!(read(reader), EXHAUSTED);
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    assert_eq!(
+        ended(&writer, libc::STDOUT_FILENO, &[1, 2], Entry::Alloc),
+        Some(2)
+    );
+    drop(writer);
+    assert_eq!(read(reader), "");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_armed_allocator_whose_line_cannot_be_written_ends_120() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full opens");
+    assert_eq!(
+        ended(&full, libc::STDERR_FILENO, &[], Entry::Alloc),
+        Some(120)
+    );
+}
+
+/// Under Python 3.9.25 and `LC_ALL=zh_TW.EUC-TW`, the interpreter of each frozen script writes
+/// its path configuration and `LookupError: unknown encoding: EUC-TW` on standard error and
+/// exits 1 (row `codec.contract.euc-tw`).
+#[test]
+fn a_root_names_a_codeset_in_its_own_line_unless_the_interpreter_ends_at_it() {
+    use crate::chaos_contract::locale::Unknown;
+
+    let named =
+        |codeset: &str| super::unstarted(super::NAME, "validator", &Unknown(codeset.to_owned()));
+    let (line, fixed) = named("X-NONE");
+    let owed =
+        "chaos-validate-contract: the validator holds no codec for the locale's codeset X-NONE\n";
+    assert_eq!((line.as_str(), fixed), (owed, None));
+    let (text, fixed) = named("EUC-TW");
+    assert!(text.starts_with("Python path configuration:\n"), "{text}");
+    let named = "\nLookupError: unknown encoding: EUC-TW\n\nCurrent thread 0x";
+    assert!(text.contains(named), "{text}");
+    assert!(text.ends_with(" (most recent call first):\n<no Python frame>\n"));
+    assert_eq!(fixed, Some(1));
+}
