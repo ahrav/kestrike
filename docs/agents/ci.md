@@ -3119,10 +3119,9 @@ require:
   `cargo test -p kestrike-tools --lib -- selector::`. The admission's row is
   the hook's already built image, with the tip's worktree as the checkout.
   Admission and its census run from that image; the build stays in the pushing checkout. On a host
-  that is not Linux the hook prints a line for the admission's row and does
-  not run it, since the admission runs on Linux alone, so a writer
-  there runs `bash scripts/tool.sh verify-receipts admit` on a Linux host
-  before the push;
+  that is not Linux the hook prints the admission command. Run that command
+  on Linux at the same tip, keeping the announced `--base BASE` when present.
+  Admission compares invariant text only when the command names a base;
 - the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
   change under `verification/verus/` or to a source its inventory names. The
   row is the pushing checkout's tool on the tip's tree: it starts the image the
@@ -3132,8 +3131,11 @@ require:
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, or a file at or under `crates/kestrike-tools/src/`. The hook parses registry dependencies with the
-  checker's parser. A refused registry selects the check for every nonempty
-  diff. The row is the pushing
+  checker's parser. Exact path selection applies when the pushed Git tree
+  holds each dependency as a regular blob at its written path. A refused
+  registry or a dependency without that proof selects the check for every
+  nonempty diff. This covers a change to the target of a model or anchor alias.
+  The row is the pushing
   checkout's tool on the tip's tree: it starts the image the hook runs with the
   tip's worktree as the checkout. The registry, the models and the cited code
   come from the tip; the TLC case catalog and parser and the readers of a cited
@@ -3318,8 +3320,8 @@ require:
   descriptor that closes on exec. Each selected Cargo row inherits the lock:
   its child clears close-on-exec for that descriptor before exec. Other
   children of the tool close the descriptor on exec. The lock belongs to the
-  open file description. It lasts until the tool explicitly unlocks it or the
-  last holder closes its descriptor. The cleanup below determines which
+  open file description. An explicit unlock through any copy releases it for
+  all holders; otherwise it lasts until the last copy closes. The cleanup below determines which
   release applies.
   Before `cargo` starts the row requires that the file it holds is the
   entry `pre-push.lock` of the resolved build directory, by device and
@@ -3695,7 +3697,9 @@ require:
   `verification/tlc/expected.json` declares the case catalog and binds the lane,
   and the runner’s recovery test reads `verification/obligations.json`. The
   verifier integration cases start the built receipt verifier. The launcher
-  path selects the row as a hook input. The verifier's sources stand under `crates/kestrike-tools/src/verify_receipts/` and
+  path selects the row because the judge's launcher replay runs it in the
+  tip's worktree. That replay builds or reuses the worktree's own `target/tools`.
+  The verifier's sources stand under `crates/kestrike-tools/src/verify_receipts/` and
   `crates/kestrike-tools/src/control_text/` and in the roots
   `crates/kestrike-tools/src/tools/verify_receipts*`. These
   files select the row at tips that hold the runner module. A failure includes
@@ -3762,7 +3766,8 @@ interpreter's installation, so a file beside the program at the pushed tip and
 the `PYTHON*` variables have no effect on them. The test selection's check,
 the receipt admission, receipt replay, links check and Verus reconciliation start
 as the hook's own image, as `/proc/self/exe <worktree> select-tests check`,
-`/proc/self/exe <worktree> verify-receipts admit`, `/proc/self/exe <worktree> chaos-receipt-replay`,
+`/proc/self/exe <worktree> verify-receipts admit [--base BASE]`,
+`/proc/self/exe <worktree> chaos-receipt-replay`,
 `/proc/self/exe <worktree> model-links check` and
 `/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges
 start as `python3 -I -B`. Each check starts with the
@@ -3917,7 +3922,8 @@ paths, `narrate/rules.rs`, the history sources, the `site.path` file of each
 escape whose fix is not delivered, and, for a model reference, the `tla/` and
 `quint/` models, the TLC configurations and the Quint case modules. After
 moving or renaming such a file, run `bash scripts/tool.sh verify-receipts admit`
-yourself; CI runs the selection and reconciliation checks on every PR.
+yourself when the hook does not run admission. Use the same comparison base
+when the hook announces one. CI runs the selection and reconciliation checks on every PR.
 
 A tip's checks hold the admission only where the tip holds the tool's root,
 `crates/kestrike-tools/src/tools/verify_receipts.rs`: the row is the hook's own
