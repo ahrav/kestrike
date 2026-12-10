@@ -7007,8 +7007,12 @@ fn searched(
 }
 
 /// `host_spawns` holds where this host's C library and linkage start a command named by a path
-/// through `posix_spawn`, with a working directory where `directed` holds: the answer of the
-/// detection `spawned` uses. A static link that linker arguments alone select reads as dynamic.
+/// through `posix_spawn` and hand a file the kernel refuses with `ENOEXEC` to no shell, with a
+/// working directory where `directed` holds: the answer of the detection `spawned` uses. A static
+/// link that linker arguments alone select reads as dynamic. A case makes the start by one
+/// candidate each where `host_spawns` holds alone: `spawned` makes that start on no other host,
+/// and a C library that hands such a file to `/bin/sh` would run the text of a row that expects
+/// `ENOEXEC`.
 fn host_spawns(directed: bool) -> bool {
     let mut command = Command::new("/bin/true");
     if directed {
@@ -7090,9 +7094,12 @@ fn the_skip_starts_the_first_program_around_overlong_entries_the_refusal_turns_a
             let (done, seen) = searched("tool", &path, super::Overlong::Skipped, spawns, None);
             let done = done.unwrap_or_else(|error| panic!("{row}: the skip starts: {error}"));
             assert!(done.status.success(), "{row}: {:?}", done.status);
+            let ran = done.stdout.split(|&byte| byte == b'\n').next();
             assert!(
                 done.stdout == printed,
-                "{row}: another program ran, or the child's PATH is another than the one given"
+                "{row}: the program {:?} ran where {named:?} stands first, or the child's PATH is \
+                 another than the one given",
+                String::from_utf8_lossy(ran.unwrap_or_default())
             );
             assert_eq!(seen, given, "{row}: the other backend made the start");
             let (kept, seen) = searched("tool", &path, super::Overlong::Refused, spawns, None);
@@ -7106,6 +7113,7 @@ fn the_skip_starts_the_first_program_around_overlong_entries_the_refusal_turns_a
                 );
             } else {
                 let kept = kept.unwrap_or_else(|error| panic!("{row}: {error}"));
+                assert!(kept.status.success(), "{row}: {:?}", kept.status);
                 assert!(kept.stdout == printed, "{row}");
                 assert_eq!(seen, given, "{row}: the other backend made the kept start");
             }
@@ -7118,7 +7126,9 @@ fn the_skip_starts_the_first_program_around_overlong_entries_the_refusal_turns_a
 /// gives its candidate, which the kernel answers with `ENAMETOOLONG`, an error that ends the
 /// search at that candidate: the settings ran, and the program of the entry behind stays
 /// unstarted. The last row holds an entry and a name of `PATH_MAX - 1` bytes together, the
-/// longest candidate the kernel starts, behind a skipped entry.
+/// longest candidate the kernel starts, behind a skipped entry. Each row compares the programs
+/// the settings ran on: the candidate tried on the start by one candidate each, the bare name on
+/// the hook path.
 #[test]
 fn the_skip_takes_an_entry_of_path_max_bytes_and_tries_one_a_byte_shorter() {
     use std::ffi::OsStr;
@@ -7133,6 +7143,16 @@ fn the_skip_takes_an_entry_of_path_max_bytes_and_tries_one_a_byte_shorter() {
         for spawns in backends(false) {
             let row = format!("{length} {spawns}");
             let (done, calls) = searched(name, &path, super::Overlong::Skipped, spawns, None);
+            let tried = if skipped {
+                named.clone()
+            } else {
+                Path::new(&entry).join(name)
+            };
+            let given = if spawns {
+                tried.into_os_string()
+            } else {
+                name.into()
+            };
             if skipped {
                 let done = done.unwrap_or_else(|error| panic!("{row}: {error}"));
                 assert!(done.status.success(), "{row}: {:?}", done.status);
@@ -7140,8 +7160,8 @@ fn the_skip_takes_an_entry_of_path_max_bytes_and_tries_one_a_byte_shorter() {
             } else {
                 let error = done.expect_err("the kernel refuses the candidate's length");
                 assert_eq!(error.raw_os_error(), Some(libc::ENAMETOOLONG), "{row}");
-                assert_eq!(calls.len(), 1, "{row}: the candidate was tried");
             }
+            assert_eq!(calls, [given], "{row}: the other backend made the start");
         }
     }
     let fits = "./".repeat((bound - 1 - name.len()) / 2);
@@ -7149,7 +7169,7 @@ fn the_skip_takes_an_entry_of_path_max_bytes_and_tries_one_a_byte_shorter() {
     let long = "e".repeat(bound);
     let path = joined(&[OsStr::new(&long), OsStr::new(&fits)]);
     for spawns in backends(true) {
-        let (done, _) = searched(
+        let (done, calls) = searched(
             name,
             &path,
             super::Overlong::Skipped,
@@ -7163,14 +7183,24 @@ fn the_skip_takes_an_entry_of_path_max_bytes_and_tries_one_a_byte_shorter() {
             format!("{fits}{name}"),
             "{spawns}"
         );
+        let given = if spawns {
+            format!("{fits}{name}")
+        } else {
+            name.to_owned()
+        };
+        assert_eq!(
+            calls,
+            [std::ffi::OsString::from(given)],
+            "{spawns}: the other backend made the start"
+        );
     }
 }
 
 /// A search path of overlong entries alone fails with `ENAMETOOLONG` under the skip, ahead of the
 /// settings, so the start builds no command and reaches no child: the program that stands in
 /// the test's own directory and in the directory the settings would name leaves no marker. The
-/// refusal answers the one-entry path with `ENOENT` behind one call of the settings, and a
-/// longer one with its fixed words.
+/// refusal answers the one-entry path with `ENOENT` behind one call of the settings, on the bare
+/// name, and a longer one with its fixed words.
 #[test]
 fn a_search_path_of_overlong_entries_alone_fails_with_enametoolong_under_the_skip() {
     use std::ffi::OsStr;
@@ -7195,7 +7225,7 @@ fn a_search_path_of_overlong_entries_alone_fails_with_enametoolong_under_the_ski
             let error = done.expect_err("the refusal starts nothing either");
             if entries.len() == 1 {
                 assert_eq!(error.raw_os_error(), Some(libc::ENOENT), "{row}");
-                assert_eq!(calls.len(), 1, "{row}");
+                assert_eq!(calls, ["tool-of-the-skip"], "{row}");
             } else {
                 assert_eq!(error.to_string(), super::OVERLONG, "{row}");
                 assert!(calls.is_empty(), "{row}");

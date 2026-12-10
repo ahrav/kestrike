@@ -483,6 +483,10 @@ fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuse
                 "{row}"
             );
             assert!(!stands(&marker), "{row}: the refused start ran the program");
+            assert!(
+                !stands(&directory.join("ran")),
+                "{row}: a shell ran the text under the refused start"
+            );
         } else {
             let status = other
                 .expect("the default rule starts the program of a plain PATH")

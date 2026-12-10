@@ -101,13 +101,13 @@ pub fn attempt(
     judged(entry, &step, number, &test, status, &out)
 }
 
-/// # Panics
-///
-/// `summaries` panics if `output` contains a surrogate. [`decoded`] returns valid UTF-8 text.
+/// The lines of `output` that open with `test result:`, split at the breaks of
+/// [`Text::line_ranges`]. An `output` that holds a surrogate gives no summary; [`decoded`] returns
+/// none.
 pub(crate) fn summaries(output: &Text) -> Vec<Text> {
-    let whole = output
-        .to_str()
-        .expect("a lossy UTF-8 decoding holds no surrogate");
+    let Some(whole) = output.to_str() else {
+        return Vec::new();
+    };
     output
         .line_ranges()
         .map(|range| &whole[range])

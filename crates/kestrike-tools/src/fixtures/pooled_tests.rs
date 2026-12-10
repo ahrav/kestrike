@@ -460,7 +460,7 @@ fn the_pool_lookup_passes_over_overlong_path_entries() {
     let one = scratch.0.join("one").into_os_string();
     let two = scratch.0.join("two").into_os_string();
     let long = OsString::from("x".repeat(libc::PATH_MAX as usize));
-    let other = OsString::from("/nonexistent");
+    let other = scratch.0.join("missing").into_os_string();
     let looked = |entries: &[&OsString]| {
         let entries: Vec<&OsStr> = entries.iter().map(|entry| entry.as_os_str()).collect();
         executable(OsStr::new("q"), Some(&entries.join(OsStr::new(":"))))
@@ -477,8 +477,11 @@ fn the_pool_lookup_passes_over_overlong_path_entries() {
     }
     for alone in [&[&long][..], &[&long, &long]] {
         let refused = looked(alone);
-        let words = "q: File name too long (os error 36)";
-        assert_eq!(refused, Err(words.into()), "{} entries", alone.len());
+        let words = format!(
+            "q: {}",
+            std::io::Error::from_raw_os_error(libc::ENAMETOOLONG)
+        );
+        assert_eq!(refused, Err(words), "{} entries", alone.len());
     }
 }
 

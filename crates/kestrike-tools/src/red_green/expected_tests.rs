@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-use super::{expect_streams, unframed};
+use super::{NAMED, QUOTED, expect_streams, unframed};
 use crate::red_green::evidence::{Readings, STREAMS};
 use crate::red_green::options::Options;
 use crate::red_green::reasons::tests::options;
@@ -11,6 +11,12 @@ use crate::text::Text;
 const TEST: &str = "storage::device::table_tests::a_poll_reports_each_completion_once";
 const EXPECT: &str = "a poll counts that completion as delivered";
 const TWO_LINES: &str = "first payload line\nsecond payload line";
+const CHILD: &str = "restart::a_child_case";
+
+/// The quoted block of [`CHILD`]'s standard output that holds `lines`.
+fn block(lines: &str) -> String {
+    format!("{}{CHILD}\n{lines}", QUOTED[0])
+}
 
 fn readings(outputs: Vec<(&str, Vec<u8>)>) -> Readings {
     let output = |stream: &str| {
@@ -119,23 +125,91 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         ),
         (
             format!("| running 1 test\n| {EXPECT}\n| test result: FAILED. 0 passed; 1 failed\n"),
-            format!("\0\n{EXPECT}\n\0\n"),
+            format!("| running 1 test\n| {EXPECT}\n| test result: FAILED. 0 passed; 1 failed\n"),
         ),
         (
-            format!("| ---- {TEST} stdout ----\r\n| {EXPECT}\r\n"),
-            format!("\0\n{EXPECT}\r\n"),
+            block(&format!(
+                "| running 1 test\n| {EXPECT}\n| test result: FAILED. 0 passed; 1 failed\n"
+            )),
+            format!("\0\n\0\n{EXPECT}\n\0\n\0\n"),
         ),
         (
-            "| stack backtrace:\n|    0: f\n| after\n|    1: g\n".to_owned(),
-            "\0\n\0\nafter\n   1: g\n".to_owned(),
+            block(&format!(
+                "| test {CHILD} ... FAILED\n| ---- {CHILD} stdout ----\n|     {CHILD}\n\
+                 | thread '{CHILD}' (7) panicked at src/a.rs:9:5:\n| {EXPECT}"
+            )),
+            format!("\0\n\0\n\0\n\0\n\0\n{EXPECT}"),
         ),
         (
-            "x\n| first payload line\n| second payload line\n| \n|\ny\n".to_owned(),
-            format!("x\n{TWO_LINES}\n\n|\ny\n"),
+            block(&format!(
+                "| test {TEST} ... FAILED\n| ---- {TEST} stdout ----\n|     {TEST}\n"
+            )),
+            format!("\0\ntest {TEST} ... FAILED\n---- {TEST} stdout ----\n    {TEST}\n\0\n"),
         ),
         (
-            "| | failures:\n |failures:\n|failures:\n | failures:\n".to_owned(),
-            "| failures:\n |failures:\n|failures:\n | failures:\n".to_owned(),
+            format!("test {CHILD} ... FAILED\n    {CHILD}\n"),
+            format!("test {CHILD} ... FAILED\n    {CHILD}\n"),
+        ),
+        (
+            format!(
+                "{}{CHILD}\n| first payload line\n{}{CHILD}\n| second payload line\n",
+                QUOTED[0], QUOTED[1]
+            ),
+            "\0\nfirst payload line\n\0\n\0\nsecond payload line\n\0\n".to_owned(),
+        ),
+        (
+            block("| a\u{b}| b\r\n| c\r| d\u{2028}| \n| x\u{85}| test result: ok\n"),
+            "\0\na\u{b}b\r\nc\rd\u{2028}\nx\u{85}test result: ok\n\0\n".to_owned(),
+        ),
+        (
+            block("| a\u{b}b\n| c\n"),
+            "\0\n\0\n| a\u{b}b\n| c\n".to_owned(),
+        ),
+        (block("| a\u{b}\n"), "\0\n\0\n| a\u{b}\n".to_owned()),
+        (block("| a\r\r\n"), "\0\n\0\n| a\r\r\n".to_owned()),
+        (
+            block("| a\u{b}\u{b}| b\n"),
+            "\0\n\0\n| a\u{b}\u{b}| b\n".to_owned(),
+        ),
+        (block("\u{b}| a\n"), "\0\n\0\n\u{b}| a\n".to_owned()),
+        (
+            block("| a\r| \r\n| \n|\n| b\n"),
+            "\0\na\r\r\n\n\0\n|\n| b\n".to_owned(),
+        ),
+        (
+            block("| first payload line\nsecond payload line\n| failures:\n"),
+            "\0\nfirst payload line\n\0\nsecond payload line\n| failures:\n".to_owned(),
+        ),
+        (
+            format!(
+                "stack backtrace:\n   0: f\n{}|    1: g\n| stack backtrace:\n|    0: h\n   1: i\n",
+                block("")
+            ),
+            "\0\n\0\n\0\n   1: g\n\0\n\0\n\0\n   1: i\n".to_owned(),
+        ),
+        (
+            format!("{}{CHILD}\r\n| failures:\r\n| x\r\n", QUOTED[1]),
+            "\0\n\0\nx\r\n\0\n".to_owned(),
+        ),
+        (
+            format!(
+                "{}\n| failures:\nquoted stdin of {CHILD}\n| failures:\n {}{CHILD}\n| failures:\n",
+                QUOTED[0], QUOTED[0]
+            ),
+            format!(
+                "{}\n| failures:\nquoted stdin of {CHILD}\n| failures:\n {}{CHILD}\n| failures:\n",
+                QUOTED[0], QUOTED[0]
+            ),
+        ),
+        (
+            block(&format!(
+                "| {}a::b\n| | test a::b ... ok\n| test a::b ... ok\n",
+                QUOTED[0]
+            )),
+            format!(
+                "\0\n{}a::b\n| test a::b ... ok\ntest a::b ... ok\n\0\n",
+                QUOTED[0]
+            ),
         ),
     ]);
     for (output, expected) in rows {
@@ -162,6 +236,15 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         Text::from("\0\n"),
         "a byte outside UTF-8 stands under `.*`"
     );
+    let quoted = unframed(
+        b"quoted stdout of t\xff\n| ---- t\xff stdout ----\n| ---- t\xfe stdout ----\n| \xff",
+        &Text::from(TEST),
+    );
+    assert_eq!(
+        quoted,
+        bytes(b"\0\n\0\n---- t\xfe stdout ----\n\xff"),
+        "a header names a test ID outside UTF-8"
+    );
     let dotted = unframed(
         b"---- a.b stdout ----\n---- axb stdout ----\n",
         &Text::from("a.b"),
@@ -171,6 +254,24 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         Text::from("\0\n---- axb stdout ----\n"),
         "a dot of the test ID stands for itself"
     );
+}
+
+/// A header whose test ID holds [`NAMED`] bytes gives its block the shapes of that ID, and the quoted
+/// lines of a header with one byte more each become a NUL.
+#[test]
+fn a_block_of_a_test_id_past_the_bound_keeps_no_line() {
+    let lines = format!("| {EXPECT}\n| failures:\n| \n");
+    for (length, kept) in [(NAMED, EXPECT), (NAMED + 1, "\0")] {
+        let long = "m".repeat(length);
+        let output = format!("{}{long}\n| test {long} ... ok\n{lines}{EXPECT}", QUOTED[0]);
+        let found = unframed(output.as_bytes(), &Text::from(TEST));
+        let blank = if length > NAMED { "\0" } else { "" };
+        assert_eq!(
+            found,
+            Text::from(format!("\0\n\0\n{kept}\n\0\n{blank}\n\0\n{EXPECT}")),
+            "{length}"
+        );
+    }
 }
 
 /// A test ID of 120,000 bytes, longer than the regex crate's default size limit admits, frames its own
@@ -238,27 +339,78 @@ fn expect_streams_lists_the_streams_whose_kept_lines_hold_the_text() {
         ),
         (
             "a quoted summary line",
-            stdout("| test result: FAILED. 0 passed; 1 failed; 0 ignored\n"),
+            stdout(&block(
+                "| test result: FAILED. 0 passed; 1 failed; 0 ignored\n",
+            )),
             b"test result: FAILED",
             &[],
         ),
         (
+            "a summary line behind the prefix outside a block",
+            stdout("| test result: FAILED. 0 passed; 1 failed; 0 ignored\n"),
+            b"| test result: FAILED",
+            &["stdout"],
+        ),
+        (
+            "the quoted test's own result line",
+            stdout(&block(&format!("| test {CHILD} ... FAILED\n"))),
+            b"a_child_case ... FAILED",
+            &[],
+        ),
+        (
+            "the quoted test's own panic header",
+            stdout(&block(&format!(
+                "| thread '{CHILD}' (7) panicked at src/a.rs:9:5:\n"
+            ))),
+            b"a_child_case",
+            &[],
+        ),
+        (
             "two lines across quoted lines",
-            stdout("| first payload line\n| second payload line\n"),
+            stdout(&block("| first payload line\n| second payload line\n")),
             TWO_LINES.as_bytes(),
             &["stdout"],
         ),
         (
             "two lines across a quoted framing line",
-            stdout("| first payload line\n| failures:\n| second payload line\n"),
+            stdout(&block(
+                "| first payload line\n| failures:\n| second payload line\n",
+            )),
             TWO_LINES.as_bytes(),
             &[],
         ),
         (
+            "two lines across two blocks",
+            stdout(&format!(
+                "{}{CHILD}\n| first payload line\n{}{CHILD}\n| second payload line\n",
+                QUOTED[0], QUOTED[1]
+            )),
+            TWO_LINES.as_bytes(),
+            &[],
+        ),
+        (
+            "two lines across the end of a block",
+            stdout(&block("| first payload line\nsecond payload line\n")),
+            TWO_LINES.as_bytes(),
+            &[],
+        ),
+        (
+            "a header and the line behind it",
+            stdout(&block("| first payload line\n")),
+            b"a_child_case\nfirst payload line",
+            &[],
+        ),
+        (
             "a quoted line with its prefix",
-            stdout("| first payload line\n"),
+            stdout(&block("| first payload line\n")),
             b"| first payload line",
             &[],
+        ),
+        (
+            "a text across a break the quoted test printed",
+            stdout(&block("| first payload line\u{b}| second payload line\n")),
+            "first payload line\u{b}second payload line".as_bytes(),
+            &["stdout"],
         ),
         (
             "the code points before a non-ASCII one",
