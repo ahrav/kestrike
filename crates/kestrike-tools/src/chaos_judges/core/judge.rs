@@ -16,7 +16,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd as _, BorrowedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer};
 use crate::chaos_contract::locale;
@@ -24,14 +24,14 @@ use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
 use crate::judges;
 use crate::python;
-use crate::text::text;
+use crate::text::{TryPiece, text, try_format, try_text};
 use crate::tools::chaos_validate_contract::{fallible, reserve, short};
 
 use super::evidence::{Evidence, FRAMES, Frames};
 use super::interpreter;
 use super::read::{class_of, created_under, read_regular, removed_under, words_of};
 use super::receipt::{Judged, KEY, LIBRARY, Start, receipt_for, receipt_place, stamp_now};
-use super::values::{cut, fault, held, named, quoted, shown, string};
+use super::values::{cut, fault, held, quoted, string, try_named, try_quoted, try_shown};
 use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, ReadError, Verdict, parse};
 
 /// The ledger section a judge's row stands in.
@@ -184,9 +184,10 @@ fn columns(set: Option<&OsStr>, terminal: Option<u16>) -> usize {
     columns.saturating_sub(2)
 }
 
-fn unreadable(class: &str, words: &Text) -> Verdict {
-    let detail = text!("chaos/ledger.json is unreadable: ", class, ": ", words);
-    Verdict::new(INVALID, detail)
+fn unreadable(class: &str, words: impl TryPiece) -> Verdict {
+    try_text!("chaos/ledger.json is unreadable: ", class, ": ", words)
+        .map(|detail| Verdict::new(INVALID, detail))
+        .unwrap_or_else(Verdict::from)
 }
 
 /// `rows_of` reads the ledger `<top>/chaos/ledger.json` and gives the row `row_id` of `section` and the
@@ -212,17 +213,22 @@ pub fn rows_of(
 /// `subscripted` gives `row["id"]` as the script's interpreter evaluates it, with the words of its
 /// `KeyError` or `TypeError`.
 fn subscripted(row: &Value) -> Result<&Value, Verdict> {
-    let words = match row {
-        Value::Object(row) => {
-            return row
-                .get("id")
-                .ok_or_else(|| unreadable("KeyError", &"'id'".into()));
-        }
-        Value::Array(_) => "list indices must be integers or slices, not str".to_owned(),
-        Value::String(_) => "string indices must be integers".to_owned(),
-        other => format!("'{}' object is not subscriptable", python::type_name(other)),
-    };
-    Err(unreadable("TypeError", &Text::from(words)))
+    match row {
+        Value::Object(row) => row.get("id").ok_or_else(|| unreadable("KeyError", "'id'")),
+        Value::Array(_) => Err(unreadable(
+            "TypeError",
+            "list indices must be integers or slices, not str",
+        )),
+        Value::String(_) => Err(unreadable("TypeError", "string indices must be integers")),
+        other => Err(unreadable(
+            "TypeError",
+            try_text!(
+                "'",
+                python::type_name(other),
+                "' object is not subscriptable"
+            )?,
+        )),
+    }
 }
 
 /// `rows_under` is [`rows_of`] where the script's interpreter opens the ledger as the descriptor
@@ -233,7 +239,14 @@ fn rows_under(
     row_id: &Text,
     descriptor: usize,
 ) -> Result<(Object, Vec<Object>), Verdict> {
-    let path = top.join("chaos").join("ledger.json");
+    let mut path = PathBuf::new();
+    path.try_reserve_exact(
+        top.as_os_str()
+            .len()
+            .saturating_add("/chaos/ledger.json".len()),
+    )?;
+    path.push(top);
+    path.push("chaos/ledger.json");
     let read = read_regular(None, &path, LEDGER_BYTES);
     let data = read.map_err(|error| match error {
         ReadError::Memory => fault("MemoryError: "),
@@ -244,13 +257,14 @@ fn rows_under(
     })?;
     let ledger = parse(&data).map_err(|error| match error {
         error if error.memory() => fault("MemoryError: "),
-        error => unreadable(error.class(), &Text::from(error.to_string())),
+        error => error
+            .try_words()
+            .map(|words| unreadable(error.class(), words))
+            .unwrap_or_else(Verdict::from),
     })?;
-    let type_error = |words: String| unreadable("TypeError", &Text::from(words));
-    let key_error = |name: &str| unreadable("KeyError", &Text::from(format!("'{name}'")));
     drop(data);
     let Value::Object(mut ledger) = ledger else {
-        return Err(type_error("the ledger is no JSON object".to_owned()));
+        return Err(unreadable("TypeError", "the ledger is no JSON object"));
     };
     let mut rows_in = |name: &str| -> Result<Option<Vec<Object>>, Verdict> {
         let Some(listed) = ledger.remove(name) else {
@@ -261,15 +275,18 @@ fn rows_under(
             Value::Object(map) if map.is_empty() => Vec::new(),
             Value::String(text) if text.is_empty() => Vec::new(),
             Value::Object(_) | Value::String(_) => {
-                return Err(type_error("string indices must be integers".into()));
+                return Err(unreadable("TypeError", "string indices must be integers"));
             }
             other => {
                 let kind = python::type_name(&other);
-                return Err(type_error(format!("'{kind}' object is not iterable")));
+                return Err(unreadable(
+                    "TypeError",
+                    try_text!("'", kind, "' object is not iterable")?,
+                ));
             }
         };
         let mut checked = Vec::new();
-        fallible(|| checked.try_reserve_exact(rows.len())).map_err(|_| fault("MemoryError: "))?;
+        checked.try_reserve_exact(rows.len())?;
         for row in rows {
             subscripted(&row)?;
             let Value::Object(row) = row else {
@@ -292,14 +309,19 @@ fn rows_under(
             .map(|row| held(row, "id"))
     };
     let keyed = |name: &str, rows: &Option<Vec<Object>>| {
-        let rows = rows.as_ref().ok_or_else(|| key_error(name))?;
+        let Some(rows) = rows else {
+            return Err(unreadable("KeyError", try_text!("'", name, "'")?));
+        };
         let unhashable = rows.iter().find_map(|row| match held(row, "id") {
             Value::Array(_) => Some("list"),
             Value::Object(_) => Some("dict"),
             _ => None,
         });
         match unhashable {
-            Some(kind) => Err(type_error(format!("unhashable type: '{kind}'"))),
+            Some(kind) => Err(unreadable(
+                "TypeError",
+                try_text!("unhashable type: '", kind, "'")?,
+            )),
             None => Ok(()),
         }
     };
@@ -309,28 +331,47 @@ fn rows_under(
     };
     keyed(section.name(), judged)?;
     keyed("scenarios", &scenarios)?;
-    let twice = |id: &&Value| {
-        ids()
-            .filter(|other| python::same(id, other))
-            .nth(1)
-            .is_some()
-    };
-    if let Some(shared) = ids().filter(twice).map(named).min() {
+    let mut shared = None;
+    for id in ids() {
+        let mut seen = false;
+        for other in ids() {
+            if python::try_same(id, other)? {
+                if seen {
+                    let name = try_named(id)?;
+                    if shared.as_ref().is_none_or(|earlier| name < *earlier) {
+                        shared = Some(name);
+                    }
+                    break;
+                }
+                seen = true;
+            }
+        }
+    }
+    if let Some(shared) = shared {
         let rule = " to more than one row";
-        let detail = text!("chaos/ledger.json gives the id ", quoted(&shared), rule);
+        let detail = try_text!(
+            "chaos/ledger.json gives the id ",
+            try_quoted(&shared)?,
+            rule
+        )?;
         return Err(Verdict::new(INVALID, detail));
     }
     let rows = judged.as_deref().unwrap_or_default();
     let named_row = |row: &Object| string(held(row, "id")) == Some(row_id);
     let Some(at) = rows.iter().position(named_row) else {
-        let place = format!(" under {} in chaos/ledger.json", section.name());
         return Err(Verdict::new(
             INVALID,
-            text!("no row ", quoted(row_id), place),
+            try_text!(
+                "no row ",
+                try_quoted(row_id)?,
+                " under ",
+                section.name(),
+                " in chaos/ledger.json"
+            )?,
         ));
     };
     let row = match section {
-        Section::Scenarios => rows[at].clone(),
+        Section::Scenarios => rows[at].try_clone()?,
         Section::Invariants => invariants
             .expect("the judged section exists")
             .swap_remove(at),
@@ -375,19 +416,25 @@ fn decided(
         _ => None,
     };
     if let Some(kind) = unhashable {
-        return Err(fault(&format!("TypeError: unhashable type: '{kind}'")));
+        return Err(fault(&try_format(format_args!(
+            "TypeError: unhashable type: '{kind}'"
+        ))?));
     }
-    let named_by_run = |row: &Object| python::same(held(row, "id"), names);
-    parts.scenario = scenarios.into_iter().find(named_by_run);
+    for row in scenarios {
+        if python::try_same(held(&row, "id"), names)? {
+            parts.scenario = Some(row);
+            break;
+        }
+    }
     if let Some(problem) = evidence.problem() {
-        return Err(problem.clone());
+        return Err(problem.try_clone()?);
     }
     let Some(scenario) = &parts.scenario else {
-        let detail = text!(
+        let detail = try_text!(
             "run.json names scenario ",
-            shown(names),
+            try_shown(names)?,
             ", which the ledger lacks"
-        );
+        )?;
         return Err(Verdict::new(INVALID, detail));
     };
     evidence.check(scenario)?;
@@ -399,12 +446,12 @@ fn decided(
                 _ => false,
             };
             if !listed {
-                let detail = text!(row_id, " does not apply to scenario ", named(id));
+                let detail = try_text!(row_id, " does not apply to scenario ", try_named(id)?)?;
                 return Err(Verdict::new(INVALID, detail));
             }
         }
         Section::Scenarios if string(id) != Some(row_id) => {
-            let detail = text!("the evidence is a run of ", shown(id));
+            let detail = try_text!("the evidence is a run of ", try_shown(id)?)?;
             return Err(Verdict::new(INVALID, detail));
         }
         Section::Scenarios => {}

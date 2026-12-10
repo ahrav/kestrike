@@ -2,10 +2,11 @@
 //! names a parameter that a sweep ignores.
 
 use crate::json::{Integer, Object, Text};
-use crate::text::{strip_str, text};
-use crate::tools::chaos_validate_contract::fallible;
+use crate::text::{strip_str, try_join_str, try_text};
 
-use super::values::{Count, fault, held, member, named, natural, object, shown, string, whole};
+use super::values::{
+    Count, held, member, object, string, try_named, try_natural, try_shown, whole,
+};
 use super::{INVALID, Verdict};
 
 pub const COUNT_PREFIX: &str = "count_";
@@ -42,7 +43,7 @@ pub fn is_digest(text: &Text) -> bool {
 /// `minimum` accepts integers of at least 1. For any other value, it returns an `INVALID` verdict
 /// quoting the value.
 pub fn minimum(row: &Object, group: &str, key: &str) -> Result<Count, Verdict> {
-    minimum_under(row, group, &Text::from(key))
+    minimum_under(row, group, &try_text!(key)?)
 }
 
 /// `minimum_under` is [`minimum`] for a key of any code points.
@@ -53,14 +54,15 @@ pub fn minimum(row: &Object, group: &str, key: &str) -> Result<Count, Verdict> {
 pub fn minimum_under(row: &Object, group: &str, key: &Text) -> Result<Count, Verdict> {
     let value = object(held(row, group)).and_then(|group| group.get_text(key));
     let value = value.unwrap_or(&crate::json::Value::Null);
-    natural(value).filter(|floor| *floor >= 1).ok_or_else(|| {
-        let (id, value) = (named(held(row, "id")), shown(value));
-        let rule = ": a minimum is an integer of at least 1";
-        Verdict::new(
-            INVALID,
-            text!(id, ": ", group, ".", key, " is ", value, rule),
-        )
-    })
+    if let Some(floor) = try_natural(value)?.filter(|floor| *floor >= 1) {
+        return Ok(floor);
+    }
+    let (id, value) = (try_named(held(row, "id"))?, try_shown(value)?);
+    let rule = ": a minimum is an integer of at least 1";
+    Err(Verdict::new(
+        INVALID,
+        try_text!(id, ": ", group, ".", key, " is ", value, rule)?,
+    ))
 }
 
 /// A weighted row names a profile more than once, and `scenario_profiles` keeps every name of
@@ -85,32 +87,40 @@ pub fn scenario_profiles(scenario: &Object) -> Result<Vec<String>, Verdict> {
             return Ok(profiles);
         }
     }
-    let id = named(held(scenario, "id"));
+    let id = try_named(held(scenario, "id"))?;
     let rule = ": load.reference names no profile set before its first `;`";
-    Err(Verdict::new(INVALID, text!(id, rule)))
+    Err(Verdict::new(INVALID, try_text!(id, rule)?))
 }
 
 pub(super) fn push_name(names: &mut Vec<String>, name: &str) -> Result<(), Verdict> {
     let mut copy = String::new();
-    fallible(|| {
-        names.try_reserve(1)?;
-        copy.try_reserve_exact(name.len())
-    })
-    .map_err(|_| fault("MemoryError: "))?;
+    names.try_reserve(1)?;
+    copy.try_reserve_exact(name.len())?;
     copy.push_str(name);
     names.push(copy);
     Ok(())
 }
 
 pub fn distinct(profiles: &[String]) -> Vec<String> {
-    try_distinct(profiles).expect("space for the profile list")
+    let Ok(names) = distinct_with(profiles, |names, name| {
+        names.push(name.to_owned());
+        Ok::<(), std::convert::Infallible>(())
+    });
+    names
 }
 
 pub fn try_distinct(profiles: &[String]) -> Result<Vec<String>, Verdict> {
+    distinct_with(profiles, push_name)
+}
+
+fn distinct_with<E>(
+    profiles: &[String],
+    mut append: impl FnMut(&mut Vec<String>, &str) -> Result<(), E>,
+) -> Result<Vec<String>, E> {
     let mut kept = Vec::new();
     for profile in profiles {
         if !kept.contains(profile) {
-            push_name(&mut kept, profile)?;
+            append(&mut kept, profile)?;
         }
     }
     Ok(kept)
@@ -125,9 +135,12 @@ pub fn try_distinct(profiles: &[String]) -> Result<Vec<String>, Verdict> {
 /// [`LOAD_KEYS`] fails any requirement for a count: a `count_` prefix, a suffix satisfying
 /// [`is_count_key`], and a nonnegative integer value.
 pub fn scenario_counts(scenario: &Object) -> Result<Object, Verdict> {
-    let id = || named(held(scenario, "id"));
+    let id = || try_named(held(scenario, "id"));
     let Some(load) = object(held(scenario, "load")) else {
-        return Err(Verdict::new(INVALID, text!(id(), ": load is no object")));
+        return Err(Verdict::new(
+            INVALID,
+            try_text!(id()?, ": load is no object")?,
+        ));
     };
     let mut counts = Object::new();
     for (name, value) in load.iter() {
@@ -140,10 +153,10 @@ pub fn scenario_counts(scenario: &Object) -> Result<Object, Verdict> {
             .filter(|key| is_count_key(key));
         let amount = whole(value).filter(|&amount| *amount >= Integer::from(0u64));
         let (Some(key), Some(_)) = (key, amount) else {
-            let (value, keys) = (shown(value), LOAD_KEYS.join(", "));
+            let (value, keys) = (try_shown(value)?, try_join_str(", ", LOAD_KEYS)?);
             let rule = " or count_<key> with a whole number of at least 0";
-            let detail = text!(
-                id(),
+            let detail = try_text!(
+                id()?,
                 ": load.",
                 name,
                 " is ",
@@ -151,10 +164,10 @@ pub fn scenario_counts(scenario: &Object) -> Result<Object, Verdict> {
                 "; a load parameter is one of ",
                 keys,
                 rule
-            );
+            )?;
             return Err(Verdict::new(INVALID, detail));
         };
-        counts.insert(key, value.clone());
+        counts.try_insert(try_text!(key)?, value.try_clone()?)?;
     }
     Ok(counts)
 }
