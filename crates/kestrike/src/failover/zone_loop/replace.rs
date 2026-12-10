@@ -24,6 +24,12 @@
 //!   request's failed creates. A create spends one write and one call of the tick's budget.
 //!   `Reconciler::create_attempt` returns `Stale` before the provider call once the shard record holds the receipt's
 //!   generation. The receipt keeps the issued token for the operator to settle.
+//! - SETTLE-AFTER-REFUSAL (`failover::loss`): for an issued receipt whose layout `Provider::admits` refuses,
+//!   `Reconciler::create_attempt` calls `Provider::settle`. The read takes the create's place in the step's
+//!   budget and in the `create_settle_us` wait before the next call for the same request and attempt. A read
+//!   that returns a volume advances the step as a create does. A read that returns `Ok(None)` raises the attempt
+//!   and waits `Reason::Settling`. A `SettleError` raises the alarm `Reason::Step` with `ReconcileError::Settle`
+//!   on each tick that reads, and the receipt stays issued.
 //! - VERIFY-BEFORE-NAMING: `add_spare` and `flip_to` follow, in the same step, the survey's listing of the replacement
 //!   as available, its record's check as unused for its attaching host, that host's check as live and admitted by the
 //!   directory, and a fresh attachment listing that `attachments::check` admits for the host's instance alone
@@ -87,7 +93,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
 use crate::failover::loss::{
-    CreateError, Decision, Health, Phase, Provider, Receipt, Request, decide,
+    CreateError, Decision, Health, Phase, Provider, Receipt, Request, SettleError, decide,
 };
 use crate::failover::reconcile::{Flip, ReconcileError, StandbyGate, unused};
 use crate::failover::records::{
@@ -107,7 +113,7 @@ use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
 
 /// This loop's last provider call for one shard's replacement request: the attempt, the call's time, and the
-/// request's failed creates.
+/// count of the request's calls that raised the attempt, a failed create or a settling read of zero volumes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Create {
     request: Request,
@@ -134,6 +140,8 @@ pub enum Replaced {
     Decided(Decision),
     /// The provider's reply to a create under the receipt's token.
     Created(Result<(), CreateError>),
+    /// The answer of `Provider::settle` for the receipt's issued token (SETTLE-AFTER-REFUSAL).
+    Settled(Result<Option<VolumeId>, SettleError>),
     /// `Reconciler::latch` wrote the correlated hold over the pending receipt.
     Latched,
     /// The replacement's attach event, before its attach request.
@@ -151,10 +159,12 @@ pub enum Replaced {
     Rejected,
 }
 
-/// The provider `create_attempt` calls, which keeps the reply of that call.
+/// `Sent` preserves the provider's result so `ZoneLoop` can report the call separately from the reconciler's
+/// verdict.
 struct Sent<'a, P> {
     provider: &'a mut P,
     reply: Option<Result<(), CreateError>>,
+    settled: Option<Result<Option<VolumeId>, SettleError>>,
 }
 
 impl<P: Provider> Provider for Sent<'_, P> {
@@ -166,6 +176,12 @@ impl<P: Provider> Provider for Sent<'_, P> {
 
     fn admits(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
         self.provider.admits(layout)
+    }
+
+    fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        let settled = self.provider.settle(token, layout);
+        self.settled = Some(settled);
+        settled
     }
 }
 
@@ -394,13 +410,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut sent = Sent {
             provider: effects,
             reply: None,
+            settled: None,
         };
         let admitted = (receipt.request, receipt.attempt);
         let created = (self.reconciler).create_attempt(gate, admitted, others, &mut sent);
-        let reply = sent.reply;
-        if let Some(reply) = reply {
-            let failed = u32::from(reply == Err(CreateError::Failed));
-            let failures = last.map_or(0, |last| last.failures).saturating_add(failed);
+        let (reply, settled) = (sent.reply, sent.settled);
+        if reply.is_some() || settled.is_some() {
+            let raised = reply == Some(Err(CreateError::Failed)) || settled == Some(Ok(None));
+            let failures = last
+                .map_or(0, |last| last.failures)
+                .saturating_add(u32::from(raised));
             let create = Create {
                 request: receipt.request,
                 attempt: receipt.attempt,
@@ -408,6 +427,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 failures,
             };
             self.creates.insert(shard, create);
+        }
+        if let Some(reply) = reply {
             self.telemetry.events.created(&reply);
         }
         let verdict = match created {
@@ -416,7 +437,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(ReconcileError::Create(CreateError::Failed)) => Verdict::Wait(Reason::Settling),
             Err(error) => self.failed(error),
         };
-        (verdict, reply.map(Replaced::Created))
+        let replaced = reply
+            .map(Replaced::Created)
+            .or(settled.map(Replaced::Settled));
+        (verdict, replaced)
     }
 
     /// Writes the replacement's attach event for `host` after a read of the shard record, in this call, that holds

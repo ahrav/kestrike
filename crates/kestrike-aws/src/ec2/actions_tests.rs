@@ -2,7 +2,7 @@ use std::io::{self, ErrorKind};
 use std::time::{Duration, Instant};
 
 use kestrike::failover::attachments::InstanceId;
-use kestrike::failover::loss::{CreateError, Provider};
+use kestrike::failover::loss::{CreateError, Provider, SettleError};
 use kestrike::failover::reconcile::{Detachable, Reconciler, Relisted};
 use kestrike::failover::records::{
     AttachmentEvent, CreationSource, EventKind, Host, Layout, Lineage, MIN_ERA, Namespace, Reach,
@@ -446,6 +446,308 @@ fn admits_reports_the_refusal_of_a_layout_the_volume_spec_does_not_hold() {
     assert_eq!(adapter.admits(&layout_of(29)), Err(floor));
     assert_eq!(adapter.admits(&layout_of(30)), Ok(()));
     assert_eq!(replay.count(), 0);
+}
+
+const SETTLE_BODY: &str = "Action=DescribeVolumes&Version=2016-11-15&Filter.1.Name=tag%3Akestrike%3Acreate-token&Filter.1.Value.1=000102030405060708090a0b0c0d0e0f-00000007-00000002-00000001";
+
+const NARROW_TAG: &str = "131071999/5/4/100";
+
+/// A layout that leaves a volume of `spec()` one payload unit, which `holds` refuses; its tag is `NARROW_TAG`.
+fn narrow() -> Layout {
+    Layout {
+        units: (500 << 18) - 1,
+        ..LAYOUT
+    }
+}
+
+/// The lines of the one volume that `page`, the token fixture, lists.
+fn listed_volume(page: &str) -> &str {
+    let open = "<volumeSet>\n";
+    let from = page.find(open).unwrap() + open.len();
+    let to = page.find("    </volumeSet>").unwrap();
+    &page[from..to]
+}
+
+/// One request, filtered by the token tag alone, returns the listed volume in each volume state, under
+/// another KMS key, beside another tag and with an empty `nextToken`. A create of the same layout sends
+/// zero requests.
+#[test]
+fn a_settling_read_returns_the_one_volume_a_create_of_the_token_makes() {
+    let created = VolumeId::new(CREATED).unwrap();
+    let page = fixture("describe-volumes-token.xml");
+    assert!(actions(&Replay::default()).admits(&narrow()).is_err());
+    let other = "<item><key>Name</key><value>cache</value></item>";
+    let mut pages = vec![
+        (
+            "an empty next token",
+            page.replace("</volumeSet>", "</volumeSet><nextToken/>"),
+        ),
+        (
+            "another tag",
+            page.replace("<tagSet>", &format!("<tagSet>{other}")),
+        ),
+        (
+            "another key",
+            page.replace("EXAMPLE</kmsKeyId>", "OTHER</kmsKeyId>"),
+        ),
+    ];
+    for state in [
+        "creating",
+        "available",
+        "in-use",
+        "deleting",
+        "deleted",
+        "error",
+    ] {
+        pages.push((state, page.replace(">available<", &format!(">{state}<"))));
+    }
+    for (name, page) in pages {
+        let replay = Replay::new([ok(&page)]);
+        let mut adapter = actions(&replay);
+        assert_eq!(adapter.settle(TOKEN, narrow()), Ok(Some(created)), "{name}");
+        assert_eq!(
+            adapter.create(TOKEN, narrow()),
+            Err(CreateError::Unknown),
+            "{name}"
+        );
+        let sent = replay.sent();
+        assert_eq!(sent.len(), 1, "{name}");
+        assert_eq!(sent[0].body, SETTLE_BODY, "{name}");
+    }
+}
+
+/// A complete reply whose `volumeSet` holds zero items reads `Ok(None)` after one request.
+#[test]
+fn a_settling_read_of_a_complete_empty_listing_shows_no_volume() {
+    let page = fixture("describe-volumes-token.xml");
+    let volume = listed_volume(&page);
+    for (name, empty) in [
+        ("an empty set", page.replace(volume, "")),
+        (
+            "an empty element",
+            page.replace(
+                &format!("<volumeSet>\n{volume}    </volumeSet>"),
+                "<volumeSet/>",
+            ),
+        ),
+    ] {
+        assert!(!empty.contains(CREATED), "{name}");
+        let replay = Replay::new([ok(&empty)]);
+        assert_eq!(actions(&replay).settle(TOKEN, narrow()), Ok(None), "{name}");
+        let sent = replay.sent();
+        assert_eq!(sent.len(), 1, "{name}");
+        assert_eq!(sent[0].body, SETTLE_BODY, "{name}");
+    }
+}
+
+/// Two listed volumes, and one volume that differs from the create's in zone, token tag, layout tag, size,
+/// IOPS, type, encryption, Multi-Attach or volume ID, read `Ambiguous` after one request. The same page reads
+/// `Ambiguous` for a layout of another tag and under a spec of another size.
+#[test]
+fn a_settling_read_is_ambiguous_for_several_volumes_and_for_one_a_create_would_not_make() {
+    let page = fixture("describe-volumes-token.xml");
+    let volume = listed_volume(&page);
+    let next = TOKEN.replace("-00000001", "-00000002");
+    let token_key = "<key>kestrike:create-token</key>";
+    let layout_key = "<key>kestrike:layout</key>";
+    let token_tag = format!("<item>{token_key}<value>{TOKEN}</value></item>");
+    let layout_tag = format!("<item>{layout_key}<value>{NARROW_TAG}</value></item>");
+    let id = format!("<volumeId>{CREATED}</volumeId>");
+    let zone = "<availabilityZone>us-east-1a</availabilityZone>";
+    let cases = [
+        (
+            "two volumes",
+            page.replace(volume, &format!("{volume}{volume}")),
+        ),
+        (
+            "two volumes of two names",
+            page.replace(
+                volume,
+                &format!("{volume}{}", volume.replace(CREATED, VOLUME)),
+            ),
+        ),
+        (
+            "another zone",
+            page.replace(zone, &zone.replace("1a", "1b")),
+        ),
+        (
+            "a zone name this one begins",
+            page.replace(zone, &zone.replace("1a", "1ab")),
+        ),
+        ("no zone", page.replace(zone, "")),
+        ("another token", page.replace(TOKEN, &next)),
+        ("a longer token", page.replace(TOKEN, &format!("{TOKEN}0"))),
+        (
+            "no token tag",
+            page.replace(token_key, "<key>kestrike:token</key>"),
+        ),
+        (
+            "two token tags",
+            page.replace("<tagSet>", &format!("<tagSet>{token_tag}")),
+        ),
+        (
+            "a token tag with no value",
+            page.replace(&format!("<value>{TOKEN}</value>"), ""),
+        ),
+        ("another layout", page.replace(NARROW_TAG, "64/5/4/100")),
+        (
+            "no layout tag",
+            page.replace(layout_key, "<key>kestrike:shape</key>"),
+        ),
+        (
+            "two layout tags",
+            page.replace("<tagSet>", &format!("<tagSet>{layout_tag}")),
+        ),
+        ("no tags", page.replace("tagSet>", "tags>")),
+        ("another size", page.replace("<size>500<", "<size>501<")),
+        ("another iops", page.replace("<iops>16000<", "<iops>16001<")),
+        ("another type", page.replace(">io2<", ">gp3<")),
+        (
+            "unencrypted",
+            page.replace("<encrypted>true<", "<encrypted>false<"),
+        ),
+        (
+            "single attach",
+            page.replace("<multiAttachEnabled>true<", "<multiAttachEnabled>false<"),
+        ),
+        (
+            "no multi-attach field",
+            page.replace("<multiAttachEnabled>true</multiAttachEnabled>", ""),
+        ),
+        ("a bad volume", page.replace(CREATED, "vol-XYZ")),
+        ("no volume", page.replace(&id, "")),
+        ("two volume names", page.replace(&id, &format!("{id}{id}"))),
+    ];
+    for (name, body) in cases {
+        assert_ne!(body, page, "{name}");
+        let replay = Replay::new([ok(&body)]);
+        let outcome = actions(&replay).settle(TOKEN, narrow());
+        assert_eq!(outcome, Err(SettleError::Ambiguous), "{name}");
+        assert_eq!(replay.count(), 1, "{name}");
+    }
+    let replay = Replay::new([ok(&page)]);
+    let other = actions(&replay).settle(TOKEN, LAYOUT);
+    assert_eq!(
+        other,
+        Err(SettleError::Ambiguous),
+        "a layout of another tag"
+    );
+    let replay = Replay::new([ok(&page)]);
+    let sized = VolumeSpec {
+        size_gib: 501,
+        ..spec()
+    };
+    let wider = Layout {
+        units: (501 << 18) - 1,
+        ..LAYOUT
+    };
+    let mut adapter = actions_with(client(replay.clone(), "fake", DEADLINE), sized);
+    assert_eq!(
+        adapter.settle(TOKEN, wider),
+        Err(SettleError::Ambiguous),
+        "a spec of another size"
+    );
+}
+
+/// Each reply other than a 200 `DescribeVolumesResponse` with one `volumeSet` and an absent or empty
+/// `nextToken` reads `Unread` after exactly one request, a continuation token over an empty set included.
+#[test]
+fn every_settling_reply_but_a_complete_listing_is_unread_after_one_request() {
+    let page = fixture("describe-volumes-token.xml");
+    let volume = listed_volume(&page);
+    let mut answers = unusable(&page);
+    for (code, status) in [
+        ("UnauthorizedOperation", 403),
+        ("RequestLimitExceeded", 503),
+        ("InvalidParameterValue", 400),
+        ("InternalError", 500),
+    ] {
+        answers.push((
+            code.to_owned(),
+            Answer::Reply(status, error(code, "refused")),
+        ));
+    }
+    let set = format!("<volumeSet>\n{volume}    </volumeSet>");
+    for (name, body) in [
+        (
+            "a continuation token",
+            page.replace("</volumeSet>", "</volumeSet><nextToken>more</nextToken>"),
+        ),
+        (
+            "a continuation token over an empty set",
+            page.replace(&set, "<volumeSet/><nextToken>more</nextToken>"),
+        ),
+        (
+            "two continuation tokens",
+            page.replace("</volumeSet>", "</volumeSet><nextToken/><nextToken/>"),
+        ),
+        ("no volume set", page.replace(&set, "")),
+        (
+            "two volume sets",
+            page.replace(&set, &format!("{set}{set}")),
+        ),
+        (
+            "a set member of another name",
+            page.replace(&set, "<volumeSet><member/></volumeSet>"),
+        ),
+        (
+            "text in the set",
+            page.replace("<volumeSet>", "<volumeSet>none"),
+        ),
+        (
+            "other root",
+            page.replace("DescribeVolumesResponse", "DescribeVolumeStatusResponse"),
+        ),
+        ("truncated", half(&page).to_owned()),
+        ("error document", error("InternalError", "on a 200")),
+        ("an empty body", String::new()),
+    ] {
+        assert_ne!(body, page, "{name}");
+        answers.push((name.to_owned(), ok(&body)));
+    }
+    for (name, answer) in answers {
+        let replay = Replay::new([answer]);
+        let outcome = actions(&replay).settle(TOKEN, narrow());
+        assert_eq!(outcome, Err(SettleError::Unread), "{name}");
+        assert_eq!(replay.count(), 1, "{name}");
+    }
+}
+
+/// A token outside the `ClientToken` form, or one that holds a character other than an ASCII letter, digit or
+/// hyphen, reads `Unread` with zero requests: `*`, `?` and `\` are the filter's wildcards and escape. A
+/// 64-character token of letters, digits and hyphens is sent as the filter's value.
+#[test]
+fn a_settling_read_sends_only_a_token_that_a_filter_matches_literally() {
+    let long = "a".repeat(65);
+    for token in [
+        "",
+        long.as_str(),
+        "jeton-\u{e9}",
+        "0a*",
+        "0a?b",
+        "0a\\b",
+        "0a b",
+        "0a_b",
+        "0a/b",
+    ] {
+        let replay = Replay::default();
+        let outcome = actions(&replay).settle(token, narrow());
+        assert_eq!(outcome, Err(SettleError::Unread), "{token:?}");
+        assert_eq!(replay.count(), 0, "{token:?}");
+    }
+    let longest = "A1-".repeat(21) + "z";
+    assert_eq!(longest.len(), 64);
+    let page = fixture("describe-volumes-token.xml").replace(TOKEN, &longest);
+    let replay = Replay::new([ok(&page)]);
+    let created = actions(&replay).settle(&longest, narrow());
+    assert_eq!(created, Ok(Some(VolumeId::new(CREATED).unwrap())));
+    let sent = replay.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].param("Filter.1.Name"),
+        Some("tag%3Akestrike%3Acreate-token")
+    );
+    assert_eq!(sent[0].param("Filter.1.Value.1"), Some(longest.as_str()));
 }
 
 /// Each attach reply maps to its outcome after one request naming the pair.
@@ -1427,13 +1729,16 @@ fn a_refusal_code_counts_on_each_4xx_status_and_on_no_other() {
 #[test]
 fn each_action_sends_under_a_deadline_taken_at_its_call() {
     let lost = || Answer::Lost(LostAt::Exchange, ErrorKind::TimedOut);
-    let replay = Replay::new((0..6).map(|_| lost()));
+    let replay = Replay::new((0..8).map(|_| lost()));
     let mut actions = actions(&replay);
     let witness = witness();
     let mut windows = Vec::new();
     for _ in 0..2 {
         let start = Instant::now();
         let _ = actions.create(TOKEN, LAYOUT);
+        windows.push((start, Instant::now()));
+        let start = Instant::now();
+        let _ = actions.settle(TOKEN, narrow());
         windows.push((start, Instant::now()));
         let start = Instant::now();
         let _ = actions.attach(volume(), instance());
@@ -1459,6 +1764,13 @@ fn every_scripted_fault_leaves_a_create_unknown_with_at_most_one_request() {
 }
 
 #[test]
+fn every_scripted_fault_leaves_a_settling_read_unread_with_at_most_one_request() {
+    assert_each_fault_gives(FAULT_DEADLINE, &Err(SettleError::Unread), |client| {
+        actions_with(client, spec()).settle(TOKEN, narrow())
+    });
+}
+
+#[test]
 fn every_scripted_fault_leaves_an_attach_unknown_with_at_most_one_request() {
     assert_each_fault_gives(FAULT_DEADLINE, &AttachReply::Unknown, |client| {
         actions_with(client, spec()).attach(volume(), instance())
@@ -1476,13 +1788,14 @@ fn every_scripted_fault_leaves_a_detach_unknown_with_at_most_one_request() {
 #[test]
 fn each_action_declares_its_body_as_a_form() {
     let lost = || Answer::Lost(LostAt::Exchange, ErrorKind::TimedOut);
-    let replay = Replay::new([lost(), lost(), lost()]);
+    let replay = Replay::new([lost(), lost(), lost(), lost()]);
     let mut actions = actions(&replay);
     let _ = actions.create(TOKEN, LAYOUT);
+    let _ = actions.settle(TOKEN, narrow());
     let _ = actions.attach(volume(), instance());
     let _ = actions.detach(Witness::Ended(&witness()));
     let sent = replay.sent();
-    assert_eq!(sent.len(), 3);
+    assert_eq!(sent.len(), 4);
     for request in &sent {
         let declared: Vec<&str> = request
             .headers
@@ -1515,6 +1828,7 @@ fn a_call_that_finds_no_credentials_is_unknown_and_sends_nothing() {
     );
     let mut actions = actions_with(client, spec());
     assert_eq!(actions.create(TOKEN, LAYOUT), Err(CreateError::Unknown));
+    assert_eq!(actions.settle(TOKEN, narrow()), Err(SettleError::Unread));
     assert_eq!(actions.attach(volume(), instance()), AttachReply::Unknown);
     assert_eq!(
         actions.detach(Witness::Ended(&witness())),
@@ -1525,10 +1839,13 @@ fn a_call_that_finds_no_credentials_is_unknown_and_sends_nothing() {
 
 type Call<W> = fn(&mut VolumeActions<W, Manual>);
 
-fn calls<W: Wire>() -> [(&'static str, Call<W>); 3] {
+fn calls<W: Wire>() -> [(&'static str, Call<W>); 4] {
     [
         ("create", |actions| {
             assert_eq!(actions.create(TOKEN, LAYOUT), Err(CreateError::Unknown));
+        }),
+        ("settle", |actions| {
+            assert_eq!(actions.settle(TOKEN, narrow()), Err(SettleError::Unread));
         }),
         ("attach", |actions| {
             assert_eq!(actions.attach(volume(), instance()), AttachReply::Unknown);

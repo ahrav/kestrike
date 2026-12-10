@@ -35,8 +35,9 @@
 //!   record. A reconciler that restarts reads the receipt: an issued attempt repeats the create under the same token
 //!   and layout, which a [`Provider`] answers with the volume that token created, and a receipt that records the volume
 //!   calls no provider and returns its volume record. A volume record of another value under the returned name refuses
-//!   with the receipt still issued, so every repeat refuses the same way. Two events raise the attempt and so the
-//!   token: a create refused for good with no volume made, [`CreateError::Failed`], and `Reconciler::abandon` after the
+//!   with the receipt still issued, so a retry meets the same conflicting record. Three events raise the attempt
+//!   and so the token: a create refused for good, [`CreateError::Failed`], which made zero volumes; a settling read
+//!   that shows zero volumes under the issued token; and `Reconciler::abandon` after the
 //!   recorded volume is retired on the caller's evidence of its failure. The provider judges each token alone, so a
 //!   reconciler whose receipt read predates another's attempt raise still sends the earlier attempt's token; that
 //!   create makes no volume while the provider retains that token's outcome ([`Provider`]). A provider that forgets a
@@ -49,6 +50,16 @@
 //!   generation's receipt only over a receipt that is not issued, so the receipt keeps the token until the volume it
 //!   made is recorded.
 //!   A create over a receipt that records its volume returns `Stale` once the shard record holds its generation.
+//! - SETTLE-AFTER-REFUSAL: a receipt records a token's volume at most once, and every create the provider
+//!   receives carries a layout [`Provider::admits`] admits. An open receipt of a refused layout stays open
+//!   at its issue. For an issued receipt of a refused layout the create step calls
+//!   [`Provider::settle`], the provider's read of the volumes that carry the receipt's token. The step records
+//!   the one volume that read verifies through the writes a create's volume takes: the conditional create of
+//!   its provisioned record, then the exact-version receipt write of [`Phase::Created`], which
+//!   [`Receipt::succeeds`] admits once for an attempt. A complete read that shows zero volumes under the token
+//!   raises the attempt. A volume that carries the earlier token afterwards stays outside every receipt, as a
+//!   stale attempt's volume does. A failed read, several volumes under the token, and one volume that differs
+//!   from the volume the token's create makes each return [`SettleError`] and leave the receipt issued.
 //! - SINGLE-REACH-LOSS: [`single_reach`] returns [`Decision::Provision`] for a record of `Instance` or `Attached`
 //!   reach only on [`Evidence`] of three forms: `OtherDevice` or `BlankDevice` read by the record's own
 //!   `(g, owner, E)` under its committed label; `Stopped` or `Terminated` for the record's binding, on `Instance`
@@ -291,6 +302,16 @@ pub enum CreateError {
     Failed,
 }
 
+/// Why a provider's read of a token's volumes left the token unsettled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettleError {
+    /// The read failed or its answer was incomplete, so the token's volumes stay unknown.
+    Unread,
+    /// A complete read showed several volumes that carry the token, or one that differs from the volume a create
+    /// under the token for the receipt's layout makes.
+    Ambiguous,
+}
+
 /// The volume provider. A create under a token it has seen returns that token's volume, a volume that failed after
 /// its create included, or `Failed` when that attempt was refused and made no volume, and creates no second volume,
 /// so the receipt records every volume a token made and only `Reconciler::retire` and `Reconciler::abandon` move past
@@ -311,6 +332,18 @@ pub trait Provider {
     /// The provider returns [`LayoutRefusal`] when it refuses `layout` under every token.
     fn admits(&self, _layout: &Layout) -> Result<(), LayoutRefusal> {
         Ok(())
+    }
+
+    /// Reads the volume that a create under `token` for `layout` made, through read requests alone
+    /// (SETTLE-AFTER-REFUSAL). `Ok(Some(volume))` is the one volume that carries `token`, verified as the volume
+    /// such a create makes. `Ok(None)` is a complete read in which zero volumes carry `token`. The create step
+    /// calls `settle` only for an issued token whose layout [`Provider::admits`] refuses.
+    ///
+    /// # Errors
+    ///
+    /// [`SettleError`]. The default body returns [`SettleError::Unread`].
+    fn settle(&mut self, _token: &str, _layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        Err(SettleError::Unread)
     }
 }
 

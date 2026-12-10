@@ -40,6 +40,8 @@ mod loss_replay;
 mod reach;
 #[path = "replay_driver_tests.rs"]
 pub(in crate::failover) mod replay_driver;
+#[path = "reconcile_settle_tests.rs"]
+mod settle;
 #[path = "standbys_replay_tests.rs"]
 mod standbys_replay;
 
