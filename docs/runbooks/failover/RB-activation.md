@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
@@ -442,7 +442,10 @@ and approvals.
   confirm, before this step's deployment evidence is complete, that the build with that digest and the release's target each read
   every version the other writes, in every family (`rollout::compatible` on their declared sets); on a host whose
   deployment record shows that no build that seals a host report has run there, the digest of the build its
-  deployment starts there to seal its first report is one of them.
+  deployment starts there to seal its first report is one of them. The first isolated submission of the
+  GD-13 drill ([RB-rollback](RB-rollback.md#rehearsal-game-day-gd-13)) is the one exception: its deployment
+  evidence is complete with that check recorded as failing by design, so RB-rollback step 2 sends it and the
+  drill observes `Refused(Incompatible)`.
   Confirm too that every process of the host that reads or writes a format family, the report-sealing process and
   each owner process its supervisor starts after a restart or after a replacement of the executable on disk among
   them, runs the reference build or a listed build whose declared set equals the reference build's in every
@@ -479,8 +482,8 @@ and approvals.
   covers the first send and each resend of the release it names, by a `Start`
   ([RB-wave](RB-wave.md) step 2) or a `Rollback` ([RB-rollback](RB-rollback.md) step 2), after the decision as
   before it, and no other release. The proof that the release id, target digest and format list each such send
-  carries, and the deployment revision, the listed hosts, their reported digests and their processes' builds at
-  that send, are the ones this step read: `TBD - BLOCKS EXECUTION` (the
+  carries, and the deployment revision, the listed hosts, their reported digests, their processes' builds and
+  the build each supervisor would start at that send, are the ones this step read: `TBD - BLOCKS EXECUTION` (the
   authorization names the target digest alone,
   `Authorization` in `failover/rollout/gate.rs`, and a gate binds a release id to its whole descriptor only while
   that release is installed). A release whose every entry matches lifts no other step's block.
@@ -493,7 +496,8 @@ and approvals.
   act. If no activation change is proposed, read the
   deployed code that builds the report identity. A new release id, target digest or whole format list needs
   its own format comparison record. Reuse an entry's artifact comparison only when both the digest and listed
-  set are unchanged. When the deployment revision, listed hosts, reported digests or process builds change,
+  set are unchanged. When the deployment revision, listed hosts, reported digests, process builds or the build a supervisor
+  would start change,
   repeat the deployment and compatibility checks before the send, the `Resume` or the move. Part-way through a wave a host can run the
   target in one process and an earlier build in another. A send of the descriptor that the controller's
   evidence shows the gate installed, equal to it in every field, also where a reopened or rebuilt gate holds
@@ -502,13 +506,16 @@ and approvals.
   outside the gate under that descriptor set no new reference build: the
   acceptance that installed the release set each host's. That evidence is `TBD - BLOCKS EXECUTION`: the gate's
   action rows name a release id and a target digest and show no descriptor. The repeated checks admit such a host where each
-  process that reads or writes a format family runs, and its supervisor would start, the release's target or
+  process that reads or writes a format family runs the release's target or
   the build the record shows it ran at that acceptance, the reference build or a listed build with an equal
   set, and the
-  record shows that build and the target compatible in both directions. A process or a supervisor binding
-  outside those builds fails the check. The earlier build is admitted for a process the wave has not
-  restarted: the controller's launch evidence that a restart of the wave starts the target, and the read of
-  the executable a restarted owner runs at its new tenure before that restart counts as done, are
+  record shows that build and the target compatible in both directions. A supervisor bound to that earlier
+  build passes only for a process the wave has not restarted; for an owner the wave restarted, the supervisor
+  starts the target. A restarted owner found on the earlier build fails the check: the pending act is
+  withheld, and an installed wave that still admits is stopped by [RB-emergency-stop](RB-emergency-stop.md),
+  as the end of RB-wave step 2 or RB-rollback step 2 states. A process or a supervisor binding
+  outside those builds fails the check. The controller's launch evidence that a restart of the wave starts
+  the target, and the read of the executable a restarted owner runs at its new tenure, are
   `TBD - BLOCKS EXECUTION`. If a rollout relies on a planned rollback,
   prepare that rollback's format comparison record before starting the rollout. Confirm the actual outgoing
   descriptor and current deployment at each send. **Last deployment check:** the current deployment check
