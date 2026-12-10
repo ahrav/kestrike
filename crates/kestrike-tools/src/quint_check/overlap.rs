@@ -4,14 +4,14 @@
 //! Case construction requires the model text to pass both the scan and the table checks.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::dispatch::{Family, InputTexts, Module};
-use super::mint::{argv_of, model_inputs};
+use super::dispatch::{Family, Module};
+use super::mint::argv_of;
 use super::{Case, CaseFields, Depth, Expected, Refusal, Settings, Traces, forms};
+use crate::fixtures::case::turned;
 use crate::json::{Integer, Value};
 use crate::text::Text;
 use crate::{classes, python};
@@ -29,7 +29,10 @@ pub(super) const FAMILY: Family = Family {
         witness_model: Some("overlap.qnt"),
         cases,
     },
-    inputs,
+    inputs: |case, source| {
+        let bindings = forms::bindings(CONSTANTS, case);
+        forms::framed(case, source, "overlap", &bindings, turned)
+    },
     argv: |case, quint, directory, port, _| argv_of(case, quint, directory, port, "overlap", None),
     binds_traces: Traces::None,
 };
@@ -345,19 +348,4 @@ fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
         cases.push(Case::try_from(f)?);
     }
     Ok(cases)
-}
-
-fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let f = case.fields();
-    let mut bindings = Settings::default();
-    for &(name, default) in CONSTANTS {
-        let value = f
-            .settings
-            .entries()
-            .iter()
-            .find(|(key, _)| key == name)
-            .map_or(default, |(_, value)| value);
-        bindings.insert(name.into(), value.into());
-    }
-    model_inputs(case, source, "overlap", &bindings, &f.extra)
 }

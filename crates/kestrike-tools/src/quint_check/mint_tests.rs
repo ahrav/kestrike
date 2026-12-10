@@ -42,7 +42,7 @@ fn source() -> PathBuf {
 }
 
 fn model() -> String {
-    newlines(include_str!("../../../../quint/mint.qnt").into())
+    crate::text::newlines(include_str!("../../../../quint/mint.qnt").into())
 }
 
 fn generated() -> Vec<Case> {
@@ -361,21 +361,4 @@ fn a_replay_of_a_mint_case_takes_the_input_texts_of_its_tlc_twin() {
         DISPATCH.inputs(&replay, &source()).unwrap(),
         DISPATCH.inputs(&tlc, &source()).unwrap()
     );
-}
-
-#[test]
-fn a_failed_close_of_the_model_stands_in_place_of_its_read() {
-    let root = Scratch::new("mint-close");
-    let path = root.0.join("mint.qnt");
-    let failing = |file: File| {
-        drop(file);
-        Err(io::Error::other("close failed"))
-    };
-    let closed = format!("{}: close failed", path.display());
-    for model in [&b"a\r\nb"[..], b"X\xff"] {
-        std::fs::write(&path, model).unwrap();
-        assert_eq!(read_model(&path, failing).unwrap_err().to_string(), closed);
-    }
-    std::fs::write(&path, b"a\r\nb").unwrap();
-    assert_eq!(read_model(&path, crate::fixtures::close).unwrap(), "a\nb");
 }
