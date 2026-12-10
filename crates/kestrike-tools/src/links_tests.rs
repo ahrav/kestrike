@@ -371,7 +371,9 @@ fn named_model_and_registry_opens_reject_unusable_entries() {
             false
         };
         let Ok(Ok(Some(file))) =
-            super::check::settled(&mut retry, || super::registry::open_model(root, model))
+            super::registry::settled::<_, Text>(&mut retry, crate::process::POLL, || {
+                super::registry::open_model(root, model)
+            })
         else {
             panic!("the model opens after its lease breaks");
         };
@@ -389,7 +391,7 @@ fn named_model_and_registry_opens_reject_unusable_entries() {
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     mkfifo(&registry);
     assert!(matches!(super::registry::read(root, &mut || false),
-        Err(super::check::End::Line(line)) if line == "unreadable verification/models/links.json: not a regular file"));
+        Err(super::registry::End::Line(line)) if line == "unreadable verification/models/links.json: not a regular file"));
 }
 
 #[test]
