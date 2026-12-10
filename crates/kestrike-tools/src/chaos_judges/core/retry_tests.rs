@@ -1,5 +1,8 @@
 //! RLIMIT_DATA bounds allocations in the isolated test process while leaving its executable text
-//! outside the limit. The built tool's recorded case uses RLIMIT_AS at the same byte count.
+//! outside the limit. The built tool's recorded case uses RLIMIT_AS at the recording's byte count,
+//! which is the data limit of the cases that refuse [`Refused::Walk`]. The case that refuses
+//! [`Refused::Copy`] runs under [`COPY_LIMIT`]. Each case compares the judgement with the one
+//! recording: the script's result for a `MemoryError` in its decision.
 
 #![cfg(target_os = "linux")]
 
@@ -22,6 +25,26 @@ const RUN: &str = "cluster-stale-read";
 const ROW: &str = "ks-cluster-link-faults";
 const TOOL: &str = "chaos-judge-validity";
 const RECORDING: &str = include_str!("retry_recorded.json");
+/// The items of the array `filler` that [`prepare`] writes into `sweep-status.json`.
+const FILLER: usize = 10_000_001;
+/// The data limit of the case that refuses [`Refused::Copy`], in bytes. Under it the system
+/// grants the read, the parse and the walk of `sweep-status.json`, refuses the copy's array
+/// before and after the allocator releases its reserve, and grants each read of the digest pass.
+const COPY_LIMIT: u64 = 632_000_000;
+
+/// The request of the validity decision that a case's data limit refuses twice. Both stand in
+/// `Evidence::status`, which parses `sweep-status.json` and copies the parsed value without its
+/// wall-clock members. The file holds [`FILLER`] items in one array.
+#[derive(Clone, Copy, PartialEq)]
+enum Refused {
+    /// The stack of the nesting walk over the parsed status: a reference and a depth for each
+    /// item. The parse runs the walk inside a `fallible` call of its own.
+    Walk,
+    /// The array of the status copy without wall-clock members: a [`Value`] for each item. The
+    /// request returns its error to the decision only on a thread inside `fallible`; on any
+    /// other thread the armed allocator ends the process at the second refusal.
+    Copy,
+}
 
 fn field<'a>(map: &'a Object, key: &str) -> &'a str {
     string(held(map, key)).and_then(Text::to_str).expect(key)
@@ -85,7 +108,11 @@ fn prepare() -> (Run, PathBuf, PathBuf) {
 
 struct Decision<'a> {
     run: &'a Run,
+    refused: Refused,
     refusals: (usize, [usize; 2]),
+    /// The bytes of a [`Value`] for each item of the array the evidence keeps as the status's
+    /// `filler`, which a case of [`Refused::Copy`] reads behind the decision.
+    array: usize,
 }
 
 impl Family for Decision<'_> {
@@ -118,6 +145,20 @@ impl Family for Decision<'_> {
         let read = evidence.read_digests();
         assert!(read.get("sweep-status.json").is_some());
         assert!(read.get("unread.txt").is_none());
+        if self.refused == Refused::Copy {
+            // The evidence keeps a document once its parse and its walk have ended, and gives
+            // a kept document without a request to the allocator. So a status that costs no
+            // byte here shows that both refusals fell behind the walk.
+            let reason = Text::new();
+            let (kept, bytes) =
+                crate::heap::asked(|| evidence.json("sweep-status.json", INVALID, &reason));
+            assert_eq!(bytes, 0);
+            let kept = kept.expect("the evidence keeps the parsed status");
+            let Value::Array(filler) = held(&kept, "filler") else {
+                panic!("the status holds the filler array")
+            };
+            self.array = filler.len() * size_of::<Value>();
+        }
         answer
     }
 }
@@ -159,11 +200,14 @@ fn check_receipt(recorded: &Object, path: &Path, since: &str) {
     );
 }
 
-fn compare(rehash_error: bool) {
+fn compare(rehash_error: bool, refused: Refused) {
     let recorded = object(RECORDING);
     let thread = std::thread::current();
     let name = thread.name().unwrap();
-    let limit = crate::json::line(held(&recorded, "limit_bytes"));
+    let limit = match refused {
+        Refused::Walk => crate::json::line(held(&recorded, "limit_bytes")),
+        Refused::Copy => COPY_LIMIT.to_string(),
+    };
     if std::env::var_os("KESTRIKE_RETRY_CASE").as_deref() != Some(name.as_ref()) {
         let output = Command::new("timeout")
             .args(["--kill-after=5s", "120s", "prlimit"])
@@ -190,7 +234,9 @@ fn compare(rehash_error: bool) {
     let (run, top, path) = prepare();
     let mut family = Decision {
         run: &run,
+        refused,
         refusals: (0, [0; 2]),
+        array: 0,
     };
     let calls = Cell::new(0);
     let hashed = || {
@@ -248,6 +294,10 @@ fn compare(rehash_error: bool) {
     );
     assert_eq!(first, retry);
     assert!(first > 0);
+    if refused == Refused::Copy {
+        assert_eq!(first, FILLER * size_of::<Value>());
+        assert_eq!(first, family.array);
+    }
     eprintln!("{name}: System refused {first} bytes twice under RLIMIT_DATA={limit}");
     assert_eq!(calls.get(), 2);
     assert_eq!(
@@ -273,10 +323,20 @@ fn compare(rehash_error: bool) {
 
 #[test]
 fn a_data_limit_refuses_the_validity_retry_and_files_the_first_read_and_later_digest() {
-    compare(false);
+    compare(false, Refused::Walk);
 }
 
 #[test]
 fn a_rehash_error_after_the_data_limit_refuses_the_retry_leaves_no_receipt() {
-    compare(true);
+    compare(true, Refused::Walk);
+}
+
+/// The status copy reserves its array outside every narrower `fallible` call of the decision, so
+/// the retry's error reaches the judgement only through the `fallible` call around the whole
+/// decision. The judgement then gives the script's result for a `MemoryError` in its decision:
+/// the fault's line, exit 2, and a receipt that binds the files the decision read and the file
+/// that the digest pass alone reads.
+#[test]
+fn a_data_limit_refuses_the_status_copy_twice_and_files_the_recorded_fault_receipt() {
+    compare(false, Refused::Copy);
 }
