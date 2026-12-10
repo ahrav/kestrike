@@ -7,6 +7,7 @@ mod contract_child;
 mod contract_freeze;
 mod contract_host;
 mod harness;
+mod limit_streams;
 mod locale_host;
 mod provenance;
 mod roots;
