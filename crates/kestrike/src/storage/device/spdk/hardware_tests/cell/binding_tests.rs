@@ -7219,6 +7219,15 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
         format_3.replace("nvme.original_driver=nvme", "nvme.original_driver="),
         format_3.replace("instance=i-0123456789abcdef0\n", ""),
         format_3.replace("nvme.capacity=68719476736", "nvme.capacity=68719476736=0"),
+        format_3.replace("boot=6f2a9a1c-0000-4000-8000-000000000001", "boot="),
+        format_3.replace(
+            "boot=6f2a9a1c-0000-4000-8000-000000000001",
+            "boot=6f2a9a1c-0000-4000-8000-00000000000",
+        ),
+        format_3.replace(
+            "boot=6f2a9a1c-0000-4000-8000-000000000001",
+            "boot=6F2A9A1C-0000-4000-8000-000000000001",
+        ),
     ];
     for text in broken {
         std::fs::write(&path, &text).unwrap();
@@ -7242,6 +7251,41 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert!(read().is_err(), "a directory at the record's path");
+}
+
+/// `recorded_serial` checks the stored boot ID's form. It refuses an empty or malformed ID with the record's bytes in place, and returns the stored serial for a well-formed ID of an earlier boot.
+#[test]
+fn recorded_serial_refuses_a_record_whose_stored_boot_id_is_empty_or_malformed() {
+    use super::commands::Owner;
+    let scratch = Scratch::new();
+    let state = scratch.path();
+    let path = mappings_path(state);
+    let binder = Binder::new(Host::system(), state.to_owned());
+    let base = super::exercise_tests::base(state);
+    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
+    super::state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let why = "the mappings record: a stored boot ID that is empty or malformed";
+    let refused = Err(why.to_owned());
+    let damaged = [
+        "",
+        "6f2a9a1c-0000-4000-8000-00000000000",
+        "6F2A9A1C-0000-4000-8000-000000000009",
+        "6f2a9a1c000040008000000000000009",
+    ];
+    for boot in damaged {
+        Record::sample().write(state);
+        rebooted(state, boot);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(super::binding::recorded_serial(state), refused, "{boot:?}");
+        assert_eq!(binder.recorded_serial(), refused, "{boot:?}");
+        let held = super::exercise::serial_held(state, &base);
+        assert_eq!(held.as_ref().map_err(String::as_str), Err(why), "{boot:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{boot:?}");
+    }
+    Record::sample().write(state);
+    rebooted(state, "6f2a9a1c-0000-4000-8000-000000000009");
+    let read = super::binding::recorded_serial(state);
+    assert_eq!(read, Ok(Some(SERIAL.to_owned())), "an earlier boot");
 }
 
 pub(crate) fn restated(path: &std::path::Path, field: &str, value: &str) {

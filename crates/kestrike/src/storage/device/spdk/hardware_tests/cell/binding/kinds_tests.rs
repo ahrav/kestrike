@@ -1243,7 +1243,10 @@ fn the_owner_s_rows(served: bool) {
         for boot in DAMAGED_BOOTS {
             own.write(&cycle.state);
             rebooted(&cycle.state, boot);
-            refused("the mappings record: Boot", boot);
+            refused(
+                "the mappings record: a stored boot ID that is empty or malformed",
+                boot,
+            );
         }
         for instance in DAMAGED_INSTANCES {
             own.write(&cycle.state);
@@ -1295,7 +1298,8 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     let another = |part: &str| Some(format!("the mappings file records another {part}"));
     let unread = Some("the mappings record: Version".to_owned());
     let unheld = "the state directory's device has another serial than the stated one";
-    let damaged = Some("the mappings record: Boot".to_owned());
+    let damaged =
+        Some("the mappings record: a stored boot ID that is empty or malformed".to_owned());
     let foreign = Some("the mappings record: Instance".to_owned());
     type Plant = Box<dyn Fn(&Path)>;
     let wrote = |record: Record| -> Plant { Box::new(move |state| record.write(state)) };

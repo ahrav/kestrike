@@ -126,6 +126,7 @@ impl Stated {
             Err(MappingsError::Boot) if super::boot_id(&mappings.boot) => {
                 Ok((Recorded(nvme.clone()), false))
             }
+            Err(MappingsError::Boot) => Err(format!("the mappings file: {}", super::UNFORMED_BOOT)),
             Err(error) => Err(format!("the mappings file: {error:?}")),
         }
     }
@@ -143,7 +144,7 @@ impl Local {
             Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("the mappings record: {error:?}")),
             Ok(mappings) if !super::boot_id(&mappings.boot) => {
-                Err(format!("the mappings record: {:?}", MappingsError::Boot))
+                Err(format!("the mappings record: {}", super::UNFORMED_BOOT))
             }
             Ok(mappings) => {
                 let shown = self.host().instance_and_boot();

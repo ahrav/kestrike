@@ -36,6 +36,8 @@ const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
 pub(crate) const HANDOFF: &str = "cell-release";
 const HANDOFF_ENTRIES: [&CStr; 3] = [c"mappings", c"mappings.tmp", c"bind.lock"];
+/// The refusal's words for a record whose stored boot ID `boot_id` rejects. A record of another boot stores a well-formed ID.
+const UNFORMED_BOOT: &str = "a stored boot ID that is empty or malformed";
 
 #[derive(Debug)]
 pub(crate) struct OwnerLock(pub(crate) bind::OwnerLock);
@@ -329,6 +331,7 @@ fn standing(
     match check {
         Ok(()) => Ok((Recorded(nvme.clone()), true)),
         Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((Recorded(nvme.clone()), false)),
+        Err(MappingsError::Boot) => Err(format!("the mappings file: {UNFORMED_BOOT}")),
         Err(error) => Err(format!("the mappings file: {error:?}")),
     }
 }
@@ -523,7 +526,7 @@ fn canonical_bdf(bdf: &str) -> bool {
         && (b'0'..=b'7').contains(&bytes[11])
 }
 
-/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. `wc.modules` is empty or a `;`-separated list whose every entry `bind::WcModule::parse` accepts, and `nvme.original_driver` equals `KERNEL_DRIVER`. It returns
+/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. `boot` has the form `boot_id` accepts. `wc.modules` is empty or a `;`-separated list whose every entry `bind::WcModule::parse` accepts, and `nvme.original_driver` equals `KERNEL_DRIVER`. It returns
 /// the serial of `nvme.volume`.
 fn format_3_serial(text: &str) -> Result<String, String> {
     let refused = |why: String| format!("the mappings record of format 3: {why}");
@@ -544,7 +547,7 @@ fn format_3_serial(text: &str) -> Result<String, String> {
     };
     valid(0, &|format| format == "3")?;
     valid(1, &|instance| !instance.is_empty())?;
-    valid(2, &|boot| !boot.is_empty())?;
+    valid(2, &boot_id)?;
     (3..6).try_for_each(|at| value(at).map(drop))?;
     let listed = |modules: &str| {
         modules
@@ -563,6 +566,7 @@ fn format_3_serial(text: &str) -> Result<String, String> {
 
 /// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
 /// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.
+/// A record whose stored boot ID `boot_id` rejects is refused as `UNFORMED_BOOT`.
 pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     let path = bind::mappings_path(state);
     match Mappings::read_regular(&path) {
@@ -574,6 +578,9 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
             format_3_serial(&text).map(Some)
         }
         Err(error) => Err(format!("the mappings record: {error:?}")),
+        Ok(mappings) if !boot_id(&mappings.boot) => {
+            Err(format!("the mappings record: {UNFORMED_BOOT}"))
+        }
         Ok(mappings) => {
             standing(&mappings, Ok(())).map(|(recorded, _)| Some(recorded.serial().to_owned()))
         }
