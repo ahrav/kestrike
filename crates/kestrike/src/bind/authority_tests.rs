@@ -4151,3 +4151,44 @@ fn a_cleanup_behind_a_re_pointed_state_path_removes_the_locked_directory_s_recor
         );
     }
 }
+
+/// The directory check judges the type, owner and mode of the directory the lock holds. The held directory is
+/// moved aside and given a mode that admits its group, and a private stand-in takes its path; an act ahead of the
+/// check's reading of the path puts the held directory back there. The check refuses the held directory by its own
+/// mode, whatever the path named at an earlier reading. A private held directory at its path is admitted.
+#[test]
+fn the_directory_check_judges_the_mode_of_the_directory_the_lock_holds() {
+    use std::os::unix::fs::DirBuilderExt;
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    assert_eq!(
+        setup.lock.check_authority_directory(),
+        Ok(owner),
+        "the control: a private held directory at its path"
+    );
+    let aside = setup.state.with_extension("aside");
+    let stand_in = setup.state.with_extension("stand-in");
+    fs::rename(&setup.state, &aside).unwrap();
+    fs::set_permissions(&aside, fs::Permissions::from_mode(0o770)).unwrap();
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&setup.state)
+        .unwrap();
+    let (state, held, away) = (setup.state.clone(), aside.clone(), stand_in.clone());
+    let ahead = super::replay_control::ahead_of("directoryIdentity", move || {
+        fs::rename(&state, &away).unwrap();
+        fs::rename(&held, &state).unwrap();
+    });
+
+    let checked = setup.lock.check_authority_directory();
+
+    drop(ahead);
+    if aside.exists() {
+        fs::remove_dir(&setup.state).unwrap();
+        fs::rename(&aside, &setup.state).unwrap();
+    } else {
+        fs::remove_dir(&stand_in).unwrap();
+    }
+    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(checked, Err(AdmissionError::StateDirectory));
+}

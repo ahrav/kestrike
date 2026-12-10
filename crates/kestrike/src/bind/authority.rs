@@ -105,10 +105,16 @@ fn hold_name(record: &LocalRecord) -> String {
 /// `/run` and `/var/run`, and returns that user's ID, which `host.key`,
 /// `assignment` and `authority` must carry.
 pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
+    let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
+    admitted_directory(state_dir, &meta)
+}
+
+/// [`authority_directory`]'s rule with the directory's type, owner and mode taken from `meta`; the ancestors and
+/// the canonical form are those of `state_dir`.
+fn admitted_directory(state_dir: &Path, meta: &fs::Metadata) -> Result<u32, AdmissionError> {
     let owner = fs::metadata("/proc/self")
         .map_err(|_| AdmissionError::StateDirectory)?
         .uid();
-    let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
     if meta.uid() != owner || !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
         return Err(AdmissionError::StateDirectory);
     }
@@ -310,12 +316,18 @@ impl OwnerLock {
         Ok(())
     }
 
-    /// `check_authority_directory` requires the state directory path to match the locked directory by device and
-    /// inode.
+    /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory: its type, owner
+    /// and mode are read from the held descriptor, and the state directory's path, read without following a final
+    /// link, must name that directory by device and inode. The answer describes the directory and the path at
+    /// these two reads.
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
-        let owner = authority_directory(self.state_dir())?;
-        let held = fs::metadata(self.state_dir()).and_then(|named| self.directory().is(&named));
-        if !matches!(held, Ok(true)) {
+        let refused = |_| AdmissionError::StateDirectory;
+        let held = self.directory().metadata().map_err(refused)?;
+        let owner = admitted_directory(self.state_dir(), &held)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("directoryIdentity");
+        let named = fs::symlink_metadata(self.state_dir()).map_err(refused)?;
+        if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
             return Err(AdmissionError::StateDirectory);
         }
         Ok(owner)
