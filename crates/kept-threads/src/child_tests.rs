@@ -1853,7 +1853,9 @@ const NO_LISTENER: &str = "premise: the installation adds one filter and returns
 /// leaves the descriptor at that number to its present owner.
 fn listener(filter: &mut [libc::sock_filter]) -> OwnedFd {
     let before = filters();
-    let listener = installed(filter, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER);
+    let flags =
+        libc::SECCOMP_FILTER_FLAG_NEW_LISTENER | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
+    let listener = installed(filter, flags);
     let added = filters();
     let listener = RawFd::try_from(listener).unwrap();
     let names = fs::read_link(format!("/proc/thread-self/fd/{listener}"));
@@ -2052,70 +2054,186 @@ fn a_launchs_pipes_take_no_standard_descriptors_number() {
     });
 }
 
-/// `forged` starts a thread that answers the next call `listener` reports,
-/// a `clone3`: the thread writes `descriptor` into the descriptor word that
-/// the call's block names, leaves both thread ID words as they are and
-/// returns `pid` as the call's result.
-fn forged(
+/// A response to one reported call, or `None` for a call that gets none.
+type Answer = Result<Option<libc::seccomp_notif_resp>, String>;
+
+/// A response that ends the reported call with `val` as its result.
+fn value(val: i64) -> libc::seccomp_notif_resp {
+    libc::seccomp_notif_resp {
+        id: 0,
+        val,
+        error: 0,
+        flags: 0,
+    }
+}
+
+/// `answering` starts a thread that receives, one at a time, the next
+/// `times` calls that `listener` reports. Each must be a call of number
+/// `call`; the thread sends the response `answer` gives for it. At a
+/// reported call of another number the thread sends nothing and returns
+/// an error, which closes `listener`, and the kernel fails the call with
+/// `ENOSYS`.
+fn answering(
     listener: OwnedFd,
-    pid: u32,
-    descriptor: RawFd,
+    call: libc::c_long,
+    times: usize,
+    mut answer: impl FnMut(&libc::seccomp_notif) -> Answer + Send + 'static,
 ) -> std::thread::JoinHandle<Result<(), String>> {
     std::thread::spawn(move || {
-        let failed = |step: &str| format!("{step}: {}", io::Error::last_os_error());
-        let mut reported = libc::pollfd {
-            fd: listener.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let wait = libc::c_int::try_from(REAP.as_millis()).unwrap();
-        // SAFETY: `reported` provides storage for one `pollfd` throughout
-        // the `poll` call.
-        let polled = unsafe { libc::poll(&raw mut reported, 1, wait) };
-        if polled != 1 {
-            return Err(failed("the listener reports no call inside its bound"));
-        }
-        // SAFETY: both records hold integers alone, so all-zero bytes are
-        // a value of each, and the kernel takes a zeroed `seccomp_notif`.
-        let (mut call, mut answer): (libc::seccomp_notif, libc::seccomp_notif_resp) =
-            unsafe { std::mem::zeroed() };
-        // SAFETY: the `ioctl` writes `call`, storage for one
-        // `seccomp_notif`, and `listener` stays open across it.
-        let received = unsafe {
-            libc::ioctl(
-                listener.as_raw_fd(),
-                libc::SECCOMP_IOCTL_NOTIF_RECV,
-                &raw mut call,
-            )
-        };
-        if received != 0 {
-            return Err(failed("the listener gives no call"));
-        }
-        let block = call.data.args[0] as usize as *const u64;
-        // SAFETY: the reported thread of this process stays in its
-        // `clone3` until the answer below. The call's block and the
-        // descriptor word that the block's second word addresses live in
-        // that thread's frame through the call.
-        unsafe {
-            let word = block.add(1).read() as usize as *mut libc::c_int;
-            word.write(descriptor);
-        }
-        answer.id = call.id;
-        answer.val = i64::from(pid);
-        // SAFETY: the `ioctl` reads `answer`, which lives through the
-        // call, and `listener` stays open across it.
-        let sent = unsafe {
-            libc::ioctl(
-                listener.as_raw_fd(),
-                libc::SECCOMP_IOCTL_NOTIF_SEND,
-                &raw mut answer,
-            )
-        };
-        if sent != 0 {
-            return Err(failed("the listener takes no answer"));
+        for _ in 0..times {
+            let failed = |step: &str| format!("{step}: {}", io::Error::last_os_error());
+            let mut reported = libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let wait = libc::c_int::try_from(REAP.as_millis()).unwrap();
+            // SAFETY: `reported` provides storage for one `pollfd`
+            // throughout the `poll` call.
+            let polled = unsafe { libc::poll(&raw mut reported, 1, wait) };
+            if polled != 1 {
+                return Err(failed("the listener reports no call inside its bound"));
+            }
+            // SAFETY: the record holds integers alone, so all-zero bytes
+            // are a value of it, and the kernel takes a zeroed
+            // `seccomp_notif`.
+            let mut notice: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+            // SAFETY: the `ioctl` writes `notice`, storage for one
+            // `seccomp_notif`, and `listener` stays open across it.
+            let received = unsafe {
+                libc::ioctl(
+                    listener.as_raw_fd(),
+                    libc::SECCOMP_IOCTL_NOTIF_RECV,
+                    &raw mut notice,
+                )
+            };
+            if received != 0 {
+                return Err(failed("the listener gives no call"));
+            }
+            if libc::c_long::from(notice.data.nr) != call {
+                return Err(format!(
+                    "the listener reports call {}, not {call}",
+                    notice.data.nr
+                ));
+            }
+            let Some(mut response) = answer(&notice)? else {
+                continue;
+            };
+            response.id = notice.id;
+            // SAFETY: the `ioctl` reads `response`, which lives through
+            // the call, and `listener` stays open across it.
+            let sent = unsafe {
+                libc::ioctl(
+                    listener.as_raw_fd(),
+                    libc::SECCOMP_IOCTL_NOTIF_SEND,
+                    &raw mut response,
+                )
+            };
+            if sent != 0 {
+                return Err(failed("the listener takes no answer"));
+            }
         }
         Ok(())
     })
+}
+
+/// `forging` answers a `clone3` of the thread `caller` of this process
+/// with `pid`. It writes `descriptor` into the descriptor word that the
+/// call's block addresses and, with `thread`, `pid` into the parent's
+/// thread ID word. The child's thread ID word keeps its value.
+fn forging(
+    caller: libc::pid_t,
+    pid: u32,
+    descriptor: RawFd,
+    thread: bool,
+) -> impl FnMut(&libc::seccomp_notif) -> Answer + Send + 'static {
+    move |notice| {
+        if notice.pid != caller.cast_unsigned() {
+            return Err(format!(
+                "thread {} of another process made the call",
+                notice.pid
+            ));
+        }
+        let block = notice.data.args[0] as usize as *const u64;
+        let pid_word = libc::pid_t::try_from(pid).map_err(|error| error.to_string())?;
+        // SAFETY: `answering` checked that the call is a `clone3`, and
+        // `notice.pid` names the thread `caller` of this process. The
+        // listener's filter waits killably once a call is received, so
+        // that thread stays in its `clone3` until the answer, or until a
+        // fatal signal, which also ends this thread. The call's block and
+        // the words it addresses live in that thread's frame through the
+        // call.
+        unsafe {
+            (block.add(1).read() as usize as *mut libc::c_int).write(descriptor);
+            if thread {
+                (block.add(3).read() as usize as *mut libc::pid_t).write(pid_word);
+            }
+        }
+        Ok(Some(value(i64::from(pid))))
+    }
+}
+
+/// `caller` is the calling thread's ID.
+fn caller() -> libc::pid_t {
+    // SAFETY: `gettid` takes no argument and returns the caller's ID.
+    unsafe { libc::gettid() }
+}
+
+/// A listener that expects a `clone3` sends no answer to a reported
+/// `getppid`, writes nothing and closes, and the call fails with
+/// `ENOSYS`. A signal that the reported thread takes after the listener
+/// received its call leaves the call waiting for its answer.
+#[test]
+fn a_listener_answers_its_own_call_alone_and_holds_it_past_a_signal() {
+    let id = "child::tests::a_listener_answers_its_own_call_alone_and_holds_it_past_a_signal";
+    run(id, DEADLINE, || {
+        handling(libc::SIGUSR1);
+        let forger = answering(
+            listened(libc::SYS_getppid),
+            libc::SYS_clone3,
+            1,
+            forging(caller(), 1, 0, true),
+        );
+        // SAFETY: `getppid` takes no argument.
+        let answered = unsafe { raw(libc::SYS_getppid, [0; 6]) };
+        let errno = io::Error::last_os_error().raw_os_error();
+        assert_eq!(
+            forger.join().unwrap(),
+            Err(format!(
+                "the listener reports call {}, not {}",
+                libc::SYS_getppid,
+                libc::SYS_clone3
+            ))
+        );
+        assert_eq!((answered, errno), (-1, Some(libc::ENOSYS)));
+
+        // SAFETY: any thread may call `pthread_self` to obtain its own ID.
+        let this = unsafe { libc::pthread_self() };
+        let holder = answering(
+            listened(libc::SYS_getpgid),
+            libc::SYS_getpgid,
+            1,
+            move |_| {
+                // SAFETY: this case's thread joins the holder, so `this`
+                // names a live thread through `pthread_kill`.
+                let sent = unsafe { libc::pthread_kill(this, libc::SIGUSR1) };
+                if sent != 0 {
+                    return Err(format!("the signal is refused: {sent}"));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                Ok(Some(value(42)))
+            },
+        );
+        // SAFETY: `getpgid` takes a process ID by value; 0 names the caller.
+        let answered = unsafe { raw(libc::SYS_getpgid, [0; 6]) };
+        assert_eq!(holder.join().unwrap(), Ok(()));
+        assert_eq!(answered, 42, "{}", io::Error::last_os_error());
+        assert_eq!(
+            INTERRUPTS.load(Ordering::SeqCst),
+            1,
+            "premise: the handler ran"
+        );
+    });
 }
 
 /// A user-notification listener answers the start's `clone3` with the
@@ -2139,7 +2257,12 @@ fn a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id(
             libc::SECCOMP_RET_USER_NOTIF,
             libc::SECCOMP_RET_ALLOW,
         );
-        let forger = forged(listener(&mut filter), pid, held);
+        let forger = answering(
+            listener(&mut filter),
+            libc::SYS_clone3,
+            1,
+            forging(caller(), pid, held, false),
+        );
 
         let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
         let answered = forger.join().unwrap();
@@ -2233,6 +2356,18 @@ extern "C" fn interrupted(_: libc::c_int) {
     INTERRUPTS.fetch_add(1, Ordering::SeqCst);
 }
 
+fn handling(signal: libc::c_int) {
+    // SAFETY: all-zero bytes are a value of `sigaction`, with an empty
+    // mask and no flags.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = interrupted as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: `sigaction` reads `action`, which lives through the call,
+    // and takes a null pointer for the former action. The handler calls
+    // one atomic add.
+    let handled = unsafe { libc::sigaction(signal, &raw const action, std::ptr::null_mut()) };
+    assert_eq!(handled, 0, "premise: the case installs a handler");
+}
+
 /// `interrupting` starts a thread that sends `SIGUSR1` to the calling
 /// thread after 300 ms, runs `then` 300 ms later and returns the result of
 /// its `pthread_kill`.
@@ -2258,16 +2393,7 @@ fn interrupting(then: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle
 fn a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts() {
     let id = "child::tests::a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts";
     run(id, DEADLINE, || {
-        // SAFETY: all-zero bytes are a value of `sigaction`, with an empty
-        // mask and no flags.
-        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-        action.sa_sigaction = interrupted as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        // SAFETY: `sigaction` reads `action`, which lives through the call,
-        // and takes a null pointer for the former action. The handler
-        // calls one atomic add.
-        let handled =
-            unsafe { libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()) };
-        assert_eq!(handled, 0, "premise: the case installs a handler");
+        handling(libc::SIGUSR1);
 
         let (read, write) = io::pipe().expect("premise: the case makes a pipe");
         let mut launch = Launch::of("cat");
