@@ -150,9 +150,10 @@ fn compare(rehash_error: bool) {
     let recorded = object(RECORDING);
     let thread = std::thread::current();
     let name = thread.name().unwrap();
+    let limit = crate::json::line(held(&recorded, "limit_bytes"));
     if std::env::var_os("KESTRIKE_RETRY_CASE").as_deref() != Some(name.as_ref()) {
-        let limit = crate::json::line(held(&recorded, "limit_bytes"));
-        let output = Command::new("prlimit")
+        let output = Command::new("timeout")
+            .args(["--kill-after=5s", "120s", "prlimit"])
             .arg(format!("--data={limit}"))
             .arg("--")
             .arg(std::env::current_exe().unwrap())
@@ -163,8 +164,16 @@ fn compare(rehash_error: bool) {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
         return;
     }
+    assert!(std::env::args_os().any(|arg| arg == "--exact"));
+    let limits = fs::read_to_string("/proc/self/limits").unwrap();
+    let data = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max data size"))
+        .unwrap();
+    assert_eq!(data.split_whitespace().next(), Some(limit.as_str()));
     let (run, top, path) = prepare();
     let mut family = Decision {
         run: &run,
@@ -226,6 +235,7 @@ fn compare(rehash_error: bool) {
     );
     assert_eq!(first, retry);
     assert!(first > 0);
+    eprintln!("{name}: System refused {first} bytes twice under RLIMIT_DATA={limit}");
     assert_eq!(calls.get(), 2);
     assert_eq!(
         held(&recorded, "exit"),

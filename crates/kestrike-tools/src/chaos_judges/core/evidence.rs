@@ -16,10 +16,12 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use sha2::{Digest as _, Sha256};
+
 use crate::chaos_contract::locale;
 use crate::json::{Object, Text, Value};
 use crate::paths::{join, normalize, pure_os, split};
-use crate::python::hexdigest;
+use crate::python::hex;
 use crate::text::text;
 use crate::tools::chaos_validate_contract::fallible;
 
@@ -97,7 +99,7 @@ pub(super) enum Unread {
 #[derive(Debug)]
 struct Regular {
     name: Text,
-    digest: Option<String>,
+    digest: Option<[u8; 32]>,
     refused: bool,
 }
 
@@ -360,7 +362,8 @@ impl Evidence {
             EVIDENCE_BYTES,
         ) {
             Ok(data) => {
-                file.digest.get_or_insert_with(|| hexdigest(&data));
+                file.digest
+                    .get_or_insert_with(|| Sha256::digest(&data).into());
                 Ok(data)
             }
             Err(error) => {
@@ -473,7 +476,7 @@ impl Evidence {
             self.links.iter().map(|name| (name, Value::Null)).collect();
         for file in &self.regular {
             if let Some(digest) = &file.digest {
-                named.insert(&file.name, Value::String(Text::from(digest.as_str())));
+                named.insert(&file.name, Value::String(Text::from(hex(digest))));
             }
         }
         let mut digests = Object::new();

@@ -167,11 +167,12 @@ fn arm(stage: Stage<'_>, prepared: &Cell<Option<Prepared>>) {
 /// descriptor 2 and exit 1 while the judge's sources are hashed at the start, the receipt's
 /// directory is opened or the digest pass reads; the verdict line
 /// `<row>: invalid: judge fault: MemoryError: ` with the family's scope sentence on descriptor 1
-/// and exit 2 from the ledger's read to the family's decision, or with `--receipt`
-/// `<row>: cannot report the verdict: MemoryError` on descriptor 2 and exit 2 there; and
-/// `<row>: cannot report the verdict: MemoryError` on descriptor 2 and exit 2 behind the digest
-/// pass. If allocation fails after the judge creates the receipt but before it reports the
-/// verdict, the allocator removes the receipt.
+/// and exit 2 during a decision without a receipt; and `<row>: cannot report the verdict:
+/// MemoryError` on descriptor 2 and exit 2 behind the digest pass. With a receipt, a second
+/// refusal of a decision reservation returns the invalid judge fault. The judge finishes the
+/// evidence digest pass and checks its sources again before filing the fault's receipt. If
+/// allocation fails after the judge creates the receipt but before it reports the verdict,
+/// the allocator removes the receipt.
 pub fn run(tool: &str, top: &Path, args: &[OsString], family: &mut dyn Family) -> u8 {
     let (mut closed, mut stderr) = (Closed, io::stderr().lock());
     let err: &mut dyn io::Write = match closed_at_start(2) {

@@ -332,7 +332,7 @@ fn open_at(
 /// that is no regular file, [`ReadError::Large`] for more
 /// bytes than `bound`, [`ReadError::System`] for a failed open, [`ReadError::Opened`] for a failed
 /// status call or read, and [`ReadError::Memory`] if `bound.saturating_add(1)` exceeds `usize::MAX`
-/// or the capacity reservation fails. With
+/// or the allocator refuses the initial reservation or the final shrink. With
 /// `directory`, an empty `path` yields `ENOENT`. A failed close of the opened descriptor is a
 /// [`ReadError::Opened`] that takes the place of the status call's, the kind's or the read's error.
 pub fn read_regular(
