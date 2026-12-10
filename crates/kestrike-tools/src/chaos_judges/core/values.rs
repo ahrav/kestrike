@@ -9,7 +9,7 @@ use std::fmt;
 
 use crate::json::{Integer, MAX_INTEGER_DIGITS, Object, Text, Value};
 use crate::python;
-use crate::text::{try_format, try_text};
+use crate::text::{TryPiece, no_memory, try_format, try_text};
 use crate::tools::chaos_validate_contract::fallible;
 
 use super::{INVALID, Verdict};
@@ -17,11 +17,26 @@ use super::{INVALID, Verdict};
 static NULL: Value = Value::Null;
 
 /// A count of a record or a floor of a row: an integer of at least 0.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Count(Width);
 
+impl Clone for Count {
+    fn clone(&self) -> Self {
+        self.try_clone().unwrap_or_else(no_memory)
+    }
+}
+
+impl TryPiece for Count {
+    fn try_push_to(&self, text: &mut Text) -> Result<(), std::collections::TryReserveError> {
+        match &self.0 {
+            Width::Narrow(number) => number.try_push_to(text),
+            Width::Wide(integer) => integer.try_push_to(text),
+        }
+    }
+}
+
 /// `Wide` holds an integer above 2^64 - 1 alone, so the derived order is the numeric one.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Width {
     Narrow(u64),
     Wide(Integer),
@@ -45,37 +60,37 @@ impl Count {
     }
 
     pub fn integer(&self) -> Integer {
-        self.try_integer().expect("room for the digits")
+        self.try_integer().unwrap_or_else(no_memory)
     }
 
-    pub fn try_clone(&self) -> Result<Self, Verdict> {
+    pub(crate) fn try_clone(&self) -> Result<Self, Verdict> {
         Ok(match &self.0 {
             Width::Narrow(number) => Self::from(*number),
             Width::Wide(integer) => Self(Width::Wide(integer.try_clone()?)),
         })
     }
 
-    pub fn try_integer(&self) -> Result<Integer, Verdict> {
+    pub(crate) fn try_integer(&self) -> Result<Integer, Verdict> {
         Ok(match &self.0 {
             Width::Narrow(number) => Integer::try_unsigned((*number).into())?,
             Width::Wide(integer) => integer.try_clone()?,
         })
     }
 
-    pub fn try_plus(&self, other: &Self) -> Result<Sum, Verdict> {
+    pub(crate) fn try_plus(&self, other: &Self) -> Result<Sum, Verdict> {
         try_total([self, other])
     }
 
     pub fn plus(&self, other: &Self) -> Sum {
-        total([self, other])
+        self.try_plus(other).unwrap_or_else(no_memory)
     }
 
     pub fn at_most_times(&self, base: &Self, factor: u32) -> bool {
         self.try_at_most_times(base, factor)
-            .expect("room for the product")
+            .unwrap_or_else(no_memory)
     }
 
-    pub fn try_at_most_times(&self, base: &Self, factor: u32) -> Result<bool, Verdict> {
+    pub(crate) fn try_at_most_times(&self, base: &Self, factor: u32) -> Result<bool, Verdict> {
         if let (Some(count), Some(base)) = (self.narrow(), base.narrow()) {
             return Ok(u128::from(count) <= u128::from(base) * u128::from(factor));
         }
@@ -166,10 +181,10 @@ pub fn whole(value: &Value) -> Option<&Integer> {
 /// `natural` reads a JSON integer of at least 0 as a count. The JSON reader bounds its width at
 /// [`MAX_INTEGER_DIGITS`] decimal digits.
 pub fn natural(value: &Value) -> Option<Count> {
-    try_natural(value).expect("room for the digits")
+    try_natural(value).unwrap_or_else(no_memory)
 }
 
-pub fn try_natural(value: &Value) -> Result<Option<Count>, Verdict> {
+pub(crate) fn try_natural(value: &Value) -> Result<Option<Count>, Verdict> {
     let Some(integer) = whole(value) else {
         return Ok(None);
     };
@@ -195,10 +210,10 @@ pub fn is_text(value: &Value, expected: &str) -> bool {
 }
 
 pub fn cut(text: &Text, most: usize) -> Text {
-    try_cut(text, most).expect("room for the text prefix")
+    try_cut(text, most).unwrap_or_else(no_memory)
 }
 
-pub fn try_cut(text: &Text, most: usize) -> Result<Text, Verdict> {
+pub(crate) fn try_cut(text: &Text, most: usize) -> Result<Text, Verdict> {
     Ok(text.try_prefix(most)?)
 }
 
@@ -206,32 +221,29 @@ pub fn try_cut(text: &Text, most: usize) -> Result<Text, Verdict> {
 /// or an object with its members in document order. A code point that Unicode 13.0 leaves unassigned
 /// stands as its `\u` or `\U` escape.
 pub fn shown(value: &Value) -> String {
-    try_shown(value).expect("room for the representation")
+    try_shown(value).unwrap_or_else(no_memory)
 }
 
-pub fn try_shown(value: &Value) -> Result<String, Verdict> {
+pub(crate) fn try_shown(value: &Value) -> Result<String, Verdict> {
     Ok(python::try_repr_3_9(value)?)
 }
 
 /// `quoted` writes `text` as [`shown`] writes a string.
 pub fn quoted(text: &Text) -> String {
-    try_quoted(text).expect("room for the representation")
+    try_quoted(text).unwrap_or_else(no_memory)
 }
 
-pub fn try_quoted(text: &Text) -> Result<String, Verdict> {
+pub(crate) fn try_quoted(text: &Text) -> Result<String, Verdict> {
     Ok(python::try_quoted_3_9(text)?)
 }
 
 /// `named` writes a string as it stands and every other value as [`shown`] writes it.
 pub fn named(value: &Value) -> Text {
-    try_named(value).expect("room for the name")
+    try_named(value).unwrap_or_else(no_memory)
 }
 
-pub fn try_named(value: &Value) -> Result<Text, Verdict> {
-    match value {
-        Value::String(text) => Ok(text.try_clone()?),
-        _ => Ok(Text::from(try_shown(value)?)),
-    }
+pub(crate) fn try_named(value: &Value) -> Result<Text, Verdict> {
+    Ok(python::try_str_3_9(value)?)
 }
 
 /// `fault` is the `INVALID` verdict for a failure of the judge's own run, with the detail
@@ -275,10 +287,10 @@ pub fn count(entry: &Value, key: &str, what: &Text) -> Result<Count, Verdict> {
 
 /// `total` is the sum of `counts`. It adds the counts above 2^64 - 1 in ascending order.
 pub fn total<'a>(counts: impl IntoIterator<Item = &'a Count>) -> Sum {
-    try_total(counts).expect("room for the sum")
+    try_total(counts).unwrap_or_else(no_memory)
 }
 
-pub fn try_total<'a>(counts: impl IntoIterator<Item = &'a Count>) -> Result<Sum, Verdict> {
+pub(crate) fn try_total<'a>(counts: impl IntoIterator<Item = &'a Count>) -> Result<Sum, Verdict> {
     let (mut narrow, mut wide) = (0_u128, Vec::new());
     for count in counts {
         match &count.0 {

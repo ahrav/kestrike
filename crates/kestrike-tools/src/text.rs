@@ -21,10 +21,21 @@ use std::collections::TryReserveError;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::ops::Range;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
 
-#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Text(Vec<u8>);
+
+impl Clone for Text {
+    fn clone(&self) -> Self {
+        self.try_clone().unwrap_or_else(no_memory)
+    }
+}
+
+/// A reservation error with no public allocation layout ends an infallible operation by aborting.
+pub(crate) fn no_memory<T, E>(_: E) -> T {
+    std::process::abort()
+}
 
 /// The assigned code points that Python 3.9.25's `str.isprintable()` classifies as nonprintable under
 /// Unicode 13.0: the categories Cc, Cf, Cs, Co, Zl and Zp, and the Zs code points from U+00A0 up.
@@ -205,11 +216,11 @@ impl Text {
     }
 
     pub fn push_str(&mut self, text: &str) {
-        self.0.extend_from_slice(text.as_bytes());
+        self.try_push_str(text).unwrap_or_else(no_memory);
     }
 
     pub fn push_text(&mut self, text: &Text) {
-        self.0.extend_from_slice(&text.0);
+        self.try_push_text(text).unwrap_or_else(no_memory);
     }
 
     /// `try_reserve` reserves capacity for `bytes` additional encoded bytes. Capacity overflow or
@@ -219,7 +230,7 @@ impl Text {
         self.0.try_reserve(bytes)
     }
 
-    pub fn try_clone(&self) -> Result<Self, TryReserveError> {
+    pub(crate) fn try_clone(&self) -> Result<Self, TryReserveError> {
         self.try_slice(0..self.0.len())
     }
 
@@ -246,13 +257,13 @@ impl Text {
 
     pub(crate) fn try_push_text(&mut self, piece: &Text) -> Result<(), TryReserveError> {
         self.try_reserve(piece.0.len())?;
-        self.push_text(piece);
+        self.0.extend_from_slice(&piece.0);
         Ok(())
     }
 
     pub(crate) fn try_push_str(&mut self, piece: &str) -> Result<(), TryReserveError> {
         self.try_reserve(piece.len())?;
-        self.push_str(piece);
+        self.0.extend_from_slice(piece.as_bytes());
         Ok(())
     }
 
@@ -276,14 +287,7 @@ impl Text {
     /// `from_os` decodes as Python's `os.fsdecode` does under a UTF-8 locale with `surrogateescape`: each
     /// valid UTF-8 sequence becomes its scalar value and each other byte the surrogate U+DC00 plus the byte.
     pub fn from_os(bytes: &OsStr) -> Self {
-        let mut text = Self::new();
-        for chunk in bytes.as_bytes().utf8_chunks() {
-            text.0.extend_from_slice(chunk.valid().as_bytes());
-            for &byte in chunk.invalid() {
-                encode(0xdc00 | u32::from(byte), &mut text.0);
-            }
-        }
-        text
+        try_text!(bytes).unwrap_or_else(no_memory)
     }
 
     /// `to_os` encodes as Python's `os.fsencode` does under a UTF-8 locale with `surrogateescape`: each
@@ -318,11 +322,10 @@ impl Text {
     /// `partition` panics if `separator` is not ASCII. A byte of 0x80 or more stands inside the encoding of a
     /// code point, and an ASCII byte is a whole code point.
     pub fn partition(&self, separator: u8) -> (Self, Self) {
-        self.try_partition(separator)
-            .expect("room for the partition")
+        self.try_partition(separator).unwrap_or_else(no_memory)
     }
 
-    pub fn try_partition(&self, separator: u8) -> Result<(Self, Self), TryReserveError> {
+    pub(crate) fn try_partition(&self, separator: u8) -> Result<(Self, Self), TryReserveError> {
         assert!(separator.is_ascii(), "the separator is one ASCII byte");
         Ok(match self.0.iter().position(|&byte| byte == separator) {
             Some(at) => (
@@ -373,7 +376,7 @@ impl Text {
     }
 
     fn slice(&self, start: usize, end: usize) -> Self {
-        Self(self.0[start..end].to_vec())
+        self.try_slice(start..end).unwrap_or_else(no_memory)
     }
 
     /// `strip` matches `str.strip()`: it keeps the text from its first to its last code point for which
@@ -443,10 +446,10 @@ impl Text {
 
     /// `join` writes `items` in order with `separator` between each two.
     pub fn join<'a>(separator: &str, items: impl IntoIterator<Item = &'a Text>) -> Self {
-        Self::try_join(separator, items).expect("room for the joined text")
+        Self::try_join(separator, items).unwrap_or_else(no_memory)
     }
 
-    pub fn try_join<'a>(
+    pub(crate) fn try_join<'a>(
         separator: &str,
         items: impl IntoIterator<Item = &'a Text>,
     ) -> Result<Self, TryReserveError> {
@@ -518,24 +521,33 @@ impl Text {
     /// `repr_prefix` returns the first `limit` code points of [`Text::repr`]. It chooses the quote from the
     /// whole text. The returned prefix ends inside an escape if the escape crosses `limit`.
     pub fn repr_prefix(&self, limit: usize) -> String {
-        let quote = self.quote();
-        let mut out = String::from(quote);
-        let mut count = 1;
-        for code in self.code_points() {
-            if count >= limit {
-                break;
-            }
-            let start = out.len();
-            if code == u32::from(quote) {
-                out.push('\\');
-                out.push(quote);
-            } else {
-                push_repr(code, &mut out);
-            }
-            count += out[start..].chars().count();
+        struct Prefix {
+            text: String,
+            remaining: usize,
         }
-        out.push(quote);
-        out.chars().take(limit).collect()
+        impl fmt::Write for Prefix {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                if self.remaining >= s.len() {
+                    self.text.push_str(s);
+                    self.remaining -= s.chars().count();
+                } else {
+                    for c in s.chars() {
+                        if self.remaining == 0 {
+                            return Err(fmt::Error);
+                        }
+                        self.text.push(c);
+                        self.remaining -= 1;
+                    }
+                }
+                Ok(())
+            }
+        }
+        let mut prefix = Prefix {
+            text: String::new(),
+            remaining: limit,
+        };
+        let _filled = self.write_repr(&mut prefix, |_| false);
+        prefix.text
     }
 
     fn quote(&self) -> char {
@@ -587,7 +599,7 @@ impl fmt::Debug for Text {
 
 impl From<&str> for Text {
     fn from(text: &str) -> Self {
-        Self(text.as_bytes().to_vec())
+        try_text!(text).unwrap_or_else(no_memory)
     }
 }
 
@@ -631,7 +643,7 @@ pub(crate) fn try_written(
     }
 }
 
-pub fn try_join_str(
+pub(crate) fn try_join_str(
     separator: &str,
     items: impl IntoIterator<Item = impl AsRef<str>>,
 ) -> Result<String, TryReserveError> {
@@ -646,7 +658,7 @@ pub fn try_join_str(
     })
 }
 
-pub fn try_format(args: fmt::Arguments<'_>) -> Result<String, TryReserveError> {
+pub(crate) fn try_format(args: fmt::Arguments<'_>) -> Result<String, TryReserveError> {
     try_written(|out| out.write_fmt(args))
 }
 
@@ -669,53 +681,16 @@ mod pieces {
         }
     }
 
-    impl Piece for str {
-        fn push_to(&self, text: &mut Text) {
-            text.push_str(self);
-        }
+    macro_rules! infallible_pieces {
+        ($($kind:ty),+) => {$(
+            impl Piece for $kind {
+                fn push_to(&self, text: &mut Text) {
+                    self.try_push_to(text).unwrap_or_else(super::no_memory);
+                }
+            }
+        )+};
     }
-
-    impl Piece for String {
-        fn push_to(&self, text: &mut Text) {
-            text.push_str(self);
-        }
-    }
-
-    impl Piece for Text {
-        fn push_to(&self, text: &mut Text) {
-            text.push_text(self);
-        }
-    }
-
-    impl Piece for OsStr {
-        fn push_to(&self, text: &mut Text) {
-            text.push_text(&Text::from_os(self));
-        }
-    }
-
-    impl Piece for Path {
-        fn push_to(&self, text: &mut Text) {
-            self.as_os_str().push_to(text);
-        }
-    }
-
-    impl Piece for PathBuf {
-        fn push_to(&self, text: &mut Text) {
-            self.as_os_str().push_to(text);
-        }
-    }
-
-    impl Piece for i32 {
-        fn push_to(&self, text: &mut Text) {
-            text.push_str(&self.to_string());
-        }
-    }
-
-    impl Piece for usize {
-        fn push_to(&self, text: &mut Text) {
-            text.push_str(&self.to_string());
-        }
-    }
+    infallible_pieces!(str, String, Text, OsStr, Path, PathBuf, i32, usize);
 
     /// `text!(a, b, ...)` is the [`Text`] of each [`Piece`] in order.
     macro_rules! text {

@@ -21,10 +21,9 @@
 //! as `NaN`, `Infinity` and `-Infinity`. [`indented`] returns `Err(NonFinite)` for these values.
 //!
 //! The reader reserves room before it grows a container, a text or its record of an object's keys,
-//! and a writer before it grows its text or lists an object's members in key order. [`try_parse`],
-//! [`try_parse_unique`], [`try_indented_by_nonfinite`] and [`try_indented_in_order_by`] return a
-//! failed reservation as [`Unfit`]. Every other reader and writer of the module calls the same code
-//! and passes a failed reservation to [`std::alloc::handle_alloc_error`], which ends the process.
+//! and a writer before it grows its text or lists an object's members in key order. The fallible
+//! readers, writers and copies return [`Unfit`] on a refused reservation. Their infallible entry
+//! points pass the failure to [`std::alloc::handle_alloc_error`], which ends the process.
 //! A command that reports an [`Unfit`] builds its refusal line through the allocator, and a failed
 //! allocation there ends the process.
 
@@ -55,7 +54,7 @@ pub const DIGITS_REASON: &str = "an integer of more digits than the reader takes
 /// keys read so far. Up to it a search of the members costs no more than hashing each key.
 const INDEXED: usize = 64;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Value {
     Object(Object),
     Array(Vec<Value>),
@@ -71,7 +70,7 @@ pub enum Value {
 ///
 /// Zero has `negative == false` and `digits == "0"`, so each integer has one representation and [`Ord`]
 /// compares integers numerically.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Integer {
     negative: bool,
     digits: Digits,
@@ -100,7 +99,7 @@ impl Digits {
     }
 
     fn new(digits: &str) -> Self {
-        Self::short(digits).unwrap_or_else(|| Self::Long(digits.to_owned()))
+        Self::try_new(digits).unwrap_or_else(|error| error.end())
     }
 
     /// `try_new` is [`Digits::new`] with a fallible reservation for a run past
@@ -125,6 +124,12 @@ impl Digits {
 impl fmt::Debug for Digits {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl Clone for Integer {
+    fn clone(&self) -> Self {
+        self.try_clone().unwrap_or_else(|error| error.end())
     }
 }
 
@@ -159,7 +164,7 @@ impl Integer {
         (self.negative, self.digits.as_str())
     }
 
-    pub fn try_clone(&self) -> Result<Self, Unfit> {
+    pub(crate) fn try_clone(&self) -> Result<Self, Unfit> {
         Ok(Self {
             negative: self.negative,
             digits: Digits::try_new(self.digits.as_str())?,
@@ -184,6 +189,7 @@ impl Integer {
         })
     }
 
+    /// Returns the unsigned sum or `None` when the sum exceeds the digit limit.
     pub(crate) fn try_add_magnitudes(&self, other: &Self) -> Result<Option<Self>, Unfit> {
         let sum = add_digits(self.digits.as_str(), other.digits.as_str())?;
         if sum.len() > MAX_INTEGER_DIGITS {
@@ -277,7 +283,7 @@ fn subtract_digits(left: &str, right: &str) -> String {
 
 impl crate::text::Piece for Integer {
     fn push_to(&self, text: &mut Text) {
-        text.push_str(&self.to_string());
+        crate::text::TryPiece::try_push_to(self, text).unwrap_or_else(crate::text::no_memory);
     }
 }
 
@@ -298,10 +304,7 @@ impl From<u64> for Integer {
 
 impl From<usize> for Integer {
     fn from(value: usize) -> Self {
-        Self {
-            negative: false,
-            digits: Digits::new(&value.to_string()),
-        }
+        Self::try_unsigned(value as u128).unwrap_or_else(|error| error.end())
     }
 }
 
@@ -333,12 +336,18 @@ impl PartialOrd for Integer {
 }
 
 /// A JSON object: its members in order, each key once.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Object(Vec<(Text, Value)>);
+
+impl Clone for Value {
+    fn clone(&self) -> Self {
+        self.try_clone().unwrap_or_else(|error| error.end())
+    }
+}
 
 impl Value {
     /// Copies this value, reserving the storage of each container, string and long integer.
-    pub fn try_clone(&self) -> Result<Self, Unfit> {
+    pub(crate) fn try_clone(&self) -> Result<Self, Unfit> {
         self.try_clone_kept(|_| true)
     }
 
@@ -359,6 +368,12 @@ impl Value {
             Self::Bool(flag) => Self::Bool(*flag),
             Self::Null => Self::Null,
         })
+    }
+}
+
+impl Clone for Object {
+    fn clone(&self) -> Self {
+        self.try_clone().unwrap_or_else(|error| error.end())
     }
 }
 
@@ -395,7 +410,7 @@ impl Object {
             .unwrap_or_else(|error| error.end());
     }
 
-    pub fn try_insert(&mut self, key: Text, value: Value) -> Result<(), Unfit> {
+    pub(crate) fn try_insert(&mut self, key: Text, value: Value) -> Result<(), Unfit> {
         match self.0.iter_mut().find(|(name, _)| *name == key) {
             Some((_, slot)) => *slot = value,
             None => {
@@ -406,7 +421,7 @@ impl Object {
         Ok(())
     }
 
-    pub fn try_clone(&self) -> Result<Self, Unfit> {
+    pub(crate) fn try_clone(&self) -> Result<Self, Unfit> {
         self.try_copy(|_| true, |_| true)
     }
 
@@ -416,8 +431,9 @@ impl Object {
         inner: fn(&Text) -> bool,
     ) -> Result<Self, Unfit> {
         let mut copy = Vec::new();
-        for (key, member) in self.iter().filter(|(key, _)| keep(key)) {
-            room(&mut copy, 1)?;
+        let members = self.0.iter().filter(|(key, _)| keep(key));
+        room(&mut copy, members.clone().count())?;
+        for (key, member) in members {
             copy.push((copied(key)?, member.try_clone_kept(inner)?));
         }
         Ok(Self(copy))

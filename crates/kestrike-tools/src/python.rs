@@ -21,7 +21,9 @@ use sha2::{Digest, Sha256};
 
 use crate::classes::{Class, is_digit};
 use crate::json::{Integer, MAX_INTEGER_DIGITS, Object, Value};
-use crate::text::{Text, is_space, push_backslashed, push_repr, try_format};
+use crate::text::{
+    Text, is_space, no_memory, push_backslashed, push_repr, try_format, try_join_str,
+};
 
 /// The smallest positive `f64` is 2⁻¹⁰⁷⁴, giving `MAX_ROUND_DIGITS` = ⌊1074 × log10(2)⌋.
 pub const MAX_ROUND_DIGITS: usize = 323;
@@ -136,10 +138,10 @@ pub(crate) fn os_error_class(code: i32) -> &'static str {
 /// `0.0001`), else in scientific notation with a signed exponent of at least two digits (`1e+16`, `1e-05`,
 /// `1.5e-07`); `nan`, `inf` and `-inf` for the non-finite floats.
 pub fn repr_float(value: f64) -> String {
-    try_repr_float(value).expect("room for one float's text")
+    try_repr_float(value).unwrap_or_else(no_memory)
 }
 
-pub fn try_repr_float(value: f64) -> Result<String, TryReserveError> {
+pub(crate) fn try_repr_float(value: f64) -> Result<String, TryReserveError> {
     with_float_text(value, |s| try_format(format_args!("{s}")))
         .expect("a float's text holds at most `FLOAT_TEXT_BYTES` bytes")
 }
@@ -289,10 +291,10 @@ fn float_text(value: f64) -> Result<FloatText, Overlong> {
 }
 
 pub fn format_g(value: f64) -> String {
-    format_general(value, SIX)
+    try_format_g(value).unwrap_or_else(no_memory)
 }
 
-pub fn try_format_g(value: f64) -> Result<String, TryReserveError> {
+pub(crate) fn try_format_g(value: f64) -> Result<String, TryReserveError> {
     try_format_general(value, SIX)
 }
 
@@ -309,10 +311,13 @@ const ENOUGH: usize = 1100;
 /// `1e-05`, `-0`).
 /// It writes `nan`, `inf` and `-inf` for the non-finite floats.
 pub fn format_general(value: f64, digits: NonZeroUsize) -> String {
-    try_format_general(value, digits).expect("room for the formatted float")
+    try_format_general(value, digits).unwrap_or_else(no_memory)
 }
 
-pub fn try_format_general(value: f64, digits: NonZeroUsize) -> Result<String, TryReserveError> {
+pub(crate) fn try_format_general(
+    value: f64,
+    digits: NonZeroUsize,
+) -> Result<String, TryReserveError> {
     if !value.is_finite() {
         return try_repr_float(value);
     }
@@ -332,7 +337,7 @@ pub fn try_format_general(value: f64, digits: NonZeroUsize) -> Result<String, Tr
         let decimals =
             usize::try_from(count - 1 - exponent).expect("the exponent is below the count");
         let fixed = try_format(format_args!("{magnitude:.decimals$}"))?;
-        return try_format(format_args!("{sign}{}", without_trailing_zeros(&fixed)));
+        return try_join_str("", [sign, without_trailing_zeros(&fixed)]);
     }
     let exponent_sign = if exponent < 0 { '-' } else { '+' };
     try_format(format_args!(
@@ -405,7 +410,7 @@ static UNASSIGNED: LazyLock<Class> = LazyLock::new(|| Class::new(r"[\p{Cn}\P{age
 /// `value` as Python 3.9's `repr` writes it: [`repr`] with each [`UNASSIGNED`] code point
 /// written as its `\u` or `\U` escape.
 pub fn repr_3_9(value: &Value) -> String {
-    try_repr_3_9(value).expect("room for the representation")
+    try_repr_3_9(value).unwrap_or_else(no_memory)
 }
 
 pub(crate) fn prepare_repr() {
@@ -449,9 +454,13 @@ pub fn str_of(value: &Value) -> Text {
 
 /// Python 3.9's `str`, which escapes the code points of [`UNASSIGNED`] inside a list or an object.
 pub fn str_3_9(value: &Value) -> Text {
+    try_str_3_9(value).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_str_3_9(value: &Value) -> Result<Text, TryReserveError> {
     match value {
-        Value::String(text) => text.clone(),
-        _ => Text::from(repr_3_9(value)),
+        Value::String(text) => text.try_clone(),
+        _ => Ok(Text::from(try_repr_3_9(value)?)),
     }
 }
 
@@ -459,10 +468,10 @@ pub fn str_3_9(value: &Value) -> Text {
 /// borrowed, an object's keys as strings, or a string's code points as strings of one each; `None` for a
 /// number, a boolean or null, which Python cannot iterate.
 pub fn iterated(value: &Value) -> Option<std::borrow::Cow<'_, [Value]>> {
-    try_iterated(value).expect("room for the items")
+    try_iterated(value).unwrap_or_else(no_memory)
 }
 
-pub fn try_iterated(value: &Value) -> Result<Option<Cow<'_, [Value]>>, TryReserveError> {
+pub(crate) fn try_iterated(value: &Value) -> Result<Option<Cow<'_, [Value]>>, TryReserveError> {
     let mut items = Vec::new();
     match value {
         Value::Array(items) => return Ok(Some(Cow::Borrowed(items))),
@@ -542,7 +551,7 @@ pub fn hexdigest(bytes: &[u8]) -> String {
 
 /// `hex` writes each byte as two lowercase hexadecimal digits.
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    try_hex(bytes).expect("room for the hexadecimal digits")
+    try_hex(bytes).unwrap_or_else(no_memory)
 }
 
 pub(crate) fn try_hex(bytes: &[u8]) -> Result<String, TryReserveError> {
@@ -630,10 +639,10 @@ fn compare(left: &Number<'_>, right: &Number<'_>) -> Result<Option<Ordering>, Tr
 /// The comparison holds the containers it has entered on the heap, so two values of any nesting
 /// compare on the same stack.
 pub fn equal(left: &Value, right: &Value) -> bool {
-    try_equal(left, right).expect("room for the comparison")
+    try_equal(left, right).unwrap_or_else(no_memory)
 }
 
-pub fn try_equal(left: &Value, right: &Value) -> Result<bool, TryReserveError> {
+pub(crate) fn try_equal(left: &Value, right: &Value) -> Result<bool, TryReserveError> {
     alike(left, right, false)
 }
 
@@ -641,10 +650,10 @@ pub fn try_equal(left: &Value, right: &Value) -> Result<bool, TryReserveError> {
 /// `in`: one object equals itself before any comparison, and [`equal`] decides the rest. `json.loads`
 /// gives every `NaN` of its documents as one float object, so two `NaN` members are the same.
 pub fn same(left: &Value, right: &Value) -> bool {
-    try_same(left, right).expect("room for the comparison")
+    try_same(left, right).unwrap_or_else(no_memory)
 }
 
-pub fn try_same(left: &Value, right: &Value) -> Result<bool, TryReserveError> {
+pub(crate) fn try_same(left: &Value, right: &Value) -> Result<bool, TryReserveError> {
     alike(left, right, true)
 }
 
@@ -722,10 +731,10 @@ fn alike(left: &Value, right: &Value, member: bool) -> Result<bool, TryReserveEr
 /// lesser. A pair with an object or `null` on either side, and a pair of two different groups among
 /// number, text and array, raise the type error.
 pub fn less(left: &Value, right: &Value) -> Option<bool> {
-    try_less(left, right).expect("room for the comparison")
+    try_less(left, right).unwrap_or_else(no_memory)
 }
 
-pub fn try_less(left: &Value, right: &Value) -> Result<Option<bool>, TryReserveError> {
+pub(crate) fn try_less(left: &Value, right: &Value) -> Result<Option<bool>, TryReserveError> {
     let (mut left, mut right) = (left, right);
     'pair: loop {
         match (left, right) {

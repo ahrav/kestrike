@@ -199,7 +199,7 @@ fn copying_and_quoting_the_deepest_judge_record_keeps_its_leaf_and_member_order(
     let depth = super::LEVELS - 1;
     let value =
         "{\"z\":".repeat(depth) + r#"["\ud800", "\u0378", "'", -0.0]"# + &",\"a\":0}".repeat(depth);
-    let value = parse(value.as_bytes()).expect("within the judge's nesting bound");
+    let value = json::parse(&value).expect("within the judge's nesting bound");
     let mut copy = value.try_clone().expect("copied");
     let Value::Object(root) = &mut copy else {
         panic!("object")

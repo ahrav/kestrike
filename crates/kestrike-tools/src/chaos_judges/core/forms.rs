@@ -12,7 +12,7 @@ use crate::json::{self, Object, Text, UniqueError, Value};
 use crate::python;
 use crate::python_errors::unicode_decode_text;
 use crate::stream::Unbuffered;
-use crate::text::try_text;
+use crate::text::{no_memory, try_text};
 use crate::tools::chaos_validate_contract::fallible;
 
 use super::decode::{self, Fault};
@@ -60,7 +60,7 @@ pub const SOURCE_BYTES: u64 = 1 << 22;
 pub const NESTING: usize = 256;
 
 /// A decided exit and its detail line, by which a judge's function leaves before its own end.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Verdict {
     code: Code,
     detail: Cow<'static, Text>,
@@ -69,7 +69,7 @@ pub struct Verdict {
 static MEMORY_DETAIL: LazyLock<Text> = LazyLock::new(|| Text::from("judge fault: MemoryError: "));
 
 /// Initializes the shared error detail and the representation's Unicode class before the decision.
-pub fn prepare_decision() {
+pub(crate) fn prepare_decision() {
     LazyLock::force(&MEMORY_DETAIL);
     python::prepare_repr();
 }
@@ -86,7 +86,28 @@ impl From<json::Unfit> for Verdict {
     }
 }
 
+impl Clone for Verdict {
+    fn clone(&self) -> Self {
+        self.try_clone().unwrap_or_else(no_memory)
+    }
+}
+
 impl Verdict {
+    pub(crate) fn try_clone(&self) -> Result<Self, Self> {
+        let detail = match &self.detail {
+            Cow::Borrowed(detail) => Cow::Borrowed(*detail),
+            Cow::Owned(detail) => Cow::Owned(detail.try_clone()?),
+        };
+        Ok(Self {
+            code: self.code,
+            detail,
+        })
+    }
+
+    pub(crate) fn into_parts(self) -> (Code, Text) {
+        (self.code, self.detail.into_owned())
+    }
+
     pub fn new(code: Code, detail: impl Into<Text>) -> Self {
         Self {
             code,
@@ -94,7 +115,7 @@ impl Verdict {
         }
     }
 
-    pub fn memory() -> Self {
+    pub(crate) fn memory() -> Self {
         Self {
             code: INVALID,
             detail: Cow::Borrowed(&MEMORY_DETAIL),
@@ -160,10 +181,10 @@ fn nesting_reserved(value: &Value) -> Result<usize, std::collections::TryReserve
 /// recursion depth follows the nesting depth of `row`; [`parse`] limits the values it returns to
 /// [`LEVELS`] levels.
 pub fn row_digest(row: &Object) -> String {
-    try_row_digest(row).expect("room for the row digest")
+    try_row_digest(row).unwrap_or_else(no_memory)
 }
 
-pub fn try_row_digest(row: &Object) -> Result<String, Verdict> {
+pub(crate) fn try_row_digest(row: &Object) -> Result<String, Verdict> {
     let value = Value::Object(row.try_without("status")?);
     Ok(python::try_hex(&Sha256::digest(
         json::try_text_sorted(&value)?.as_bytes(),
@@ -173,10 +194,10 @@ pub fn try_row_digest(row: &Object) -> Result<String, Verdict> {
 /// `rule_digest` is the SHA-256 of the UTF-8 bytes of `text`, or `None` where `text` holds a lone
 /// surrogate, which has no UTF-8 form.
 pub fn rule_digest(text: &Text) -> Option<String> {
-    try_rule_digest(text).expect("room for the rule digest")
+    try_rule_digest(text).unwrap_or_else(no_memory)
 }
 
-pub fn try_rule_digest(text: &Text) -> Result<Option<String>, Verdict> {
+pub(crate) fn try_rule_digest(text: &Text) -> Result<Option<String>, Verdict> {
     Ok(text
         .to_str()
         .map(|s| python::try_hex(&Sha256::digest(s.as_bytes())))
@@ -228,10 +249,10 @@ pub fn stamp(value: &Value) -> bool {
 /// differs from `-0.0`, and `NaN` equals `NaN`. The writer's recursion depth follows the nesting depth
 /// of each value; [`parse`] limits the values it returns to [`LEVELS`] levels.
 pub fn same(left: &Value, right: &Value) -> bool {
-    try_same(left, right).expect("room for the sorted JSON")
+    try_same(left, right).unwrap_or_else(no_memory)
 }
 
-pub fn try_same(left: &Value, right: &Value) -> Result<bool, Verdict> {
+pub(crate) fn try_same(left: &Value, right: &Value) -> Result<bool, Verdict> {
     Ok(json::try_line_sorted(left)? == json::try_line_sorted(right)?)
 }
 
@@ -278,7 +299,7 @@ fn unencoded(value: &Value, levels: usize) -> Result<Option<&'static str>, Verdi
 /// `same_within` returns the words of the `RecursionError` that the encoder raises for `left`, or
 /// else for `right`.
 pub fn same_within(left: &Value, right: &Value, levels: usize) -> Result<bool, &'static str> {
-    compared(left, right, levels).expect("room for the sorted JSON")
+    compared(left, right, levels).unwrap_or_else(no_memory)
 }
 
 fn compared(
@@ -294,7 +315,7 @@ fn compared(
     Ok(Ok(try_same(left, right)?))
 }
 
-pub fn try_same_within(left: &Value, right: &Value, levels: usize) -> Result<bool, Verdict> {
+pub(crate) fn try_same_within(left: &Value, right: &Value, levels: usize) -> Result<bool, Verdict> {
     match compared(left, right, levels)? {
         Ok(same) => Ok(same),
         Err(words) => Err(Verdict::new(
@@ -432,7 +453,7 @@ pub(super) fn scanned(text: &str, fault: Fault) -> ParseError {
 /// the digest in digits 15 to 78, and for variant `04` obligation 0 and no digest. Every other key gives
 /// neither.
 pub fn identity(key: &Text) -> (Text, Option<u32>, Option<String>) {
-    try_identity(key).expect("room for the suspect identity")
+    try_identity(key).unwrap_or_else(no_memory)
 }
 
 fn class_bytes(key: &Text) -> usize {
@@ -442,17 +463,21 @@ fn class_bytes(key: &Text) -> usize {
         .unwrap_or(key.as_bytes().len())
 }
 
-pub fn identity_class_is(key: &Text, class: &str) -> bool {
-    &key.as_bytes()[..class_bytes(key)] == class.as_bytes()
+pub(crate) fn identity_class_is(key: &Text, class: &str) -> bool {
+    !class.contains(": ")
+        && key
+            .as_bytes()
+            .strip_prefix(class.as_bytes())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b": "))
 }
 
-pub fn try_identity(key: &Text) -> Result<(Text, Option<u32>, Option<String>), Verdict> {
+pub(crate) fn try_identity(key: &Text) -> Result<(Text, Option<u32>, Option<String>), Verdict> {
     let end = class_bytes(key);
     let class = key.try_byte_prefix(end)?;
     let rest = key.as_bytes()[end..]
         .strip_prefix(b": ")
         .unwrap_or_default();
-    if class != "violation"
+    if !identity_class_is(key, "violation")
         || rest.len() != 88
         || !rest.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
     {
@@ -485,10 +510,10 @@ pub fn finite(value: &Value) -> bool {
 /// each object's other members in their order. Its recursion depth follows the nesting depth of
 /// `value`; [`parse`] limits the values it returns to [`LEVELS`] levels.
 pub fn without_wall_clock(value: &Value) -> Value {
-    try_without_wall_clock(value).expect("room for the filtered value")
+    try_without_wall_clock(value).unwrap_or_else(no_memory)
 }
 
-pub fn try_without_wall_clock(value: &Value) -> Result<Value, Verdict> {
+pub(crate) fn try_without_wall_clock(value: &Value) -> Result<Value, Verdict> {
     Ok(value.try_clone_kept(|name| !WALL_CLOCK_KEYS.iter().any(|key| *name == *key))?)
 }
 
