@@ -842,7 +842,6 @@ fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
             "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
             "crates/kestrike-tools/tests/pre_push_checks/push.rs",
             "crates/kestrike-tools/tests/scratch_support.rs",
-            "crates/kestrike-tools/tests/stand_in/mod.rs",
         ]
     );
 }

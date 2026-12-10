@@ -125,7 +125,7 @@ fn a_slow_writer_times_out_without_replacing_the_leaf() {
     let before = fs::metadata(&leaf).unwrap();
     let began = Instant::now();
     let limit = Duration::from_millis(100);
-    let error = install_with(&leaf, b"", 0o711, "exec /bin/sleep 3", limit, |_, _| {})
+    let error = install_with(&leaf, b"", 0o711, "exec /bin/sleep 3", limit, |_| {})
         .expect_err("the slow writer needs to be killed");
     assert!(began.elapsed() >= limit);
     assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");

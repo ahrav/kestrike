@@ -282,7 +282,7 @@ mod cases {
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert!(absent(&place.join("missing")));
         let file = place.join("stand-in");
-        let error = install_with(&file, b"", 0o755, "a\0b", LIMIT, |_, _| {
+        let error = install_with(&file, b"", 0o755, "a\0b", LIMIT, |_| {
             panic!("unexpected child")
         })
         .expect_err("the writer command contains NUL");
@@ -341,6 +341,11 @@ mod cases {
         fifo
     }
 
+    /// The script exits with status 97 if the procfs read fails or 98 if the environment is
+    /// nonempty. Otherwise, the script stops itself.
+    const STOPS_WHEN_EMPTY: &str =
+        "env=$(/bin/cat /proc/$$/environ) || exit 97; [ -z \"$env\" ] || exit 98; kill -STOP $$";
+
     fn limited(place: &Path) {
         super::super::own_proc();
         let file = place.join("stand-in");
@@ -351,15 +356,12 @@ mod cases {
             &file,
             TEXT.as_bytes(),
             0o755,
-            "kill -STOP $$",
+            STOPS_WHEN_EMPTY,
             limit,
-            |writer, _| {
-                let env = fs::read(format!("/proc/{}/environ", writer.id())).unwrap();
-                assert_eq!(env, b"");
-            },
+            |_| {},
         )
         .expect_err("the stopped writer needs to be killed");
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
         assert!(error.to_string().contains("unix_wait_status(9)"), "{error}");
         assert!(childless(), "the killed writer is reaped");
         assert_eq!(fs::read(&file).unwrap(), b"kept");
@@ -402,7 +404,7 @@ mod cases {
         ];
         for (script, expected) in rows {
             let mut holder = None;
-            let error = install_with(&leaf, b"", 0o755, script, LIMIT, |_, _| {
+            let error = install_with(&leaf, b"", 0o755, script, LIMIT, |_| {
                 holder = Some(Holder::forked());
             })
             .expect_err("the writer exits with status 7");
@@ -427,7 +429,7 @@ mod cases {
             0o755,
             &script,
             LIMIT,
-            |_, _| {
+            |_| {
                 File::create_new(place.join("started")).expect("the marker is made");
             },
         )

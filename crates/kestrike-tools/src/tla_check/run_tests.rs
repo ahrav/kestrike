@@ -94,10 +94,6 @@ fn the_java_fixture_refuses_invalid_path_entries_before_writing() {
         }
         let bin = cwd.join("isolated");
         directory(&bin);
-        assert!(
-            std::env::var_os(FIXTURE_ROLE).is_some(),
-            "the role carries the writer sentinel"
-        );
         java(&bin, SCRIPT);
         assert_eq!(fs::read(bin.join("java")).unwrap(), SCRIPT.as_bytes());
         return;

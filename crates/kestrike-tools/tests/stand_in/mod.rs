@@ -1,14 +1,11 @@
 //! Only the writer process holds a writable descriptor for the staged executable.
 
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "linux")]
-mod linux;
 #[path = "../restart/sigchld.rs"]
 mod sigchld;
 mod stage;
@@ -49,7 +46,7 @@ pub(crate) fn install(
     mode: u32,
     started: impl FnOnce(&Child),
 ) -> io::Result<()> {
-    install_with(path, bytes, mode, COPY, LIMIT, |child, _| started(child))
+    install_with(path, bytes, mode, COPY, LIMIT, started)
 }
 
 pub(crate) fn install_with(
@@ -58,7 +55,7 @@ pub(crate) fn install_with(
     mode: u32,
     script: &str,
     limit: Duration,
-    started: impl FnOnce(&Child, &File),
+    started: impl FnOnce(&Child),
 ) -> io::Result<()> {
     waitable().map_err(io::Error::other)?;
     let leaf = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
@@ -98,7 +95,7 @@ pub(crate) fn install_with(
     }
     let mut child = Writer(Some(command.spawn()?));
     drop(command);
-    started(child.running(), &log);
+    started(child.running());
     let status = child.finish(cutoff, limit)?;
     if !status.success() {
         let mut bytes = Vec::new();
@@ -122,7 +119,7 @@ impl Writer {
 
     fn finish(&mut self, cutoff: Instant, limit: Duration) -> io::Result<ExitStatus> {
         let child = self.0.as_mut().expect("the writer is owned");
-        match wait_until(child, cutoff) {
+        match polled(child, cutoff) {
             Ok(Some(status)) => {
                 self.0.take();
                 Ok(status)
@@ -170,11 +167,6 @@ impl Drop for Writer {
         }
     }
 }
-
-#[cfg(target_os = "linux")]
-use linux::wait_until;
-#[cfg(not(target_os = "linux"))]
-use polled as wait_until;
 
 fn polled(child: &mut Child, cutoff: Instant) -> io::Result<Option<ExitStatus>> {
     loop {
