@@ -566,7 +566,7 @@ fn format_3_serial(text: &str) -> Result<String, String> {
 
 /// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
 /// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.
-/// A record whose stored boot ID `boot_id` rejects is refused as `UNFORMED_BOOT`.
+/// A record that `Mappings::read_regular` reads and whose stored boot ID `boot_id` rejects is refused as `UNFORMED_BOOT`.
 pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     let path = bind::mappings_path(state);
     match Mappings::read_regular(&path) {
