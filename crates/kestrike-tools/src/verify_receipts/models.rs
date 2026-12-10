@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -37,6 +37,14 @@ fn listing(root: &str, file: &Path, error: impl std::fmt::Display) -> Fault {
 }
 
 fn tla_properties(file: &Path, text: &str) -> Result<HashSet<String>, Fault> {
+    tla_properties_with(file, text, bounded_text)
+}
+
+pub(super) fn tla_properties_with(
+    file: &Path,
+    text: &str,
+    mut read: impl FnMut(&Path, &Path, u64) -> Result<(String, PathBuf), Fault>,
+) -> Result<HashSet<String>, Fault> {
     let failed = |error: tla_check::Error| listing("tla", file, error);
     let source = file.parent().unwrap_or(Path::new("/"));
     let name = file.file_name().unwrap_or_default();
@@ -50,8 +58,8 @@ fn tla_properties(file: &Path, text: &str) -> Result<HashSet<String>, Fault> {
         {
             continue;
         }
-        bounded_text(&source.join(&case.base), source, SOURCE_BYTES)?;
-        let config = tla_check::configuration(&case, source).map_err(failed)?;
+        let (base, _) = read(&source.join(&case.base), source, SOURCE_BYTES)?;
+        let config = tla_check::configuration_from_text(&case, base).map_err(failed)?;
         let checked = tla_check::checked(&config).map_err(failed)?;
         let mut rebound = HashSet::new();
         for (keyword, operands) in tla_check::statements(&config).map_err(failed)? {

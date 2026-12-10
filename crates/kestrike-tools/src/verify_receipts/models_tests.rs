@@ -138,6 +138,50 @@ fn a_property_is_one_a_passing_case_checks_on_the_committed_model() {
     );
 }
 
+#[test]
+fn tla_properties_come_from_the_bounded_read_even_if_the_base_is_replaced() {
+    use std::io::Write;
+
+    let tree = Scratch::new("tla-base-replaced");
+    let base = tree.0.join("Lifecycle.cfg");
+    let original = tree.0.join("original.cfg");
+    let replacement = tree.0.join("replacement.cfg");
+    let source = include_str!("../../../../tla/Lifecycle.cfg");
+    fs::File::create_new(&base)
+        .unwrap()
+        .write_all(source.replace('\n', "\r").as_bytes())
+        .unwrap();
+    fs::File::create_new(&replacement)
+        .unwrap()
+        .write_all(
+            source
+                .replace("ClosedIsFinal", "ReplacementOnly")
+                .as_bytes(),
+        )
+        .unwrap();
+    let mut changed = false;
+    let properties = super::models::tla_properties_with(
+        &tree.0.join("Lifecycle.tla"),
+        "---- MODULE Lifecycle ----\nClosedIsFinal == TRUE\nReplacementOnly == TRUE\n====\n",
+        |path, root, bound| {
+            assert_eq!(path, base);
+            if changed {
+                fs::rename(&base, &replacement).unwrap();
+                fs::rename(&original, &base).unwrap();
+            }
+            let read = super::source::bounded_text(path, root, bound)?;
+            fs::rename(&base, &original).unwrap();
+            fs::rename(&replacement, &base).unwrap();
+            changed = true;
+            Ok(read)
+        },
+    )
+    .unwrap();
+    assert!(changed);
+    assert!(!properties.contains("ReplacementOnly"), "{properties:?}");
+    assert!(properties.contains("ClosedIsFinal"), "{properties:?}");
+}
+
 const JOINS: &str = "module coverage_join {\n  val ExclusionCovered = and {\n    Covered,\n    Excluded,\n  }\n  val Covered = true\n  val Excluded = true\n}\n\nmodule other_join {\n  val Unreached = true\n}\n";
 
 fn planted(model: &str, text: &str) -> Scratch {
