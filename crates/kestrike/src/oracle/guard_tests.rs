@@ -546,16 +546,41 @@ pub(crate) fn workspace() -> &'static [(String, String)] {
             .join("../..")
             .canonicalize()
             .unwrap();
-        let mut found = Vec::new();
-        for entry in fs::read_dir(root.join("crates")).unwrap() {
-            let src = entry.unwrap().path().join("src");
-            if fs::symlink_metadata(&src).is_ok_and(|entry| entry.is_dir()) {
-                sources(&root, &src, &mut found);
+        workspace_within(&root)
+    })
+}
+
+/// Every `.rs` file under each `crates/*/src` directory of `root` as its path relative to `root` and its text, in
+/// path order.
+///
+/// # Panics
+///
+/// - If an entry of `crates`, or an entry named `src` in a directory of `crates`, is a symbolic link.
+/// - If a listing or the read of an entry's type fails.
+/// - If [`sources`] panics under a `src` directory.
+pub(crate) fn workspace_within(root: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let unlinked = |entry: &fs::DirEntry| {
+        let kind = entry.file_type().unwrap();
+        let path = entry.path();
+        let name = path.strip_prefix(root).unwrap().to_string_lossy();
+        assert!(!kind.is_symlink(), "{name}: a symbolic link");
+        kind.is_dir()
+    };
+    for member in fs::read_dir(root.join("crates")).unwrap() {
+        let member = member.unwrap();
+        if !unlinked(&member) {
+            continue;
+        }
+        for entry in fs::read_dir(member.path()).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() == "src" && unlinked(&entry) {
+                sources(root, &entry.path(), &mut found);
             }
         }
-        found.sort();
-        found
-    })
+    }
+    found.sort();
+    found
 }
 
 pub(crate) fn test_source(path: &str) -> bool {

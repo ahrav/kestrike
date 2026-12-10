@@ -2,7 +2,9 @@
 //! `Reach::Attached`, `records::Reach` or `failover::Reach` only under the bind, storage device, failover, host and
 //! soak modules of `crates/kestrike/src`, so code differs by reach in those five modules alone.
 
-use crate::oracle::guard_tests::{sources_within, test_source, tokens, workspace};
+use crate::oracle::guard_tests::{
+    sources_within, test_source, tokens, workspace, workspace_within,
+};
 
 const READERS: [&str; 5] = [
     "crates/kestrike/src/bind/",
@@ -172,5 +174,33 @@ fn the_source_scan_ends_at_an_entry_replaced_behind_the_read_of_its_type() {
     })));
     scan("inner: replaced behind its type");
     std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&aside).unwrap();
+}
+
+#[test]
+fn the_workspace_scan_ends_at_a_linked_crate_or_a_linked_src() {
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "workspace-links", 0o700);
+    let aside = crate::scratch::own_dir(&std::env::temp_dir(), "workspace-links-aside", 0o700);
+    std::fs::write(aside.join("other.rs"), "fn b(){}").unwrap();
+    std::fs::create_dir_all(root.join("crates/kept/src")).unwrap();
+    std::fs::write(root.join("crates/kept/src/lib.rs"), "fn a(){}").unwrap();
+    std::fs::create_dir(root.join("crates/bare")).unwrap();
+    std::fs::write(root.join("crates/bare/src.rs"), "fn c(){}").unwrap();
+    std::fs::write(root.join("crates/note"), "").unwrap();
+    let refused = |link: &str| {
+        let scanned = std::panic::catch_unwind(|| workspace_within(&root));
+        let message = scanned.expect_err(link);
+        let message = message.downcast_ref::<String>().unwrap();
+        assert_eq!(message, &format!("{link}: a symbolic link"));
+        std::fs::remove_file(root.join(link)).unwrap();
+    };
+    std::fs::create_dir(root.join("crates/linked")).unwrap();
+    std::os::unix::fs::symlink(&aside, root.join("crates/linked/src")).unwrap();
+    refused("crates/linked/src");
+    std::os::unix::fs::symlink("kept", root.join("crates/alias")).unwrap();
+    refused("crates/alias");
+    let kept = ("crates/kept/src/lib.rs".to_owned(), "fn a(){}".to_owned());
+    assert_eq!(workspace_within(&root), [kept]);
+    std::fs::remove_dir_all(&root).unwrap();
     std::fs::remove_dir_all(&aside).unwrap();
 }
