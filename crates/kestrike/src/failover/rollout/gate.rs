@@ -17,10 +17,10 @@
 //!   action log and the controller's standing moves before it takes commands.
 //! - OUTSIDE: the gate refuses a `Handoff` whose target is under a move outside the gate ([`Gate::host_moves`]),
 //!   and accepts a [`Command::HostMove`] only for a host that owns no shard, on a view that lists every shard
-//!   record of the zone ([`Inputs::inventory`]). A move stands under the [`MoveId`] of
-//!   its `HostMove`, and only a `HostMoved` of that identity ends it. Until then the host counts in the flight and
-//!   the gate admits, retries and delivers no action on it, whatever the ticks read of it meanwhile; a reading
-//!   against the move lapses its evidence alone ([`Moving::read_us`]).
+//!   record of the zone ([`Inputs::inventory`]). A move stands under the [`MoveId`] of its `HostMove`, and only a
+//!   `HostMoved` of that identity ends it. Until then the host counts in the flight and the gate admits, retries
+//!   and delivers no action on it, whatever the ticks read of it meanwhile; a reading against the move lapses its
+//!   evidence alone ([`Moving::read_us`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -287,10 +287,10 @@ pub enum Reason {
     /// The owner of a shard the action touches has no serving entry at its recorded tenure. For a `HostMove`: the
     /// owner of a shard the host stands by for has none.
     OwnerNotServing,
-    /// The owner of a shard the host stands by for reports a roll due or active; the host is an action's or a
-    /// `HostMove`'s. The gate reads the owner's report
-    /// alone, so the refusal stands while that entry reads `roll_due` set, whether or not the owner's duties start the
-    /// due roll: duties with no capture policy or no roll cap keep the flag set for the rest of their tenure.
+    /// The owner of a shard the host stands by for reports a roll due or active, where the host is an action's or a
+    /// `HostMove`'s. The gate reads the owner's report alone, so the refusal stands while that entry reads `roll_due`
+    /// set, whether or not the owner's duties start the due roll: duties with no capture policy or no roll cap keep
+    /// the flag set for the rest of their tenure.
     Roll,
     /// A needed report is missing or stale, or a zone host reports no build: a host with no unreleased restart, or
     /// the host of the restart a delivery names. For a `HostMove`: the owner of a shard the host stands by for has
@@ -920,10 +920,10 @@ pub struct Moving {
     pub host: Host,
     pub id: MoveId,
     /// The time of the last tick that read the zone's store whole ([`Inputs::store`]), with every shard record of
-    /// the zone in its view ([`Inputs::inventory`]), and every shard record naming another host owner. `None` once the move has lapsed: a tick read a shard record naming the host
-    /// owner or a view that does not list the host, or a rebuild restored an unreleased row that holds the host
-    /// or names it its transfer's target. A lapsed move stays lapsed, whatever later ticks read, and stands until
-    /// its `HostMoved` as every move does.
+    /// the zone in its view ([`Inputs::inventory`]), and every shard record naming another host owner. `None` once
+    /// the move has lapsed: a tick read a shard record naming the host owner or a view that does not list the host,
+    /// or a rebuild restored the move or an unreleased row that holds the host or names it its transfer's target.
+    /// A lapsed move stays lapsed, whatever later ticks read, and stands until its `HostMoved` as every move does.
     pub read_us: Option<u64>,
 }
 
@@ -2393,9 +2393,9 @@ impl Gate {
 
     /// The admission checks of `action` against the tick's `flight` and record `pairs`, in order: the canary, a
     /// standing move of the host or of its transfer's target, the host's unverified action or reported exit, the
-    /// spacing, the caps and the owner and standby exclusion, the
-    /// exclusion of unreleased transfers' targets, the host's own report and the owner entry at the record's tenure,
-    /// then each shard the host owns and each shard it stands by for.
+    /// spacing, the caps and the owner and standby exclusion, the exclusion of unreleased transfers' targets, the
+    /// host's own report and the owner entry at the record's tenure, then each shard the host owns and each shard it
+    /// stands by for.
     fn check(
         &self,
         action: &Action,

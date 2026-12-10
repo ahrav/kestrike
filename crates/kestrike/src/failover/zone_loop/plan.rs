@@ -1655,12 +1655,11 @@ impl<'a> Zone<'a> {
 
     /// The host that attaches `records`' replacement volume: the one its record's attach event names, else the shard
     /// record's owner while it reads live, is active in the directory, stands under no move outside the deploy gate
-    /// (MOVE-EXCLUDED), reports an era of `MIN_ERA` or later, holds no
-    /// device-failure hold of the shard and shows attachment and recovery headroom, else the host of fewest roles that
-    /// meets the same conditions and that `fits_owner` admits, lowest first among equals. A host the census or a shard
-    /// record names standby holds that role in the count (`Zone::roles`). `picked` tallies the hosts this plan chose
-    /// for earlier replacements and the hosts of its reservations; a chosen host that has no attach event yet joins
-    /// it.
+    /// (MOVE-EXCLUDED), reports an era of `MIN_ERA` or later, holds no device-failure hold of the shard and shows
+    /// attachment and recovery headroom, else the host of fewest roles that meets the same conditions and that
+    /// `fits_owner` admits, lowest first among equals. A host the census or a shard record names standby holds that
+    /// role in the count (`Zone::roles`). `picked` tallies the hosts this plan chose for earlier replacements and the
+    /// hosts of its reservations; a chosen host that has no attach event yet joins it.
     fn replacement_host(
         &self,
         records: &ShardRecords,
