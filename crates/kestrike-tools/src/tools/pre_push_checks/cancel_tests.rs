@@ -1003,6 +1003,50 @@ fn a_kept_leader_stays_unreaped_until_the_probe_of_its_group() {
     }
 }
 
+/// A comparison leader of a row that holds the lock stays this process's unreaped child behind
+/// `kept_comparison`, with its exit code or negated signal read, so its number names it and its
+/// group until the group's probe reaps it. A member of its group that outlived it has its SIGKILL
+/// by then. A recorded signal ends the wait on a running leader as cancelled and leaves that leader
+/// unreaped too. The control is `comparison`, which reaps its leader: the leader's number is then
+/// available for reuse, so a later probe using that number could target a different group.
+#[test]
+fn a_kept_comparison_leader_stays_unreaped_with_its_code_read_and_its_group_stopped() {
+    let _serial = serial();
+    let waitable = |leader: &Child| super::ended(leader).map_err(|error| error.raw_os_error());
+    let (mut left, member) = pair();
+    drop(left.stdin.take());
+    let mut failed = leader("exit 101");
+    let mut signalled = leader("kill -TERM $$");
+    assert!(matches!(super::kept_comparison(&mut left), Ok(0)));
+    assert!(matches!(super::kept_comparison(&mut failed), Ok(101)));
+    let killed = super::kept_comparison(&mut signalled);
+    assert!(matches!(killed, Ok(code) if code == -libc::SIGTERM));
+    assert_eq!(
+        stopped(member),
+        Some(libc::SIGKILL),
+        "the member that outlived the leader has the group's SIGKILL"
+    );
+    let mut running = leader("exec sleep 600");
+    RECORD.store(libc::SIGTERM, Ordering::SeqCst);
+    let cancelled = super::kept_comparison(&mut running);
+    RECORD.store(0, Ordering::SeqCst);
+    assert!(matches!(cancelled, Err(Unwaited::Cancelled(143))));
+    for leader in [&mut left, &mut failed, &mut signalled, &mut running] {
+        assert_eq!(waitable(leader), Ok(true));
+        if cfg!(target_os = "linux") {
+            assert!(
+                answers(leader.id()),
+                "the unreaped leader answers for its group"
+            );
+        }
+        assert!(gone(leader));
+        assert_eq!(waitable(leader), Err(Some(libc::ECHILD)));
+    }
+    let mut reaped = leader("exit 3");
+    assert!(matches!(super::comparison(&mut reaped), Ok(3)));
+    assert_eq!(waitable(&reaped), Err(Some(libc::ECHILD)));
+}
+
 #[test]
 fn only_the_answer_that_no_such_group_exists_reads_as_a_group_that_is_gone() {
     let mut ended = leader("exit 0");

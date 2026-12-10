@@ -172,13 +172,14 @@ fn killed(target: Target<'_>) -> io::Result<()> {
 }
 
 /// `kept_by` is [`kept`] with `probe` in place of [`state`], `kill` in place of the two SIGKILLs, and a
-/// clock that `clock` starts once the leader's SIGKILL is sent.
-fn kept_by<C: Clock>(
+/// clock that `clock` starts once the leader's SIGKILL is sent. It returns what `probe` reads of the
+/// ended leader.
+fn kept_by<T, C: Clock>(
     child: &mut Child,
-    probe: impl Fn(&Child) -> io::Result<Option<bool>>,
+    probe: impl Fn(&Child) -> io::Result<Option<T>>,
     kill: impl Fn(Target<'_>) -> io::Result<()>,
     clock: impl Fn() -> C,
-) -> Result<bool, Unwaited> {
+) -> Result<T, Unwaited> {
     let stop = |child: &mut Child, exited: bool| {
         halt(child, exited, &kill, |child| {
             within(child, &probe, KILL_WAIT, &mut clock())
@@ -356,10 +357,25 @@ pub(super) fn stop(child: &mut Child, exited: bool) -> io::Result<()> {
 }
 
 /// Reads a comparison leader's exit while its PID is reserved, then calls [`stop`] on
-/// that leader and its group before returning the exit code or negated signal.
+/// that leader and its group before returning the exit code or negated signal. On success the
+/// leader is reaped, so the system may reuse its PID.
 pub(super) fn comparison(child: &mut Child) -> Result<i32, Unwaited> {
     let code = watched(child, status, || true, stop)?;
     stop(child, true).map_err(|error| Unwaited::Unstopped(1, error))?;
+    Ok(code)
+}
+
+/// `kept_comparison` reads a comparison leader's exit as [`comparison`] does and sends SIGKILL to
+/// its group and to the leader, and leaves the leader unreaped as [`kept`] does. The leader's
+/// process id therefore names the leader and its group until [`lingering`] reaps the leader.
+///
+/// # Errors
+///
+/// Those of [`kept`], and [`Unwaited::Unstopped`] with the code 1 where a SIGKILL behind the
+/// leader's exit returns an error that [`halt`] propagates.
+pub(super) fn kept_comparison(child: &mut Child) -> Result<i32, Unwaited> {
+    let code = kept_by(child, status, killed, || Monotonic(Instant::now()))?;
+    halt(child, true, killed, |_| Ok(())).map_err(|error| Unwaited::Unstopped(1, error))?;
     Ok(code)
 }
 

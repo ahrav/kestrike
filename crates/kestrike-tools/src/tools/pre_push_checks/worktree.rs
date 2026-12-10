@@ -305,13 +305,14 @@ pub(super) fn finished(
 
 /// `tracked` waits for the row's `leader` with `wait` and records it in `groups` beside `locked`,
 /// the lock file of its build directory, whatever the wait returns: the group probe reads every
-/// leader the row started.
-pub(super) fn tracked(
+/// leader the row started. `wait` leaves the leader unreaped, so the leader's process id names its
+/// group until that probe.
+pub(super) fn tracked<T>(
     groups: &mut Vec<(Child, PathBuf)>,
     mut leader: Child,
     locked: PathBuf,
-    wait: impl FnOnce(&mut Child) -> Result<bool, Unwaited>,
-) -> Result<bool, Unwaited> {
+    wait: impl FnOnce(&mut Child) -> Result<T, Unwaited>,
+) -> Result<T, Unwaited> {
     let passed = wait(&mut leader);
     groups.push((leader, locked));
     passed
@@ -667,10 +668,7 @@ fn checks_in(
                     .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
                 let locked = place.build().join(LOCK);
                 if paired {
-                    let mut leader = leader;
-                    let code = cancel::comparison(&mut leader).map(Some);
-                    unit.groups.push((leader, locked));
-                    code
+                    tracked(&mut unit.groups, leader, locked, cancel::kept_comparison).map(Some)
                 } else {
                     tracked(&mut unit.groups, leader, locked, cancel::kept)
                         .map(|passed| Some(i32::from(!passed)))
