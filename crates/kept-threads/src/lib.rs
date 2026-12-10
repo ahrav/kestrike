@@ -17,8 +17,9 @@
 //!
 //! [`descriptor`] opens a process descriptor for a process and owns the
 //! value `pidfd_open` returns only once `/proc` shows it as a process
-//! descriptor of that process. The supervisors of this workspace that hold
-//! a child by a process descriptor open it there.
+//! descriptor of that process. The test supervisor of the feature `child`,
+//! the campaign supervisor and the binder's tool runner open there; the
+//! tools crate keeps opens of its own.
 //!
 //! Two features give the tests of the crates that keep threads here what
 //! they share. `child` runs one case alone in a child process under a

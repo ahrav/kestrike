@@ -18,6 +18,10 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 
 - **Kernel.** Linux 5.14 or later. Attempt custody uses `cgroup.kill`, so
   `admit`, `dispatch`, `triage` and `calibrate` fail on older kernels.
+- **`/proc`.** Mounted, and numbering processes in the supervisor's own PID
+  namespace. A launch owns its gate's process descriptor only once `/proc`
+  shows it as the gate's; under another `/proc` every launch fails at that
+  open with an error that starts ``check `/proc`:``.
 - **State, archive and `sim` artifact directories.** Directories owned by
   you, mode 0700, on a read-write xfs mount or a journaled ext4 mount
   (`data=ordered` or `data=journal`, barriers on). Every ancestor must be a

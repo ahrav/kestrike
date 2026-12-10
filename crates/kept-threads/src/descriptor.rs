@@ -27,8 +27,17 @@
 //! through it, so a refused open can leave a descriptor open and unowned
 //! in the caller. A positive value that the process already held as a
 //! process descriptor of the same process passes every check; the
-//! ownership of a returned descriptor rests on no other code of the
-//! process holding one for that process at the call.
+//! ownership of a returned descriptor rests on no code of the process,
+//! the caller included, holding one for that process at the call while
+//! another party answers `pidfd_open` in the kernel's place. The checks
+//! show what the value names and do not show that it is new.
+//!
+//! The checks rest on two premises they do not establish. `/proc` is the
+//! kernel's process file system: the type `fstatfs` reports does not
+//! authenticate a mount. And the kernel itself answers the calls the
+//! checks make (the opens, `fstat`, `fstatfs`, `read`, `waitid`): the
+//! module refuses 0 from an open, a status call that wrote nothing and a
+//! read longer than it asked for, and trusts every other answer.
 //!
 //! The lookups need `openat2` (Linux 5.6) and the wait through the value
 //! Linux 5.4. The module builds for 64-bit Linux.

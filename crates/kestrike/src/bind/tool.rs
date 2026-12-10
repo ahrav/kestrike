@@ -52,10 +52,15 @@
 //!
 //! Under an ignored `SIGCHLD`, a second child of the same process that
 //! takes the tool's released PID between the spawn and the confirming wait
-//! passes the confirmation. If the tool exits after the wait ahead of a
-//! signal by PID reports it running, the runner signals the released PID.
-//! If the kernel has reassigned that PID, the signal targets the new
-//! process.
+//! passes the confirmation. The runner sends no signal by PID while
+//! `SIGCHLD` is ignored or set with `SA_NOCLDWAIT`, since the kernel then
+//! releases an exited tool at once and its PID can name another process:
+//! a stop or a drop that would signal by PID, behind a refused open or a
+//! refused signal through the descriptor, returns an error that says so,
+//! sends nothing, makes no wait behind it, and leaves the tool running.
+//! The runner reads the disposition once, ahead of the signal; a
+//! disposition changed between that read and the signal, and another
+//! waiter of the process, stay outside the check.
 //!
 //! A stopped tool may already have changed host state. The refusal leaves
 //! that state as the tool left it, and the caller reconciles it under the
@@ -860,7 +865,49 @@ fn exit_status(code: libc::c_int, status: libc::c_int) -> Option<ExitStatus> {
     Some(ExitStatus::from_raw(raw))
 }
 
+/// Whether the kernel keeps each exited child of this process until a wait
+/// reaps it: `SIGCHLD` is neither ignored nor set with `SA_NOCLDWAIT`.
+///
+/// # Errors
+///
+/// The `sigaction` error.
+fn children_stay_waitable() -> io::Result<bool> {
+    // SAFETY: an all-zero `sigaction` is a valid value for the call to
+    // fill.
+    let mut found: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: a null new action leaves the disposition as it is, and
+    // `found` is storage for one `sigaction` that outlives the call.
+    let read = unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut found) };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(found.sa_sigaction != libc::SIG_IGN && found.sa_flags & libc::SA_NOCLDWAIT == 0)
+}
+
+/// The text of the error [`kill_by_pid`] returns where it sends no signal.
+const UNWAITABLE: &str = "SIGCHLD is ignored or set with SA_NOCLDWAIT, so the tool's PID can name another \
+                          process: no signal is sent by PID";
+
+/// Sends `SIGKILL` to `child` by its PID where [`children_stay_waitable`]
+/// holds: the caller's wait just found the tool running, and the kernel
+/// then keeps the tool's PID for it until this process reaps it. Where the
+/// kernel releases exited children at once, the PID can name another
+/// process by the time of the signal, so the call sends none.
+///
+/// The check reads the disposition once, ahead of the signal. A
+/// disposition that another thread changes between the check and the
+/// signal, and a second waiter of the process that reaps the tool there,
+/// stay outside it.
+///
+/// # Errors
+///
+/// `Unsupported`, with no signal sent, where `SIGCHLD` is ignored or set
+/// with `SA_NOCLDWAIT`; the `sigaction` error, with no signal sent; and
+/// the `kill` error.
 fn kill_by_pid(child: &mut Child) -> io::Result<()> {
+    if !children_stay_waitable()? {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, UNWAITABLE));
+    }
     #[cfg(test)]
     record(Act::Signal(By::Pid));
     child.kill()

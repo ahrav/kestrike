@@ -2,9 +2,10 @@
 //! expose. Every `unsafe` block of the crate is in this module. Each wrapper
 //! passes only NUL-terminated names and buffers that outlive its call, and
 //! takes sole ownership of each descriptor the kernel returns, so every
-//! descriptor closes exactly once. A child's process descriptor comes from
-//! [`kept_threads::descriptor`], which owns the value `pidfd_open` returns
-//! only once `/proc` shows it as a process descriptor of that child.
+//! descriptor it accepts closes exactly once. A child's process descriptor
+//! comes from [`kept_threads::descriptor`], which owns the value
+//! `pidfd_open` returns only once `/proc` shows it as a process descriptor
+//! of that child; a value that module refuses is neither owned nor closed.
 
 use std::ffi::CStr;
 use std::fs::File;
@@ -629,11 +630,37 @@ impl Process {
     ///
     /// # Errors
     ///
-    /// The `pidfd_open` error, `InvalidData` for a value of 0 or one that
-    /// fails a check, which stays open and unowned, and the error of a
-    /// failed read of `/proc`.
+    /// The `pidfd_open` error unchanged, the one error of this call that
+    /// carries an OS error code; the error of the check of `/proc`, which
+    /// must number this process's PID namespace; `InvalidData` for a value
+    /// of 0 and for a record that names another process or parent; the
+    /// kind of the `waitid` error for a refused wait through the value;
+    /// and the kind of the read's error for an unread record. A value that
+    /// fails a check stays open and unowned.
     pub(crate) fn open(child: &std::process::Child) -> io::Result<Self> {
         kept_threads::descriptor::of_child(child.id()).map(|descriptor| Self(descriptor.into()))
+    }
+
+    /// Opens a process descriptor for the gate `child` as [`Process::open`]
+    /// does. Where the open fails, the call ends and reaps the gate before
+    /// it returns the open's error: it closes the gate's standard input,
+    /// sends it SIGKILL through its handle and waits for it, so no child
+    /// of this process stays unreaped behind the error. The gate is
+    /// unreaped until that wait, and the caller holds SIGCHLD at its
+    /// default disposition ([`child_exits`]), so the gate's PID names it
+    /// at the signal. The wait has no bound of its own: it returns once
+    /// the kernel has ended the gate.
+    ///
+    /// # Errors
+    ///
+    /// As [`Process::open`]. A failed signal or wait of the cleanup is
+    /// dropped in favor of the open's error.
+    pub(crate) fn open_or_reap(child: &mut std::process::Child) -> io::Result<Self> {
+        Self::open(child).inspect_err(|_| {
+            drop(child.stdin.take());
+            let _ = child.kill();
+            let _ = child.wait();
+        })
     }
 
     pub(crate) fn reap(&self) -> io::Result<Option<std::process::ExitStatus>> {
@@ -1361,6 +1388,32 @@ mod tests {
             Some(before),
             "the refused open closed or replaced descriptor 0"
         );
+    }
+
+    /// A gate whose process descriptor does not open is ended and reaped
+    /// before the open's error returns: its standard input is closed and
+    /// no child of this process stands at its PID.
+    #[test]
+    fn a_gate_whose_descriptor_is_refused_is_reaped() {
+        const ID: &str = "sys::tests::a_gate_whose_descriptor_is_refused_is_reaped";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        let mut gate = quiet("/bin/sleep")
+            .arg("60")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = gate.id();
+        assert!(!super::exited(pid).unwrap(), "premise: the gate runs");
+        pidfd_open_returns_zero();
+        let refused = super::Process::open_or_reap(&mut gate).map(drop);
+        let refused = refused.expect_err("a `pidfd_open` that returns 0 is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        assert!(gate.stdin.is_none(), "the gate's standard input stays open");
+        let waited = super::exited(pid).expect_err("the gate is still a child of this process");
+        assert_eq!(waited.raw_os_error(), Some(libc::ECHILD), "{waited}");
     }
 
     #[test]

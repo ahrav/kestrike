@@ -1076,6 +1076,85 @@ fn a_tool_settled_before_its_stop_or_its_drop_gets_no_signal_and_no_further_wait
     );
 }
 
+/// While `SIGCHLD` is ignored the kernel releases an exited tool at once,
+/// so its PID can name another process, and the runner sends no signal by
+/// PID. Behind an open refused at its read of `/proc`, a stop and a drop
+/// confirm the refusal behind a wait and then return, with the tool left
+/// running and no `kill` made: the filter ends the process at one.
+#[test]
+fn a_tool_whose_open_is_refused_gets_no_signal_by_pid_while_sigchld_is_ignored() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_whose_open_is_refused_gets_no_signal_by_pid_while_sigchld_is_ignored",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_openat2, libc::ENOSYS);
+            forbid(libc::SYS_kill);
+
+            let past =
+                spawn_released_at_exit("read line; head -c 1048577 /dev/zero; exec sleep 20");
+            let pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
+            stopping.feed("go\n");
+            let error = stopping.run().expect_err("the run past its bound");
+            assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+            assert_eq!(stop_record(&error), None, "{error}");
+            assert!(
+                error.to_string().contains("no signal is sent by PID"),
+                "{error}"
+            );
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "the stop");
+            await_state(pid, Some("sleep"), 'S');
+            drop(stopping);
+            assert_eq!(tool::acts(), [], "the drop acted on a stopped tool");
+
+            let held = spawn_sh("exec sleep 20");
+            let pid = held.id();
+            let held = Running::new(held);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
+            drop(held);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "the drop");
+            await_state(pid, Some("sleep"), 'S');
+        },
+    );
+}
+
+/// The same rule holds behind a signal through the descriptor that the
+/// kernel refuses: the wait behind it finds the tool running, and the
+/// runner sends no signal by PID while `SIGCHLD` is ignored.
+#[test]
+fn a_tool_whose_descriptor_signal_is_refused_gets_no_signal_by_pid_while_sigchld_is_ignored() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_whose_descriptor_signal_is_refused_gets_no_signal_by_pid_while_sigchld_is_ignored",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_pidfd_send_signal, libc::EPERM);
+            forbid(libc::SYS_kill);
+            let refused = [BY_DESCRIPTOR, polled(By::Descriptor, Found::Running)];
+
+            let past =
+                spawn_released_at_exit("read line; head -c 1048577 /dev/zero; exec sleep 20");
+            let pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            stopping.feed("go\n");
+            let error = stopping.run().expect_err("the run past its bound");
+            assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+            assert_eq!(stop_record(&error), None, "{error}");
+            assert_eq!(tool::acts(), refused, "the stop");
+            await_state(pid, Some("sleep"), 'S');
+
+            let held = spawn_sh("exec sleep 20");
+            let pid = held.id();
+            let held = Running::new(held);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            drop(held);
+            assert_eq!(tool::acts(), refused, "the drop");
+            await_state(pid, Some("sleep"), 'S');
+        },
+    );
+}
+
 const REFUSED_SIGNAL: [Act; 3] = [
     BY_DESCRIPTOR,
     polled(By::Descriptor, Found::Running),

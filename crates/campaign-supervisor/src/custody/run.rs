@@ -293,7 +293,7 @@ impl Custody {
             launch.limits.file_bytes,
             launch.limits.cpu_seconds,
         )?;
-        let process = sys::Process::open(&child)?;
+        let process = sys::Process::open_or_reap(&mut child)?;
         point(Step::Spawned)?;
         let mut go = child.stdin.take().expect("gate stdin was piped");
         group.move_gate(&child)?;
