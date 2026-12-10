@@ -205,6 +205,7 @@ pub enum Alarm {
     /// held was absent or failed to decode at or below the marked version, or a create or exact-version write
     /// committed at a version other than the one it names.
     Regression,
+    /// The client withdraws with this alarm when `Watermark::check_checkpoint` or `Watermark::check_presence` returns [`Regression::Checkpoint`].
     Checkpoint,
     /// The log failed to record a raised watermark, or a batch unwound.
     Log,

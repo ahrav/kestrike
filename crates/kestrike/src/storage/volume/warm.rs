@@ -26,6 +26,7 @@
 //!   that lies at another layout's position fails as damage: on a volume whose root pair does not show its format, a
 //!   named checkpoint with a data unit refuses `Unloadable(StaleWrite)`, and a one-unit checkpoint with no missing
 //!   block below a certified end opens empty.
+//!   After a `Saved` or `Limit` refusal on a sealed area, the bootstrap rereads the root pair where the conditions of ROOT-GATE in the `metadata` module hold: slot A at its recorded length, then slot B and its candidates, all within the root area, and, where none of those reads stores a false `WarmReport::cold_root`, slot A's first block after the last candidate.
 //! - SOURCE-LICENSES: a volume stages a warm bootstrap only from a [`WarmSource`], which names the checkpoint, cut and
 //!   ancestry of the shard record a restart's or takeover's acknowledged write committed, under the tenure's complete
 //!   coverage fencing; the gate value then licenses the reads, as it licenses every medium command. The source's copy

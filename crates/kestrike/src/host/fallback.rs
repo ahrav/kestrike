@@ -71,6 +71,16 @@ pub fn decide(account: &Account) -> Verdict {
     }
 }
 
+/// A cold fallback's verdict with the shard read it was reached under: [`fall_back`] acts on the verdict only where that read equals the owner's stored read, and returns [`Fallback::Kept`] otherwise.
+///
+/// Only code in this module or its descendants can assign directly to the `verdict` field:
+///
+/// ```compile_fail,E0616
+/// use kestrike::host::fallback::{Decided, Held, Verdict};
+/// fn assign(decided: &mut Decided) {
+///     decided.verdict = Verdict::Hold(Held::Root);
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decided {
     verdict: Verdict,
@@ -114,8 +124,10 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// It uses the verdict stored in [`Unbrought::verdict`] and calls no [`decide`]. A [`Verdict::Drop`] issues one
 /// [`Client::drop_checkpoint`] call conditioned on that read's version. That call requires an owner in custody,
 /// [`Exit::Held`] at the owner's tenure, and a stored read that names a checkpoint under the owner's shard, active
-/// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`]. A
-/// committed drop records the load's refusal and cause in `recovery` with [`RecoveryStatus::fell_back`].
+/// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`].
+/// If [`Client::drop_checkpoint`] succeeds or returns `StoreError::Log` after the acknowledged commit, and the owner supplies both a refused load and a cause, `fall_back` calls `recovery.fell_back(load.refusal, cause, target)`.
+/// For a stored drop, `fall_back` returns [`Fallback::Held`] for the first of these conditions that holds at the call: [`Held::Authority`] where the authority is `State::Withdrawn` or `State::Closed` or the owner is closing, [`Held::Coverage`] where the owner holds no coverage, and [`Held::Root`] where the owner observes a device loss.
+/// For a stored hold, `fall_back` returns [`Fallback::Held`] with the stored cause.
 pub fn fall_back<'a, P, D, T, S, L>(
     gate: &HostGate,
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,

@@ -29,6 +29,7 @@
 //! During a sealed cold bootstrap the share charges 4096 bytes at `Volume::submit` for each of these reads: a later
 //! piece of a longer slot A, a piece of slot B read at the byte a verified longer slot A names, and a piece of a
 //! slot B candidate. The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
+//! At the root gate of a sealed warm bootstrap under a label other than `Labeled::Shared`, the share charges 4096 bytes at `Volume::submit` for each later piece of a longer slot A, each piece of slot B read at the byte a verified longer slot A names, and each piece of a slot B candidate.
 //! Behind a refused warm load on a sealed area, the share charges every cold root read, the reads of slot A's first
 //! block and of slot B at its fixed block address included.
 //! On an atomic area under `Labeled::Unlabeled`, `Labeled::Pending` or `Labeled::Committed`, a cold or warm bootstrap
