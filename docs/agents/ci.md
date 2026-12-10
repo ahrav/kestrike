@@ -2634,10 +2634,13 @@ the committed census takes about 5 s.
 
 With `git config --local core.hooksPath .githooks`, `.githooks/pre-push` reads
 Git's ref lines from its standard input once and holds them in the shell,
-its only copy of them. It runs `bash scripts/tool.sh pre-push-checks REMOTE` and then
+its only copy of them. It runs `bash scripts/tool.sh no-python --pushed`, which
+holds the tree of each pushed tip to
+[the no-Python rule](tools.md#the-no-python-rule), then
+`bash scripts/tool.sh pre-push-checks REMOTE` and then
 the user-wide hook, each with those bytes on its standard input through a
-pipe. An exit status of the tool other than 0 ends the hook with that status
-before the user-wide hook starts, and the user-wide hook's exit status is the
+pipe. An exit status of either tool other than 0 ends the hook with that status
+before the next reader starts, and the user-wide hook's exit status is the
 hook's. A reader that exits before it has read the lines decides with its
 exit status as one that read them. A writer of the lines that fails
 otherwise, or that a signal ends, fails the push where its reader exits 0.

@@ -13,7 +13,7 @@ bash scripts/tool.sh --fresh-build <directory> <tool> [argument ...]
 ```
 
 `<tool>` is the stem of the script the tool replaces. Where two ported scripts share a stem, the name is the
-script's directory, a hyphen and the stem. A tool that replaces no script, as `python-rise`, is named in
+script's directory, a hyphen and the stem. A tool that replaces no script, as `no-python`, is named in
 the stems' form, lower-case words joined by hyphens, for what it judges.
 A Quint trace writer is named `<model>_fixtures`, after the model it runs. A caller that ran
 `python3 [-I] <path>/<stem>.py <arguments>`
@@ -195,7 +195,7 @@ failures even when standard error is closed or full.
 
 ## Adding a tool
 
-Add each new script, helper or check as a Rust tool of `crates/kestrike-tools` run through `scripts/tool.sh` or as a test of its crate; [What gets committed](../../AGENTS.md#what-gets-committed) gives the rule for Python and for new shell files, and [the Python rise check](#the-python-rise-check) says what the tool refuses and which changes need an exception that already stands at the base.
+Add each new script, helper or check as a Rust tool of `crates/kestrike-tools` run through `scripts/tool.sh` or as a test of its crate; [What gets committed](../../AGENTS.md#what-gets-committed) gives the rule for Python, and [the no-Python rule](#the-no-python-rule) says what every tree is held to and where.
 
 A port adds files. The package's `build.rs` lists `crates/kestrike-tools/src/tools/` and
 `crates/kestrike-tools/tests/` whenever Cargo runs it and declares a module for each tool and case entry,
@@ -391,26 +391,12 @@ build directory reruns it at the next build, and each generated list asserts at 
 build with `the package moved after its build script ran; remove the build directory`.
 
 The change that makes a tool startable deletes its script and the script's self-test with `git rm`, and
-edits each caller's command text; for a script switched one starter at a time, that change is the one that switches its last starter, as the entry of 2026-12-07 on Python self-test cases in `docs/DECISIONS.md` states. Where other scripts load the script, that change lands in one merge with the removal or the switch of each loader. A caller that is a `.py` file changes only where the base's exceptions file names it ([the Python rise check](#the-python-rise-check)); where it does not, the caller's own port deletes it first, or its entry lands on `main` ahead of the switch. Where the base's exceptions file names a self-test's file, a change that lands Rust cases for rules of a script ahead of that change deletes each Python self-test case whose last asserted rule it lands, with the support lines that lose their last user, names each deleted case beside its Rust case in the pull request's rule map with a planted defect that fails the Rust case, adds no Python line and changes no line of the script; which cases stay, and what a Rust case holds of the script while it stands, is in the entry of 2026-12-07 on self-test cases in `docs/DECISIONS.md`. The cases of a self-test that the base's exceptions file does not name stay until the change that deletes the file whole, by the entry of 2026-12-08 on the exceptions file; an entry that the same change adds covers no cut in it. Each change that turns a caller's command text from a script to its
+edits each caller's command text; for a script switched one starter at a time, that change is the one that switches its last starter, as the entry of 2026-12-07 on Python self-test cases in `docs/DECISIONS.md` states. Where other scripts load the script, that change lands in one merge with the removal or the switch of each loader. Each change that turns a caller's command text from a script to its
 tool is a switch, in the words of the entry of 2026-12-07 on the row files in `docs/DECISIONS.md`. The
 same change removes each row of
-[Rules held twice](#rules-held-twice) that names a file it deletes. A change that deletes a Python file
-deletes the file's row file, `crates/kestrike-tools/tests/python_lines/rows/<path>.lines` for
-the Python file at `<path>`, and touches no other row file. By the row files the case
-`python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` holds each
-tracked Python file to a count of lines. A change that removes lines of a Python file that stays leaves
-the file's row file as it is; the row files are lowered to the tip's counts by a change of their own.
-Beside the case, the tool `python-rise` gives a fault to each `.py` path that a commit adds or changes,
-a line added, removed or changed and a new mode included, and to each row file that a commit adds or
-raises, unless `verification/python-exceptions.json` names the Python file in the tree of the range's
-base. The deletion of a `.py` path gets no fault, so a change that removes lines of a Python file that
-stays, the cut of a self-test's cases included, passes only for a file that the exceptions file names
-at the base. For a file it names, a commit that adds the file or adds more lines to it than it removes
-also adds the file's row file or raises its count, to the file's count, as
-[Python files and their row files](#python-files-and-their-row-files) states in full.
-The hosted job `comment-policy` of `.github/workflows/agent-checks.yml` runs it on a pull request of this
-repository and on a push to `main`. [The Python rise check](#the-python-rise-check)
-states its rule and the two kinds of change that get no run.
+[Rules held twice](#rules-held-twice) that names a file it deletes. No tree holds a Python file:
+[the no-Python rule](#the-no-python-rule) fails each entry's tree for one, and a change that ports a
+line of the rule's port list removes the line's row in the same commit.
 `judge-tlc` and `tla-check` are the TLC judge and runner.
 
 The selector's script and its self-test left the tree: the tool `select-tests` serves every command a
@@ -492,9 +478,8 @@ launcher or a Rust module of another crate. The two hold the same rules. Some ro
 holds the pair or a part of it. For every rule a row lists that no test named in its row holds, an
 editor of one file reads the other.
 Where an edit changes a rule a row lists, change both files in one pull request and show that they agree
-on recorded inputs, or port the second file and remove its rows. A second file that is a `.py` file
-outside the exceptions changes in no pull request ([the Python rise check](#the-python-rise-check)), so
-an edit of a rule it holds waits for the port that deletes it. A second file stays while it stands in
+on recorded inputs, or port the second file and remove its rows.
+A second file stays while it stands in
 the tree, and a port's own script is listed until the change that deletes it.
 
 | Rust module | File that stays: Python, lane script, launcher or a Rust module of another crate | Rules held in both |
@@ -1338,181 +1323,75 @@ special file, whose immediate directory is a link or that holds a `..` step. The
 among the directories above that one, so the starter trusts the output's directory, each directory above
 it and, for a relative path, the working directory.
 
-## The Python rise check
+## The no-Python rule
 
 ```sh
-bash scripts/tool.sh python-rise --base BASE [--head HEAD]
+bash scripts/tool.sh no-python (--staged | --pushed | --commit COMMIT)
 ```
 
-The tool reads each commit on the first-parent line from `BASE`, not included, to `HEAD`, included, and
-compares it with its first parent. `HEAD` is the default head, each name is a full commit id or a name
-Git resolves to one commit, and a `BASE` that the walk from the head along first parents does not reach
-is refused. Git finds the repository from the caller's working directory and Git environment. The tool
-reads commits, and of the work tree only the attributes by which Git decides whether it counts a path's
-lines: an attribute that marks a `.py` path as binary makes its change fail as one Git counts no lines
-for. A merge commit is compared with its first parent, so what the merge brings in from its other
-parents is judged as the merge's own change. The range to judge for a branch is therefore the merge of
-the branch into its target: the base is the target's tip ahead of the merge, which is the merge's first
-parent, and the head is the merge, made as a trial merge where the branch has not landed. That one
-commit's difference from the target's tip holds the branch's net change. A pull request is judged as
-its merge, in the hosted step and at its landing alike: its inner commits are judged as one, by the
-merge's difference from its first parent. A range along a branch's own
-first-parent line judges each merge of the target into the branch by that merge's difference from its
-first parent, the branch's tip ahead of the merge, under the exceptions of the range's base. Such a
-merge fails for each Python file outside those exceptions that the difference adds or changes, and for
-a named one that the difference leaves with more lines added than removed under a row file of another
-count, as where the target raised the file with its row file and then shortened it to a count above the
-branch's, though no commit of the branch changed the file.
+No tree of `main` holds Python. One function, `judged` of
+`crates/kestrike-tools/src/tools/no_python/tree.rs`, reads one tree and returns its faults, and every
+entry below calls it. It reads the tree alone: it takes no base commit, reads no file of the tree that
+lists paths, and compares no count. A tree fails:
 
-### The exceptions file
+- for each tracked path that ends in `.py`, `.pyi`, `.pyw` or `.ipynb`, in any ASCII case, whatever the
+  entry is: a regular file, a link or a submodule;
+- for each regular file whose first line opens with `#!` and a word that does not open with `[`, and
+  holds the letters `python` in any ASCII case;
+- for each line that starts a Python interpreter in a regular file whose name ends in `.sh`, in a file
+  whose first line opens with `#!` and such a word, in a `.yml` or `.yaml` file under `.github/`, in a
+  file named `Makefile`, `makefile` or `GNUmakefile` or whose name ends in `.mk`, and in a file under
+  `scripts/` whose name ends in neither `.json` nor `.jsonl`. Such a line is no comment line, its first
+  byte that is no space or tab being other than `#`, and holds `python`, alone or followed by digits
+  and dots, as a whole word: `python`, `python3`, `python3.12 -m venv`, `env python3` and
+  `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none.
 
-`verification/python-exceptions.json` is a JSON array of entries. An entry is an object of five members,
-each a text that holds more than white space: `path`, the path of one tracked file from the top of the
-tree; `reason`, one sentence that says why the work cannot be Rust now; `decision`, the heading of the
-entry of `docs/DECISIONS.md` that rules it; `issue`, the issue that tracks the file's deletion; and
-`leaves`, the date by which the file leaves, as `YYYY-MM-DD`. A fix of a gate that fails on `main` and
-has to change a `.py` file is recorded as such an entry, whose `reason` names the gate beside why the
-fix cannot be Rust now. The tool reads the file from the tree of
-`BASE` and from no other commit, so a change of the file inside the range grants nothing in that range:
-an entry lands on `main` in an earlier pull request than the change that uses it. A base whose tree
-holds no entry at that path names no path. An entry there that is no regular file, as a link or a
-directory is, is refused with exit 2, and a commit of the range that leaves the path as such an entry,
-or adds or changes a path below it, fails, whatever the exceptions name. A file there of another form is refused with exit 2: bytes
-that are no UTF-8 or no JSON, an object that repeats a key, a document that is no array, an entry that
-is no object, that lacks a member, holds another one, or holds one that is no text or a blank text, a
-`path` with an empty, `.` or `..` component, a `path` that an earlier entry names, and a `leaves` of
-another form or of a day the Gregorian calendar lacks. The tool compares no date with the day of its run, and an
-entry may name a path that no commit holds yet. The case
-`python_rise::exceptions::the_checkout_s_exceptions_file_is_one_the_tool_reads_and_names_entries_of_the_decisions`
-holds the checkout's file to a regular file of that form in the work tree and in Git's index, and each `decision` to the opening words of
-exactly one entry of `docs/DECISIONS.md`, ended ahead of a character that is no letter and no digit. A
-match says which entry is cited; whether that entry grants the exception is the reviewer's to read. A commit that adds or changes an entry
-passes the tool, and [the review policy](../../REVIEW.md#tests-and-evidence) has the reviewer report it.
+The rule reads text. A line that starts Python by a word spelled in pieces (`pyth''on3`) or built at
+run time passes it, and so does a line of a here-document that a listed line feeds to an interpreter;
+both stay the reviewer's, as [the review policy](../../REVIEW.md) states.
 
-### Python files and their row files
+### The port list
 
-In a commit, a path whose name ends in `.py` and that the base's exceptions file does not name gets a
-fault wherever the commit adds it or changes it: only its deletion gets none. A line added, removed or
-changed, a file left with no line, a change Git counts no lines for and a change of the file's mode
-alone each get the fault, whatever the commit does to a row file. The fault's line says that the commit
-adds the file, for an added path and for a change of the type of its entry, and for every other change
-that the commit changes the file and only its deletion passes. The difference is read with renames
-turned off, so a renamed file is a deleted path and an added one, each read under its own name: the old
-path gets no fault, and the new path gets the fault of an added file where its name ends in `.py` and
-the exceptions file does not name it. The tool reads a path by its name, so a commit that moves a `.py`
-file to a name without `.py` deletes the one Python path and adds a file that the tool reads under
-[the next heading](#shell-files-and-lines-that-start-python) alone; such a move stays the reviewer's.
+`crates/kestrike-tools/src/tools/no_python/left.rs` holds the port list: each line of the tree that
+starts a Python interpreter today, verbatim, with its file. It is 48 rows: 42 of
+`scripts/rust-lane.sh`, 3 of `.github/workflows/hardware.yml`, 2 of `verification/reach/measure.sh` and
+1 of `verification/genmc/provision.sh`. A starting line passes where the list holds a row of its path
+and its bytes that no other line of the file has taken. A starting line with no such row is a fault,
+and so is a row that no line of the tree takes, so a tree passes with exactly the listed lines. The
+change that ports a line removes its row in the same commit, and the list leaves with its last row.
+The list is a constant of the rule's source: no option, file of the tree or variable adds a row, so a
+new starting line needs an edit of the rule itself, which
+[the review policy](../../REVIEW.md) has a reviewer report.
 
-A path whose name ends in `.py` and that the base's exceptions file names fails in three cases:
+### Where the rule runs
 
-- The commit adds the path. A commit that changes the type of the path's entry, as where a link
-  becomes a regular file or a regular file a link, is judged as one that adds the path, whatever lines
-  Git counts for it.
-- The commit adds more lines to the path than it removes, by the counts of
-  `git diff-tree --numstat` for the two blobs. Git counts a last line that has no line feed as a line.
-- Git counts no lines for the path, as for a file it reads as binary. No count then shows that the
-  commit adds no more lines than it removes.
-
-Such a path gets no fault in every other case: where the commit deletes it, and where the commit
-neither adds it nor changes the type of its entry and Git counts no more lines added than removed. In
-each of the three cases a commit passes for the Python file at `<path>` where it also
-adds that file's row file, `crates/kestrike-tools/tests/python_lines/rows/<path>.lines`, or
-raises its count above the count that the row file holds as a regular file at the first parent, where
-the row file and the Python file are regular files at the commit, and where the
-row file holds the file's count of line feed bytes at the commit, in the form the case
-`python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` reads. A
-row file that another commit of the range sets lifts no fault. A row file the commit sets lifts none
-where it holds another count, where it has another form, where the commit lowers its count, and where
-the first parent's entry at its path holds no count or is no regular file; the fault's line names each
-of those four. A file that stands below its row file's count rises by the exception once an earlier
-commit has lowered the row file: the row files are lowered by a change of their own, as the entry of
-2026-12-07 on the row files states.
-
-A row file is a path `<path>.lines` under the row files' directory. Where the base's exceptions file
-does not name `<path>`, a commit that changes the row file's blob, or turns its entry from a regular
-file into a link or back, fails in three cases: it adds the row
-file; it raises the count, both the commit and its first parent holding the row file as a regular file
-with a count; or one of the two holds no count there, as an entry that is no regular file holds none,
-so no count shows that the commit leaves the count unraised. A commit that lowers the count, keeps it or deletes the row file passes.
-An entry names the Python file and not its row file: where the base's exceptions file names `<path>`,
-the tool reads a changed row file under the next heading, as a path that the exceptions file does
-not name.
-
-### Shell files and lines that start Python
-
-The tool reads each other path whose blob a commit changes, or whose entry the commit turns from a
-regular file into a link or a gitlink or back: the blob at the commit and the blob at the first
-parent, each where the entry is a regular file, and an entry that is none by its path alone. It asks
-Git for one path's blobs at a time and holds them whole, so its memory follows the largest changed
-file and its count of Git children the count of changed paths. A change of a regular file's mode
-alone is not read. A script is a file whose first line opens with `#!` and a word follows that does not
-open with `[`, whatever program that line names; the first line `#![...]` of a Rust file makes none.
-The tool reads no syntax of `env` or of another program in that line.
-
-- **A new shell file.** A shell file is a path whose name ends in `.sh`, or a script whose first line
-  behind `#!`, cut at white space, `/`, `=` and quote marks, has a piece that ends in the letters `sh`:
-  `sh`, `bash`, `zsh` and `dash`, and `-iSbash` behind `env`. A program such as `wish` and an option
-  such as `--flush` make a shell file as well, so the rule fails closed. A commit fails
-  for a path that is a shell file at the commit and none at its first parent: a file the commit adds, a
-  renamed one included, and a file that gains such a first line. A shell file of the first parent
-  changes freely. The base's exceptions file lifts the fault for a path it names.
-- **A line that starts a Python interpreter.** The tool counts such lines in three classes of file: a
-  path whose name ends in `.sh`, a path under `.github/` whose name ends in `.yml` or `.yaml`, and a
-  script. A commit fails for a path whose count at the commit is above
-  its count at the first parent, where a path the first parent lacks, or holds outside the three
-  classes, counts 0. The base's exceptions file lifts the fault for a path it names. The pattern is
-  one: a line counts where its first byte that is no space or tab is other than `#`, and it holds
-  `python`, alone or followed by digits and dots (`python3`, `python3.12`), as a whole word. The word
-  ends at the line's end or at a byte other than an ASCII letter, a digit, `_` and `-`. On its left it
-  opens at the line's start or behind a byte other than an ASCII letter, a digit, `_` and `.`; a `-`
-  there closes it only behind a letter, a digit or `_`. The pattern takes the word in command position
-  (`python3 scripts/a.py`, `run: python3 -I a.py`, `exec python3`, `$(python3 -c ...)`, behind a pipe,
-  `&&`, `sudo` or `env`), as a path (`/usr/bin/python3`), in an assignment (`PYTHON=python3`,
-  `${PYTHON:-python3}`) and in an argument or a text (`dnf install python3`, `echo "needs python3"`,
-  a comment behind a command on the same line). It leaves a comment line, a longer name (`python-rise`,
-  `setup-python`, `python3-devel`, `python_lines`, `.python-version`, `python.org`) and another
-  spelling (`Python`, `pypy3`).
-- **A first line that names a Python interpreter.** A first line names one where it is a script's
-  and holds the letters `python`, in any case, anywhere behind `#!`: in the program's path, in an
-  operand or an assignment of `env`, inside quotes, or joined to an option. `#!/opt/pythonista/bin/tool`
-  names one as well. A commit fails for a path that does not end in `.py` and whose first line names
-  one at the commit and not at its first parent: a file the commit adds, and a file that gains that
-  line. No entry of the exceptions file lifts this fault. A file whose first line named a Python
-  interpreter at the first parent changes under the rule above alone. An interpreter that a first
-  line starts under a name without those letters passes.
-
-The tool reads text, and three kinds of line pass it. A command word spelled in pieces, as
-`pyth''on3 a.py` or `p\ython3 a.py`, holds no such word. A command built at run time, from a variable
-assigned elsewhere, a command substitution or `eval`, holds none either. An interpreter started under
-another name or behind another program, as `pypy3` or a program whose own first line names Python, is
-not named by the line. [The review policy](../../REVIEW.md#tests-and-evidence) has a reviewer report a
-line of the first two kinds. The tool reads no line of a file outside these classes, and a new helper
-written into a shell file of the first parent passes it; that stays the reviewer's.
-
-| Exit | Cause | Output |
+| Entry | Tree | Started by |
 | --- | --- | --- |
-| 0 | No commit of the range holds a fault | One line on standard output: `python-rise: BASE..HEAD: N commits read, M Python files changed`, with both full ids, the count of commits on the line and the count of distinct `.py` paths they add, change or delete; a count of one reads `1 commit read` and `1 Python file changed` |
-| 1 | A commit of the range holds a fault | One line on standard error for each fault of each commit, oldest commit first and by path within a commit, with the commit's full id. For a Python file: `python-rise: COMMIT PATH: +A -R lines: FAULT`, or `python-rise: COMMIT PATH: lines not counted, Git reads the file as binary: FAULT` where Git counts none. Where the base's exceptions file names the path and the commit sets the row file without lifting the fault, the line goes on with the row file's path and its count beside the file's, its bytes where they are no count, that it holds more than 64 bytes, that it or the Python file is no regular file, or the count its first parent holds where the commit does not raise it. For a row file, a shell file and a file that gains a line that starts a Python interpreter: `python-rise: COMMIT PATH: FAULT`. Each of these lines but that of a first line that names a Python interpreter ends with `; verification/python-exceptions.json at the base does not name PATH`, with the Python file's path for a row file |
-| 2 | `BASE` or `HEAD` names no single commit, `BASE` is off the head's first-parent line, the exceptions file in the tree of `BASE` has another form than the tool reads, Git does not start or exits with a failure, or a reply of Git has another form than the tool reads, a Git that exits 0 included; a refused command line | One line on standard error, `python-rise: REASON`; for a refused command line the usage and `python-rise: error: REASON` |
-| 120 | A write to standard output or standard error fails | The error on standard error, where that stream takes it |
+| `no-python --staged` | The index, every stage of an unmerged path included | `.githooks/pre-commit`, behind the comment-marker scan |
+| `no-python --pushed` | The tree of each ref line's local commit on standard input, a deleted ref's line aside | `.githooks/pre-push`, ahead of `pre-push-checks` |
+| The build script of `crates/no-python` | The index of the checkout Cargo builds | Every build of the workspace, `cargo check --workspace` among them |
+| `no-python --commit HEAD` | The tree of the checkout's head, a pull request's test merge | The step `No Python` of the job `comment-policy` of `.github/workflows/agent-checks.yml` |
 
-Every fault of the range is named in one run. A path's control characters and bytes that are no UTF-8
-are written as escapes, so each line is one fault. The tool replaces no script and has no row in
-[Rules held twice](#rules-held-twice): `crates/kestrike-tools/src/tools/python_rise/rows.rs` holds the
-row files' place, their form and the line count once, and the case reads the checkout by them.
+The package `no-python` holds the build script alone. The script compiles the rule's three source
+files, `left.rs`, `rule.rs` and `tree.rs`, which name only the standard library, runs Git in the
+checkout's top directory without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
+`GIT_OBJECT_DIRECTORY`, and tells Cargo to watch the index file, so Cargo runs it again after each
+`git add`, commit or checkout and rebuilds no other crate for it. It stops the build with one line for
+each fault, and with `the index has no verdict` where Git reads no index there: a copy of the tree
+without its repository does not build the workspace. A file that is in the work tree and not in the
+index is outside every entry until `git add` stages it.
 
-The job `comment-policy` of `.github/workflows/agent-checks.yml` runs the tool in its step
-`Python rise`: on a pull request with `HEAD^1` as the base, the first parent of the test merge, so the
-range is that one merge and holds the pull request's net change; on a push to `main` with the commit
-before the push as the base, so each commit the push adds to the first-parent line is judged; on any
-other event with `origin/main` as the base. Two
-kinds of change get no run of the step: a pull request from a fork, which the job's condition leaves
-out, and a push to `main` whose run GitHub replaces while it waits behind a running one of the
-workflow's concurrency group, since the run of the later push starts at its own base. The landing gate
-runs the same check on the pull request's head merged onto the tip of `main`, so a change that lands
-through the merge rule is judged whichever way it came; a direct push to `main` and a merge from a pull
-request's page are the two ways past the gate. The tool's lines reach the job's log
-as the tool writes them, with no suspension of the runner's workflow commands around them.
+| Exit | Meaning | Output |
+| --- | --- | --- |
+| 0 | Every tree read passes | One line on standard output for each tree: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the commit's full id |
+| 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
+| 2 | A tree has no verdict: Git does not start or fails, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, `COMMIT` names no single commit, a ref line is not four fields with two full object ids, or the command line is refused | One line on standard error |
+
+The tool replaces no script and has no row in [Rules held twice](#rules-held-twice). The cases
+`no_python::entries` hold each entry to a new `.py` file, a file renamed to `.py`, a first line that
+names an interpreter, a workflow line that starts one and a new starting line in
+`scripts/rust-lane.sh`, and hold the checkout to the rule through the tool and through the build
+script's call.
 
 ## The readiness word tables
 

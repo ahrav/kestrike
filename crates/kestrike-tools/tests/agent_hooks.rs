@@ -495,6 +495,9 @@ fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
     fs::create_dir(&scripts).expect("the directory is made");
     let script = top().join("scripts/forbid-comment-markers.sh");
     symlink(script, scripts.join("forbid-comment-markers.sh")).expect("the link is made");
+    // The repository's files are the push fixtures', a Python stub among them, so the launcher's
+    // stand-in passes the index; the cases of `no_python` hold the hook to the rule.
+    executable(&scripts.join("tool.sh"), "#!/bin/sh\nexit 0\n");
     for (name, text) in [
         ("obligations.json", records()),
         ("test_cases.py", cases()),
@@ -869,7 +872,8 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         fs::create_dir(dir).expect("the directory is made");
     }
     executable(&hooks.join("pre-push"), &hook_text());
-    fs::write(scripts.join("tool.sh"), LAUNCHER).expect("the launcher's stand-in is written");
+    fs::write(scripts.join("tool.sh"), CHECKS_LAUNCHER)
+        .expect("the launcher's stand-in is written");
     // The contract check builds the tools, so its first push makes these entries in the checkout; each
     // arm compares the checkout's entries before and after its push.
     for (dir, mode) in [
@@ -1081,11 +1085,17 @@ const DEAF_TOOL: &str =
 /// arguments, on its own standard input.
 const LAUNCHER: &str = "#!/bin/sh\nexec \"$TOOLS_BINARY\" \"$TOOLS_TOP\" \"$@\"\n";
 
-/// The launcher's stand-in that writes its standard input to `tool.input` in the repository and then
-/// makes the file `FAULT_AFTER` names, where the variable is set.
+/// [`LAUNCHER`] for a repository whose tips hold the push fixtures' Python stubs: it reads the input
+/// of `no-python` to its end and passes, and starts every other tool. The cases of `no_python` hold
+/// the hook to the rule.
+const CHECKS_LAUNCHER: &str = "#!/bin/sh\nif [ \"$1\" = no-python ]; then cat > /dev/null; exit 0; fi\nexec \"$TOOLS_BINARY\" \"$TOOLS_TOP\" \"$@\"\n";
+
+/// The launcher's stand-in that writes its standard input to `tool.input` in the repository and then,
+/// started as `pre-push-checks`, the last tool the hook starts, makes the file `FAULT_AFTER` names,
+/// where the variable is set.
 const DRAINER: &str = r#"#!/bin/sh
 cat > "$(dirname -- "$0")/../tool.input" || exit 99
-if [ -n "${FAULT_AFTER-}" ]; then : > "$FAULT_AFTER"; fi
+if [ "$1" = pre-push-checks ] && [ -n "${FAULT_AFTER-}" ]; then : > "$FAULT_AFTER"; fi
 "#;
 
 /// The shell text by which a stand-in writes a record of its start to the file `$record`: the values of
@@ -1748,7 +1758,8 @@ fn pre_push_ends_with_the_built_tool_s_refusal_before_the_global_hook() {
         (
             "ref-update\n",
             2,
-            "pre-push: malformed ref line: 'ref-update'\n",
+            "no-python: the ref line \"ref-update\" is not a local ref, a full object id, a remote ref \
+             and a full object id\n",
             false,
         ),
         ("", 0, "", true),
