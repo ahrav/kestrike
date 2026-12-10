@@ -2027,6 +2027,41 @@ fn a_child_that_executes_nothing_inside_the_bound_is_killed_and_reaped() {
     });
 }
 
+#[test]
+fn a_launch_keeps_the_child_whose_kill_at_the_bound_is_refused() {
+    let id = "child::tests::a_launch_keeps_the_child_whose_kill_at_the_bound_is_refused";
+    run(id, DEADLINE, || {
+        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        let kill = u32::try_from(libc::SIGKILL).unwrap();
+        answered_where(libc::SYS_pidfd_send_signal, 1, kill, refused);
+        let listener = listened(libc::SYS_execve);
+        let bound = Duration::from_millis(300);
+        let held = Launch::of("/bin/sh").spawn_within(bound);
+        assert_eq!(
+            held.map(|_| ()).map_err(|error| error.kind()),
+            Err(io::ErrorKind::TimedOut)
+        );
+        assert_eq!(
+            unreaped(),
+            1,
+            "the launch drops the child its kill left running"
+        );
+        let pid = UNREAPED.lock().unwrap()[0].id();
+        assert!(
+            state_of(pid).is_some_and(|state| state != 'Z'),
+            "premise: the listener holds child {pid}"
+        );
+        let release = answering(listener, libc::SYS_execve, 1, |_| {
+            Ok(Some(failure(libc::ENOENT)))
+        });
+        assert_eq!(release.join().unwrap(), Ok(()));
+        exits(pid);
+        reap_unreaped(None);
+        assert_eq!(unreaped(), 0);
+        assert!(childless(), "a later start leaves child {pid} unreaped");
+    });
+}
+
 fn refusal(launch: &mut Launch) -> (io::ErrorKind, Option<i32>) {
     let Err(error) = launch.spawn() else {
         panic!("the launch returns a child");
@@ -2189,6 +2224,14 @@ fn value(val: i64) -> libc::seccomp_notif_resp {
         val,
         error: 0,
         flags: 0,
+    }
+}
+
+/// A response that fails the reported call with `errno`.
+fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
+    libc::seccomp_notif_resp {
+        error: -errno,
+        ..value(0)
     }
 }
 

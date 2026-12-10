@@ -313,7 +313,12 @@ impl Launch {
             }
             Err(error) => {
                 match launched.kill() {
-                    Err(refused) if refused.raw_os_error() != Some(libc::ESRCH) => {}
+                    // The child may still run. The module's list retains it
+                    // until a wait returns its exit record.
+                    Err(refused) if refused.raw_os_error() != Some(libc::ESRCH) => {
+                        drop(launched.pipes());
+                        super::reap_unreaped(Some(launched));
+                    }
                     Ok(()) | Err(_) => {
                         let _ = launched.wait();
                     }
