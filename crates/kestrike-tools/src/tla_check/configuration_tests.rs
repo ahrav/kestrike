@@ -873,6 +873,15 @@ fn made_configurations_hold_the_setting_symmetry_and_search_rules() {
         derive(&case, &format!("{once}Bound = 2\n")),
         "made: expected one setting for Bound, got 2",
     );
+    case.settings = vec![
+        ("Alias".into(), "Earlier".into()),
+        ("Alias".into(), "Later".into()),
+    ];
+    let substitution = format!("{base}CONSTANTS\nAlias <- Original\n");
+    assert_eq!(
+        derive(&case, &substitution).unwrap(),
+        format!("{base}CONSTANTS\nAlias <- Later\n")
+    );
 }
 
 #[test]

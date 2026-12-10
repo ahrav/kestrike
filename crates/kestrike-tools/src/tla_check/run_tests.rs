@@ -2,6 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::mpsc;
 
 use super::*;
 use crate::paths::tests::{Scratch, names_in, private_dir};
@@ -689,7 +690,22 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
             Some("unexpected TLC outcome or exit 12"),
         ),
         ("both", &["Act"], 12, "", true, Some("tlc.log is not UTF-8")),
-        ("mutation", &["Later"], 12, "", false, None),
+        (
+            "mutation",
+            &["Other", "Later", "Other"],
+            12,
+            "",
+            false,
+            None,
+        ),
+        (
+            "wrong-property",
+            &["Act"],
+            12,
+            "",
+            false,
+            Some("unexpected TLC outcome or exit 12"),
+        ),
         (
             "mutation",
             &["Other"],
@@ -737,9 +753,13 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
         if mode != "mutation" {
             case.ends = vec!["Act".into()];
         }
+        let terminal = if mode == "wrong-property" {
+            "Error: Invariant Different is violated."
+        } else {
+            &case.expected
+        };
         let mut log = format!(
-            "{}\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n",
-            case.expected
+            "{terminal}\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n"
         );
         for (at, action) in actions.iter().enumerate() {
             use std::fmt::Write;
@@ -793,6 +813,18 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
                 record.get("expected"),
                 Some(&string(case.expected.as_str()))
             );
+            if case.mutation.is_some() {
+                let expected = model.replace("x' = 1", "x' = 2");
+                assert_eq!(
+                    fs::read(output.join("made/Small.tla")).unwrap(),
+                    expected.as_bytes()
+                );
+                let inputs = object_of(record.get("inputs").unwrap());
+                assert_eq!(
+                    inputs.get("Small.tla"),
+                    Some(&string(python::hexdigest(expected.as_bytes())))
+                );
+            }
             assert!(
                 std::str::from_utf8(&progress)
                     .unwrap()
@@ -1031,6 +1063,41 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
 }
 
 #[test]
+fn case_module_and_mutation_names_must_be_single_components() {
+    let scratch = Scratch::new("tlc-case-components");
+    let output = scratch.0.join("output");
+    directory(&output);
+    for field in ["case", "module", "target"] {
+        let mut case = Case::new("kept", "M.cfg", "M", "M.tla", &[]);
+        let bad = "../other";
+        match field {
+            "case" => case.name = bad.into(),
+            "module" => case.module = bad.into(),
+            _ => {
+                case.target = bad.into();
+                case.mutation = Some(("TRUE".into(), "FALSE".into()));
+            }
+        }
+        let error = run_case(
+            &case,
+            &scratch.0,
+            &output,
+            Path::new("made.jar"),
+            &Integer::from(1_u64),
+            &Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, RunFailure::Invalid(ref reason) if reason == "\"../other\" is no file name"),
+            "{field}: {error:?}"
+        );
+        assert!(fs::read_dir(&output).unwrap().next().is_none());
+        assert!(!scratch.0.join("other").exists());
+    }
+}
+
+#[test]
 fn copying_refuses_a_link_and_an_over_bound_model_before_configuration() {
     for changed in [None, Some("link"), Some("length")] {
         let scratch = Scratch::new("tlc-model");
@@ -1238,7 +1305,19 @@ fn a_changed_case_is_validated_before_creating_evidence() {
 
 #[test]
 fn the_retained_tlc_log_decides_the_verdict_and_digest() {
-    for replaced in [false, true] {
+    use std::os::unix::fs::FileTypeExt;
+
+    const ROLE: &str = "KESTRIKE_TLC_RETAINED_LOG_ROLE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "the_retained_tlc_log_decides_the_verdict_and_digest",
+            ROLE,
+        );
+        return;
+    }
+    for replacement in [None, Some("copy"), Some("link"), Some("fifo")] {
         let scratch = Scratch::new("tlc-retained-log");
         let source = scratch.0.join("source");
         let output = scratch.0.join("output");
@@ -1247,10 +1326,16 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
         new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
         let case = Case::new("kept", "M.cfg", "M", "M.tla", &[]);
         let content = super::super::COMPLETED;
-        let replace = if replaced {
-            " && /usr/bin/mv tlc.log original.log && /usr/bin/cp original.log tlc.log"
-        } else {
-            ""
+        let replace = match replacement {
+            Some("copy") => {
+                " && /usr/bin/mv tlc.log original.log && /usr/bin/cp original.log tlc.log"
+            }
+            Some("link") => {
+                " && /usr/bin/mv tlc.log original.log && /usr/bin/ln -s original.log tlc.log"
+            }
+            Some("fifo") => " && /usr/bin/mv tlc.log original.log && /usr/bin/mkfifo tlc.log",
+            None => "",
+            Some(other) => unreachable!("unexpected replacement {other}"),
         };
         let script = format!(
             "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{content}'{replace};; *) exit 98;; esac\n"
@@ -1267,12 +1352,14 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
         );
         let path = output.join("kept/tlc.log");
         let kept = format!("{content}\n");
-        assert_eq!(fs::read(&path).unwrap(), kept.as_bytes());
-        if replaced {
+        let kind = fs::symlink_metadata(&path).unwrap().file_type();
+        if let Some(replacement) = replacement {
             assert_eq!(
                 fs::read(output.join("kept/original.log")).unwrap(),
                 kept.as_bytes()
             );
+            assert_eq!(kind.is_symlink(), replacement == "link");
+            assert_eq!(kind.is_fifo(), replacement == "fifo");
             let expected = format!("{} is not the created TLC log", path.display());
             assert!(
                 matches!(&result, Err(RunFailure::Invalid(reason)) if *reason == expected),
@@ -1280,6 +1367,8 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
             );
             assert_eq!(written, b"RUN  kept\n");
         } else {
+            assert!(kind.is_file());
+            assert_eq!(fs::read(&path).unwrap(), kept.as_bytes());
             let result = result.unwrap();
             let logs = object_of(result.get("logs").unwrap());
             assert_eq!(
@@ -1292,6 +1381,105 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
 }
 
 #[test]
+fn java_launch_pins_the_child_and_supervision_reaps_its_exit_status() {
+    let scratch = Scratch::new("tlc-pinned-java");
+    let env = java(&scratch.0, "#!/bin/sh\nexit 7\n");
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(5),
+        interrupt: None,
+        expiry: "TLC deadline",
+    };
+    let mut witness = None;
+    let mut launched = job
+        .spawn_with(
+            || Ok(Stdio::null()),
+            |id| {
+                let descriptor = process::pidfd(id)?;
+                witness = Some(descriptor.try_clone()?);
+                Ok(descriptor)
+            },
+        )
+        .unwrap();
+    assert_eq!(job.supervise(&mut launched, None).unwrap().code(), Some(7));
+    let descriptor = witness.expect("launch passed the child to the descriptor opener");
+    assert!(matches!(
+        process::answered(
+            libc::P_PIDFD,
+            descriptor.as_raw_fd() as libc::id_t,
+            libc::WNOHANG
+        ),
+        Ok(process::Held::Gone)
+    ));
+    let ended = job.supervise(&mut launched, None);
+    assert!(
+        matches!(ended, Err(RunFailure::Io(error)) if error.raw_os_error() == Some(libc::ECHILD))
+    );
+}
+
+#[test]
+fn a_refused_process_descriptor_ends_and_reaps_the_launched_java() {
+    let scratch = Scratch::new("tlc-unpinned-java");
+    let env = java(&scratch.0, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(5),
+        interrupt: None,
+        expiry: "TLC deadline",
+    };
+    let mut launched = None;
+    let refused = job.spawn_with(
+        || Ok(Stdio::null()),
+        |id| {
+            launched = Some(id);
+            Err(io::Error::from_raw_os_error(libc::EMFILE))
+        },
+    );
+    assert!(matches!(
+        refused,
+        Err(RunFailure::IoAt { error, .. }) if error.raw_os_error() == Some(libc::EMFILE)
+    ));
+    let id = launched.expect("launch passed the child to the descriptor opener");
+    assert_eq!(process::held(id).unwrap(), process::Held::Gone);
+}
+
+#[test]
+fn supervision_ends_java_where_its_descriptor_refuses_the_wait_and_the_signal() {
+    let scratch = Scratch::new("tlc-unheld-java");
+    let env = java(&scratch.0, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(5),
+        interrupt: None,
+        expiry: "TLC deadline",
+    };
+    let mut started = None;
+    let mut launched = job
+        .spawn_with(
+            || Ok(Stdio::null()),
+            |id| {
+                started = Some(id);
+                fs::File::open("/dev/null").map(OwnedFd::from)
+            },
+        )
+        .unwrap();
+    let ended = job.supervise(&mut launched, None);
+    assert!(
+        matches!(&ended, Err(RunFailure::Io(error)) if error.raw_os_error() == Some(libc::EBADF)),
+        "{:?}",
+        ended.map(|status| status.code())
+    );
+    let id = started.expect("launch passed the child to the descriptor opener");
+    assert_eq!(process::held(id).unwrap(), process::Held::Gone);
+}
+
+#[test]
 fn a_traced_tlc_stop_is_not_a_terminal_status() {
     use std::os::unix::process::CommandExt;
 
@@ -1299,7 +1487,7 @@ fn a_traced_tlc_stop_is_not_a_terminal_status() {
     command.arg("30").env_clear();
     // SAFETY: try_trace_me must use only async-signal-safe operations between fork and exec, including on error paths.
     unsafe { command.pre_exec(crate::restart::try_trace_me) };
-    let mut child = command.spawn().unwrap();
+    let child = command.spawn().unwrap();
     let pin = crate::process_support::Pinned::child(&child);
     let pid = pin.pid;
     let id = child.id();
@@ -1331,7 +1519,14 @@ fn a_traced_tlc_stop_is_not_a_terminal_status() {
         interrupt: None,
         expiry: "TLC deadline",
     };
-    let result = job.supervise(&mut child, || Ok(()));
+    let result = job.supervise(
+        &mut LaunchedJava {
+            child,
+            descriptor: process::pidfd(id).unwrap(),
+            started: Instant::now(),
+        },
+        None,
+    );
     let reaped = pin.reaped();
     if !reaped {
         pin.signal(libc::SIGKILL).unwrap();
@@ -1468,11 +1663,329 @@ fn the_writer_reports_a_close_error_after_writing_the_bytes() {
 }
 
 #[test]
+fn a_capture_deadline_closes_the_pipe_even_when_a_writer_inherits_it() {
+    const ROLE: &str = "KESTRIKE_TLC_CAPTURE_CLOSE_ROLE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_capture_deadline_closes_the_pipe_even_when_a_writer_inherits_it",
+            ROLE,
+        );
+        return;
+    }
+    let scratch = Scratch::new("tlc-inherited-capture");
+    let env = java(
+        &scratch.0,
+        concat!(
+            "#!/bin/sh\n",
+            "( set -C; : > writer-ready; n=0; ",
+            "while [ ! -e release ] && [ \"$n\" -lt 400 ]; do /usr/bin/sleep .01; n=$((n+1)); done; ",
+            "[ -e release ] || exit 98; ",
+            "if ( printf probe 2>/dev/null ); then echo open > answer; else echo closed > answer; fi ) &\n",
+            "exit 0\n",
+        ),
+    );
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_millis(500),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let error = job.captured(1024, "made output").unwrap_err();
+    assert!(matches!(error, RunFailure::Limit(text) if text.starts_with("capture deadline")));
+    assert!(scratch.0.join("writer-ready").is_file());
+    new_file(&scratch.0.join("release"), b"").unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(answer) = fs::read_to_string(scratch.0.join("answer"))
+            && answer.ends_with('\n')
+        {
+            assert_eq!(answer, "closed\n", "the timed-out capture leaves no reader");
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the writer reports whether the pipe still has a reader"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_stalled_capture_read_cannot_delay_timeout_and_reap() {
+    struct HeldRead(io::PipeReader, mpsc::Receiver<()>, mpsc::SyncSender<()>);
+
+    impl AsRawFd for HeldRead {
+        fn as_raw_fd(&self) -> std::os::fd::RawFd {
+            self.0.as_raw_fd()
+        }
+    }
+
+    impl Read for HeldRead {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let count = self.0.read(buf)?;
+            if count != 0 {
+                self.2.send(()).unwrap();
+                let _ = self.1.recv_timeout(Duration::from_secs(8));
+            }
+            Ok(count)
+        }
+    }
+
+    let scratch = Scratch::new("tlc-stalled-capture");
+    let env = java(
+        &scratch.0,
+        "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid; printf first; exec /usr/bin/sleep 12\n",
+    );
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(1),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let (hold, gate) = mpsc::channel();
+    let (entered, reading) = mpsc::sync_channel(1);
+    let result = job.captured_with(
+        1024,
+        "made output",
+        |pipe| HeldRead(pipe, gate, entered),
+        drop,
+    );
+    assert_eq!(
+        reading.try_recv(),
+        Ok(()),
+        "the writer reached the held read"
+    );
+    let pid = java_pid(&scratch.0.join("java.pid")).expect("the writer records its PID");
+    assert!(matches!(process::held(pid as u32), Ok(process::Held::Gone)));
+    hold.send(())
+        .expect("the read remains held through the deadline and reap");
+    assert!(matches!(result, Err(RunFailure::Limit(text)) if
+        text == "capture deadline; Java capture reader did not stop after cancellation"));
+}
+
+#[test]
+fn the_supervisor_returns_while_capture_writer_close_is_held() {
+    for launches in [true, false] {
+        let scratch = Scratch::new("tlc-held-writer-close");
+        let env = if launches {
+            java(
+                &scratch.0,
+                "#!/bin/sh\nexec >/dev/null 2>&1\nset -C; printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 10\n",
+            )
+        } else {
+            vec![("PATH".into(), scratch.0.as_os_str().to_owned())]
+        };
+        let job = Java {
+            args: &[],
+            directory: Some(&scratch.0),
+            environ: &env,
+            limit: Duration::from_secs(1),
+            interrupt: None,
+            expiry: "capture deadline",
+        };
+        let (release, gate) = mpsc::channel();
+        let (entered, closing) = mpsc::sync_channel(1);
+        let pid_path = scratch.0.join("java.pid");
+        let ready = pid_path.clone();
+        let result =
+            job.captured_with(1024, "made output", std::convert::identity, move |writer| {
+                if launches {
+                    let until = Instant::now() + Duration::from_millis(800);
+                    while java_pid(&ready).is_none() && Instant::now() < until {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    assert!(java_pid(&ready).is_some());
+                }
+                entered.send(()).unwrap();
+                let _ = gate.recv_timeout(Duration::from_secs(5));
+                drop(writer);
+            });
+        assert_eq!(closing.try_recv(), Ok(()));
+        if launches {
+            let pid = java_pid(&pid_path).expect("the direct child closed its output aliases");
+            assert!(matches!(process::held(pid as u32), Ok(process::Held::Gone)));
+        }
+        release
+            .send(())
+            .expect("the close is held when the supervisor returns");
+        if launches {
+            assert!(
+                matches!(result, Err(RunFailure::Limit(text)) if text.starts_with("capture deadline"))
+            );
+        } else {
+            assert!(
+                matches!(result, Err(RunFailure::IoAt { error, .. }) if error.kind() == io::ErrorKind::NotFound)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_terminal_capture_wakes_the_final_wait_at_the_original_cutoff() {
+    use std::cell::Cell;
+    use std::os::unix::process::ExitStatusExt;
+
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &Vec::new(),
+        limit: Duration::from_secs(1),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let started = Instant::now();
+    let cutoff = started + job.limit;
+    let tick = Duration::from_nanos(1);
+    let exit = ExitStatus::from_raw(3 << 8);
+    for (finished, timely) in [
+        (cutoff - tick, true),
+        (cutoff, true),
+        (cutoff + tick, false),
+    ] {
+        let (send, ended) = mpsc::channel();
+        let mut capture = Capture {
+            cancel: Arc::default(),
+            task: None,
+            ended,
+            ready: None,
+            bytes: None,
+        };
+        let mut status = Some((exit, started));
+        let clock = Cell::new(cutoff - tick - tick);
+        let woke = Cell::new(false);
+        let mut send = Some(send);
+        let outcome = job.observe(
+            started,
+            &mut status,
+            || panic!("the child has already been reaped"),
+            Some(&mut capture),
+            (
+                || clock.get(),
+                |pending, span| {
+                    assert_eq!(span, tick + tick);
+                    send.take()
+                        .unwrap()
+                        .send((finished, Ok(b"captured".to_vec())))
+                        .unwrap();
+                    if let Some(pending) = pending {
+                        pending.wait(Duration::ZERO);
+                        woke.set(true);
+                    }
+                    clock.set(cutoff + tick);
+                },
+            ),
+        );
+        if timely {
+            assert_eq!(outcome.unwrap(), exit);
+            assert!(woke.get());
+            assert_eq!(capture.bytes.as_deref(), Some(b"captured".as_slice()));
+        } else {
+            assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+        }
+    }
+}
+
+#[test]
+fn the_cutoff_rechecks_capture_published_after_the_last_receive() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &Vec::new(),
+        limit: Duration::from_secs(1),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let started = Instant::now();
+    let cutoff = started + job.limit;
+    let tick = Duration::from_nanos(1);
+    let exit = ExitStatus::from_raw(3 << 8);
+    for (stamp, timely) in [
+        (Some(cutoff - tick), true),
+        (Some(cutoff), true),
+        (Some(cutoff + tick), false),
+        (None, false),
+    ] {
+        let (send, ended) = mpsc::channel();
+        let mut capture = Capture {
+            cancel: Arc::default(),
+            task: None,
+            ended,
+            ready: None,
+            bytes: None,
+        };
+        let mut status = Some((exit, started));
+        let mut remaining = stamp;
+        let outcome = job.observe(
+            started,
+            &mut status,
+            || panic!("the child has already been reaped"),
+            Some(&mut capture),
+            (
+                || {
+                    if let Some(finished) = remaining.take() {
+                        send.send((finished, Ok(b"captured".to_vec()))).unwrap();
+                    }
+                    cutoff + tick
+                },
+                |_, _| panic!("the cutoff has passed"),
+            ),
+        );
+        if timely {
+            assert_eq!(outcome.unwrap(), exit);
+            assert_eq!(capture.bytes.as_deref(), Some(b"captured".as_slice()));
+        } else {
+            assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+            assert!(capture.bytes.is_none());
+        }
+    }
+}
+
+#[test]
+fn a_writer_that_finishes_after_its_parent_was_reaped_contributes_its_bytes() {
+    let scratch = Scratch::new("tlc-late-capture");
+    let env = java(
+        &scratch.0,
+        concat!(
+            "#!/bin/sh\nprintf head; parent=$$\n",
+            "( n=0; while kill -0 \"$parent\" 2>/dev/null; do ",
+            "[ \"$n\" -lt 200 ] || exit 98; /usr/bin/sleep .01; n=$((n+1)); done; printf tail ) &\n",
+            "exit 3\n",
+        ),
+    );
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(10),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let (exit, bytes) = job.captured(1024, "made output").unwrap();
+    assert_eq!(exit.code(), Some(3));
+    assert_eq!(bytes, b"headtail");
+}
+
+#[test]
+fn capture_poll_timeout_preserves_seconds_and_nanoseconds() {
+    let time = poll_timeout(Duration::new(2, 999_999_999)).unwrap();
+    assert_eq!(time.tv_sec, 2);
+    assert_eq!(time.tv_nsec, 999_999_999);
+}
+
+#[test]
 fn an_overflowing_capture_does_not_wait_for_java_to_exit() {
     let scratch = Scratch::new("tlc-pipe-overrun");
     let env = java(
         &scratch.0,
-        "#!/bin/sh\nprintf 'abcde'; exec /usr/bin/sleep 5\n",
+        "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid; /usr/bin/head -c 8193 /dev/zero; exec /usr/bin/sleep 5\n",
     );
     let job = Java {
         args: &[],
@@ -1483,7 +1996,9 @@ fn an_overflowing_capture_does_not_wait_for_java_to_exit() {
         expiry: "deadline",
     };
     let began = Instant::now();
-    let error = job.captured(4, "made output").unwrap_err();
-    assert_eq!(error.to_string(), "made output is larger than 4 bytes");
+    let error = job.captured(8192, "made output").unwrap_err();
+    assert_eq!(error.to_string(), "made output is larger than 8192 bytes");
     assert!(began.elapsed() < Duration::from_secs(4));
+    let pid = java_pid(&scratch.0.join("java.pid")).expect("Java records its PID before writing");
+    assert!(matches!(process::held(pid as u32), Ok(process::Held::Gone)));
 }

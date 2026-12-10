@@ -83,6 +83,16 @@ fn a_made_mutation_needs_a_unique_anchor_outside_init_and_an_unambiguous_graph()
             "made: the mutation changes definitions of Small.tla other than Act",
         ),
         (
+            "Act == x' = 1",
+            "Renamed == x' = 2",
+            "made: the mutation changes definitions of Small.tla other than Act",
+        ),
+        (
+            "Act == x' = 1",
+            "    /\\ FALSE\nAct == x' = 2",
+            "made: the mutation changes definitions of Small.tla other than Act",
+        ),
+        (
             "x' = 1",
             "x' = 2\nASSUME TRUE",
             "made: the mutation changes module text of Small.tla outside its definitions",

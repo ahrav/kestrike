@@ -3744,7 +3744,9 @@ take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
 which no row names. The TLC row runs `--lib --test tools` and names the runner
 and judge modules, tools, integration cases and live inputs. The runner command's signal cases start the library test
 executable again and use `crates/kestrike-tools/tests/process_support/`.
-The workspace test job covers changes to that helper. TLC recordings that remain in the tree
+A change to that helper alone does not select the TLC hook row. The workspace test job
+runs those cases when its workflow is enabled.
+TLC recordings that remain in the tree
 are historical inputs. To regenerate a historical recording, find the runner blob and command in
 its `recorded` header and run that command from the revision that holds the named inputs. At the
 current revision, the Rust tests replay the retained rows and use made inputs for the live runner.
@@ -4400,7 +4402,9 @@ pull request that cites a mutation report, follow
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step
   other than the ones a relative value starts with, and a tool's own
-  `--output` or `--evidence` none. `rust-lane.sh quint`, sharded or not,
+  `--output` or `--evidence` none. The TLC lane checks its evidence directory
+  and the types of its old records before cleaning up or writing evidence.
+  `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
   holds a `..` step or a line feed in its name, is the checkout's top, holds
   a file that a repository above it tracks, holds a Git work tree (a `.git`

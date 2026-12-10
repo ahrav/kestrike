@@ -156,7 +156,10 @@ fn command_replays_each_recorded_result_file_and_exit() {
         };
         assert_eq!(entries, *member(expected, "entries"), "{args:?}");
         let retained = match fs::read_to_string(output.join("results.json")) {
-            Ok(result) => string(normalize(&seconds.replace_all(&result, "${1}0.0,"))),
+            Ok(result) => {
+                json::parse_unique(&result).expect("the result parses before seconds are masked");
+                string(normalize(&seconds.replace_all(&result, "${1}0.0,")))
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Value::Null,
             Err(error) => panic!("the result could not be read: {error}"),
         };
@@ -237,8 +240,39 @@ fn timestamp_formats_whole_seconds_and_leading_fractional_zeroes() {
         timestamp(UNIX_EPOCH - Duration::from_nanos(1)).unwrap(),
         "1969-12-31T23:59:59.999999+00:00"
     );
+    assert_eq!(
+        timestamp(UNIX_EPOCH - Duration::from_secs(62_135_596_800)).unwrap(),
+        "0001-01-01T00:00:00+00:00"
+    );
+    assert_eq!(
+        timestamp(UNIX_EPOCH + Duration::from_secs(253_402_300_799)).unwrap(),
+        "9999-12-31T23:59:59+00:00"
+    );
     assert!(timestamp(UNIX_EPOCH + Duration::from_secs(253_402_300_800)).is_err());
     assert!(timestamp(UNIX_EPOCH - Duration::from_secs(62_135_596_801)).is_err());
+}
+
+#[test]
+fn an_invalid_version_line_preserves_the_nonzero_java_exit() {
+    for (exit, expected) in [
+        (0, "invalid utf-8 sequence of 1 bytes from index 0"),
+        (7, "java -version failed with exit 7"),
+    ] {
+        let scratch = Scratch::new("tlc-version-exit");
+        let env = java(
+            &scratch.0,
+            &format!("#!/bin/sh\nprintf '\\377' >&2\nexit {exit}\n"),
+        );
+        let facts = Facts {
+            available: &[],
+            environ: &env,
+            now: fixed_now,
+            jar_bound: JAR_BOUND,
+            version_limit: VERSION_LIMIT,
+            interrupt: None,
+        };
+        assert_eq!(runtime(&facts).unwrap_err().to_string(), expected);
+    }
 }
 
 #[test]
@@ -465,8 +499,14 @@ fn native_path_bytes_reach_java_evidence_and_json() {
     let scratch = Scratch::new("tlc-native-bytes");
     let docs = rows("command_recorded.json", DOCUMENT);
     let mut args = docs[0].arguments.clone();
-    args[1] =
-        string(text_of(&args[1]).replace("tlc2.TLC)", "tlc2.TLC) printf '%s' \"$4\" > classpath;"));
+    args[1] = string(
+        text_of(&args[1])
+            .replace(
+                "tla2sany.SANY)",
+                "tla2sany.SANY) printf '%s' \"$4\" > sany-classpath;",
+            )
+            .replace("tlc2.TLC)", "tlc2.TLC) printf '%s' \"$4\" > classpath;"),
+    );
     let Invocation { mut env, .. } = placed(&scratch.0, &args);
     let parent = scratch.0.join(OsStr::from_bytes(b"output-\xff"));
     directory(&parent);
@@ -504,10 +544,12 @@ fn native_path_bytes_reach_java_evidence_and_json() {
         .unwrap();
     assert!(line.windows(9).any(|window| window == b"output-\xff/"));
     let evidence = Path::new(OsStr::from_bytes(line));
-    assert_eq!(
-        fs::read(evidence.join("first/classpath")).unwrap(),
-        jar.as_os_str().as_bytes()
-    );
+    for classpath in ["first/classpath", "first/sany-classpath"] {
+        assert_eq!(
+            fs::read(evidence.join(classpath)).unwrap(),
+            jar.as_os_str().as_bytes()
+        );
+    }
     assert_eq!(
         fs::read(evidence.join("first").join(supplemental)).unwrap(),
         b"made module\n"
@@ -521,6 +563,32 @@ fn native_path_bytes_reach_java_evidence_and_json() {
 }
 
 #[test]
+fn reopening_the_pipe_keeps_the_inherited_writer_blocking() {
+    let (_reader, original) = io::pipe().unwrap();
+    let flags = |fd: BorrowedFd<'_>| {
+        // SAFETY: F_GETFL takes the descriptor borrowed for the call.
+        let status = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+        assert!(status >= 0);
+        status
+    };
+    let before = flags(original.as_fd());
+    assert_eq!(before & libc::O_NONBLOCK, 0);
+    let reopened = open_pipe(original.as_fd()).unwrap().unwrap();
+    assert_ne!(flags(reopened.as_fd()) & libc::O_NONBLOCK, 0);
+    assert_eq!(flags(original.as_fd()), before);
+}
+
+thread_local! {
+    static ENTRY_WAIT: std::cell::RefCell<Option<File>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn entry_waiting() {
+    if let Some(mut marker) = ENTRY_WAIT.with(|slot| slot.take()) {
+        marker.write_all(b"waiting\n").unwrap();
+    }
+}
+
+#[test]
 fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
     use crate::process_support::Pinned;
     use std::process::Stdio;
@@ -530,17 +598,35 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
     const TEST: &str =
         "tla_check::command::tests::a_signal_ends_the_entry_waiting_to_write_a_full_pipe";
     const FIXTURE: &str = "KESTRIKE_TLC_FULL_PIPE_FIXTURE";
+    const INHERITED: &str = "KESTRIKE_TLC_FULL_PIPE_INHERITED";
     if let Ok(stream) = std::env::var(ROLE) {
-        let sink = OpenOptions::new()
-            .write(true)
-            .open(std::env::var_os(FIXTURE).unwrap())
-            .unwrap();
+        let pipe = PathBuf::from(std::env::var_os(FIXTURE).unwrap());
+        let marker = File::create_new(pipe.with_file_name("waiting")).unwrap();
+        ENTRY_WAIT.with(|slot| slot.replace(Some(marker)));
+        let sink = OpenOptions::new().write(true).open(&pipe).unwrap();
         let null = OpenOptions::new().write(true).open("/dev/null").unwrap();
         let (arg, out, err) = if stream == "stdout" {
             ("--help", &sink, &null)
         } else {
             ("--invalid-option", &null, &sink)
         };
+        if std::env::var_os(INHERITED).is_some() {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: getrlimit writes to the live limit struct.
+            let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+            assert_eq!(read, 0);
+            limit.rlim_cur = 3;
+            // SAFETY: setrlimit reads the live limit struct.
+            let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+            assert_eq!(set, 0);
+            assert_eq!(
+                open_pipe(sink.as_fd()).unwrap_err().raw_os_error(),
+                Some(libc::EMFILE)
+            );
+        }
         std::process::exit(i32::from(run_at(
             Path::new("."),
             &[arg.into()],
@@ -549,7 +635,12 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
             err.as_fd(),
         )));
     }
-    for stream in ["stdout", "stderr"] {
+    for (stream, inherited) in [
+        ("stdout", false),
+        ("stderr", false),
+        ("stdout", true),
+        ("stderr", true),
+    ] {
         let scratch = Scratch::new("tlc-full-pipe");
         let pipe = scratch.0.join("pipe");
         crate::red_green::evidence::tests::mkfifo(&pipe);
@@ -572,10 +663,13 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
         }
         drop(fill);
         let exe = std::env::current_exe().unwrap();
-        let env = vec![
+        let mut env = vec![
             (ROLE.into(), stream.into()),
             (FIXTURE.into(), pipe.into_os_string()),
         ];
+        if inherited {
+            env.push((INHERITED.into(), "1".into()));
+        }
         let mut role = process::spawned(OsStr::new("/usr/bin/env"), &env, &mut |cmd| {
             cmd.args(["--default-signal=INT", "--"])
                 .arg(&exe)
@@ -597,10 +691,20 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
                 .filter_map(Result::ok)
                 .filter(|fd| fs::read_link(fd.path()).is_ok_and(|target| target == identity))
                 .count();
-            if matches >= 2 {
+            let reached =
+                fs::read(scratch.0.join("waiting")).is_ok_and(|bytes| bytes == b"waiting\n");
+            let waiting = reached && matches == if inherited { 1 } else { 2 };
+            if waiting {
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(10));
+            assert!(
+                !pin.ended(),
+                "{stream} inherited={inherited}: child exited before waiting"
+            );
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{stream} inherited={inherited}"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(pin.signal(libc::SIGINT).unwrap());
