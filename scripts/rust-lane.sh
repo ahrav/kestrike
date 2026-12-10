@@ -973,7 +973,7 @@ ASAN_LIST_MINUTES=2
 ASAN_RUN_MINUTES=119
 
 # The address-sanitized lane: the unit tests of spdk-sys and of kestrike,
-# the library's test target, `net_unit` and `failover_unit`, built
+# the library's test target, `net_unit`, `failover_unit` and `storage_unit`, built
 # with the pinned nightly's -Zbuild-std against the sanitized install
 # SPDK_PKG_CONFIG_PATH names, judged under the asan cfg, with the qualified
 # envelope the receipt binds written to qualified.json. The install's own
