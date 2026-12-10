@@ -96,9 +96,10 @@ pub(crate) enum Unconfirmed {
     /// Ahead of the rename the staging name linked another file. The write made no rename: the record's name and
     /// the entry at the staging name stand as they stood. The error's kind is `InvalidData`.
     Staging,
-    /// Behind the rename the record's name linked another file, so the rename installed an entry that took the
-    /// staging name behind the staging match. That entry stands at the record's name and the record it replaced
-    /// is gone. The error's kind is `Other`.
+    /// Behind the rename the record's name linked another file than the one written: the rename installed an
+    /// entry that took the staging name behind the staging match, or another entry took the record's name behind
+    /// the rename. That entry stands at the record's name and the record the rename replaced is gone. The
+    /// error's kind is `Other`.
     Installed,
 }
 
@@ -376,11 +377,12 @@ impl Mappings {
     /// creation then refuses a file that unlink left.
     ///
     /// Between its steps the write compares two names with the file it
-    /// wrote. `InvalidData` ahead of the rename means the temporary file's
-    /// name linked another file: `path` and that file stay. An error of
-    /// kind `Other` behind the rename and the directory sync means `path`
-    /// linked another file than the one written: that entry stays at
-    /// `path`, and the record it replaced is gone.
+    /// wrote. Where the temporary file's name links another file ahead of
+    /// the rename, the write returns `InvalidData`, and `path` and that
+    /// file stay. Where `path` links another file than the one written
+    /// behind the rename, the write runs the directory sync and returns an
+    /// error of kind `Other`: that entry stays at `path`, and the record
+    /// the rename replaced is gone.
     pub fn write(&self, path: &Path) -> io::Result<()> {
         if self.nvme.is_none() && self.eni.is_none() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -453,8 +455,9 @@ impl Mappings {
     /// Beside the errors of its steps, the write refuses with an error that carries [`Unconfirmed::Staging`]
     /// where the staging name links another file ahead of the rename, and one that carries
     /// [`Unconfirmed::Installed`] where the record's name links another file behind it. The second refusal follows
-    /// a rename and a directory sync that took effect: the entry the rename installed stands at `path` and the
-    /// earlier record is gone. An entry that takes the record's name behind that check is not seen.
+    /// a rename that took effect and a run of the directory sync, whose own error it outranks: the entry that
+    /// stands at `path` is the one the look found, and the earlier record is gone. An entry that takes the
+    /// record's name behind that look is not seen.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
         let (directory, name) = HeldDirectory::containing(path)?;
         let file = Self::installed_in(&directory, name, bytes)?;
@@ -523,13 +526,14 @@ impl Mappings {
         }))
     }
 
-    /// Removes the entry `name` of `directory` durably. An absent entry counts as removed once the directory
-    /// syncs, so an earlier unlink that no sync followed is made durable by this call.
+    /// Removes the entry `name` of `directory` durably. An absent entry counts as removed only behind a sync of
+    /// the directory, which also carries an earlier unlink that no sync followed. The sync answers for this call
+    /// alone: a sync that an earlier call reported as failed stays failed.
     ///
     /// # Errors
     ///
     /// `remove_in` returns the unlink's error, other than `NotFound`, with the entry in place. It returns the
-    /// error of the directory's open or sync, `NotFound` included, with the entry already unlinked.
+    /// error of the directory's open or sync, `NotFound` included, with the entry unlinked or absent.
     pub(crate) fn remove_in(directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
         match step(RecordStep::Unlink, || directory.unlink(name)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),

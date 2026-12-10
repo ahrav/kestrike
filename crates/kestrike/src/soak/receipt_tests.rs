@@ -690,6 +690,7 @@ fn a_receipt_naming_a_record_of_the_locked_directory_is_refused_behind_a_re_poin
 #[test]
 fn a_receipt_addressed_through_a_re_pointed_state_path_is_refused_and_the_stand_in_keeps_its_records()
  {
+    use std::os::unix::fs::DirBuilderExt;
     for row in ["a stand-in directory", "a link to a stand-in"] {
         let state = state("receipt-stand-in");
         fs::write(state.join("authority"), b"the locked record").unwrap();
@@ -701,7 +702,7 @@ fn a_receipt_addressed_through_a_re_pointed_state_path_is_refused_and_the_stand_
             state.with_extension("aside"),
             state.with_extension("stand-in"),
         );
-        fs::create_dir(&stand_in).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&stand_in).unwrap();
         fs::write(stand_in.join("authority"), b"the stand-in's record").unwrap();
         fs::write(stand_in.join("mappings"), b"the stand-in's mappings").unwrap();
         fs::rename(&state, &aside).unwrap();
