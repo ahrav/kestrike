@@ -1,6 +1,48 @@
-//! The command recordings exercise the built validator through the checkout launcher and, for
-//! terminal, stream and resource-limit cases, directly. Each run compares the exit, output
-//! and changes to the scratch tree with the recording. Usage text follows the tool name.
+//! For each row of four `*_command_recorded.json` files, the replay starts the built tool that took
+//! the row's script's place as `bash scripts/tool.sh <tool> <the row's arguments>` from the top of
+//! the row's tree, the directory the script started in, and compares standard output, standard
+//! error, the exit status and the state of the tree after the start. The kind of each entry outside
+//! the top-level `.git`, each file's bytes and each link's target are the only entry properties the
+//! replay compares.
+//!
+//! The tree holds a copy of the checkout's `scripts/tool.sh`, a copy of the checkout's workflow
+//! file that pins a toolchain, and a link to the tools binary Cargo built for this test executable at the path the
+//! launcher starts. The copied launcher treats the tree as the checkout root. `rustup` and the
+//! toolchain's `cargo` and `rustc` are stand-ins in a directory beside the tree. The stand-in
+//! `rustup` stands alone in a directory that comes first on `PATH`, ahead of a `rustup` the host
+//! holds. The
+//! other variables are the recorder's and the row's.
+//!
+//! The replay compares tool output with the script's recorded output under three rules. The
+//! tool's name stands where the script names its own file: after `usage: `, at the start of a line
+//! ahead of `: `, and for `python3 -I -B` with the script's path in a judge's start line. The
+//! argument reader indents and wraps a usage block, the `usage: ` line and the indented lines that
+//! follow it, by the program name's length. For a block recorded under the script's name the tool
+//! owes the block the frozen script printed under the tool's name, which [`usages`] takes from the
+//! rows whose `start` names a `program`. A judge's receipt names the tool, the digest of the
+//! judges' directory, the package's version and the time of the start in the four members
+//! `judges::receipt` gives.
+//!
+//! For a row with a `start` member, the replay invokes the built binary directly as
+//! `<binary> <tree> <tool> <arguments>`. `program` names the
+//! file name the recorder copied the script to, the tool's name, so the argument reader printed
+//! that name; the replay compares the wrapping of such a row's streams byte for byte. `terminal`
+//! holds the
+//! columns of a pseudoterminal on standard output. `stdout` and `stderr` say `closed` for a
+//! descriptor closed at the start and `broken` for a pipe whose reading end is closed.
+//! `file_size` holds the soft and hard file size limit of the start in blocks of 512 bytes, with
+//! both streams in regular files.
+//!
+//! For a row whose `judges` member says `tools`, the replay names the judge tools in the tree, as
+//! the `named` module describes.
+//!
+//! A row of `chaos/harness/run_scenario.py` starts on a ledger whose `judge` members name the judge
+//! tools where the recorded ledger names the judge scripts: the harness tool starts a judge by its
+//! tool name. The tree of a judge's row and of a harness row holds the judges' sources the build
+//! hashed, at their paths below the checkout's top, where a judge the binary starts reads them.
+//! `neutral_whole_recorded.json` records whole runs that require a delegated
+//! cgroup from the user's service manager; the replay starts tools for rows in the four files
+//! listed in `FILES`.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -16,6 +58,8 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::{Object, Value};
 use kestrike_tools::tools;
 
+use super::judges::{now, receipt};
+use super::named;
 use super::support::{
     Document, Outcome, PLACE, Part, Tree, document, items_of, object, rules, snapshot, string,
     text_of, top, with_exit, with_text,
@@ -25,11 +69,50 @@ use crate::restart::executable;
 use crate::scratch_support::executable_on;
 
 /// `tool_of` uses each row's `tool` member as the script-path key.
-pub(super) const TOOLS: [(&str, &str); 1] = [(
-    "chaos/tools/validate_contract.py",
-    tools::chaos_validate_contract::NAME,
-)];
-const FILES: [&str; 1] = ["contract_command_recorded.json"];
+pub(super) const TOOLS: [(&str, &str); 9] = [
+    (
+        "chaos/tools/validate_contract.py",
+        tools::chaos_validate_contract::NAME,
+    ),
+    (
+        "chaos/judges/core/invariant.py",
+        tools::chaos_judge_invariant::NAME,
+    ),
+    (
+        "chaos/judges/core/validity.py",
+        tools::chaos_judge_validity::NAME,
+    ),
+    (
+        "chaos/judges/ordering/figure.py",
+        tools::chaos_judge_figure::NAME,
+    ),
+    (
+        "chaos/judges/ordering/validity.py",
+        tools::chaos_judge_ordering_validity::NAME,
+    ),
+    (
+        "chaos/judges/reach/reach.py",
+        tools::chaos_judge_reach::NAME,
+    ),
+    (
+        "chaos/judges/reach/validity.py",
+        tools::chaos_judge_reach_validity::NAME,
+    ),
+    ("chaos/harness/reach.py", tools::chaos_reach_probe::NAME),
+    (
+        "chaos/harness/run_scenario.py",
+        tools::chaos_run_scenario::NAME,
+    ),
+];
+
+const FILES: [&str; 4] = [
+    "contract_command_recorded.json",
+    "judges_command_recorded.json",
+    "neutral_run_command_recorded.json",
+    "neutral_probe_command_recorded.json",
+];
+
+const HARNESS: &str = "chaos/harness/run_scenario.py";
 
 /// The variables the recorder started each script with, ahead of the row's own.
 pub(super) const ENVIRONMENT: [(&str, &str); 2] =
@@ -125,6 +208,41 @@ pub(super) fn launcher(tree: &Tree) -> PathBuf {
         executable(&launch.join("toolchain").join(name), "#!/bin/sh\nexit 0\n");
     }
     launch.join("bin")
+}
+
+/// `judges_named` writes the judge tools' names into the `judge` members of the tree's ledger. It
+/// replaces each of the six judge script paths of `TOOLS` where the text `"judge": "` stands
+/// directly ahead of it and a space behind it, and leaves every other byte. It writes the file only
+/// if the text changes. It processes only readable regular files containing UTF-8 text, returns
+/// where the tree holds no `chaos`, and panics where `chaos` is a link or another entry that is
+/// no directory, so the write stays inside the tree.
+pub(super) fn judges_named(tree: &Tree) {
+    let folder = tree.root.join("chaos");
+    let ledger = folder.join("ledger.json");
+    let kind = |path: &Path| fs::symlink_metadata(path).map(|status| status.file_type());
+    match kind(&folder) {
+        Ok(kind) if kind.is_dir() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        other => panic!("the tree's chaos is a directory: {other:?}"),
+    }
+    if !kind(&ledger).is_ok_and(|kind| kind.is_file()) {
+        return;
+    }
+    let Ok(text) = fs::read_to_string(&ledger) else {
+        return;
+    };
+    let mut named = text.clone();
+    for (script, tool) in TOOLS {
+        if script.starts_with("chaos/judges/") {
+            named = named.replace(
+                &format!("\"judge\": \"{script} "),
+                &format!("\"judge\": \"{tool} "),
+            );
+        }
+    }
+    if named != text {
+        fs::write(&ledger, named).expect("the ledger names the judge tools");
+    }
 }
 
 /// `environment` gives the recorder's variables with the row's, a row's value taking the place of
@@ -445,10 +563,15 @@ fn limited(document: &Document, row: &Object, key: &str) -> Option<String> {
     Some(owed)
 }
 
-fn adapter(
-    document: &Document,
-) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<String, String> + '_ {
-    move |row, part, recorded, _| {
+/// `adapter` gives the text each part of a row owes for a replay that started at `since`. A stream
+/// of a row whose `start` names a `program`, the tool's name, owes the text [`copied`] gives. For
+/// other streams, the adapter uses the text from [`limited`] only when `named::named(row)` is
+/// false and [`limited`] returns `Some`.
+fn adapter<'a>(
+    document: &'a Document,
+    since: &'a str,
+) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<String, String> + 'a {
+    move |row, part, recorded, gave| {
         assert_eq!(rules(row, &[]), [""; 0]);
         let program = shape(row).and_then(|start| start.get("program").and_then(string));
         assert!(program.is_none_or(|program| program == tool_of(row)));
@@ -459,17 +582,33 @@ fn adapter(
         };
         match (part, program) {
             (Part::Stdout | Part::Stderr, Some(program)) => Ok(copied(row, program, &recorded)),
+            (Part::Stdout | Part::Stderr, None) if named::named(row) => {
+                Ok(named::built(&self::named(row, &recorded)))
+            }
             (Part::Stdout | Part::Stderr, None) => {
                 Ok(cut.unwrap_or_else(|| self::named(row, &recorded)))
+            }
+            (Part::File(_), _) if text_of(row, "tool").starts_with("chaos/judges/") => {
+                receipt(row, tool_of(row), &recorded, gave, since)
             }
             (Part::File(_), _) => Ok(recorded),
         }
     }
 }
 
-fn differences(document: &Document, row: &Object) -> Vec<String> {
+fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
     let tree = Tree::build(document, row);
     let stand_ins = shape(row).is_none().then(|| launcher(&tree));
+    let script = text_of(row, "tool");
+    if script == HARNESS {
+        judges_named(&tree);
+    }
+    if script == HARNESS || script.starts_with("chaos/judges/") {
+        tree.sources("chaos_judges");
+    }
+    if named::named(row) {
+        named::tools_named(&tree);
+    }
     let before = snapshot(&tree.root);
     let ran = match (shape(row), &stand_ins) {
         (Some(start), _) => shaped(&tree, row, start),
@@ -477,19 +616,20 @@ fn differences(document: &Document, row: &Object) -> Vec<String> {
         (None, None) => unreachable!("a plain start has its stand-ins"),
     };
     match ran {
-        Ok(outcome) => outcome.differs(&tree, &before, row, &adapter(document)),
+        Ok(outcome) => outcome.differs(&tree, &before, row, &adapter(document, since)),
         Err(why) => vec![format!("start: {why}")],
     }
 }
 
 #[test]
 fn each_switched_tool_gives_each_recorded_command_row_through_the_launcher() {
+    let since = now();
     let mut faults = Vec::new();
     for name in FILES {
         let (document, rows) = document(name);
         let mut ran = 0;
         for row in document.rows() {
-            let found = differences(&document, row);
+            let found = differences(&document, row, &since);
             ran += 1;
             if !found.is_empty() {
                 let id = text_of(row, "id");
@@ -526,7 +666,7 @@ fn a_limited_stream_is_owed_within_its_limit_under_the_tool_s_name() {
             limited_rows += 1;
         }
     }
-    assert_eq!(limited_rows, 26);
+    assert_eq!(limited_rows, 130);
     let (validator, _) = document("contract_command_recorded.json");
     let row = |id: &str| {
         let row = validator.rows().find(|row| text_of(row, "id") == id);
@@ -607,6 +747,7 @@ fn each_switched_tool_has_a_passing_and_a_refusing_command_row() {
 
 #[test]
 fn an_altered_answer_and_a_removed_refusal_make_the_command_replay_fail() {
+    let since = now();
     for name in FILES {
         let (document, _) = document(name);
         let first = |want: &dyn Fn(&Object) -> bool| {
@@ -614,19 +755,19 @@ fn an_altered_answer_and_a_removed_refusal_make_the_command_replay_fail() {
             row.unwrap_or_else(|| panic!("{name} holds a row of each kind"))
         };
         let answered = first(&|row| !text_of(row, "stdout").is_empty());
-        assert_eq!(differences(&document, answered), [""; 0], "{name}");
+        assert_eq!(differences(&document, answered, &since), [""; 0], "{name}");
         let line = format!("another answer\n{}", text_of(answered, "stdout"));
         let altered = with_text(answered, "stdout", &line);
-        let found = differences(&document, &altered);
+        let found = differences(&document, &altered, &since);
         assert!(
             found.iter().any(|one| one.starts_with("stdout: ")),
             "{name}: {found:?}"
         );
         let refused =
             first(&|row| text_of(row, "stdout").is_empty() && !text_of(row, "stderr").is_empty());
-        assert_eq!(differences(&document, refused), [""; 0], "{name}");
+        assert_eq!(differences(&document, refused, &since), [""; 0], "{name}");
         let silent = with_exit(&with_text(refused, "stderr", ""), 0);
-        let found = differences(&document, &silent);
+        let found = differences(&document, &silent, &since);
         assert!(
             found.iter().any(|one| one.starts_with("stderr: ")),
             "{name}: {found:?}"

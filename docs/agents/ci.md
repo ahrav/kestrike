@@ -116,6 +116,11 @@ Pull requests and pushes to `main` run, in dependency order:
    the rest of the selection in `build`, one of the four compilers at a
    time, ahead of the listings, which then compile nothing. `build` holds
    the tools crate's two test targets and the workspace's other units.
+   A host of `cargo test -p kestrike-tools --test tools` needs a user
+   service manager that gives `systemd-run --user --scope -p Delegate=yes`:
+   the case
+   `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
+   fails with `systemd-run`'s reason where no delegated scope opens.
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
@@ -3170,17 +3175,23 @@ require:
   `crates/kestrike-tools/tests/pre_push_checks/push.rs`. The `workspace` job runs them
   with every case of the crate once its workflow is enabled, and no CI job
   runs them until then;
-- for `chaos` itself or a path under `chaos/`, the validator libraries or its tool root
-  (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
-  `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`), the contract check
+- for `chaos` itself, a path under `chaos/`, a path at or under
+  `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/` or
+  `crates/kestrike-tools/src/chaos_judges/`, or a file that the digest of
+  `chaos_harness` or `chaos_judges` hashes (`judges::files` of each, as a path
+  below the repository's top: the files of `src/chaos_replay/`, the build
+  script's `CHAOS_FILES` and `CHAOS_INPUTS`, among them `Cargo.lock`, the
+  workspace's `Cargo.toml` and `.github/workflows/agent-checks.yml`), the
+  contract check
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
   which builds the validator at the tip. Shared inputs are the tools crate's sources and
-  build inputs from the build inventory, including the launcher, manifests, lockfile,
-  Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked
-  claim `chaos/READINESS.md`, the receipts and their run evidence under `chaos/runs/`, and
-  every path covered by `frozen_paths` in the pushed tip's `chaos/project.yaml`. A change
+  build inputs from the build inventory and the harness and judges’ digest lists, including the launcher, manifests, lockfile,
+  Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
+  data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`, `crates/kestrike-tools/tests/chaos_recorded/`
+  and `crates/kestrike-tools/tests/chaos_contract_streams/`, the four supervisor tables listed below, and every path covered by `frozen_paths` in the pushed tip's `chaos/project.yaml`. A change
   to any shared input selects the contract check where the tip holds the ledger and the
-  judges' test where it holds the self-test. A tip with neither ledger nor project
+  judges' cases where it holds their library. A tip with neither ledger nor project
   uses the pre-contract triggers. An unreadable project or malformed frozen list,
   or a ledger with no project, stops the plan with a nonzero exit.
   For a chaos tree change at a tip that holds `chaos/ledger.json`, the separate receipt replay
@@ -3244,8 +3255,9 @@ require:
   owns it with group and other bits clear, and the removal then acts on the
   other user's entry as far as the starter's permissions reach. The hook starts the image
   it runs itself, through `/proc/self/exe`, with the worktree as the binary's
-  top, so the pushing checkout's build judges the tip's tree, whose receipts,
-  runs, ledger and judge files stay the tip's. The row passes `TMPDIR` as the
+  top, so the judges compiled into the pushing checkout's build judge the tip's
+  receipts, runs and ledger. A judge compares the copied sources with its build
+  digest before judging. A mismatch refuses the start, so the replay fails. The row passes `TMPDIR` as the
   push gives it, so a relative `TMPDIR` names a directory under the tip's
   worktree; give an absolute path to have the hook and the replay name one
   scratch parent. A person runs it again from the tip's root with the pushing
@@ -3255,17 +3267,23 @@ require:
   lacks. On a host that is not Linux the row prints that this host does not
   run the replay and starts nothing, and the tool run by hand exits 1; neither
   is a replay that passed, so the replay of a tree pushed from such a host
-  runs on a Linux host. A change at or under `chaos/harness`,
-  `chaos/judges`, `chaos/tests` or `chaos/receipts`, in the validator libraries or its tool root, or to
-  `chaos/ledger.json`, `chaos/project.yaml` or `chaos/approval-policy.md`,
-  also runs the judges' test, `python3 -I chaos/tests/test_judges.py`;
-- the judges' test, at a tip that holds it, for a change to
+  runs on a Linux host. A change at or under `chaos/receipts/`,
+  `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/` or
+  `crates/kestrike-tools/src/chaos_judges/`, or to `chaos/ledger.json`,
+  `chaos/project.yaml`, `chaos/approval-policy.md`, `chaos/READINESS.md`, or the
+  validator, scenario or probe tool root, also runs the chaos libraries' cases,
+  `cargo test --locked --package kestrike-tools --lib -- chaos_`, built into
+  `target/tools`, with the tip placed under `target/pre-push.d` on Linux; on
+  another host the row prints that the chaos judges' cases run on Linux alone
+  and runs none of them;
+- the judges' cases, at a tip that holds
+  `crates/kestrike-tools/src/chaos_judges/mod.rs`, for a change to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
   `crates/campaign-supervisor/src/campaign/seeds/required.rs`,
   `crates/campaign-supervisor/src/campaign/seeds.rs` or
-  `crates/campaign-supervisor/src/protocol/summary.rs`. That run checks each
-  of those files only where a test under `chaos/tests/` reads it; where none
-  does, a pass says nothing about it;
+  `crates/campaign-supervisor/src/protocol/summary.rs`, whose tables the
+  cases hold the judges' copies to;
 - the game-day judge's Rust cases,
   `cargo test --locked --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
   built into `target/tools` as the host stop controller's row below is, at a
@@ -3770,15 +3788,16 @@ module outside those lists that the cases compile against (`text`, `json`,
 case of the crate on a change to it once its workflow is enabled, and no CI
 job runs them until then.
 
-The two checks above that start as `python3 -I` take their imports from the
-interpreter's installation, so a file beside the program at the pushed tip and
-the `PYTHON*` variables have no effect on them. The test selection's check,
-the receipt replay, the links check and the Verus reconciliation start as the
-hook's own image, as `/proc/self/exe <worktree> select-tests check`,
+The contract check starts as the tip's own launcher, `bash scripts/tool.sh
+chaos-validate-contract ...` in the tip's worktree, so the tip's own validator
+judges the tip's contract; a push that changes `chaos/` builds the tip's tools
+in the worktree once for each tip. The test selection's check, the receipt
+replay, the links check and the Verus reconciliation start as the hook's own
+image, as `/proc/self/exe <worktree> select-tests check`,
 `/proc/self/exe <worktree> chaos-receipt-replay`,
 `/proc/self/exe <worktree> model-links check` and
-`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges
-start as `python3 -I -B`. Each check starts with the
+`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges start as
+that running image with `.` and the ledger row's judge words. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
 
