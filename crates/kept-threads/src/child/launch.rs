@@ -431,8 +431,7 @@ impl Launch {
             pid,
             descriptor,
             status: None,
-            stdout: Some(File::from(stdout)),
-            stderr: Some(File::from(stderr)),
+            pipes: Some((File::from(stdout), File::from(stderr))),
         };
         let mut errno = [0_u8; size_of::<libc::c_int>()];
         match filled(&mut report, &mut errno, until) {
@@ -695,8 +694,9 @@ pub struct Launched {
     pid: u32,
     descriptor: OwnedFd,
     status: Option<ExitStatus>,
-    stdout: Option<File>,
-    stderr: Option<File>,
+    /// The read ends of the child's standard output and standard error,
+    /// until [`Self::pipes`] takes both.
+    pipes: Option<(File, File)>,
 }
 
 impl Launched {
@@ -712,7 +712,7 @@ impl Launched {
     }
 
     pub(super) fn pipes(&mut self) -> (Option<File>, Option<File>) {
-        (self.stdout.take(), self.stderr.take())
+        self.pipes.take().unzip()
     }
 
     pub(super) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
