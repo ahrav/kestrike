@@ -4,7 +4,7 @@
 //! planting and stream dispositions come from each start. A second case compares a limited
 //! and an unlimited run to the recorded completion on the same evidence.
 
-use kestrike_tools::json::Object;
+use kestrike_tools::json::{self, Object, Value};
 
 use super::super::judges::now;
 use super::super::limits::{AddressSpace, compare, eligible, environment};
@@ -90,6 +90,44 @@ fn the_decision_fault_matches_the_recording_for_the_stage_reached() {
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[test]
+fn the_built_validity_judge_files_the_recorded_retry_receipt_under_the_script_limit() {
+    let (doc, _) = document(NAME);
+    let mut row = named(&doc, "judge-3/case-c3-decision-memoryerror.json");
+    let Value::Object(oracle) = json::parse_unique(include_str!(
+        "../../src/chaos_judges/core/retry_recorded.json"
+    ))
+    .unwrap() else {
+        panic!("the recording is an object")
+    };
+    assert_eq!(oracle.get("script"), row.get("tool"));
+    let Some(Value::Array(edits)) = row.get_mut("edits") else {
+        panic!("the row holds edits")
+    };
+    let mut late = Object::new();
+    late.insert(
+        "path",
+        Value::String("chaos/runs/cluster-stale-read/unread.txt".into()),
+    );
+    late.insert("text", Value::String("digest pass\n".into()));
+    edits.push(Value::Object(late));
+    let Some(Value::Array(written)) = row.get_mut("written") else {
+        panic!("one receipt")
+    };
+    let [Value::Object(file)] = &mut written[..] else {
+        panic!("one receipt")
+    };
+    file.insert(
+        "text",
+        Value::String(super::masked(text_of(&oracle, "receipt")).into()),
+    );
+    for key in ["stdout", "stderr", "exit"] {
+        row.insert(key, oracle.get(key).unwrap().clone());
+    }
+    let differences = compare(&doc, &row, &row, &now(), AddressSpace::Recorded);
+    assert!(differences.is_empty(), "{}", differences.join("; "));
 }
 
 #[test]

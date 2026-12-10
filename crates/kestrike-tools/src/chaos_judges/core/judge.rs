@@ -820,9 +820,8 @@ fn judged(
     // The script files the receipt of a judge fault and reports its verdict. With a receipt
     // requested and `arming.is_some()`, the allocator holds a reserve through the stage and
     // releases it at the first refused allocation; `short()` reports that refusal after
-    // `decided` returns. If the retried allocation fails outside `fallible`, the armed
-    // allocator writes `<row>: cannot report the verdict: MemoryError` on standard error and
-    // exits 2.
+    // `decided` returns. During this decision a reservation receives the retry's error
+    // and can return a judge fault with the evidence already read.
     let reserving = arming.is_some() && folder.is_some();
     if reserving {
         armed(arming, libc::STDERR_FILENO, &cannot, INVALID.exit());
@@ -840,7 +839,12 @@ fn judged(
     // `interpreter::exhausted()` clears the thread's exhaustion flag so an earlier judgement
     // cannot affect the check after `decided`.
     let _ = interpreter::exhausted();
-    let verdict = decided(start, &row_id, directory, family, &mut parts, descriptors);
+    let mut decide = || decided(start, &row_id, directory, family, &mut parts, descriptors);
+    let verdict = if reserving {
+        fallible(decide)
+    } else {
+        decide()
+    };
     // The script catches a `MemoryError` raised from the ledger's read to the decision as a
     // judge fault. A refused parse of an evidence document already gave that verdict, so the
     // call to `interpreter::exhausted()` clears the exhaustion flag; `short()` replaces the
@@ -945,3 +949,7 @@ fn judged(
 #[cfg(test)]
 #[path = "judge_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "retry_tests.rs"]
+mod retry_tests;

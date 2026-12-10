@@ -1,7 +1,6 @@
 //! A judge decides on a run record that [`Evidence::check`] accepted, and reads each copied campaign
 //! record through a reader that refuses a form no sweep writes.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::json::{Integer, Object, Text, Value};
@@ -393,20 +392,82 @@ impl Evidence {
     ///
     /// `history` returns `INVALID` if the history file is unreadable or its lines do not name each
     /// swept profile exactly once.
-    pub fn history(&mut self) -> Result<BTreeMap<String, Object>, Verdict> {
-        let records = self.lines("history.jsonl")?;
-        let mut by_profile = BTreeMap::new();
-        for record in records.iter().filter_map(object) {
-            if let Some(profile) = string(held(record, "profile")).and_then(Text::to_str) {
-                by_profile.insert(profile.to_owned(), record.clone());
+    pub fn history(&mut self) -> Result<History, Verdict> {
+        let lines = self.lines("history.jsonl")?;
+        let mut order = Vec::new();
+        fallible(|| order.try_reserve_exact(lines.len())).map_err(|_| fault("MemoryError: "))?;
+        let invalid = || {
+            Verdict::new(
+                INVALID,
+                "history.jsonl does not hold one line for each swept profile",
+            )
+        };
+        for (index, value) in lines.iter().enumerate() {
+            if string(member(value, "profile"))
+                .and_then(Text::to_str)
+                .is_none()
+            {
+                return Err(invalid());
             }
+            order.push(index);
         }
-        let swept: BTreeSet<String> = self.try_profiles()?.into_iter().collect();
-        if by_profile.len() != records.len() || !by_profile.keys().eq(swept.iter()) {
-            let detail = "history.jsonl does not hold one line for each swept profile";
-            return Err(Verdict::new(INVALID, detail));
+        order.sort_unstable_by_key(|&index| history_name(&lines[index]));
+        let mut swept = self.try_profiles()?;
+        swept.sort_unstable();
+        swept.dedup();
+        if !order
+            .iter()
+            .map(|&index| history_name(&lines[index]))
+            .eq(swept.iter().map(String::as_str))
+        {
+            return Err(invalid());
         }
-        Ok(by_profile)
+        Ok(History { lines, order })
+    }
+}
+
+fn history_name(line: &Value) -> &str {
+    string(member(line, "profile"))
+        .and_then(Text::to_str)
+        .expect("a checked history profile")
+}
+
+/// A run's cached history lines indexed by their distinct profile names in ascending order.
+#[derive(Debug)]
+pub struct History {
+    lines: Rc<Vec<Value>>,
+    order: Vec<usize>,
+}
+
+impl History {
+    pub fn get(&self, profile: &str) -> Option<&Object> {
+        let at = self
+            .order
+            .binary_search_by(|&line| history_name(&self.lines[line]).cmp(profile))
+            .ok()?;
+        object(&self.lines[self.order[at]])
+    }
+
+    pub fn contains_key(&self, profile: &str) -> bool {
+        self.get(profile).is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Object)> {
+        self.order.iter().map(|&index| {
+            let line = &self.lines[index];
+            (
+                history_name(line),
+                object(line).expect("a checked history line"),
+            )
+        })
     }
 }
 

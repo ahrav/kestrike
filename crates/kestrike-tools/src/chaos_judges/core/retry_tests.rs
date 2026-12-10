@@ -1,0 +1,259 @@
+//! RLIMIT_DATA bounds allocations in the isolated test process while leaving its executable text
+//! outside the limit. The built tool's recorded case uses RLIMIT_AS at the same byte count.
+
+#![cfg(target_os = "linux")]
+
+use std::cell::Cell;
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::super::evidence_support::{Run, object};
+use super::super::receipt::stamp_now;
+use super::super::values::{held, member, string};
+use super::super::{Code, Evidence, Family, INVALID, Section, Start, Validity, Verdict};
+use super::{Stage, Unhashed};
+use crate::json::{self, Object, Text, Value};
+use crate::tools::chaos_validate_contract::{arm_on, disarm};
+
+const RUN: &str = "cluster-stale-read";
+const ROW: &str = "ks-cluster-link-faults";
+const TOOL: &str = "chaos-judge-validity";
+const RECORDING: &str = include_str!("retry_recorded.json");
+
+fn field<'a>(map: &'a Object, key: &str) -> &'a str {
+    string(held(map, key)).and_then(Text::to_str).expect(key)
+}
+
+fn prepare() -> (Run, PathBuf, PathBuf) {
+    let run = Run::new(RUN);
+    let top = run.beside("tree");
+    let receipts = top.join("chaos/receipts").join(RUN);
+    fs::create_dir_all(&receipts).unwrap();
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let corpus =
+        fs::read_to_string(package.join("tests/chaos_recorded/judges_limit_command_recorded.json"))
+            .unwrap();
+    let corpus = object(&corpus);
+    let ledger = member(member(held(&corpus, "texts"), "ledger"), "text");
+    fs::write(
+        top.join("chaos/ledger.json"),
+        string(ledger).unwrap().as_bytes(),
+    )
+    .unwrap();
+    let files = package.join("../../chaos/runs").join(RUN);
+    for name in ["findings.json", "history.jsonl", "suspects.jsonl"] {
+        run.write(name, &fs::read(files.join(name)).unwrap());
+    }
+    let mut record = fs::read(files.join("run.json")).unwrap();
+    let old = b"c85eaabd9ff2c2bf0b8353bf0b8ca88d5f2d85546202b23a16c6050d6b766ae7";
+    let new = b"1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a07";
+    assert_eq!(&record[3855..3919], old);
+    record[3855..3919].copy_from_slice(new);
+    run.write("run.json", &record);
+    let status = fs::read(files.join("sweep-status.json")).unwrap();
+    let mut writer =
+        BufWriter::new(File::create_new(run.directory().join("sweep-status.json")).unwrap());
+    writer.write_all(b"{\"filler\":[1000").unwrap();
+    let block = b",1000".repeat(100_000);
+    for _ in 0..100 {
+        writer.write_all(&block).unwrap();
+    }
+    writer.write_all(b"],").unwrap();
+    writer
+        .write_all(status.strip_prefix(b"{").unwrap())
+        .unwrap();
+    writer.flush().unwrap();
+    run.write("unread.txt", b"digest pass\n");
+    (run, top, receipts.join("fault.json"))
+}
+
+struct Decision<'a> {
+    run: &'a Run,
+    refusals: (usize, [usize; 2]),
+}
+
+impl Family for Decision<'_> {
+    fn section(&self) -> Section {
+        Section::Scenarios
+    }
+
+    fn decide(
+        &mut self,
+        row: &Object,
+        scenario: &Object,
+        evidence: &mut Evidence,
+    ) -> Result<(Code, Text), Verdict> {
+        let read = evidence.read_digests();
+        assert_eq!(read.len(), 1);
+        assert!(read.get("run.json").is_some());
+        fs::rename(
+            self.run.directory().join("run.json"),
+            self.run.beside("first-read.json"),
+        )
+        .unwrap();
+        let (answer, refused) =
+            crate::heap::with_real_retries(|| Validity.decide(row, scenario, evidence));
+        self.refusals = refused;
+        assert_eq!(answer.as_ref().unwrap_err().code(), INVALID);
+        assert_eq!(
+            *answer.as_ref().unwrap_err().detail(),
+            "judge fault: MemoryError: "
+        );
+        let read = evidence.read_digests();
+        assert!(read.get("sweep-status.json").is_some());
+        assert!(read.get("unread.txt").is_none());
+        answer
+    }
+}
+fn check_receipt(recorded: &Object, path: &Path, since: &str) {
+    let bytes = fs::read_to_string(path).expect("the judge filed the fault receipt");
+    let gave = object(&bytes);
+    let actual = string(member(held(&gave, "run"), "judged"))
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(since <= actual && actual <= stamp_now().as_str());
+    let mut expected = object(field(recorded, "receipt"));
+    let Some(Value::Object(key)) = expected.get_mut("key") else {
+        panic!("recorded key")
+    };
+    let Some(Value::Array(command)) = key.get_mut("command") else {
+        panic!("recorded command")
+    };
+    assert_eq!(command[0], Value::String(field(recorded, "script").into()));
+    command[0] = Value::String(TOOL.into());
+    let mut judge = Object::new();
+    let digest = crate::judges::digest("chaos_judges").unwrap();
+    judge.insert(TOOL, Value::String(digest.into()));
+    key.insert("judge", Value::Object(judge));
+    let Some(Value::Object(run)) = expected.get_mut("run") else {
+        panic!("recorded run")
+    };
+    run.insert("judged", Value::String(actual.into()));
+    run.insert(
+        "interpreter",
+        Value::String(format!("{TOOL} {}", env!("CARGO_PKG_VERSION")).into()),
+    );
+    assert_eq!(
+        bytes,
+        format!(
+            "{}\n",
+            json::indented_by_nonfinite(&Value::Object(expected), 2)
+        )
+    );
+}
+
+fn compare(rehash_error: bool) {
+    let recorded = object(RECORDING);
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    if std::env::var_os("KESTRIKE_RETRY_CASE").as_deref() != Some(name.as_ref()) {
+        let limit = crate::json::line(held(&recorded, "limit_bytes"));
+        let output = Command::new("prlimit")
+            .arg(format!("--data={limit}"))
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("LC_ALL", "C")
+            .env("KESTRIKE_RETRY_CASE", name)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let (run, top, path) = prepare();
+    let mut family = Decision {
+        run: &run,
+        refusals: (0, [0; 2]),
+    };
+    let calls = Cell::new(0);
+    let hashed = || {
+        let at = calls.replace(calls.get() + 1);
+        if rehash_error && at == 1 {
+            Err(Unhashed {
+                class: "MemoryError",
+                words: Text::new(),
+            })
+        } else {
+            Ok(crate::judges::digest("chaos_judges").unwrap().to_owned())
+        }
+    };
+    let arming = |stage: Stage<'_>| {
+        if let Stage::Fault {
+            descriptor,
+            line,
+            exit,
+            ..
+        } = stage
+        {
+            arm_on(descriptor, Box::leak(line.into_boxed_str()), exit);
+        }
+    };
+    let args: [OsString; 5] = [
+        ROW.into(),
+        "--evidence".into(),
+        run.directory().into(),
+        "--receipt".into(),
+        path.clone().into(),
+    ];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let since = stamp_now();
+    let exit = super::judged(
+        &Start {
+            top: &top,
+            tool: TOOL,
+        },
+        &args,
+        &mut family,
+        &mut out,
+        &mut err,
+        &hashed,
+        78,
+        Some(&arming),
+    );
+    disarm();
+    let (count, [first, retry]) = family.refusals;
+    assert_eq!(
+        count,
+        2,
+        "{first}, {retry}: exit {exit}, stdout {:?}, stderr {:?}",
+        String::from_utf8_lossy(&out),
+        String::from_utf8_lossy(&err)
+    );
+    assert_eq!(first, retry);
+    assert!(first > 0);
+    assert_eq!(calls.get(), 2);
+    assert_eq!(
+        held(&recorded, "exit"),
+        &Value::Integer(u64::from(exit).into())
+    );
+    if rehash_error {
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            format!("{ROW}: cannot report the verdict: MemoryError\n").as_bytes()
+        );
+        assert_eq!(
+            fs::symlink_metadata(path).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    } else {
+        assert_eq!(out, field(&recorded, "stdout").as_bytes());
+        assert_eq!(err, field(&recorded, "stderr").as_bytes());
+        check_receipt(&recorded, &path, &since);
+    }
+}
+
+#[test]
+fn a_data_limit_refuses_the_validity_retry_and_files_the_first_read_and_later_digest() {
+    compare(false);
+}
+
+#[test]
+fn a_rehash_error_after_the_data_limit_refuses_the_retry_leaves_no_receipt() {
+    compare(true);
+}

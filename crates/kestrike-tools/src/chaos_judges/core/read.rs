@@ -370,8 +370,7 @@ pub fn read_regular(
             };
             data.extend_from_slice(&block[..got]);
         }
-        data.shrink_to_fit();
-        Ok(data)
+        fit(data).map_err(|_| ReadError::Memory)
     })();
     close(file).map_err(ReadError::Opened)?;
     let data = read?;
@@ -379,6 +378,32 @@ pub fn read_regular(
         return Err(ReadError::Large(named(), bound));
     }
     Ok(data)
+}
+
+/// On a refused shrink, the caller owns the original allocation and its bytes.
+fn fit(data: Vec<u8>) -> Result<Vec<u8>, Vec<u8>> {
+    let len = data.len();
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    if len == data.capacity() {
+        return Ok(data);
+    }
+    let layout = std::alloc::Layout::array::<u8>(data.capacity()).expect("a live Vec layout");
+    fallible(|| {
+        let mut old = std::mem::ManuallyDrop::new(data);
+        // SAFETY: old owns this pointer under the layout of its capacity. The new size is
+        // its nonzero initialized length. A null return preserves old; only a successful
+        // reallocation transfers the bytes to the Vec rebuilt with the new capacity.
+        unsafe {
+            let resized = std::alloc::realloc(old.as_mut_ptr(), layout, len);
+            if resized.is_null() {
+                Err(std::mem::ManuallyDrop::into_inner(old))
+            } else {
+                Ok(Vec::from_raw_parts(resized, len, len))
+            }
+        }
+    })
 }
 
 #[cfg(test)]

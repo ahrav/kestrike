@@ -268,6 +268,20 @@ fn a_refused_reservation_for_the_bytes_read_is_a_memory_error_without_words() {
 }
 
 #[test]
+fn a_unit_allocator_refusal_of_the_shrink_keeps_the_bytes_address_and_capacity() {
+    let mut data = Vec::with_capacity(2048);
+    data.extend_from_slice(b"the bytes read");
+    let (address, capacity) = (data.as_ptr(), data.capacity());
+    let data = crate::heap::limited(data.len() - 1, || super::fit(data))
+        .expect_err("the test allocator refuses the shrink");
+    assert_eq!(data.as_slice(), b"the bytes read");
+    assert_eq!((data.as_ptr(), data.capacity()), (address, capacity));
+    let fitted = super::fit(data).expect("the shrink fits without the limit");
+    assert_eq!(fitted.as_slice(), b"the bytes read");
+    assert_eq!(fitted.capacity(), fitted.len());
+}
+
+#[test]
 fn the_listing_reads_each_entry_s_kind_through_the_open_descriptor() {
     use super::{Kind, listed_under};
     let scratch = Scratch::new("chaos-judges-read");
