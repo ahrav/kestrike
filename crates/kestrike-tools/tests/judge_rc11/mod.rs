@@ -92,3 +92,23 @@ fn identity_refuses_a_closure_file_in_its_working_directory() {
     assert!(!root.join("fresh").exists());
     fs::remove_dir_all(&root).expect("the scratch directory is removed");
 }
+
+#[test]
+fn the_rc11_job_installs_the_toolchain_and_builds_the_judge_ahead_of_the_lane() {
+    let workflow =
+        fs::read_to_string(top().join(".github/workflows/agent-checks.yml")).expect("reads");
+    let (_, job) = workflow.split_once("\n  rc11:\n").expect("the job stands");
+    let job = job.split("\n  barriers:\n").next().expect("the job ends");
+    let steps = [
+        "exec timeout --kill-after=60s 25m\n          bash scripts/rust-lane.sh herdtools\n",
+        "exec timeout --kill-after=30s 5m\n          rustup toolchain install \"$STABLE\" --profile minimal\n",
+        "exec timeout --kill-after=30s 5m\n          bash scripts/tool.sh judge-rc11 options > /dev/null\n",
+        "exec timeout --kill-after=60s 15m\n          bash scripts/rust-lane.sh rc11\n",
+    ];
+    let at: Vec<usize> = steps
+        .iter()
+        .map(|step| job.find(step).unwrap_or_else(|| panic!("{step}")))
+        .collect();
+    assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{at:?}");
+    assert!(job.contains("    timeout-minutes: 60\n"));
+}

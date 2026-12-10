@@ -87,7 +87,7 @@ use std::thread;
 
 use crate::environ::Environ;
 use crate::git::{self, GitError};
-use crate::hook::{ADMIT_TARGET, Check, IMAGE, LAUNCHER, TOOLS_TARGET, argument, short};
+use crate::hook::{Check, LAUNCHER, TOOLS_TARGET, argument, short};
 use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid};
 use crate::text::{Text, strip_str};
 
@@ -223,27 +223,19 @@ pub(super) fn run_checks(
     tip: &Text,
     checks: &[Check],
     base: Option<&Text>,
-    admission_builds: bool,
 ) -> Result<Vec<String>, Exit> {
     let refused = |error: Unusable| match cancel::check() {
         Ok(()) => error.exit(),
         Err(code) => code,
     };
     let linux = cfg!(target_os = "linux");
-    let admission = Admission {
-        base,
-        builds: admission_builds,
-    };
     let cleanup = |tree: &Path, ran: Result<Vec<String>, Ended>, end: &dyn Fn()| {
         let (remove, clear) = (|| remove(environ, tree), || fs::remove_dir_all(tree));
         cleared(ran, tree, tip, say, remove, clear, end)
     };
-    if !checks
-        .iter()
-        .any(|check| placed(*check, linux, admission_builds))
-    {
+    if !checks.iter().any(|check| placed(*check, linux)) {
         let tree = make_tree(None).map_err(refused)?;
-        let ran = checks_in(environ, top, &tree, tip, checks, &admission, None);
+        let ran = checks_in(environ, top, &tree, tip, checks, base, None);
         return cleanup(&tree, ran, &|| ());
     }
     let parent = own(top).map_err(refused)?;
@@ -255,15 +247,7 @@ pub(super) fn run_checks(
         groups: Vec::new(),
     };
     let made = make_tree(Some(&parent)).map_err(refused).map(|tree| {
-        let ran = checks_in(
-            environ,
-            top,
-            &tree,
-            tip,
-            checks,
-            &admission,
-            Some(&mut unit),
-        );
+        let ran = checks_in(environ, top, &tree, tip, checks, base, Some(&mut unit));
         (tree, ran)
     });
     let Unit {
@@ -436,11 +420,6 @@ pub(super) fn settled(
     closed.map(|()| failures)
 }
 
-struct Admission<'a> {
-    base: Option<&'a Text>,
-    builds: bool,
-}
-
 struct Unit<'a> {
     target: PathBuf,
     lock: Result<&'a Held, &'a str>,
@@ -559,7 +538,7 @@ fn checks_in(
     tree: &Path,
     tip: &Text,
     checks: &[Check],
-    admission: &Admission<'_>,
+    base: Option<&Text>,
     mut unit: Option<&mut Unit<'_>>,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
@@ -569,7 +548,7 @@ fn checks_in(
         cancel::check().map_err(Ended::Cancelled)?;
         let row = check.row();
         let argv = row.argv;
-        let based: Vec<OsString> = match admission.base {
+        let based: Vec<OsString> = match base {
             Some(base) if *check == Check::Admit => vec![BASE_OPTION.into(), argument(base)],
             _ => Vec::new(),
         };
@@ -593,17 +572,14 @@ fn checks_in(
             say(&format!("pre-push: {}: {line}", short(tip))).map_err(Ended::Stream)?;
             continue;
         }
-        let builds = placed(*check, cfg!(target_os = "linux"), admission.builds);
-        let unit = if builds { unit.as_deref_mut() } else { None };
+        let unit = if row.tools_target {
+            unit.as_deref_mut()
+        } else {
+            None
+        };
         let set = |started: &mut Command| {
             if row.image {
                 started.arg(tree);
-            }
-            if *check == Check::Admit {
-                started.env_remove(ADMIT_TARGET);
-                if let Some(image) = running_image() {
-                    started.env(IMAGE, image);
-                }
             }
             started
                 .args(args)
@@ -612,7 +588,7 @@ fn checks_in(
                 .process_group(0);
         };
         let passed = match unit {
-            None if builds => {
+            None if row.tools_target => {
                 unreachable!("run_checks takes the lock for each tip whose row placed holds for")
             }
             None => {
@@ -655,9 +631,6 @@ fn checks_in(
                 started.env_clear();
                 crate::environ::give(&mut started, environ);
                 set(&mut started);
-                if *check == Check::Admit {
-                    started.env(ADMIT_TARGET, place.build());
-                }
                 started
                     .env("CARGO_TARGET_DIR", place.build())
                     .env("CARGO_BUILD_BUILD_DIR", place.build())
@@ -678,18 +651,6 @@ fn checks_in(
         }
     }
     Ok(failures)
-}
-
-/// `running_image` names this process's image by its process ID, a link that resolves to the image it
-/// runs while the process stands, even where a build replaces the file at the image's path.
-#[cfg(target_os = "linux")]
-fn running_image() -> Option<PathBuf> {
-    Some(PathBuf::from(format!("/proc/{}/exe", std::process::id())))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn running_image() -> Option<PathBuf> {
-    std::env::current_exe().ok()
 }
 
 fn configured(place: &Place, tree: &Path, tip: &Text) -> Result<(), Ended> {
@@ -733,7 +694,7 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
             Some("the test selection's check runs on Linux alone, so this host does not run it")
         }
         Check::Admit => Some(
-            "the admission starts the Quint judge's tool, which runs on Linux alone, so this host does not run it; run python3 scripts/verify-receipts.py admit on a Linux host before the push",
+            "the admission runs on Linux alone, so this host does not run it; run bash scripts/tool.sh verify-receipts admit on a Linux host before the push",
         ),
         Check::HostStop => Some(
             "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
@@ -773,9 +734,8 @@ fn advice(check: Check) -> Option<&'static str> {
 }
 
 /// `placed` identifies rows that run Cargo on this host.
-fn placed(check: Check, linux: bool, admission_builds: bool) -> bool {
-    (check.row().tools_target || check == Check::Admit && admission_builds)
-        && unrunnable(check, linux).is_none()
+fn placed(check: Check, linux: bool) -> bool {
+    check.row().tools_target && unrunnable(check, linux).is_none()
 }
 
 /// Checkouts whose `target` paths resolve to the same directory contend for the same lock. A lock

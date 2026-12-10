@@ -1188,12 +1188,15 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
         .captures_iter(body)
         .map(|pair| (pair.get(1).unwrap().as_str(), pair.get(2).unwrap().as_str()))
         .collect();
-    assert_eq!(limits, [("60", "25"), ("30", "5"), ("60", "15")]);
+    assert_eq!(
+        limits,
+        [("60", "25"), ("30", "5"), ("30", "5"), ("60", "15")]
+    );
     for mark in [
         "timeout-minutes: 60",
         "if: >-\n      github.event_name != 'pull_request' ||\n      github.event.pull_request.head.repo.full_name == github.repository",
         "- name: Summary\n        if: always()\n        run: bash scripts/rust-lane.sh summary rc11",
-        "- name: Obligation receipt and credit\n        if: always()\n        run: >-\n          python3 scripts/verify-receipts.py credit --job rc11\n          --receipt evidence/receipt.json --evidence evidence",
+        "- name: Obligation receipt and credit\n        if: always()\n        run: >-\n          bash scripts/tool.sh verify-receipts credit --job rc11\n          --receipt evidence/receipt.json --evidence evidence",
         "- name: Evidence\n        if: always()",
         "if-no-files-found: error",
     ] {
@@ -1206,10 +1209,7 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
             "      - name: Pinned toolchain\n        if: {condition}\n        run: >-\n          exec timeout --kill-after=30s 5m\n          rustup toolchain install \"$STABLE\" --profile minimal\n      - name: {next}\n"
         )
     };
-    assert!(
-        body.contains(&install("always()", "RC11 litmus oracle")),
-        "{body}"
-    );
+    assert!(body.contains(&install("always()", "Judge build")), "{body}");
     let join = jobs.get("quint");
     assert!(
         join.contains(&install(

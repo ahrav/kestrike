@@ -1,8 +1,8 @@
 //! The cases that call [`command`] over the twin run it in a scratch tree containing the committed
-//! documents read in place, the committed acceptance record and the stand-in verifier at
-//! `scripts/verify-receipts.py`. The tests commit the tree so the scratch tree's `HEAD` identifies the
-//! input revision. The tree's Python command runs the replaying stand-in when its first argument is
-//! `-I` and `/bin/sh` otherwise, so each lane starts the stand-in verifier, which logs each start and
+//! documents read in place, the committed acceptance record and, untracked at its root, the stand-in
+//! image `tools`. The tests commit the tree so the scratch tree's `HEAD` identifies the
+//! input revision. Each case passes [`command`] the stand-in as its image, so each lane starts the
+//! stand-in, which logs each start and
 //! prints the recorded report under the tree's revision. The sizing case runs [`command`] over the
 //! worksheet's one tree, whose stand-ins replay the worksheet's recorded replies, with the committed
 //! documents written over it. The stream case runs [`command`] through
@@ -30,7 +30,7 @@ use super::{
     adapter, command, digests, exit, refused,
 };
 use crate::acceptance::context_support::Listed;
-use crate::acceptance::lane_support::{directory, verifier};
+use crate::acceptance::lane_support::{IMAGE, directory, judge as lane_judge, verifier};
 use crate::acceptance::{Context, LANE_TIMEOUT, check, context};
 use crate::environ::{remove, set};
 use crate::fixtures::tests::script;
@@ -67,7 +67,6 @@ static RECORDED: LazyLock<Object> = LazyLock::new(|| {
 });
 
 const TOKEN: &str = "{dir}";
-const VERIFIER: &str = "scripts/verify-receipts.py";
 const DOCUMENTS: [&str; 9] = [
     MANIFEST,
     OBLIGATIONS,
@@ -142,12 +141,9 @@ enum Summary<'p> {
     At(&'p Path),
 }
 
-/// `Twin` holds the tree, the scratch directory of the Python command's wrapper and the revision of
-/// the tree's one commit.
+/// `Twin` holds the tree and the revision of the tree's one commit.
 struct Twin {
     tree: Tree,
-    _scratch: Scratch,
-    wrapper: PathBuf,
     revision: String,
 }
 
@@ -157,11 +153,10 @@ impl Twin {
             .iter()
             .map(|path| (*path, committed(path)))
             .collect();
-        let mut files: Vec<(&str, &[u8])> = documents
+        let files: Vec<(&str, &[u8])> = documents
             .iter()
             .map(|(path, bytes)| (*path, bytes.as_slice()))
             .collect();
-        files.push((VERIFIER, verifier().as_bytes()));
         let tree = Tree::committed(&[], &files);
         let revision = commit(tree.root(), "twin");
         let report = word(recorded("report")).replace("{revision}", &revision);
@@ -169,26 +164,8 @@ impl Twin {
             added(&tree.root().join(name), text.as_bytes());
         }
         added(&tree.root().join("act"), ACT.as_bytes());
-        let scratch = Scratch::new("acceptance-command");
-        let wrapper = scratch.0.join("python3");
-        let replay = PathBuf::from(tree.sources().python());
-        let shown = replay.to_str().expect("a scratch path is UTF-8");
-        assert!(
-            !shown.contains(['\'', '\\']),
-            "the stand-in's path needs no escape"
-        );
-        script(
-            &wrapper,
-            &format!(
-                "#!/bin/sh\nif [ \"$1\" = -I ]; then exec '{shown}' \"$@\"; fi\nexec /bin/sh \"$@\"\n"
-            ),
-        );
-        Self {
-            tree,
-            _scratch: scratch,
-            wrapper,
-            revision,
-        }
+        script(&tree.root().join(IMAGE), verifier());
+        Self { tree, revision }
     }
 
     fn root(&self) -> &Path {
@@ -207,7 +184,7 @@ impl Twin {
         let root = self.root().to_path_buf();
         Sources::new(root.clone(), root, environ)
             .with_cargo(base.cargo().to_owned())
-            .with_python(self.wrapper.clone().into_os_string())
+            .with_python(base.python().to_owned())
     }
 
     /// `starts` holds one list for each start the stand-in verifier logged: its working directory, its
@@ -256,11 +233,14 @@ fn ran(top: &Path, args: &[String], sources: &mut Sources) -> Ran {
 }
 
 /// `ran_within` runs `command` alone with `limit` as the thread's limit and decodes the two
-/// streams after `limited` returns.
+/// streams after `limited` returns. The image is the entry [`IMAGE`] of `top`.
 fn ran_within(limit: usize, top: &Path, args: &[String], sources: &mut Sources) -> Ran {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = limited(limit, || command(top, &args, sources, &mut out, &mut err));
+    let image = top.join(IMAGE);
+    let exit = limited(limit, || {
+        command(top, &image, &args, sources, &mut out, &mut err)
+    });
     Ran {
         exit,
         out: String::from_utf8(out).expect("the output is UTF-8"),
@@ -664,7 +644,7 @@ fn through(
     err: &mut dyn Write,
 ) -> u8 {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    command(top, &args, sources, out, err)
+    command(top, &top.join(IMAGE), &args, sources, out, err)
 }
 
 #[test]
@@ -936,10 +916,7 @@ fn assert_first_receipt(twin: &Twin, receipt: &Value) {
         hexdigest(&committed(RECORD))
     );
     assert_eq!(word(at(lane, &["receipt_sha256"])), hexdigest(b"{}"));
-    assert_eq!(
-        word(at(lane, &["judge_sha256"])),
-        hexdigest(verifier().as_bytes())
-    );
+    assert_eq!(at(lane, &["judge_sha256"]), &Value::String(lane_judge()));
     assert_eq!(
         Some(word(at(receipt, &["judge_sha256"]))),
         judges::digest("acceptance")
@@ -992,7 +969,9 @@ fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
     let evidence = fs::canonicalize(&lane).expect("the lane resolves");
     let start = owned(&[
         path_text(twin.root()),
-        &format!("{}/{VERIFIER}", path_text(twin.root())),
+        &format!("{}/{IMAGE}", path_text(twin.root())),
+        path_text(twin.root()),
+        "verify-receipts",
         "credit",
         "--job",
         "workspace",
@@ -1008,8 +987,7 @@ fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
     ]);
     assert_eq!(twin.starts(), [start.clone(), start.clone(), start]);
     for (value, written) in [("", ""), (path_text(&summary), "summary\n")] {
-        let control = std::process::Command::new("/bin/sh")
-            .arg(twin.root().join(VERIFIER))
+        let control = std::process::Command::new(twin.root().join(IMAGE))
             .current_dir(twin.root())
             .env("GITHUB_STEP_SUMMARY", value)
             .stdout(std::process::Stdio::null())
@@ -1415,11 +1393,10 @@ fn the_digests_and_the_lane_adapter_are_the_build_time_ones_and_pin_under_the_to
     let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), Vec::new())
         .with_python("python-of-the-sources".into())
         .with_limit(Duration::from_secs(7));
-    let lane = adapter(&scratch.0, &sources);
+    let lane = adapter(&scratch.0, Path::new(crate::acceptance::IMAGE), &sources);
     assert_eq!(lane.limit, LANE_TIMEOUT);
     assert_eq!(lane.limit, Duration::from_secs(900));
-    assert_eq!(lane.interpreter, PathBuf::from("python-of-the-sources"));
-    assert_eq!(lane.verifier, scratch.0.join(VERIFIER));
+    assert_eq!(lane.image, PathBuf::from("/proc/self/exe"));
     assert_eq!(lane.catalog, scratch.0.join(OBLIGATIONS));
     assert_eq!(lane.quint, scratch.0.join(QUINT));
     assert_eq!(lane.top, scratch.0);
