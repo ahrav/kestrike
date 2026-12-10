@@ -29,6 +29,7 @@ mod contract_freeze;
 mod contract_host;
 mod harness;
 mod judges;
+mod limit_streams;
 mod limits;
 mod locale_host;
 mod named;
