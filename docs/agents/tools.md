@@ -416,7 +416,7 @@ projection. A case whose family is outside the run table makes the listing refus
 
 The Rust library and family CLI tests compare the declarations, outputs and refusals with
 recorded runs.
-The receipt verifier's `admit` starts `bash scripts/tool.sh quint-check cases` once, through `bounded-start` under 300 seconds and 512 MiB, at
+The receipt verifier's `admit` starts `quint-check cases` from its own image once, through `bounded-start` under 300 seconds and 512 MiB, at
 the first Quint control or Quint model pointer it judges, and reads each control's outcome and each model's
 properties from the listing (`Runner` of `crates/kestrike-tools/src/verify_receipts/quint_cases.rs`).
 
