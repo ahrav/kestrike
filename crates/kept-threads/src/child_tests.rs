@@ -2558,8 +2558,6 @@ fn answering(
     std::thread::spawn(move || answered().map_err(|told: String| format!("{case}: {told}")))
 }
 
-/// [`noticed`] returns an error before receiving when the poll reports
-/// any of these events. A receive on such a listener can block forever.
 const STOPS: [(libc::c_short, &str); 3] = [
     (libc::POLLERR, "POLLERR"),
     (libc::POLLHUP, "POLLHUP"),
