@@ -99,7 +99,8 @@ fn push(fx: &Fixture, environ: &[(OsString, OsString)], head: &str, base: &str) 
     ))
 }
 
-/// When `PATH` occurs twice, its first value governs both program lookup and the child's `PATH`.
+/// When `PATH` occurs twice, its first value governs both program lookup and the child's `PATH`. The
+/// judges' Cargo row, one of the checks, runs on Linux alone, so the case does too.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {

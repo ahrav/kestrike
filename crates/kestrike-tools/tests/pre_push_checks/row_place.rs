@@ -336,6 +336,7 @@ fn a_tip_with_no_cargo_row_keeps_its_worktree_under_the_scratch_parent() {
     assert_eq!(fx.worktrees(), 1);
 }
 
+/// This case requires Linux because the judges' Cargo row runs only on Linux.
 #[cfg(target_os = "linux")]
 #[test]
 fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout() {

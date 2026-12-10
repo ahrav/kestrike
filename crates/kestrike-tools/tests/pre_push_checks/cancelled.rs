@@ -285,7 +285,8 @@ fn two_signals_in_a_row_remove_the_worktree_once() {
 }
 
 /// A check whose leader exited and was reaped gets no signal when a later check is cancelled: the child it
-/// left in its group runs on, while the running check's group ends.
+/// left in its group runs on, while the running check's group ends. The judges' Cargo row, the later
+/// check, runs on Linux alone, so the case does too.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_leader_that_ended_before_the_signal_gets_none() {
@@ -662,6 +663,7 @@ fn a_signal_during_the_guard_s_read_of_pushed_records_exits_with_the_signal() {
 
 /// A SIGTERM that first arrives while the worktree is removed after every check passed exits 143; the
 /// worktree is removed once and unregistered, and nothing is printed after the last check's announcement.
+/// The judges' Cargo row, the last check, runs on Linux alone, so the case does too.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_signal_during_the_removal_after_passing_checks_exits_with_the_signal() {

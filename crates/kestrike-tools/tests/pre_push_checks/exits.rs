@@ -840,6 +840,7 @@ fn a_git_that_cannot_start_exits_1_before_any_check() {
     }
 }
 
+/// The judges' Cargo row, one of the checks, runs on Linux alone, so the case does too.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
@@ -865,6 +866,7 @@ fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
     }
 }
 
+/// The judges' Cargo row, one of the checks, runs on Linux alone, so the case does too.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
@@ -1573,7 +1575,7 @@ fn a_relative_tmpdir_is_read_against_the_working_directory() {
 
 /// A check that passes but leaves a directory the removal cannot empty, a nonempty directory of mode 0500,
 /// makes the final removal of the worktree's directory fail: the tool prints the directory and the error
-/// and exits 1.
+/// and exits 1. The judges' Cargo row, one of the checks, runs on Linux alone, so the case does too.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_worktree_directory_that_cannot_be_removed_exits_1() {
@@ -1619,6 +1621,7 @@ fn a_worktree_directory_that_cannot_be_removed_exits_1() {
 
 /// Ref lines that hold bytes outside UTF-8 read each such byte as a surrogate: a malformed line is refused
 /// with the byte as `\udcff`, and a four-field line whose ref name holds one is planned as any other.
+/// The judges' Cargo row, one of the planned checks, runs on Linux alone, so the case does too.
 #[cfg(target_os = "linux")]
 #[test]
 fn bytes_outside_utf8_on_standard_input_read_as_surrogates() {

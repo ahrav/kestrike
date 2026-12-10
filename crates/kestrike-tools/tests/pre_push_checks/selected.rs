@@ -20,7 +20,8 @@ fn strings(lines: &[&str]) -> Vec<String> {
 /// A `python3` that marks its start stands first in the part of `PATH` behind the fixture's two
 /// directories. With the stand-in gone the search ends at the guard, which records each check's
 /// arguments and fails the check. With the guard gone too the search reaches the later `python3`. The
-/// fixture's drop then panics over the guard's record.
+/// fixture's drop then panics over the guard's record. The judges' Cargo row, one of the checks, runs
+/// on Linux alone, so the case does too.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
