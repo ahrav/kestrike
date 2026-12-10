@@ -16,7 +16,7 @@ a temporary tree whose `chaos/ledger.json` it is.
 
 ## Pre-push checks
 
-For a change to a shared input, run the Rust contract validator if the tip holds the ledger and the chaos library cases if it holds the judges’ library. Shared inputs include the tools crate’s sources and build inputs, the harness and judges’ digest inputs, launcher, manifests, lockfile, Cargo configuration, toolchain file and workflow pin, ledger, claim, run and receipt data, fixtures under `chaos/tests/`, `crates/kestrike-tools/tests/chaos_recorded/` and `crates/kestrike-tools/tests/chaos_contract_streams/`, the four supervisor tables listed in `AGENTS.md`, and every path covered by the pushed project’s `frozen_paths`. Receipt replay runs separately for a change under `chaos/` at a tip with the ledger. `AGENTS.md` gives the commands.
+For a change to a shared input, run the Rust contract validator if the tip holds the ledger and the chaos library cases if it holds the judges’ library. Shared inputs include the tools crate’s sources and build inputs, the harness and judges’ digest inputs, launcher, manifests, lockfile, Cargo configuration, toolchain file and workflow pin, ledger, project, claim, and evidence and receipts under `chaos/runs/` and `chaos/receipts/`, fixtures under `chaos/tests/`, `crates/kestrike-tools/tests/chaos_recorded/` and `crates/kestrike-tools/tests/chaos_contract_streams/`, the four supervisor tables listed in `AGENTS.md`, and every path covered by the pushed project’s `frozen_paths`. Receipt replay runs separately for a change under `chaos/` at a tip with the ledger. `AGENTS.md` gives the commands.
 
 ## The recorded runs
 
