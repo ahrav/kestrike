@@ -1,7 +1,8 @@
 //! Cases run in the selected roster's order.
 //!
 //! `command` trusts the directory `--output` names and the directories `TMPDIR`, `TEMP` and `TMP`
-//! name. It creates the output directory and writes `results.json` by name inside that directory.
+//! name. `command` creates the output directory, then uses `O_EXCL` to create `results.json` inside
+//! it, so an entry a case left at that name fails the run and stays unopened.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -107,9 +108,9 @@ pub struct Setting<'a> {
     pub environ: &'a Environ,
     pub bound: Duration,
     pub now: fn() -> SystemTime,
-    /// The record of the handled signals. Each startup probe reads it ahead of its start, while it
-    /// waits and behind its capture, and `command` reads it once more where every case passed; a
-    /// recorded signal ends the run with 128 plus its number. [`main`] installs the handlers and
+    /// Each startup probe checks the signal record before launch, after a launch failure, while
+    /// waiting for the child, and after capture.
+    /// A recorded signal ends the run with 128 plus its number. [`main`] installs the handlers and
     /// hands this record to its native case runner. `command` installs no handler, and a
     /// [`RunCase`] callback receives no record.
     pub interrupt: &'a Interrupt,
@@ -166,6 +167,13 @@ pub fn main(top: &Path, args: &[OsString]) -> u8 {
 /// whatever the record holds.
 /// A recorded signal takes precedence over a write or flush error during that forwarding.
 /// A failed, incomplete or stopped case returns its own exit even if a signal is recorded.
+/// Each startup probe checks the signal record after a launch failure, and a signal recorded by
+/// then makes `command` return 128 plus the signal number.
+/// When the probes end with a signal recorded and no case selected, `command` returns 128 plus the
+/// signal number before opening `results.json`.
+///
+/// The open of `results.json` uses `O_EXCL`. A directory, named pipe, symbolic link or file that a
+/// case left at that name fails the open with `EEXIST`, and `command` returns 1.
 ///
 /// A write past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the
 /// handler of [`crate::stream::catch_file_size_signal`], and `command` returns 1 for `results.json`
@@ -343,6 +351,9 @@ fn run(
         break;
     }
     if ended.is_none() {
+        if selected.is_empty() {
+            unsignalled(setting.interrupt)?;
+        }
         ended = before_publication(
             selected.last().map(|case| case.fields().name.as_str()),
             &mut results,
@@ -373,7 +384,7 @@ fn run(
     let path = output.join("results.json");
     let mut document = json::indented_in_order(&Value::Object(record));
     document.push('\n');
-    let stored = fs::File::create(&path).and_then(|mut file| {
+    let stored = published(&path).and_then(|mut file| {
         let wrote = file.write_all(document.as_bytes());
         wrote.and(crate::fixtures::close(file))
     });
@@ -392,6 +403,13 @@ fn run(
 }
 
 type CaseStop<'a> = (&'a str, String, Result<u8, String>);
+
+fn published(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
 
 fn signal_reason(name: &str, code: u8) -> String {
     format!("{name}: the runner stopped on a signal (exit {code})")
@@ -521,12 +539,30 @@ enum Streams {
     Git,
 }
 
+type Launch<'a> =
+    dyn FnMut(&mut dyn FnMut(&mut Command) -> io::Result<()>) -> io::Result<Child> + 'a;
+
 fn probe(
     setting: &Setting<'_>,
     err: &mut dyn Write,
     program: &OsStr,
     args: &[&OsStr],
     streams: Streams,
+) -> Result<String, Stop> {
+    let launch = &mut |set: &mut dyn FnMut(&mut Command) -> io::Result<()>| match streams {
+        Streams::Git => crate::git::spawned(setting.environ, program, set),
+        Streams::Apart | Streams::Joined => process::spawned(program, setting.environ, set),
+    };
+    probed(setting, err, program, args, streams, launch)
+}
+
+fn probed(
+    setting: &Setting<'_>,
+    err: &mut dyn Write,
+    program: &OsStr,
+    args: &[&OsStr],
+    streams: Streams,
+    launch: &mut Launch<'_>,
 ) -> Result<String, Stop> {
     unsignalled(setting.interrupt)?;
     let described = args
@@ -539,12 +575,10 @@ fn probe(
             .stderr(Stdio::piped());
         Ok(())
     };
-    let started = match streams {
-        Streams::Git => crate::git::spawned(setting.environ, program, set),
-        Streams::Apart | Streams::Joined => process::spawned(program, setting.environ, set),
+    let mut child = match launch(set) {
+        Ok(child) => child,
+        Err(error) => return Err(unstarted(setting.interrupt, &described, &error)),
     };
-    let mut child = started
-        .map_err(|error| Stop::Failed(text!(described, " did not start: ", error.to_string())))?;
     let output = match process::captured_from(&mut child, setting.bound, setting.interrupt) {
         Ok(Ok(Some(output))) => output,
         Ok(Ok(None)) => return Err(overdue(setting.interrupt, program, setting.bound)),
@@ -579,6 +613,13 @@ fn unsignalled(interrupt: &Interrupt) -> Result<(), Stop> {
         Some(signal) => Err(Stop::Signal(signal_exit(signal))),
         None => Ok(()),
     }
+}
+
+fn unstarted(interrupt: &Interrupt, described: &Text, error: &io::Error) -> Stop {
+    if let Err(stop) = unsignalled(interrupt) {
+        return stop;
+    }
+    Stop::Failed(text!(described, " did not start: ", error.to_string()))
 }
 
 /// The end of a probe whose child the capture killed and reaped at `bound`. The capture reads the
