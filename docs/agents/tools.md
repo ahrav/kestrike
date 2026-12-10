@@ -433,9 +433,6 @@ the frozen name and SHA-256 of its JSON. The family CLI tests replay recorded ou
 refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
 checks the frozen writer blob ID and the row counts.
 
-The receipt verifier's `admit` starts `quint-check cases` from its own image once, through `bounded-start` under 300 seconds and 512 MiB, at
-the first Quint control or Quint model pointer it judges, and reads each control's outcome and each model's
-properties from the listing (`Runner` of `crates/kestrike-tools/src/verify_receipts/quint_cases.rs`).
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
 and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that
 list. For a Quint model pointer whose family lists a passing case it starts `quint-check cases` once more under the

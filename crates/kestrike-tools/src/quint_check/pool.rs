@@ -1,3 +1,6 @@
+//! `cases` returns typecheck first, then `safety`, then one reach case per `pool.qnt` witness.
+//! The two directed cases of each `RUNS` row follow, and the `MUTANTS` rows come last.
+
 use super::dispatch::Module;
 use super::{Case, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;

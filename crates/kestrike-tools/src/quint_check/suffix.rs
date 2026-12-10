@@ -270,13 +270,6 @@ pub(super) const SUFFIX: Family = Family {
     binds_traces: Traces::None,
 };
 
-fn declaration(name: String) -> CaseFields {
-    CaseFields {
-        family: FAMILY.into(),
-        ..CaseFields::new(name)
-    }
-}
-
 fn settings(bound: usize, more: &[(&str, &str)]) -> Settings {
     let mut settings = Settings::default();
     settings.insert("BOUND".into(), bound.to_string());
@@ -299,7 +292,7 @@ fn run_settings(run: &str) -> Pairs {
 fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let mut cases = vec![forms::typecheck(FAMILY)?, forms::safety(FAMILY)?];
     for &name in INVARIANTS {
-        let mut f = declaration(format!("{FAMILY}-{name}"));
+        let mut f = forms::declaration(FAMILY, format!("{FAMILY}-{name}"));
         f.invariant = Some(name.into());
         let tight = if name == "UncertifiedBounded" {
             TIGHT
@@ -349,7 +342,7 @@ fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
         step: Some("prefixed".into()),
         settings: settings(bound, &[]),
         extra: prefixed(&root, Some("drainStep")),
-        ..declaration("suffix-handoff-safety".into())
+        ..forms::declaration(FAMILY, "suffix-handoff-safety".into())
     };
     cases.push(Case::try_from(CaseFields {
         invariant: Some("safety".into()),
@@ -390,7 +383,7 @@ fn mutant(
     more: Pairs,
 ) -> Result<Case, Refusal> {
     let recipe = recipe.concat();
-    let mut f = declaration(format!("{FAMILY}-mutant-{name}"));
+    let mut f = forms::declaration(FAMILY, format!("{FAMILY}-mutant-{name}"));
     f.invariant = Some(property.into());
     f.expected = Expected::Violation;
     f.settings = settings(recipe.len(), more);
@@ -412,7 +405,7 @@ fn run_cases(
     trace: Option<Integer>,
 ) -> Result<[Case; 2], Refusal> {
     let len = recipe.len();
-    let mut run = declaration(format!("{FAMILY}-run-{name}"));
+    let mut run = forms::declaration(FAMILY, format!("{FAMILY}-run-{name}"));
     run.recipe = recipe.iter().map(|&action| action.into()).collect();
     run.settings = settings;
     let mut reached = run.clone();
