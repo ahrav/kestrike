@@ -882,6 +882,26 @@ fn a_tree_changes_nothing_behind_a_link_entry() {
 }
 
 #[test]
+fn the_receipt_preserves_a_wide_finite_memlock_limit_beside_infinity() {
+    let tree = Scratch::new("host-wide-memlock");
+    let kernel = Kernel::new(
+        ["Linux", "stand-in", "6.12.0", "#1 SMP", "i686"].map(Text::from),
+        Text::from("i686"),
+        4096,
+        [8 * 1024 * 1024 * 1024 + 4096, u64::MAX],
+    );
+    let facts = host_facts(
+        &tree.0.join("proc"),
+        &tree.0.join("sys"),
+        &kernel,
+        &Value::Null,
+    )
+    .expect("the stand-in facts are read");
+    let expected = json::parse("[8589938688,-1]").expect("the receipt's memlock array");
+    assert_eq!(facts.get("memlock"), Some(&expected));
+}
+
+#[test]
 fn the_words_of_uname_alone_are_the_words_the_kernel_read_joins() {
     let words = Kernel::words().expect("uname answers");
     let kernel = Kernel::read().expect("the kernel's values read");
