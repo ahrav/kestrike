@@ -2569,6 +2569,10 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
     };
     let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
     assert_eq!((exit, released.len(), units.stopped.len()), (1, 1, 1));
+    let root = dir.to_owned();
+    drop(scratch);
+    let gone = std::fs::symlink_metadata(&root).map_err(|error| error.kind());
+    assert_eq!(gone.err(), Some(std::io::ErrorKind::NotFound), "{root:?}");
 }
 
 #[test]
@@ -3021,7 +3025,7 @@ fn answering_reads_a_listener_with_a_full_backlog_as_an_owner_while_its_queue_st
     drop(listener);
 }
 
-fn euid() -> u32 {
+pub(super) fn euid() -> u32 {
     // SAFETY: `geteuid` always returns the calling process's effective user ID.
     unsafe { libc::geteuid() }
 }
@@ -5328,7 +5332,7 @@ fn a_rerun_of_an_owner_whose_mark_was_cleared_leaves_a_later_mark_of_the_boot() 
     assert!(custody_held(dir, BOOT));
 }
 
-fn listed(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+pub(super) fn listed(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
     let mut names: Vec<_> = (std::fs::read_dir(dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
         .collect();
@@ -8872,20 +8876,38 @@ fn scratch_admitted(root: &Path) -> Result<(), String> {
 }
 
 pub(super) fn private_scratch() -> Scratch {
-    let scratch = Scratch::new();
-    let temporary = match scratch_admitted(scratch.path()) {
-        Ok(()) => return scratch,
-        Err(why) => format!("{}: {why}", scratch.path().display()),
+    let temporary = match admitted(Scratch::new()) {
+        Ok(scratch) => return scratch,
+        Err(why) => why,
     };
     let executable = std::env::current_exe().unwrap();
-    let beside = Scratch::under(executable.parent().unwrap());
-    scratch_admitted(beside.path()).unwrap_or_else(|why| {
-        panic!(
-            "no usable scratch directory: temporary {temporary}; beside executable {}: {why}",
-            beside.path().display()
-        )
-    });
-    beside
+    match admitted(Scratch::under(executable.parent().unwrap())) {
+        Ok(beside) => beside,
+        Err(why) => {
+            panic!("no usable scratch directory: temporary {temporary}; beside executable {why}")
+        }
+    }
+}
+
+fn admitted(candidate: Scratch) -> Result<Scratch, String> {
+    match scratch_admitted(candidate.path()) {
+        Ok(()) => Ok(candidate),
+        Err(why) => Err(format!("{}: {why}", candidate.path().display())),
+    }
+}
+
+#[test]
+fn a_private_scratch_candidate_the_admission_refuses_is_removed_with_its_tree_and_no_link_followed()
+{
+    let candidate = Scratch::new();
+    let root = candidate.path().to_owned();
+    std::fs::set_permissions(&root, Permissions::from_mode(0o770)).unwrap();
+    let refused = || {
+        let premise = "premise: the admission refuses the candidate";
+        let why = admitted(candidate).err().expect(premise);
+        assert!(why.starts_with(root.to_str().unwrap()), "{why}");
+    };
+    super::device_tests::unlinked(&root, refused);
 }
 
 #[test]
@@ -10563,12 +10585,13 @@ fn confirmed_in_child_beside(
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let held = Held::of(&scratch);
-    let aside = (planted == Planted::DecoysBehindASubstitute).then(|| {
-        let aside = Scratch::new();
-        std::fs::rename(scratch.path(), aside.path().join("held")).unwrap();
-        super::owner_tests::private(scratch.path());
-        aside
-    });
+    use super::device_tests::Substituted;
+    let fixtures =
+        (planted == Planted::DecoysBehindASubstitute).then(|| (Scratch::new(), Scratch::new()));
+    let names = fixtures.as_ref();
+    let names = names.map(|(aside, other)| (aside.path().join("held"), other.path()));
+    let names = names.as_ref();
+    let substituted = names.map(|(moved, with)| Substituted::new(scratch.path(), moved, with));
     let mut created = std::fs::OpenOptions::new();
     let created = created.read(true).write(true).create_new(true);
     let err = created.open(held.at("err")).unwrap();
@@ -10601,7 +10624,7 @@ fn confirmed_in_child_beside(
         let stand = "the decoys stand in the held directory";
         assert_eq!(held.names(), ["ended", "err"], "{case}: {stand}");
     }
-    if aside.is_some() {
+    if substituted.is_some() {
         let substitute = std::fs::read_dir(scratch.path()).unwrap().count();
         assert_eq!(substitute, 0, "{case}: the substitute stays empty");
     }

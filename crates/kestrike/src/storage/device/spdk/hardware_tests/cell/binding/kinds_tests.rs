@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::super::binding_tests::{BDF, EBS, on_driver, planted, rebooted, stated};
 use super::super::super::commands::{Owner, Settle, owner_by, ruled_by, settle_by, stop_by};
+use super::super::super::commands_tests::euid;
 use super::super::super::inputs::{Inputs, Reader};
 use super::super::super::measure::{
     Reads, Standing, Steps, Stopped, bind, concluded, custody_ended, device as probed, returned,
@@ -1031,11 +1032,6 @@ fn a_release_is_refused_where_the_stated_serial_shows_at_another_address_than_th
         assert_eq!((&after.0, &after.1), (&before.0, &before.1), "{driver:?}");
         assert_eq!(after.3, (restored.to_owned(), "(null)\n".to_owned()));
     }
-}
-
-fn euid() -> u32 {
-    // SAFETY: `geteuid` always returns the calling process's effective user ID.
-    unsafe { libc::geteuid() }
 }
 
 struct Cycle {

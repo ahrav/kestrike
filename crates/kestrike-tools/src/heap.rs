@@ -12,12 +12,86 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ptr::null_mut;
 
+use crate::tools::chaos_validate_contract::Refusing;
+
 thread_local! {
     // A constant initializer of a type with no destructor: a read or an update of the count asks
     // nothing of this allocator.
     static ASKED: Cell<usize> = const { Cell::new(0) };
     // Reading `LIMIT` must not allocate: `Counting` checks it during allocation.
     static LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+thread_local! {
+    static REAL: Cell<Option<Refusals>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy, Default)]
+struct Refusals {
+    count: usize,
+    first: [usize; 2],
+}
+
+struct Observed;
+
+fn observed(ptr: *mut u8, size: usize) -> *mut u8 {
+    if ptr.is_null() {
+        let _ = REAL.try_with(|slot| {
+            if let Some(mut seen) = slot.get() {
+                if let Some(saved) = seen.first.get_mut(seen.count) {
+                    *saved = size;
+                }
+                seen.count = seen.count.saturating_add(1);
+                slot.set(Some(seen));
+            }
+        });
+    }
+    ptr
+}
+
+// SAFETY: Observed forwards each request to System with its original arguments. Its allocation
+// and reallocation methods return System's pointer unchanged. Recording a null result uses
+// the calling thread's fixed-size Refusals state: a count and the first two request sizes.
+unsafe impl GlobalAlloc for Observed {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        observed(unsafe { System.alloc(layout) }, layout.size())
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        observed(unsafe { System.alloc_zeroed(layout) }, layout.size())
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        observed(unsafe { System.realloc(ptr, layout, size) }, size)
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) };
+    }
+}
+
+fn allocator() -> &'static dyn GlobalAlloc {
+    if REAL.try_with(Cell::get).ok().flatten().is_some() {
+        &Refusing(Observed)
+    } else {
+        &System
+    }
+}
+
+/// In an isolated judge case, this thread uses the binary's retrying allocator over System
+/// for the duration of work. The result includes the number of null returns from System and
+/// the first two refused request sizes. Other library tests use their usual System path.
+pub(crate) fn with_real_retries<T>(work: impl FnOnce() -> T) -> (T, (usize, [usize; 2])) {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REAL.set(None);
+        }
+    }
+    assert_eq!(LIMIT.get(), usize::MAX);
+    assert!(REAL.replace(Some(Refusals::default())).is_none());
+    let restore = Restore;
+    let result = work();
+    let seen = REAL.get().unwrap();
+    drop(restore);
+    (result, (seen.count, seen.first))
 }
 
 /// The system allocator with a count, for each thread, of the bytes the thread has requested.
@@ -53,7 +127,7 @@ unsafe impl GlobalAlloc for Counting {
         if refused(layout.size()) {
             return null_mut();
         }
-        unsafe { System.alloc(layout) }
+        unsafe { allocator().alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -61,7 +135,7 @@ unsafe impl GlobalAlloc for Counting {
         if refused(layout.size()) {
             return null_mut();
         }
-        unsafe { System.alloc_zeroed(layout) }
+        unsafe { allocator().alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
@@ -69,7 +143,7 @@ unsafe impl GlobalAlloc for Counting {
         if refused(size) {
             return null_mut();
         }
-        unsafe { System.realloc(block, layout, size) }
+        unsafe { allocator().realloc(block, layout, size) }
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {

@@ -9,15 +9,14 @@ use std::time::Duration;
 
 use super::cases::{cases, family_cases};
 use super::family::{argv, inputs};
-use super::reduce::{Item, Items, Names, entries, items, model, mutated, prune};
+use super::reduce::{Item, Items, Names, entries, items, model, prune};
 use super::tables::{MutantRecipeRow, RecipeRow, RunRow};
 use crate::json::{self, Object, Value};
 use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, settings, text, texts};
-use crate::quint_check::recorded_tests::{
-    blobs, frozen_modules_hold, other_blob, rows, texts_hold, unmutated,
-};
+use crate::quint_check::forms::mutated;
+use crate::quint_check::recorded_tests::{self, blobs, frozen_modules_hold, other_blob, rows};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
 use crate::text::newlines;
@@ -397,12 +396,7 @@ fn row_holds(
     source: &Path,
     same: bool,
 ) -> Result<(), String> {
-    let probe = if same {
-        case.clone()
-    } else {
-        unmutated(case).map_err(|refusal| refusal.to_string())?
-    };
-    texts_hold(&probe, recorded, source, "standbys.qnt", same)
+    recorded_tests::row_holds(case, recorded, source, "standbys.qnt", same)
 }
 
 fn inputs_row(label: &str, row: &Value) {
@@ -491,7 +485,9 @@ fn each_mutation_changes_the_instance() {
     for row in &rows {
         let model = text(field(row, "model"));
         let mutations = pairs(field(row, "mutations"));
-        expect(row, mutated(model, &mutations, "stray"), |v| text(v).into());
+        expect(row, mutated("stray", model.to_owned(), &mutations), |v| {
+            text(v).into()
+        });
     }
     let model = "module stray {\n  const N: int\n  pure def used(): int = 1\n  val safety = used() > 0\n  \
                  action init = true\n  action step = true\n}\n";

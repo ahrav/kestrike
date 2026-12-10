@@ -33,9 +33,15 @@ use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
 const MAKERS: &[(&str, &str)] = &[
+    // `started_by` passes `program` to `settled` on the `exec_last` path and passes each candidate path to `settled` inside `tried`.
     ("src/process.rs", "started_by"),
+    // `prepared` builds the command that a target other than Linux starts.
     ("src/git.rs", "prepared"),
+    // `start` constructs the Quint command on non-Linux targets and in the sealed Linux branch.
+    // In the sealed branch, `start` calls `exec_last` with `Environment::Cleared`.
     ("src/fixtures/quint.rs", "start"),
+    // These go through the standard library's own start with the inherited environment, so the
+    // standard library searches `PATH` for a bare program name.
     ("src/fis_controller/aws.rs", "child"),
     ("src/guest_binder/check.rs", "version"),
     ("src/plants_due.rs", "git"),
@@ -45,6 +51,9 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/verify_receipts/command.rs", "git_revision"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),
+    ("src/chaos_harness/judging.rs", "started"),
+    ("src/chaos_harness/reach.rs", "run"),
+    ("src/chaos_harness/stopper.rs", "run"),
     ("src/chaos_replay/receipt.rs", "started"),
     ("src/fis_controller/lane_case.rs", "start"),
     ("src/guest_binder/supervise.rs", "start"),

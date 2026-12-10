@@ -12,6 +12,52 @@ fn place(tree: &Tree) -> PathBuf {
     PathBuf::from(written.trim_end())
 }
 
+/// A ledger judge whose first word names a tool of the binary starts that binary's judge when the
+/// replay's `argv[0]` is the binary's own path: the receipt records the tool's name as its command.
+/// The control arm names a judge word that no judge tool holds, and the replay refuses it before it
+/// starts a judge.
+#[test]
+fn a_judge_word_that_names_a_tool_starts_the_binary_s_own_judge() {
+    for (word, written) in [
+        ("chaos-judge-invariant", true),
+        ("chaos-judge-nothing", false),
+    ] {
+        let tree = Tree::new(COPY);
+        tree.write(
+            "chaos/ledger.json",
+            &format!(
+                r#"{{"invariants": [{{"id": "row-a", "judge": "{word} row-a"}}], "scenarios": []}}"#
+            ),
+        );
+        let mut command = tree.command();
+        command.arg0(super::BINARY);
+        let run = finished(started(&mut command));
+        assert_eq!(run.code, Some(1), "{word}: {}", run.stderr);
+        let differs = "differs in key.command, ";
+        assert_eq!(
+            run.stdout.contains(differs),
+            written,
+            "{word}: {}",
+            run.stdout
+        );
+        if written {
+            assert!(
+                run.stdout
+                    .contains("the judge exits 2 with 'row-a: invalid: run.json "),
+                "{}",
+                run.stdout
+            );
+        } else {
+            assert!(
+                run.stdout.contains("names no judge tool of this binary"),
+                "{}",
+                run.stdout
+            );
+        }
+        assert!(tree.left().is_empty(), "{:?}", tree.left());
+    }
+}
+
 #[test]
 fn an_accepted_tree_prints_no_line_exits_0_and_removes_the_scratch_tree_its_judge_ran_in() {
     let tree = Tree::new(COPY);
@@ -130,8 +176,8 @@ fn run_with(tree: &Tree, extra: &[(&str, &OsString)]) -> Run {
 #[test]
 fn the_judges_start_with_the_tools_own_environment() {
     let tree = Tree::new(COPY);
-    tree.python(
-        "#!/bin/sh\n/bin/cat \"/proc/$$/environ\" > \"$MARK.env\" || exit 9\nshift 2\nexec /bin/sh \"$@\"\n",
+    tree.starter(
+        "#!/bin/sh\n/bin/cat \"/proc/$$/environ\" > \"$MARK.env\" || exit 9\nshift\nexec /bin/sh \"$@\"\n",
     );
     let mut command = tree.command();
     command.envs([
@@ -187,7 +233,7 @@ fn the_judges_start_with_the_tools_own_environment() {
     };
     assert!(
         seen == given,
-        "the tool starts python3 with {:?} and was itself started with {:?}",
+        "the tool starts its judge with {:?} and was itself started with {:?}",
         shown(&seen),
         shown(&given)
     );
@@ -282,6 +328,8 @@ fn an_ignored_sigchld_is_refused_on_standard_error_before_the_first_judge() {
         let mut command = std::process::Command::new("/usr/bin/env");
         command
             .arg(disposition)
+            .args(["/bin/bash", "-c", "exec -a \"$0\" \"$@\""])
+            .arg(std::path::Path::new(shown.get_args().next().expect("the top")).join("starter"))
             .arg(shown.get_program())
             .args(shown.get_args())
             .current_dir(&tree.root)

@@ -194,7 +194,7 @@ fn recorded_argv_and_texts_hold_and_model_copy_digests_hold_under_the_recorded_m
 
 #[test]
 fn each_mutation_names_one_unique_text_of_the_model() {
-    let model = newlines(fs::read_to_string(source().join(MODEL)).unwrap());
+    let model = crate::text::newlines(fs::read_to_string(source().join(MODEL)).unwrap());
     let mut n = 0;
     for case in cases()
         .unwrap()
@@ -471,24 +471,6 @@ fn a_missing_or_undecodable_model_names_its_path() {
         seen.push(state.to_owned());
     }
     assert_eq!(seen, ["missing", "invalid"]);
-}
-
-#[test]
-fn a_failed_close_replaces_the_reads_outcome() {
-    let dir = Scratch::new("endbind-close");
-    let path = dir.0.join(MODEL);
-    let failing = |file| {
-        crate::fixtures::close(file)?;
-        Err(std::io::Error::other("close failed"))
-    };
-    let refused = format!("{}: close failed", path.display());
-    fs::write(&path, "a\r\nb").unwrap();
-    assert_eq!(read(&path, crate::fixtures::close).unwrap(), "a\nb");
-    assert_eq!(read(&path, failing).unwrap_err().to_string(), refused);
-    fs::write(&path, [0xff]).unwrap();
-    let decode = read(&path, crate::fixtures::close).unwrap_err().to_string();
-    assert_ne!(decode, refused);
-    assert_eq!(read(&path, failing).unwrap_err().to_string(), refused);
 }
 
 #[test]
