@@ -230,7 +230,7 @@ pub(crate) fn open_descriptor(child: u32, root: &File, numbered: u64) -> io::Res
 /// `state`: the kernel writes 0 there for a running process and `SIGCHLD`
 /// for an exited one.
 pub(crate) fn waits(descriptor: RawFd) -> io::Result<()> {
-    let written = waited(descriptor, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)?.signal;
+    let written = waited(descriptor, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)?;
     if written != 0 && written != libc::SIGCHLD {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -243,14 +243,12 @@ pub(crate) fn waits(descriptor: RawFd) -> io::Result<()> {
 /// `waited` returns the value left in `state.si_signo`: 0 for a running
 /// child, `SIGCHLD` for an exited child, and [`UNWRITTEN`] if `waitid`
 /// leaves the field unchanged.
-/// For `SIGCHLD`, `state.si_code` distinguishes a child's exit from a
-/// traced child's stop.
 ///
 /// # Errors
 ///
 /// `waited` returns an error if `descriptor` cannot be represented as
 /// `libc::id_t` or if `waitid` fails.
-pub(crate) fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<Written> {
+fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<libc::c_int> {
     let id = libc::id_t::try_from(descriptor).map_err(io::Error::other)?;
     // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
     // bytes are a value of it.
@@ -263,29 +261,7 @@ pub(crate) fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<Writ
     if waited != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(Written {
-        signal: state.si_signo,
-        #[cfg(any(test, feature = "child"))]
-        code: state.si_code,
-    })
-}
-
-/// What a `waitid` left in its state. The supervisor of the feature
-/// `child` alone reads `code`, to tell a child's end from its stop.
-#[derive(Clone, Copy)]
-pub(crate) struct Written {
-    pub(crate) signal: libc::c_int,
-    #[cfg(any(test, feature = "child"))]
-    pub(crate) code: libc::c_int,
-}
-
-#[cfg(any(test, feature = "child"))]
-impl Written {
-    /// A traced child's stop can also produce a `SIGCHLD` record.
-    pub(crate) fn ended(self) -> bool {
-        let exit = [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED];
-        self.signal == libc::SIGCHLD && exit.contains(&self.code)
-    }
+    Ok(state.si_signo)
 }
 
 pub(crate) const UNWRITTEN: libc::c_int = -1;

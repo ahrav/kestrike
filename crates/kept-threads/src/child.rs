@@ -15,30 +15,38 @@
 //! credited one. A signal that ends the parent without unwinding skips this
 //! cleanup, and the child can outlive the parent.
 //!
-//! Before the spawn, `start` checks that `/proc` numbers processes in the
-//! caller's PID namespace; where the check fails, `start` returns the error
-//! before spawning a child.
-//! `start` opens a process descriptor for the child with `pidfd_open`,
-//! through the checks of [`crate::descriptor`], and
-//! owns the value that call returns once `/proc` shows it as a process
-//! descriptor of the child, so a start needs `/proc` mounted. A start reads
-//! three `/proc` records, the caller's status, the descriptor's `fdinfo`
-//! and the child's status, and fails unless `fstatfs` reports the process
-//! file system for each opened record. It then calls
-//! `try_wait` once. `signal` sends each `SIGKILL` through that descriptor
-//! with `pidfd_send_signal`, so a `SIGKILL` to a child the kernel has
-//! released fails with `ESRCH`. If the open, that check or that `try_wait`
-//! fails, `start` returns the error and drops the child's handle, and a
-//! child that is still running continues unsupervised. A value that fails
-//! the check stays as it is: the supervisor neither owns nor closes it and
-//! sends no signal.
-//! A child can remain running after a wait error.
+//! A start creates its child through a [`Launch`], which takes the child's
+//! process descriptor from the word that `clone3` writes at the child's
+//! creation, so the descriptor names that child whatever its process ID
+//! names later. The standard library resolves the test executable's path
+//! through `/proc/self/exe`. Each wait goes through that descriptor with
+//! `waitid`, and `signal` sends each `SIGKILL` through it with
+//! `pidfd_send_signal`, so a `SIGKILL` to a child the kernel has released
+//! fails with `ESRCH`. The launch owns that descriptor once a wait through
+//! it has found a process and the created child has reported its own
+//! thread ID through the launch's report pipe; a descriptor number that
+//! fails either check stays open and unowned, and the supervisor sends no
+//! signal through it. A launch whose child executes nothing inside 60
+//! seconds kills and reaps it, and keeps it in the module's list of
+//! unreaped children where the kernel refuses the kill. If the launch
+//! fails, `start` returns its error. If the first wait for the child
+//! fails, `start` keeps the child in that list, sends it no signal and
+//! returns the error. A child can remain running after a wait error.
 //!
-//! A child's command starts through a [`Start`]: `Command::spawn` itself,
+//! A start needs Linux 5.4 and a seccomp policy that admits `clone3`. The
+//! default profiles of Docker and containerd answer `clone3` with `ENOSYS`
+//! for a process without `CAP_SYS_ADMIN`, and every start fails there with
+//! that error.
+//!
+//! A child's launch starts through a [`Start`]: `Launch::spawn` itself,
 //! or a caller's function that holds what its crate needs held across the
-//! spawn. Until the child executes it shares the parent's open files, so a
-//! crate whose tests hold locks on files starts its children through a
-//! function that waits until no test holds one.
+//! spawn. Until the child executes it shares the parent's open files and
+//! maps the parent's private memory copy-on-write, so a start's cost grows
+//! with the memory the parent has mapped, and a page the parent writes in
+//! that window is copied. A crate whose tests hold locks on files starts
+//! its children through a function that waits until no test holds one,
+//! and a process starts no child while a device or a direct read writes
+//! private memory of it that is not advised `MADV_DONTFORK`.
 //!
 //! The two threads that read a child's pipes read in bounded pieces and
 //! end when the pipes close, which a process the child started can put
@@ -50,32 +58,28 @@
 //! dropped before its end, is kept in a list of this module, which joins
 //! it at a later such handle's keeping once its thread has finished.
 
-use std::cell::Cell;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::ExitStatusExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::descriptor::{Word, open_descriptor, proc_numbers_caller, proc_root, raw, waited};
 use crate::{Kept, forget_payload};
 
-#[cfg(target_pointer_width = "32")]
-compile_error!(
-    "the `child` module builds for 64-bit targets alone: on 32-bit glibc `fstatfs` fills the C \
-     library's own buffer through `fstatfs64`, so `in_proc` cannot read a type from storage it \
-     zeroed"
-);
+mod launch;
 
-/// Starts a child's command once it is fully built. A crate's own function
-/// holds what that crate needs held across the spawn. The function returns
-/// the child it spawned and opens no process descriptor for that child.
-pub type Start = fn(&mut Command) -> io::Result<Child>;
+pub use launch::{Launch, Launched, signals_sent};
+
+/// The supervisor calls a `Start` with the child's finished [`Launch`]. A
+/// crate-specific `Start` holds the crate's resources across one call of
+/// [`Launch::spawn`] and returns that call's result. An `Ok` return hands
+/// the child's cleanup to the supervisor; a [`Launched`] that the `Start`
+/// drops instead neither kills nor reaps its child.
+pub type Start = fn(&mut Launch) -> io::Result<Launched>;
 
 /// The environment variable that names the one test ID whose body a child
 /// runs. Only the child's command sets it.
@@ -119,39 +123,26 @@ pub const GRACE: Duration = Duration::from_secs(5);
 
 /// At startup, each supervisor tries to reap exited children from
 /// [`UNREAPED`].
-static UNREAPED: Mutex<Vec<Started>> = Mutex::new(Vec::new());
+static UNREAPED: Mutex<Vec<Launched>> = Mutex::new(Vec::new());
 
-/// `reap_unreaped` returns `true` when `kept` stays in [`UNREAPED`].
-fn reap_unreaped(kept: Option<Started>) -> bool {
-    let mut unreaped = UNREAPED.lock().unwrap_or_else(PoisonError::into_inner);
-    unreaped.retain(|started| !released(&started.descriptor));
-    let kept = kept.filter(|started| !released(&started.descriptor));
+/// `reap_unreaped` returns `true` when `kept` stays in [`UNREAPED`]. It
+/// calls `Launched::released` outside the [`UNREAPED`] lock.
+fn reap_unreaped(kept: Option<Launched>) -> bool {
+    let mut held = std::mem::take(&mut *UNREAPED.lock().unwrap_or_else(PoisonError::into_inner));
+    held.retain_mut(|launched| !launched.released());
+    let kept = kept.and_then(|mut launched| (!launched.released()).then_some(launched));
     let keeps = kept.is_some();
-    unreaped.extend(kept);
+    held.extend(kept);
+    let mut unreaped = UNREAPED.lock().unwrap_or_else(PoisonError::into_inner);
+    unreaped.extend(held);
     keeps
 }
 
-/// `released` returns `true` when a `waitid` through `descriptor` with
-/// `WNOHANG` reaps the process or fails with `ECHILD`, which the kernel
-/// returns when the caller has no waitable child matching `descriptor`.
-/// It returns `false` for a process that still runs and for every other
-/// error.
-fn released(descriptor: &OwnedFd) -> bool {
-    match waited(descriptor.as_raw_fd(), libc::WEXITED | libc::WNOHANG) {
-        Ok(written) => written.ended(),
-        Err(error) => error.raw_os_error() == Some(libc::ECHILD),
-    }
-}
-
-thread_local! {
-    /// Counts each `SIGKILL` attempt by supervisors on this thread, including
-    /// attempts that return an error.
-    static SIGNALS: Cell<u64> = const { Cell::new(0) };
-}
-
-/// The number of `SIGKILL` attempts by supervisors on the calling thread.
-pub fn signals_sent() -> u64 {
-    SIGNALS.with(Cell::get)
+/// `keep` transfers ownership of `launched` to [`UNREAPED`] for deferred
+/// reaping.
+fn keep(launched: Launched) {
+    let mut unreaped = UNREAPED.lock().unwrap_or_else(PoisonError::into_inner);
+    unreaped.push(launched);
 }
 
 /// Runs `body` as test `id` in a fresh child and panics unless that child
@@ -172,7 +163,7 @@ pub fn signals_sent() -> u64 {
 /// - If polling the child's exit status fails.
 /// - If [`credited`] rejects the child's [`Outcome`] for `id`.
 pub fn run(id: &str, deadline: Duration, body: impl FnOnce()) {
-    run_through(Command::spawn, id, deadline, body);
+    run_through(Launch::spawn, id, deadline, body);
 }
 
 /// Runs `body` as [`run`] does, with the child's command started by
@@ -198,7 +189,7 @@ pub fn run_through(start: Start, id: &str, deadline: Duration, body: impl FnOnce
 /// As [`run`].
 #[must_use]
 pub fn enters(id: &str, deadline: Duration) -> bool {
-    enters_through(Command::spawn, id, deadline)
+    enters_through(Launch::spawn, id, deadline)
 }
 
 fn enters_through(start: Start, id: &str, deadline: Duration) -> bool {
@@ -313,21 +304,13 @@ impl fmt::Debug for Outcome {
     }
 }
 
-/// `Started` holds a child and the process descriptor that `start` opened
-/// for it. If the child keeps its process ID from the spawn through the
-/// first `try_wait` of `start`, `descriptor` names that child.
-struct Started {
-    child: Child,
-    descriptor: OwnedFd,
-}
-
 /// One supervised child running one test ID. Dropping an unsettled
 /// supervisor attempts to kill and reap its child.
 pub struct ExactChild {
     /// `None` after a cleanup moves a child it could neither kill nor
     /// reap to [`UNREAPED`] with its process descriptor. That cleanup
     /// settles the supervisor.
-    started: Option<Started>,
+    started: Option<Launched>,
     pid: u32,
     /// True once a wait for the child returned its status or failed, a
     /// signal to the child failed with `ESRCH`, or a cleanup moved the
@@ -346,17 +329,12 @@ impl ExactChild {
     /// # Errors
     ///
     /// - If the current executable's path cannot be resolved.
-    /// - If `/proc` numbers processes in a PID namespace other than the
-    ///   caller's. `start` then returns before spawning a child.
     /// - If the child process fails to spawn.
-    /// - If opening the child's process descriptor fails, if `/proc`
-    ///   verification of the `pidfd_open` result as a process descriptor for
-    ///   the child fails, if the `waitid` through that result fails, or if
-    ///   the first wait for the child fails. `start` then drops the child's
-    ///   handle and returns the error, and a child still running continues
-    ///   unsupervised.
+    /// - If the first wait for the child fails. The module then keeps the
+    ///   child, and a later start reaps it once a wait returns its exit
+    ///   record.
     pub fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
-        Self::spawn_through(Command::spawn, id, env)
+        Self::spawn_through(Launch::spawn, id, env)
     }
 
     /// Starts test `id` as [`Self::spawn`] does, with the child's command
@@ -367,9 +345,9 @@ impl ExactChild {
     /// As [`Self::spawn`], with `start`'s error for a child that fails to
     /// spawn.
     pub fn spawn_through(start: Start, id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
-        let mut command = Command::new(std::env::current_exe()?);
-        command.args(["--exact", id, "--test-threads=1", "--nocapture"]);
-        Self::start(start, command, id, env)
+        let mut launch = Launch::of(std::env::current_exe()?);
+        launch.args(["--exact", id, "--test-threads=1", "--nocapture"]);
+        Self::start(start, launch, id, env)
     }
 
     /// Starts test `id` as [`Self::spawn_through`] does, through `program`
@@ -387,52 +365,51 @@ impl ExactChild {
         id: &str,
         env: &[(&str, &str)],
     ) -> io::Result<Self> {
-        let mut command = Command::new(program);
-        command.args(leading).arg(std::env::current_exe()?).args([
+        let mut launch = Launch::of(program);
+        launch.args(leading);
+        launch.args([std::env::current_exe()?]);
+        launch.args([
             "--exact",
             id,
             "--include-ignored",
             "--test-threads=1",
             "--nocapture",
         ]);
-        Self::start(start, command, id, env)
+        Self::start(start, launch, id, env)
     }
 
-    fn start(
-        start: Start,
-        mut command: Command,
-        id: &str,
-        env: &[(&str, &str)],
-    ) -> io::Result<Self> {
-        command
-            .env(MARKER, id)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+    fn start(start: Start, mut launch: Launch, id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
+        launch.env(MARKER, id);
         for (key, value) in env {
-            command.env(key, value);
+            launch.env(key, value);
         }
         reap_unreaped(None);
-        let root = proc_root()?;
-        let numbered = proc_numbers_caller(&root)?;
-        let mut child = start(&mut command)?;
-        let pid = child.id();
-        let descriptor = open_descriptor(pid, &root, numbered)
-            .map_err(|error| setup_error("open a process descriptor for", pid, &error))?;
-        let settled = child
-            .try_wait()
-            .map_err(|error| setup_error("make the first wait for", pid, &error))?
-            .is_some();
+        let mut launched = start(&mut launch)?;
+        let pid = launched.id();
+        let settled = match launched.try_wait() {
+            Ok(status) => status.is_some(),
+            // The child may still run. The module's list retains it with
+            // its descriptor until a wait returns its exit record.
+            Err(error) => {
+                drop(launched.pipes());
+                reap_unreaped(Some(launched));
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("make the first wait for child {pid}: {error}"),
+                ));
+            }
+        };
+        let (stdout, stderr) = launched.pipes();
         let mut supervised = Self {
-            started: Some(Started { child, descriptor }),
+            started: Some(launched),
             pid,
             settled,
             stdout: Lines::closed(),
             stderr: Lines::closed(),
             seen: Vec::new(),
         };
-        supervised.stdout = Lines::of(supervised.child().stdout.take());
-        supervised.stderr = Lines::of(supervised.child().stderr.take());
+        supervised.stdout = Lines::of(stdout);
+        supervised.stderr = Lines::of(stderr);
         Ok(supervised)
     }
 
@@ -441,18 +418,9 @@ impl ExactChild {
         self.pid
     }
 
-    fn child(&mut self) -> &mut Child {
+    fn child(&mut self) -> &mut Launched {
         let started = self.started.as_mut();
-        &mut started
-            .expect("a supervisor holds its child until the cleanup that settles it")
-            .child
-    }
-
-    fn descriptor(&self) -> &OwnedFd {
-        let started = self.started.as_ref();
-        &started
-            .expect("a supervisor holds its descriptor until the cleanup that settles it")
-            .descriptor
+        started.expect("a supervisor holds its child until the cleanup that settles it")
     }
 
     /// Waits until `until` for the child's next report line. Every line it
@@ -522,6 +490,9 @@ impl ExactChild {
                 }
                 Err(error) => {
                     self.settled = true;
+                    if let Some(launched) = self.started.take() {
+                        keep(launched);
+                    }
                     panic!("wait for child {}: {error}", self.pid)
                 }
             }
@@ -589,12 +560,11 @@ impl ExactChild {
         }
         let until = Instant::now() + GRACE;
         loop {
-            let polled = waited(self.descriptor().as_raw_fd(), libc::WEXITED | libc::WNOHANG);
-            match polled {
-                Ok(written) if written.ended() => return true,
+            match self.child().try_wait() {
+                Ok(Some(_)) => return true,
                 Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return true,
-                Ok(_) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
-                Ok(_) | Err(_) => return !reap_unreaped(self.started.take()),
+                Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+                Ok(None) | Err(_) => return !reap_unreaped(self.started.take()),
             }
         }
     }
@@ -603,7 +573,7 @@ impl ExactChild {
     /// process descriptor. A send that fails with `ESRCH` settles the
     /// supervisor.
     fn signal(&mut self) -> io::Result<()> {
-        let sent = send_kill(self.descriptor());
+        let sent = self.child().kill();
         self.settled |= sent
             .as_ref()
             .is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH));
@@ -620,41 +590,6 @@ impl Drop for ExactChild {
     fn drop(&mut self) {
         self.kill_and_reap();
     }
-}
-
-fn setup_error(step: &str, pid: u32, error: &io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("{step} child {pid}: {error}"))
-}
-
-/// Sends `SIGKILL` to the process `descriptor` names. `pidfd_send_signal`
-/// needs Linux 5.1 or later.
-///
-/// # Errors
-///
-/// The `pidfd_send_signal` error, `ESRCH` once the kernel has released the
-/// process.
-fn send_kill(descriptor: &OwnedFd) -> io::Result<()> {
-    send(descriptor.as_raw_fd(), libc::SIGKILL)
-}
-
-fn send(descriptor: RawFd, signal: libc::c_int) -> io::Result<()> {
-    if signal == libc::SIGKILL {
-        SIGNALS.with(|sent| sent.set(sent.get().saturating_add(1)));
-    }
-    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the
-    // flags by value and a null `siginfo_t` pointer, which it reads as
-    // absent. The kernel validates the descriptor and answers `EBADF` for
-    // a number that names no open file.
-    let sent = unsafe {
-        raw(
-            libc::SYS_pidfd_send_signal,
-            [Word::from(descriptor), Word::from(signal), 0, 0, 0, 0],
-        )
-    };
-    if sent < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 /// The lines of one of a child's pipes, and the thread that reads them.

@@ -123,7 +123,10 @@ checkout, a merge or a rebase, so a clone that held an untracked lock reads the 
 that changes a manifest writes the lock's change with one resolving command without the flag, run by its
 author, and commits it with the manifest. Where a branch brings manifests from another tree, or meets another
 open change in the lock, its author starts from `main`'s `Cargo.lock`, applies the manifest changes and runs
-one resolving command without the flag.
+one resolving command without the flag. The lock and the manifests are files of the chaos judges'
+digests and of `frozen_paths`, as [What a port keeps](#what-a-port-keeps) states, so a change to one
+changes both chaos digests and, after the freeze, takes the route that `chaos/approval-policy.md` states
+for an edit under `frozen_paths`.
 
 The build reads Cargo configuration from the checkout, from each directory above it and from `CARGO_HOME`,
 as a script was read from the checkout, so a checkout that another user can write, or one below a
@@ -199,7 +202,10 @@ A port adds files. The package's `build.rs` lists `crates/kestrike-tools/src/too
 and each unit test file is declared by its owner, so no tool, case or
 unit test file has a registration line. A port still adds one sorted `pub mod` line to
 `crates/kestrike-tools/src/lib.rs` for a new library module and a line under `[dependencies]` of
-`crates/kestrike-tools/Cargo.toml` for a dependency it needs. A port that brings rules from a file that
+`crates/kestrike-tools/Cargo.toml` for a dependency it needs. Both files, the workspace's `Cargo.toml`
+and `Cargo.lock` are hashed by the two chaos judges and listed under `frozen_paths`, so such an edit
+changes both chaos digests and, after the freeze, takes the route of an edit under `frozen_paths`:
+[What a port keeps](#what-a-port-keeps) states the set and what a change to it does. A port that brings rules from a file that
 stays in the tree, a Python file, a lane script or the launcher, a file its script loads included, adds a
 row to [Rules held twice](#rules-held-twice).
 
@@ -389,7 +395,7 @@ edits each caller's command text; for a script switched one starter at a time, t
 tool is a switch, in the words of the entry of 2026-12-07 on the row files in `docs/DECISIONS.md`. The
 same change removes each row of
 [Rules held twice](#rules-held-twice) that names a file it deletes. A change that deletes a Python file
-deletes the file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/` for
+deletes the file's row file, `crates/kestrike-tools/tests/python_lines/rows/<path>.lines` for
 the Python file at `<path>`, and touches no other row file. By the row files the case
 `python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` holds each
 tracked Python file to a count of lines. A change that removes lines of a Python file that stays leaves
@@ -479,8 +485,6 @@ and starts it, and the crate's unit tests run each entry in the test process.
 The tool `judge-genmc` states its commands with their options, exits and written files under
 [the scheduled and manual tier](ci.md#scheduled-and-manual-tier) of the CI guide.
 
-The `chaos-validate-contract` command, its arguments and the readiness claim it checks are described in [the chaos guide](chaos.md#validate-the-contract). A judge word names a file under the contract root. The validator checks its contents against the SHA-256 in the receipt.
-
 ## Rules held twice
 
 Each row names a Rust module and a file that stays in the tree: a Python file, a lane script, the
@@ -495,10 +499,10 @@ the tree, and a port's own script is listed until the change that deletes it.
 
 | Rust module | File that stays: Python, lane script, launcher or a Rust module of another crate | Rules held in both |
 | --- | --- | --- |
-| `crates/kestrike-tools/src/chaos_replay/` | `chaos/harness/run_scenario.py` | The judge's wait and argument vector and what its exit and receipt mean: `JUDGE_WAIT` in the Rust module and `JUDGE_WAIT_S` in the Python file, 600 seconds; the outcome of each exit, `expected` in the Rust module and `OUTCOMES` in the Python file (0 `held`, 1 `broken`, 2 `invalid`, 3 `incomplete`); a judge's argument vector, `python3 -I -B <judge file> <row> --evidence <evidence> --receipt <receipt>`, which the Python file starts with its own interpreter; and the rule text a broken receipt's detail holds, the row's `control.expect` as a substring of `key.detail` where that detail is a string; the Python file refuses a detail of another kind, and the Rust module also finds the rule as an exact member of a list detail or a key of an object detail. |
+| `crates/kestrike-tools/build.rs` | `scripts/tool.sh` | The files above the package that the launcher's build reads, which both chaos judges hash: `CHAOS_INPUTS` in the build script lists `.cargo/config.toml`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, the root `Cargo.lock`, the root `Cargo.toml` and `scripts/tool.sh`, and `CHAOS_ABSENT` lists `.cargo/config`, which Cargo reads in place of `.cargo/config.toml`. `INPUTS` of `crates/kestrike-tools/tests/judge_digests.rs` and `frozen_paths` of `chaos/project.yaml` name the same files, the last with the directory `.cargo/`. The cases of `judge_digests` hold the three lists to one another and the workflow to one `STABLE` line with a pin; no case reads the launcher for the files its build reads. |
+| `crates/kestrike-tools/src/chaos_judges/ordering/records.rs` | `crates/campaign-supervisor/src/campaign/seeds.rs` | The suspect classes of a missed control run, the totals keys that give a sweep its exit 1 and the `uncredited` key of a plant that took no effect: `MISSED`, `FLAGS` and `NO_EFFECT` in the Rust module; `MISSED` and the keys `carries_verdict` tests in the supervisor's file, which writes an `uncredited` key as `unsuccessful: ` and its rule, with `NO_EFFECT` of `crates/campaign-supervisor/src/campaign/calibration/controls.rs` as that rule. `the_suspect_classes_the_no_effect_ending_and_the_flags_are_the_supervisor_s` in `crates/kestrike-tools/src/chaos_judges/ordering/records_tests.rs` compares the literals of the three sources; it runs no code of the supervisor. |
 | `crates/kestrike-tools/src/fis_controller/mappings.rs` | `crates/kestrike/src/bind/mappings.rs` | The byte bound on a mappings file, `MAPPINGS_BYTES` in both: the next hops of `MAX_PEERS` peers at `NEXT_HOP_BYTES`, 34 bytes each, plus 1 MiB, 3,276,766 bytes. The binder's constant is `pub(crate)` in a private module and is built from its own `NEXT_HOP_BYTES` and from `MAX_PEERS` of `crates/kestrike/src/net/datagram.rs`; the reader's is the number `65535 * 34 + (1 << 20)`. `the_reader_s_byte_bound_is_the_binder_s_declared_bound` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` reads the binder's declarations of `NEXT_HOP_BYTES` and `MAPPINGS_BYTES`, its `use` of `MAX_PEERS` and the declaration of `MAX_PEERS` as source text, each as a whole line that stands once outside comments and literals, requires the `pub use datagram::{...}` group of `crates/kestrike/src/net/mod.rs` to list `MAX_PEERS` under its own name, and compares the reader's constant with `usize::from(u16::MAX) * 34 + (1 << 20)`. |
 | `crates/kestrike-tools/src/genmc/identity.rs` | `verification/genmc/provision.sh` | The toolchain record that the recipe's inline program writes and the Rust module checks: the digest of the `genmc-std` tree, `tree` in both; the libLLVM that `ldd` reports for the `genmc` binary, `loaded_llvm` in both, the first line whose name starts with `libLLVM`, resolved, where the Rust module passes over such a line with no target and the recipe takes it; and the fields `release`, `commit-hash` and `LLVM version` of `rustc -vV`, which the recipe records and `rustc_identity` reads. |
-| `crates/kestrike-tools/src/hook/guard.rs` | `chaos/tests/test_ordering.py` | The rule of a possible AWS account number, twelve ASCII digits with no ASCII letter or digit beside them, or three groups of four joined by `-` with no ASCII letter, digit or `-` beside them: the byte tests of `account_number` in the Rust module and the regular expression of the local `account_number` of the case `test_no_string_of_a_receipt_holds_what_the_hook_reads_as_an_account_number` in the Python file; and the walk over each key, string and integer a record decodes to, with a Boolean, a float and null skipped: `record_values` in the Rust module and `decoded_values` in the Python file. |
 | `crates/kestrike-tools/src/hook/table.rs` | `crates/kestrike-tools/src/verify_receipts/admit.rs` | The inputs of the receipt admission, a change to which selects the hook's rows `select-tests check` and `verify-receipts admit`: `selection_input` of the hook's module, and what `admit` of the verifier reads from the tree and takes from its own image. The hook's list is the seven paths of `SELECTION_INPUTS` (`scripts/test-inventory.json`, `scripts/test-registry.json`, `verification/obligations.json`, `verification/control-less.json`, `.github/workflows/agent-checks.yml`, `verification/atomics/census.json` and `verification/verus/inventory.json`); a judge script `scripts/judge-<name>.py` and a checker's `verification/<name>/expected.json` (`SELECTION_PATTERN`); each path under `verification/intake/` (`INTAKE_PREFIX`); the verifier's sources under `crates/kestrike-tools/src/verify_receipts/` and `crates/kestrike-tools/src/control_text/` and its two tool roots, `crates/kestrike-tools/src/tools/verify_receipts.rs` and `crates/kestrike-tools/src/tools/verify_receipts_child.rs` (`VERIFIER_PREFIXES`, whose third prefix matches both roots); each path at or under the three directories of `ADMISSION_MODULES`, which are `crates/kestrike-tools/src/kani/` (the library of the tool `judge-kani`, whose word `profiles` `kani_declaration` of `crates/kestrike-tools/src/verify_receipts/checker.rs` starts), `crates/kestrike-tools/src/tla_check/` (`tla_check::cases` in `runner_cases` of `crates/kestrike-tools/src/verify_receipts/catalog.rs`, and `definitions`, `cases`, `completes`, `configuration`, `checked`, `statements` and `safety` in `tla_properties` of `crates/kestrike-tools/src/verify_receipts/models.rs`) and `crates/kestrike-tools/src/judge_quint/` (`blocked_cases` in `quint_blocks` of the verifier's module); each path under the selector library `crates/kestrike-tools/src/selector/` (`SELECTOR_PREFIX`); each path at or under the Quint runner's library `crates/kestrike-tools/src/quint_check/` (`QUINT_CHECK_PREFIX`); each model file `quint/<name>.qnt` directly under `quint/`; and the census tool, which the admission starts through `bounded-start`, at or under `crates/kestrike-tools/src/classify_atomics/` and `crates/kestrike-tools/src/control_text/` (`CENSUS_DIRS`) and in the five files of `CENSUS_READS`: `crates/kestrike-tools/src/tools/classify_atomics.rs`, `crates/kestrike-tools/src/production_text.rs`, `crates/kestrike-tools/src/rust_text.rs`, `crates/kestrike-tools/src/bounded_start.rs` and `crates/kestrike-tools/src/tools/bounded_start.rs`. The cases `a_judge_script_change_runs_selection_checks`, `each_admission_input_runs_its_checks`, `each_module_the_admission_reads_in_its_own_process_runs_the_admission` and `a_path_beside_a_module_the_admission_reads_selects_the_links_check_alone` of `crates/kestrike-tools/src/hook_tests.rs` hold the hook's list to these paths. No case compares the list with the verifier's reads: an editor who gives the admission a read of a further file of the tree or of a further module of the crate adds its path to the hook's list, to those cases and to this row. |
 | `crates/kestrike-tools/src/judge_quint/command.rs` | `crates/kestrike-tools/src/verify_receipts/checker.rs` | The two words of the tool `judge-quint` the receipt verifier starts for the job `quint`, each from its own image through `bounded-start` under the limit its caller holds, crediting exit 0 with an empty standard error alone: `derive --evidence=<directory>`, with `--revision=<revision>` for a given revision, in `derive_checker_receipt`, whose one line is a JSON object with the members `report` and `receipt`, the join's run handed to the tool as `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` with `QUINT_HOST_RUN` removed; and `model-files` in `checker_inputs`, one repository path a line, each line ended by a line feed, which `model_files` of the tool's module writes and `repository_paths` of the verifier's module reads. The verifier refuses, with `judge-quint model-files printed <text>, which is no list of repository paths`, an output with no final line feed, a line that stands twice, and a line that is blank, absolute or holds an empty, `.` or `..` component, and joins each path to the checkout's top. `the_quint_lane_binds_each_path_the_built_judge_lists` of `crates/kestrike-tools/tests/verify_receipts_starts.rs` holds the pair for `model-files` on the built binary. Every other end of a start is the verifier's `Crash`. |
 | `crates/kestrike-tools/src/judge_tlc/command.rs` | `crates/kestrike-tools/src/verify_receipts/checker.rs` | The words of the tool `judge-tlc` the receipt verifier starts for the job `tlc`, each from its own image through `bounded-start --seconds 60 --bytes 67108864` (`TLC` of the verifier's module), crediting exit 0 with an empty standard error and one JSON document alone: `derive --evidence=<directory> --revision=<revision> --profile=<module>` in `derive_checker_receipt`, whose one line is a JSON object with the members `report` and `receipt` (the tool writes it with sorted keys and one line feed, exit 0 whatever the report's code, the judgment away from the lane's host), with the text `None` for a revision the caller does not give, since the word needs the option; and `profile-cases --profile=<module>` in `CheckerJudges::names`, one JSON array of the case names in name order. For the files a TLC receipt binds the verifier calls `judge_tlc::model_files`, the function behind the word `model-files`, in its own process. Every other end of a start is the verifier's `Crash`. |
@@ -595,16 +599,92 @@ A tool asks a path's status through the standard library, whose call is `statx` 
 A Rust judge's `judge_sha256` is the SHA-256 that the build script computed over the judge's own
 production source files, the files of `src/<judge>/`, and compiled into the binary, so it is equal on every
 host for one commit's files and changes only when one of those files, or the set the build script
-hashes, does; it covers neither another
+hashes, does; for a judge other than the two chaos judges it covers neither another
 judge's module, the shared modules at the crate's root, a tool's root, the dependencies Cargo resolved,
-the toolchain nor the built image. The judges are `acceptance`, `control_text`, `hardware_lane`, `hit_gate`, `judge_quint`, `kani`,
-`measurement_frame`, `readiness`, `recovery_packages`, `scan_barriers`, `scan_tag_compare`, `selector`,
-`sizing_worksheet`, `tla_check` and `verify_receipts`;
+the toolchain nor the built image. The judges are `acceptance`, `chaos_harness`, `chaos_judges`, `control_text`, `hardware_lane`,
+`hit_gate`, `judge_quint`, `kani`, `measurement_frame`, `readiness`, `recovery_packages`, `scan_barriers`, `scan_tag_compare`,
+`selector`, `sizing_worksheet`, `tla_check` and `verify_receipts`;
 the build script hashes `test_run`, the source of the tool `reproduce-test`, the same way, and a readiness
 receipt names that digest under `reproduce-test` among its owning judges;
 `judges::digest` of `crates/kestrike-tools/src/judges.rs` gives a judge's digest by its name, and
 `LC_ALL=C sha256sum <the paths judges::files gives, in its order> | sha256sum` in `crates/kestrike-tools`
-prints it again, followed by two spaces and `-`. A file of a judge's directory that test code alone reads carries one of four left-out
+prints it again, followed by two spaces and `-`. A chaos judge's receipt holds the `chaos_judges` digest under `key.judge`, keyed by the tool's name, and holds no `judge_sha256`; a run record of `chaos-run-scenario` holds the `chaos_harness` digest under `harness`, keyed by `chaos-run-scenario`.
+
+The digests of the two chaos judges, `chaos_harness` and `chaos_judges`, cover the files of the
+package that a chaos tool's verdict runs through and selected build inputs of the tool's
+image, so each of the two names the same set. The set has three parts. The first is the
+production files of `src/chaos_contract/`, `src/chaos_harness/`, `src/chaos_judges/` and
+`src/chaos_replay/`, taken by the name rule and the two lists below. The second is the files of the
+build script's list `CHAOS_FILES`: the package's manifest `Cargo.toml`, which holds the version a
+receipt names, the dependencies and their features; `build.rs`; the crate's root `src/lib.rs`, which
+declares each module and the file it stands in; `src/judges.rs`, `src/main.rs`, `src/tools/mod.rs`, the ten
+tool roots `src/tools/chaos_*.rs`, and each module file that those files and the four directories reach
+through a path led by `crate`, `super` or `self` or named by a `use`, taken transitively, with the
+`mod.rs` of each module above a reached one. At this writing the reached modules are `args`, `bounded_start`, `classes`,
+`cpuinfo`, `decimal`, `environ`, `fixtures` (five of its files), `gameday` (twenty of its files), `git`,
+`hardware_lane` (two of its files), `hook`,
+`host_stop` (ten of its files), `host_stop_controller::fault`, `json`, `links` (two of its files), `ownership`, `paths`,
+`plants::files`, `process`, `python`, `python_errors`, `red_green::tree`, `rust_text`,
+`stream`, `temp_dir` and `text`. The third is the five build inputs of the build script's list
+`CHAOS_INPUTS`, which stand above the package's directory, so a digest line names each from that
+directory:
+
+- `../../.cargo/config.toml`, Cargo's configuration file, which sets the compiler's flags;
+- `../../.github/workflows/agent-checks.yml`, the workflow whose `STABLE` line is the toolchain pin
+  that `scripts/tool.sh` reads and builds with;
+- `../../Cargo.lock`, which names each resolved package's version and, for a package from the
+  registry, its archive's checksum, those of `sha2` and `libc` among them;
+- `../../Cargo.toml`, the workspace's manifest, which holds the profile settings;
+- `../../scripts/tool.sh`, the launcher, which sets the build's command line and environment.
+
+`judges::inputs` gives the five, and `judges::below_top` gives a hashed path below the repository's
+top, where `frozen_paths` names it. Cargo reads `.cargo/config` in place of `.cargo/config.toml`
+where both stand, so the build script's list `CHAOS_ABSENT` names that path: the build and
+`judges::tree_digest` stop at an entry of any kind there, the validator's digest of a freeze commit
+is `null` where the commit holds one, and `frozen_paths` names the directory
+`.cargo/`, so a freeze check reports a file added to it. `judges::absent` gives the path. The case
+`cargo test -p kestrike-tools --test tools -- judge_digests::the_chaos_judges_hash_what_the_chaos_tools_reach`
+derives the package's module files from the sources, adds the package's manifest, the build script,
+the crate's root, the tools' table and its own list of the five build inputs, and compares the whole
+with each chaos digest's paths: it names each path that `CHAOS_FILES` lacks or holds beyond the
+derived files and each build input that its list and `CHAOS_INPUTS` do not share. No case finds a file
+that the launcher or Cargo starts to read; such a file joins both lists by hand. The case
+`judge_digests::the_frozen_paths_cover_each_hashed_file_of_the_chaos_judges` holds `frozen_paths` of
+`chaos/project.yaml` to the same set, beside the contract's own two files. The case
+`judge_digests::the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_digest`,
+run with `--exact` and `--nocapture`, prints the inventory: each file of the set and the contract's
+two files by its path below the repository's top with its SHA-256, as `sha256sum` prints it there, and
+then the two digests. `judges::tree_digest` computes a judge's digest
+from the files of a tree it is given, by the build script's rule, so a reader of a receipt compares
+the digest it names with the tree it judges.
+
+A digest holds each file as the build script read it. Cargo reads the lock file, the two manifests
+and its configuration ahead of the build script, and the launcher reads the pin ahead of Cargo, so a
+file changed between two of those reads gives a digest of other bytes than the build used; the
+judge's check of its tree against the compiled digest at its start and its end reports a tree that
+differs at either moment.
+
+Other inputs of a chaos tool's image stay outside the set, and the digest attests none of them. The
+digest binds the toolchain's pinned name, and the launcher builds only with a toolchain
+installed under that name; the installed files of that toolchain, under `RUSTUP_HOME`, stay outside.
+The lock file binds each registry package's version and its archive's checksum; the unpacked sources
+Cargo compiles, under `CARGO_HOME`, stay outside. Cargo also reads a configuration file of
+`CARGO_HOME` and of each directory above the checkout, and the build's environment beyond the
+variables the launcher clears or sets; both stay outside. The linker and the C runtime that the
+toolchain takes from the host stay outside. The package's sources that no chaos tool reaches are
+compiled into the same image and stay outside, as the tool roots of the other tools do. The built
+image stays outside: a digest names the sources and inputs a
+build read, and two builds of one set can differ. A build the launcher did not start, such as a test
+executable or a `cargo run`, compiles in the same digest under whatever profile, flags and toolchain
+built it.
+
+The files of the set that a port's routine steps edit are `crates/kestrike-tools/src/lib.rs`,
+`crates/kestrike-tools/Cargo.toml`, the workspace's `Cargo.toml` and `Cargo.lock`. A change to any
+file of the set changes both chaos digests, so each receipt that names a chaos tool's digest reads
+stale until its run is judged again, and after the freeze the change is an edit under `frozen_paths`,
+which takes the route that `chaos/approval-policy.md` states for such an edit.
+
+A file of a judge's directory that test code alone reads carries one of four left-out
 names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` name that begins with
 `recorded`) or stands on the build script's list `TEST_ONLY`, which `judges::TEST_ONLY` gives; a production file with such a name, or
 with an ending other than `.rs` and `.json`, stands on `PRODUCTION`; and the case
@@ -615,12 +695,60 @@ test build made before the link. The build also stops with the path on a link or
 another entry of a judge's directory that is neither a regular file nor a directory, on an entry of either
 list that names no regular file of a judge's directory, on an
 entry of `TEST_ONLY` that the name rule leaves out or of `PRODUCTION` that it hashes, on a judge with no
-hashed file, and on a hashed path that is no UTF-8 or holds a backslash or a line feed, which `sha256sum`
+hashed file, on a file of `CHAOS_FILES` or `CHAOS_INPUTS` that is absent, a link or another entry, or
+stands under a link, on an entry at a path of `CHAOS_ABSENT`, on a package that stands elsewhere than `crates/kestrike-tools` below the
+repository's top, and on a hashed path that is no UTF-8 or holds a backslash or a line feed, which `sha256sum`
 escapes, a carriage return, which splits the line a reader compares, or trailing whitespace, which Cargo
 trims from a watched path, so the watch line would name another file: the message quotes the path and
 asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
+
+The chaos tools are held to the frozen scripts on Linux, the one target the campaign's hosts and the
+replay under `crates/kestrike-tools/tests/chaos_recorded/` run on (`#![cfg(target_os = "linux")]`);
+a verdict, a receipt or a claim that enters the contract comes from a run on Linux. The harness and
+the fence probe (`chaos-run-scenario`, `chaos-reach-probe`) run on Linux alone: on another target
+each writes `<tool>: ... runs on Linux alone` on standard error and exits 2
+(`chaos-run-scenario: the harness runs on Linux alone`,
+`chaos-reach-probe: the probe runs on Linux alone`), and their cases, the recorded whole runs
+included, are compiled for Linux alone. A host of `cargo test -p kestrike-tools --test tools` needs a
+user service manager that gives `systemd-run --user --scope -p Delegate=yes`, since
+`chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
+fails, with `systemd-run`'s reason, where no delegated scope opens. The read of which standard streams stood closed at the start
+(`closed_at_start`) is the Linux read, so no other target is covered for it.
+`chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` on standard
+error and exits 1 on another target.
+
+Two rules of the tools hold on Linux alone and are stated here as the tools' coverage. A judge lists
+its evidence directory through the held descriptor on Linux, macOS, iOS and FreeBSD, the targets on
+which `clear_errno` of `crates/kestrike-tools/src/chaos_judges/core/read.rs` can tell a failed
+`readdir` from the end of a directory; on any other target `Evidence::open` refuses every directory
+with `the evidence directory is unreadable: OSError`, where the script lists it. The tools binary
+records which of the descriptors 0, 1 and 2 the process started without during `.init_array`
+processing on Linux alone (`record` of `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`);
+on another target each standard descriptor reads as open, and a tool writes to the null device the
+Rust runtime opened where the script's interpreter holds `None`. `chaos-validate-contract` starts on
+every target, and off Linux it also keeps UTF-8 for names, arguments and output whatever the locale,
+where on Linux it takes the codec of the locale's codeset
+(`chaos_contract::locale::of_environment`). A judge's results under an address space limit rest on
+the host's locale archive, which the C library maps for the interpreter and for the judge tool
+alike; `crates/kestrike-tools/tests/chaos_recorded/limits.rs` states which rows rest on it.
+
+The ordinary `chaos_recorded` tests compare each eligible limited start and each of the 23 panel
+cases with its recording. For a difference they require a witness: a recorded completion on the
+same evidence that the tool gives with and without the limit, a recorded memory fault at the
+stage the tool reached, or a loader refusal. The loader check uses `readelf -lW` on the test's
+own tool image for the case whose load segments exceed the limit. To see every literal difference
+on the current image, run the three strict diagnostic replays separately from the ordinary tests:
+
+```sh
+cargo test -p kestrike-tools --test tools -- --ignored --nocapture --exact \
+  chaos_recorded::limits::each_judge_tool_gives_each_recorded_row_under_its_address_space_limit \
+  chaos_recorded::limits::each_judge_tool_gives_each_row_recorded_under_the_recorder_s_locales \
+  chaos_recorded::panel_cases::each_judge_s_recorded_case_gives_the_script_s_result_through_the_built_tool
+```
+
+The strict replays compare each start only with its own recording and fail on a mismatch.
 
 ## The Kani judge
 
@@ -1288,7 +1416,7 @@ A path whose name ends in `.py` and that the base's exceptions file names fails 
 Such a path gets no fault in every other case: where the commit deletes it, and where the commit
 neither adds it nor changes the type of its entry and Git counts no more lines added than removed. In
 each of the three cases a commit passes for the Python file at `<path>` where it also
-adds that file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/`, or
+adds that file's row file, `crates/kestrike-tools/tests/python_lines/rows/<path>.lines`, or
 raises its count above the count that the row file holds as a regular file at the first parent, where
 the row file and the Python file are regular files at the commit, and where the
 row file holds the file's count of line feed bytes at the commit, in the form the case

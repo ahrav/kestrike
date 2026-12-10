@@ -1147,7 +1147,7 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use kept_threads::child::{self, ExactChild, Outcome};
+    use kept_threads::child::{self, ExactChild, Launch, Outcome};
 
     use crate::store::fixture::processes;
 
@@ -1439,7 +1439,7 @@ mod tests {
         if !child::is_child(ID) {
             let lowered = ["-c", "ulimit -f 1 && exec \"$0\" \"$@\""];
             let outcome =
-                ExactChild::spawn_under_through(Command::spawn, "/bin/sh", &lowered, ID, &[])
+                ExactChild::spawn_under_through(Launch::spawn, "/bin/sh", &lowered, ID, &[])
                     .unwrap()
                     .finish(Instant::now() + CHILD_DEADLINE);
             assert!(child::credited(ID, &outcome), "{outcome:?}");

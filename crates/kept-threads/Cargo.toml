@@ -30,8 +30,9 @@ child = []
 test-support = ["child"]
 
 # The module `descriptor` opens a process descriptor and reads its `/proc`
-# records through the C library's `syscall`, and the supervisor of the
-# feature `child` signals its child through one.
+# records through the C library's `syscall`. The supervisor of the feature
+# `child` creates its child with `clone3` and waits for and signals it
+# through the process descriptor that call writes, through `syscall` as well.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.189"
 
