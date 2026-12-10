@@ -516,15 +516,6 @@ impl<'a> CheckerJudges<'a> {
         self.lines("judge-kani", "evidence-files", module)
     }
 
-    /// `lines` starts `<tool> <command> --profile=<module>` and reads its output as UTF-8 lines
-    /// that each end in a line feed. An empty output gives no name.
-    ///
-    /// # Errors
-    ///
-    /// `lines` returns a `Crash` fault: `profile <repr> is not declared` with no start for a
-    /// `module` that holds a surrogate no path encodes, the crash of [`Starts::output`], and
-    /// `<tool> <command> printed no lines of names: <reason>` for an output that is no UTF-8,
-    /// whose last line has no line feed, or that holds an empty line or one line twice.
     /// `names` starts `judge-tlc profile-cases --profile=<module>` under [`TLC`] and reads its
     /// output as UTF-8 and as strict JSON: one array of strings, the names of the profile's cases.
     ///
@@ -555,6 +546,15 @@ impl<'a> CheckerJudges<'a> {
         }
     }
 
+    /// `lines` starts `<tool> <command> --profile=<module>` and reads its output as UTF-8 lines
+    /// that each end in a line feed. An empty output gives no name.
+    ///
+    /// # Errors
+    ///
+    /// `lines` returns a `Crash` fault: `profile <repr> is not declared` with no start for a
+    /// `module` that holds a surrogate no path encodes, the crash of [`Starts::output`], and
+    /// `<tool> <command> printed no lines of names: <reason>` for an output that is no UTF-8,
+    /// whose last line has no line feed, or that holds an empty line or one line twice.
     fn lines(&self, tool: &str, command: &str, module: &Text) -> Result<Vec<Value>, Fault> {
         let Some(profile) = module.to_os() else {
             let sentence = text!("profile ", module.repr(), " is not declared");
