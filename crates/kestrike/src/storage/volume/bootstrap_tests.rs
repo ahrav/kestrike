@@ -1447,6 +1447,40 @@ fn a_metadata_submit_refused_device_gone_loses_the_volume_and_keeps_the_outcome(
     assert_eq!(volume.report().metadata_submitted, 0);
 }
 
+#[test]
+fn a_reset_submit_refused_device_gone_loses_the_volume_and_keeps_the_outcome() {
+    let gone = SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    };
+    let arena = arena();
+    let storage = plain(2);
+    let (disk, control) = over(&media(MEDIA));
+    let mut volume = attach(&storage, &arena, disk);
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    let refused = volume.report().metadata_refused;
+    control.refuse_next(gone);
+    volume.format().unwrap();
+    for _ in 0..4 {
+        tick(&mut volume, &control);
+    }
+    assert_eq!(
+        volume.report().metadata_refused,
+        refused + 1,
+        "premise: the device refused the RESET write's submit"
+    );
+    assert_eq!(
+        (
+            volume.metadata_outcome(),
+            volume.is_lost(),
+            storage.is_closed(),
+            writes(&control)
+        ),
+        (MetadataOutcome::Bootstrapping, true, true, vec![]),
+        "the refusal loses the volume and records no `MetadataFailed`"
+    );
+}
+
 /// Once slot A's RESET root persisted, a full device queue refusing slot B's write leaves it staged, and the next tick with no read and no terminal resubmits it.
 #[test]
 fn a_full_queue_at_the_second_reset_write_resubmits_on_a_quiet_tick() {

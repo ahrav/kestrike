@@ -2091,6 +2091,52 @@ fn a_delta_write_the_device_refuses_keeps_its_block_and_the_next_stage_resends_i
     );
 }
 
+#[test]
+fn a_delta_write_refused_device_gone_loses_the_volume_and_counts_no_failed_result() {
+    use super::super::super::device::{RefusalReason, SubmitRefusal};
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    settle(&storage, &mut dev.volume, &dev.control);
+    let remove = storage.with_suffix(|log| log.head()).unwrap();
+    let mut budget = WorkBudget::new(1 << 20);
+    assert!(
+        storage
+            .invalidate(&key(1), 4, &mut budget)
+            .unwrap()
+            .removed
+            .is_some()
+    );
+    let refused = dev.volume.report.metadata_refused;
+    dev.control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    });
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        dev.volume.report.metadata_refused,
+        refused + 1,
+        "premise: the device refused the block's submit"
+    );
+    assert_eq!(
+        (
+            dev.volume.is_lost(),
+            dev.volume.metadata.delta,
+            dev.volume.metadata.delta_retry.1,
+            dev.volume.metadata_outcome()
+        ),
+        (true, None, 0, MetadataOutcome::Open),
+        "the refusal loses the volume and spends none of the block's retries"
+    );
+    assert!(
+        !delta_units(&dev.control).contains(&(DELTA + remove)),
+        "the block's unit takes no write"
+    );
+}
+
 /// The recovery I/O share counts a suffix block once for each time the log hands it out for writing: a delta write
 /// the device refuses for good keeps its block's bytes in the share window, and the resend charges the block again,
 /// so the window's peak reads three blocks where the device accepted two. Every poll of the fixture reads tick 0, so
