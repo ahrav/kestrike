@@ -1,7 +1,8 @@
 //! The scan checks process starts in Rust sources under the cache crate's `cell/` directory. The
 //! directory test passes when each recognized start has its credit, from a live spawn guard in the
 //! same body or from the cache crate's spawner, and the credited starts equal `CREDITED`. The scan
-//! assigns credit from syntax alone.
+//! assigns credit from syntax alone. The spawner takes the spawn guard in its own body, so the scan
+//! reports a call of the spawner under a live guard of its caller.
 
 mod planted;
 mod rows;

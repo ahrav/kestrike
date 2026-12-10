@@ -2590,12 +2590,19 @@ source under the measurement cell's test directory
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
 process start there that their read of the source's syntax credits neither to
 a live spawn guard of its function nor to the cache crate's spawner written by
-its whole path. The credit is a read of syntax. The cases read
+its whole path. The credit is a read of syntax. The spawner takes the spawn
+guard in its own body and waits on a guard its caller holds, so its caller
+holds none: the scan credits a call of the spawner where no spawn guard is
+live in the calling function or in a body around it, and fails on a call of
+the spawner's type under a live guard. The cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
 beside the cell's sources. They are cases of the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
 them, and the `workspace` job runs them with every case of the crate once its
-workflow is enabled.
+workflow is enabled. The pre-push hook has no row for them: before pushing a
+change under the cell's directory, under
+`crates/kestrike-tools/tests/cell_start_scan/` or to
+`crates/kestrike/src/exact_child.rs`, run that command on Linux.
 
 ## Lane admission
 
