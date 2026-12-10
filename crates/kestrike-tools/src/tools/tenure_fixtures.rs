@@ -1,3 +1,5 @@
+//! Each trace record includes `model_sha256` to identify its source model.
+
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;

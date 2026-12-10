@@ -3099,7 +3099,7 @@ require:
   `crates/kestrike-tools/src/production_text.rs`,
   `crates/kestrike-tools/src/rust_text.rs`,
   `crates/kestrike-tools/src/bounded_start.rs` and
-  `crates/kestrike-tools/src/tools/bounded_start.rs`), the Quint runner and a file at or under the TLC or Quint runner libraries,
+  `crates/kestrike-tools/src/tools/bounded_start.rs`), a `.qnt` file directly under `quint/`, or a file at or under the TLC or Quint runner libraries,
   `crates/kestrike-tools/src/tla_check/` and
   `crates/kestrike-tools/src/quint_check/`, or the Quint judge's library
   `crates/kestrike-tools/src/judge_quint/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
@@ -4390,10 +4390,9 @@ pull request that cites a mutation report, follow
   other component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
-  of an absolute value. The Python judges and the tag comparison write
-  through `scripts/hit-gate.py`'s `write_receipt`, and the tools `judge-genmc`,
-  `hit-gate` and `scan-barriers` through its twin `write_receipt` of
-  `crates/kestrike-tools/src/hit_gate/write.rs`; each refuses a path that holds a
+  of an absolute value. The judges, the tag comparison and the tools
+  `hit-gate` and `scan-barriers` write through the `write_receipt` of
+  `crates/kestrike-tools/src/hit_gate/write.rs`, which refuses a path that holds a
   `..` step and a directory that is a link; a lane whose `EVIDENCE` it
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step
