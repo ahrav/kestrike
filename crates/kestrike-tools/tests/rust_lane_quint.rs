@@ -78,7 +78,8 @@ esac
 exec /bin/bash "$@"
 "#;
 
-const CURL: &str = "#!/bin/bash\necho curl >> \"$STUB_CALLS\"\nexit 22\n";
+const CURL: &str =
+    "#!/bin/bash\necho curl >> \"$STUB_CALLS\"\nsleep \"${STUB_FETCH:-0}\"\nexit 22\n";
 
 const REACHED: &str = "identity\ntools\nrunner\n";
 
@@ -265,38 +266,32 @@ fn a_stop_during_the_runner_removes_the_lanes_tools_build() {
 /// function of a builtin's name runs in the builtin's place.
 const WAIT: &str = "BASH_FUNC_wait%%";
 
-/// A `wait` that passes over one job's end, as Bash's `wait -n` does where its SIGCHLD handler
-/// reaps a job between its look at the job table and its block in `waitpid`: that `wait -n`
-/// returns the job once another child of the shell has ended. The first `wait -n` made under the
-/// function `STUB_MISSED` names records that name in `STUB_PASSED` and takes the end of its first
-/// job without returning. It returns that job, under the name `-p` gives and with the job's exit
-/// code, once another job of the shell has ended. While the first job runs, it returns a listed
-/// job that ends. Every other call is the builtin's.
-const MISSED: &str = r#"() { if [ "${1-}" != -n ] || [ -n "${MISSED-}" ] || [[ " ${FUNCNAME[*]} " != *" $STUB_MISSED "* ]]; then
+/// A `wait` that loses one job's end, as Bash's `wait -n` does where its SIGCHLD handler reaps a
+/// job between its look at the job table and its block in `waitpid`, and every other child the
+/// shell holds ends ahead of that block too: such a `wait -n` returns with its timer. The first
+/// `wait -n` made under the function `STUB_MISSED` names records that name in `STUB_PASSED`.
+/// Where its first job's record in `/proc` shows a process that runs, the call began ahead of
+/// that job's end, and it waits for its last job alone, the timer. Where the record is gone or
+/// shows the state `Z`, the job has ended and the call is the builtin's, which returns it. Every
+/// other call is the builtin's.
+const MISSED: &str = r#"() { if [ "${1-}" != -n ] || [ -n "${STUB_ONCE-}" ] || [[ " ${FUNCNAME[*]} " != *" $STUB_MISSED "* ]]; then
     builtin wait "$@"
     return
   fi
-  MISSED=1
+  STUB_ONCE=1
   echo "$STUB_MISSED" >> "$STUB_PASSED"
-  local name= passed= code id
+  local -a options=(-n)
   shift
-  [ "$1" != -p ] || { name=$2; shift 2; }
-  while :; do
-    code=0
-    builtin wait -n -p ENDED || code=$?
-    [ -n "${ENDED-}" ] || break
-    if [ "$ENDED" = "$1" ]; then passed=$code; continue; fi
-    [ -z "$passed" ] || { ENDED=$1 code=$passed; break; }
-    for id in "$@"; do [ "$id" != "$ENDED" ] || break 2; done
-  done
-  [ -z "$name" ] || printf -v "$name" %s "${ENDED-}"
-  return "$code"
+  [ "$1" != -p ] || { options+=(-p "$2"); shift 2; }
+  local record=
+  builtin read -r -d '' record 2>/dev/null < "/proc/$1/stat" || true
+  [ -z "$record" ] || [[ ${record##*) } == Z\ * ]] || set -- "${@: -1}"
+  builtin wait "${options[@]}" "$@"
 }"#;
 
-/// The bound on a lane whose `wait` passed over a job's end, and on the rest of a stop whose
-/// `wait` did. It stands below the 30 seconds of a stop's grace and the ten minutes of the
-/// fetch's deadline: where the timer is the next child of the shell to end, the lane takes that
-/// long.
+/// The bound on a lane whose `wait -n` would lose a job's end, and on the rest of a stop whose
+/// `wait -n` would. It stands below the 30 seconds of a stop's grace and the ten minutes of the
+/// fetch's deadline, the times a `wait -n` that began ahead of the job's end takes here.
 const PASSED_OVER: Duration = Duration::from_secs(20);
 
 fn missed(lane: &Lane, command: &mut Command, function: &str) {
@@ -306,16 +301,17 @@ fn missed(lane: &Lane, command: &mut Command, function: &str) {
         .env("STUB_PASSED", lane.path("passed"));
 }
 
-/// The lane learns of a job's end that its `wait -n` passed over when another child of its shell
-/// ends, and the lane's watch on a command ends within a second of the command's reap. The fetch
-/// here fails at once and the lane's `wait` passes over its end: the lane ends with the fetch's
-/// failure inside [`PASSED_OVER`], ahead of the fetch's deadline.
+/// The lane calls `wait -n` for a command and its timer only once its shell has reaped one of
+/// them, so the call finds an ended job and depends on no later child's end. The fetch here
+/// fails a second after its start, and a `wait -n` that began ahead of that end would return with
+/// the timer: the lane ends with the fetch's failure inside [`PASSED_OVER`].
 #[test]
 fn a_fetch_whose_end_the_wait_passes_over_ends_the_lane_ahead_of_its_deadline() {
     let lane = Lane::new();
     let root = rooted(&lane, false);
     let mut command = quint(&lane, &root, &["quint"]);
     missed(&lane, &mut command, "deadline");
+    command.env("STUB_FETCH", "1");
     let step = lane.run_within(command, PASSED_OVER);
     assert_eq!(lane.read("passed"), "deadline\n", "{}", shown(&step));
     assert_eq!(step.code, Some(1), "{}", shown(&step));
@@ -327,9 +323,9 @@ fn a_fetch_whose_end_the_wait_passes_over_ends_the_lane_ahead_of_its_deadline() 
 }
 
 /// A stop sends the runner's group `SIGTERM` and waits for the runner under a grace of 30 seconds.
-/// The runner here ends a second after the signal and the stop's `wait` passes over its end: the
-/// lane ends at 143 inside [`PASSED_OVER`] of the signal, ahead of the grace, and removes its
-/// build.
+/// The runner here ends a second after the signal, and a `wait -n` that began ahead of that end
+/// would return with the grace timer. The stop calls `wait -n` once its shell has reaped the
+/// runner: the lane ends at 143 inside [`PASSED_OVER`] of the signal and removes its build.
 #[test]
 fn a_stop_whose_wait_passes_over_the_runner_s_end_ends_the_lane_ahead_of_the_grace() {
     let lane = Lane::new();
