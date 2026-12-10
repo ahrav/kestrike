@@ -2602,7 +2602,7 @@ pub(crate) fn captured_from(
     let cutoff = Instant::now().checked_add(limit);
     let readers = match Readers::of(child) {
         Ok(readers) => readers,
-        Err(error) => return unread(child, error, interrupt),
+        Err(error) => return unread(child, error, interrupt, &mut killed),
     };
     let mut poll = |child: &mut Child| child.try_wait();
     turns(
@@ -2616,15 +2616,16 @@ pub(crate) fn captured_from(
     )
 }
 
-/// `unread` ends a capture whose reader threads did not start: it kills and reaps `child`, then
-/// reads the record. A failed kill or wait returns its own error, a recorded signal returns the
+/// `unread` checks `interrupt` only after `end(child)` succeeds, so the check includes signals
+/// recorded during cleanup. A failed `end` returns its own error, a recorded signal returns the
 /// outer `Err`, and `start` is the inner error otherwise.
 fn unread(
     child: &mut Child,
     start: io::Error,
     interrupt: &Interrupt,
+    end: &mut dyn FnMut(&mut Child) -> io::Result<()>,
 ) -> Result<io::Result<Option<Output>>, Interrupted> {
-    match killed(child) {
+    match end(child) {
         Ok(()) => interrupt.check().map(|()| Err(start)),
         Err(cleanup) => Ok(Err(cleanup)),
     }

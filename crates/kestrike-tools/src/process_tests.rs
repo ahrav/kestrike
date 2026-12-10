@@ -2402,6 +2402,16 @@ fn guarded(held: &mut Kept, marker: &Path) -> (Pinned, Vec<Pinned>) {
     (child, descendants(marker, rest))
 }
 
+/// `alone` pins the held child of a case whose marker names the child and no other process. It
+/// checks the marker ahead of the pin and pins no process a further record names.
+fn alone(held: &mut Kept, marker: &Path) -> Pinned {
+    let named = records(marker).expect("the marker holds stat records");
+    let pids: Vec<_> = named.iter().map(|stat| stat.pid).collect();
+    let child = pid_of(held.child());
+    assert_eq!(pids, [child], "the marker names the child alone");
+    Pinned::child(held.child())
+}
+
 #[test]
 fn a_bounded_capture_returns_the_output_of_an_exit_within_its_limit() {
     let scratch = crate::paths::tests::Scratch::new("bounded-exit");
@@ -2508,36 +2518,121 @@ fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
     }
 }
 
+/// A marker with a second record fails the one-child fixture, and the process that record names
+/// runs on: the fixture pins the child alone, so its failure signals no other process.
+#[test]
+fn a_one_child_fixture_refuses_a_marker_with_a_further_record_and_leaves_its_process_running() {
+    let scratch = crate::paths::tests::Scratch::new("bounded-alone");
+    let marker = scratch.0.join("marker");
+    let script = format!(
+        "{NAME}/bin/sleep 30 & d=$!; {{ name $$; name $d; }} > \"$m.tmp\" && /bin/mv \"$m.tmp\" \"$m\"; exec /bin/sleep 600"
+    );
+    let mut held = shell(&script, &marker);
+    published(&marker);
+    let refused =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| alone(&mut held, &marker)));
+    let message = refused.expect_err("a second record fails the fixture");
+    let message = message.downcast_ref::<String>().expect("a formatted panic");
+    assert!(
+        message.contains("the marker names the child alone"),
+        "{message}"
+    );
+    let (child, further) = guarded(&mut held, &marker);
+    let [further] = further.as_slice() else {
+        panic!("{further:?}");
+    };
+    assert!(!child.ended(), "the child {child:?} runs on");
+    assert!(!further.ended(), "the further process {further:?} runs on");
+    drop(held);
+}
+
+/// When the record takes its signal, for a capture whose readers did not start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arrives {
+    Never,
+    AheadOfTheCapture,
+    /// Behind the kill and the wait of the child, inside the capture's cleanup.
+    InTheCleanup,
+}
+
 #[test]
 fn a_capture_whose_readers_did_not_start_reaps_the_child_and_then_reads_the_record() {
-    for signal in [None, Some(libc::SIGTERM)] {
+    for arrives in [
+        Arrives::Never,
+        Arrives::AheadOfTheCapture,
+        Arrives::InTheCleanup,
+    ] {
         let scratch = crate::paths::tests::Scratch::new("bounded-unread");
         let marker = scratch.0.join("marker");
         let script =
             format!("{NAME}name $$ > \"$m.tmp\" && /bin/mv \"$m.tmp\" \"$m\"; exec /bin/sleep 600");
         let mut held = shell(&script, &marker);
         published(&marker);
-        let (child, _) = guarded(&mut held, &marker);
+        let child = alone(&mut held, &marker);
         let interrupt = Interrupt::new();
-        if let Some(signal) = signal {
-            interrupt.record(signal);
+        if arrives == Arrives::AheadOfTheCapture {
+            interrupt.record(libc::SIGTERM);
         }
+        let mut end = |child: &mut std::process::Child| {
+            let ended = super::killed(child);
+            if arrives == Arrives::InTheCleanup {
+                interrupt.record(libc::SIGTERM);
+            }
+            ended
+        };
         let start = std::io::Error::from_raw_os_error(libc::EAGAIN);
-        let ended = super::unread(held.child(), start, &interrupt);
+        let ended = super::unread(held.child(), start, &interrupt, &mut end);
         assert!(
             child.reaped(),
-            "{signal:?}: the child {child:?} is reaped before the return"
+            "{arrives:?}: the child {child:?} is reaped before the return"
         );
-        match (signal, ended) {
-            (None, Ok(Err(error))) => assert_eq!(error.raw_os_error(), Some(libc::EAGAIN)),
-            (Some(signal), Err(stop)) => assert_eq!(stop, Interrupted(signal)),
-            (signal, ended) => panic!("{signal:?}: {ended:?}"),
+        match (arrives, ended) {
+            (Arrives::Never, Ok(Err(error))) => {
+                assert_eq!(error.raw_os_error(), Some(libc::EAGAIN));
+            }
+            (Arrives::AheadOfTheCapture | Arrives::InTheCleanup, Err(stop)) => {
+                assert_eq!(stop, Interrupted(libc::SIGTERM), "{arrives:?}");
+            }
+            (arrives, ended) => panic!("{arrives:?}: {ended:?}"),
         }
         drop(held);
     }
 }
 
+/// A cleanup that fails returns its own error ahead of a recorded signal and of the start's error.
+#[test]
+fn a_capture_whose_readers_did_not_start_returns_a_failed_cleanup_s_error_over_a_recorded_signal() {
+    for signal in [None, Some(libc::SIGTERM)] {
+        let scratch = crate::paths::tests::Scratch::new("bounded-unread-cleanup");
+        let marker = scratch.0.join("marker");
+        let script =
+            format!("{NAME}name $$ > \"$m.tmp\" && /bin/mv \"$m.tmp\" \"$m\"; exec /bin/sleep 600");
+        let mut held = shell(&script, &marker);
+        published(&marker);
+        let child = alone(&mut held, &marker);
+        let interrupt = Interrupt::new();
+        if let Some(signal) = signal {
+            interrupt.record(signal);
+        }
+        let mut end =
+            |_: &mut std::process::Child| Err(std::io::Error::from_raw_os_error(libc::EPERM));
+        let start = std::io::Error::from_raw_os_error(libc::EAGAIN);
+        let ended = super::unread(held.child(), start, &interrupt, &mut end);
+        match ended {
+            Ok(Err(error)) => assert_eq!(error.raw_os_error(), Some(libc::EPERM), "{signal:?}"),
+            ended => panic!("{signal:?}: {ended:?}"),
+        }
+        assert!(
+            !child.ended(),
+            "{signal:?}: the failed cleanup ended nothing"
+        );
+        drop(held);
+    }
+}
+
 const UNSTARTED_ROLE: &str = "KESTRIKE_PROCESS_UNSTARTED_ROLE";
+/// The variable that names, to the role, the file it creates where the process limit did not bind.
+const UNSTARTED_NOTE: &str = "KESTRIKE_PROCESS_UNSTARTED_NOTE";
 
 /// `process_limited` sets the soft `RLIMIT_NPROC` to zero for `body` and restores the saved limit
 /// when `body` returns normally.
@@ -2569,14 +2664,26 @@ fn process_limited<T>(body: impl FnOnce() -> T) -> T {
 /// The capture reaps the child before returning. A recorded signal takes precedence over `EAGAIN`
 /// as the outer `Err(Interrupted(signal))`.
 /// The kernel enforces the limit on unprivileged users only. If a thread starts under the limit,
-/// the test reports that the limit did not bind and returns before checking the capture result.
+/// the readers start too: the capture then ends at its limit or by the recorded signal, with the
+/// child reaped, and the test prints a `skipped:` line that names the unbound limit.
 #[test]
 fn a_reader_thread_refused_by_the_process_limit_ends_the_capture_by_the_record() {
     let name = "a_reader_thread_refused_by_the_process_limit_ends_the_capture_by_the_record";
     if started_again(UNSTARTED_ROLE).is_none() {
-        let launcher = Command::new(std::env::current_exe().expect("the test executable"));
-        return crate::restart::rerun(launcher, module_path!(), name, UNSTARTED_ROLE);
+        let noted = crate::paths::tests::Scratch::new("bounded-unstarted-note");
+        let unbound = noted.0.join("unbound");
+        let mut launcher = Command::new(std::env::current_exe().expect("the test executable"));
+        launcher.env(UNSTARTED_NOTE, &unbound);
+        crate::restart::rerun(launcher, module_path!(), name, UNSTARTED_ROLE);
+        if unbound.exists() {
+            eprintln!(
+                "skipped: this process starts a thread under a process limit of zero, so no reader start failed"
+            );
+        }
+        return;
     }
+    let limit = Duration::from_millis(500);
+    let mut unbound = false;
     for signal in [None, Some(libc::SIGTERM)] {
         let scratch = crate::paths::tests::Scratch::new("bounded-unstarted");
         let marker = scratch.0.join("marker");
@@ -2584,35 +2691,37 @@ fn a_reader_thread_refused_by_the_process_limit_ends_the_capture_by_the_record()
             format!("{NAME}name $$ > \"$m.tmp\" && /bin/mv \"$m.tmp\" \"$m\"; exec /bin/sleep 600");
         let mut held = shell(&script, &marker);
         published(&marker);
-        let (child, _) = guarded(&mut held, &marker);
+        let child = alone(&mut held, &marker);
         let interrupt = Interrupt::new();
         if let Some(signal) = signal {
             interrupt.record(signal);
         }
-        let captured = process_limited(|| {
-            let probe = std::thread::Builder::new().spawn(|| ());
-            match probe {
+        let (bound, captured) = process_limited(|| {
+            let bound = match std::thread::Builder::new().spawn(|| ()) {
                 Ok(started) => {
                     started.join().expect("the probe thread ends");
-                    None
+                    false
                 }
-                Err(_) => Some(super::captured_from(held.child(), WAIT, &interrupt)),
-            }
+                Err(_) => true,
+            };
+            (bound, super::captured_from(held.child(), limit, &interrupt))
         });
-        let Some(captured) = captured else {
-            println!("the process limit did not bind: no reader start failed");
-            return;
-        };
+        unbound |= !bound;
         assert!(
             child.reaped(),
             "{signal:?}: the child {child:?} is reaped before the return"
         );
-        match (signal, captured) {
-            (None, Ok(Err(error))) => assert_eq!(error.raw_os_error(), Some(libc::EAGAIN)),
-            (Some(signal), Err(stop)) => assert_eq!(stop, Interrupted(signal)),
-            (signal, captured) => panic!("{signal:?}: {captured:?}"),
+        match (bound, signal, captured) {
+            (true, None, Ok(Err(error))) => assert_eq!(error.raw_os_error(), Some(libc::EAGAIN)),
+            (false, None, Ok(Ok(None))) => {}
+            (_, Some(signal), Err(stop)) => assert_eq!(stop, Interrupted(signal)),
+            (bound, signal, captured) => panic!("bound {bound}, {signal:?}: {captured:?}"),
         }
         drop(held);
+    }
+    if unbound {
+        let note = std::env::var_os(UNSTARTED_NOTE).expect("the starter names the note");
+        std::fs::File::create_new(note).expect("the note is new");
     }
 }
 
