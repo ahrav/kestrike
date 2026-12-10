@@ -2473,24 +2473,36 @@ fn a_module_witness_of_the_library_above_a_keeper_is_the_library_s() {
 fn an_ordinary_or_asan_ignore_of_a_unit_test_target_is_the_asan_entry_s() {
     let scratch = Top::new();
     assert_eq!(rule(&scratch, super::asan_entry), [""; 0]);
-    for target in ["storage_unit", "failover_unit"] {
+    for (cfg, target) in [
+        ("asan", "storage_unit"),
+        ("asan", "failover_unit"),
+        ("asan", "net_unit"),
+        ("ordinary", "storage_unit"),
+        ("ordinary", "failover_unit"),
+    ] {
+        let id = format!("{target}::a_case_the_sanitizer_skips");
         let scratch = Top::new();
         scratch.edit("scripts/test-registry.json", |registry| {
-            let mut row = first_row(registry, "asan", "kestrike").clone();
+            let from = if cfg == "asan" {
+                "kestrike"
+            } else {
+                "net_unit"
+            };
+            let mut row = first_row(registry, cfg, from).clone();
             set(&mut row, "target", target);
-            set(
-                &mut row,
-                "id",
-                &format!("{target}::a_case_the_sanitizer_skips"),
-            );
+            set(&mut row, "id", &id);
             rows(registry).push(row);
         });
         let loaded = super::load(&scratch.scratch.0);
         let found = match &loaded {
-            Ok(loaded) => shown(&super::asan_entry(loaded).expect("the rule reads its inputs")),
+            Ok(loaded) => {
+                let ignored = super::names(&loaded.declared, &["asan", "ignored", target]);
+                assert!(ignored.contains(&id), "{cfg} {target}: {ignored:?}");
+                shown(&super::asan_entry(loaded).expect("the rule reads its inputs"))
+            }
             Err(error) => vec![shown(&[super::problem_of(error)]).join("")],
         };
-        assert_eq!(found, [""; 0], "{target}");
+        assert_eq!(found, [""; 0], "{cfg} {target}");
     }
 }
 
