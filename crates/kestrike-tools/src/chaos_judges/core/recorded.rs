@@ -20,7 +20,7 @@ use crate::python::try_less;
 use crate::text::{try_format, try_join_str, try_text};
 
 use super::evidence::Evidence;
-use super::forms::try_same_within;
+use super::forms::try_same_within as alike;
 use super::forms::{identity_class_is, try_identity, try_same};
 use super::record::recorded_exit;
 use super::rows::{is_count_key, is_decimal, scenario_counts, scenario_profiles, try_distinct};
@@ -128,9 +128,6 @@ pub fn swept_setup(scenario: &Object, evidence: &Evidence) -> Result<(), Verdict
     // The script's `swept_setup` runs one call below `recorded`, its `agrees` one below that, and
     // `same` encodes 995 nested arrays and objects less the depth of its caller.
     let levels = 994usize.saturating_sub(evidence.frames.recorded);
-    let alike = |left: &Value, right: &Value, levels: usize| {
-        crate::tools::chaos_validate_contract::fallible(|| try_same_within(left, right, levels))
-    };
     let option = |flag: &str| options.get(flag);
     let agrees = |key: &str, flag: &str| -> Result<bool, Verdict> {
         let value = evidence.field(key)?;
