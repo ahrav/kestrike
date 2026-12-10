@@ -1346,6 +1346,7 @@ const DEPENDS: [&str; 2] = [
 const IGNORED: &str = "trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE";
 const UNIGNORED: &str = "trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE";
 const SECOND: &str = "  | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \\";
+const THIRD: &str = "  | grep -v -x -F 'litrs v1.1.0' \\";
 const BUILT: &str = "  cargo test --locked -p kestrike --lib --no-run 2>&1 | built)\"";
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 ";
 const RUN_TAIL: &str = "  storage::device::spdk::hardware_tests::cell::";
@@ -1712,6 +1713,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"regular "$kind/closure.txt""#,
             FILTER,
             SECOND,
+            THIRD,
             r#"  | cmp - "$kind/closure.txt""#,
         ]);
     }
@@ -1836,7 +1838,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     }
     let compared = [
         (SECOND, FILTER),
-        (r#"  | cmp - "$kind/closure.txt""#, SECOND),
+        (THIRD, SECOND),
+        (r#"  | cmp - "$kind/closure.txt""#, THIRD),
     ];
     if !first && (compared.iter()).any(|(line, before)| prior(line) != Some(*before)) {
         return Err("a command stands between a filter and the compare".to_owned());
@@ -1844,7 +1847,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if block.matches(VARIABLE).count() != 3 {
         return Err("the variable stands in another place".to_owned());
     }
-    if block.matches("grep -v").count() != 2 * usize::from(!first) {
+    if block.matches("grep -v").count() != 3 * usize::from(!first) {
         return Err("a filter of the listing stands in another place".to_owned());
     }
     let cargo = |line: &&str| {
@@ -2152,7 +2155,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let listing = "  listing | cmp - \"$kind/closure.txt\"\n";
     let filtered = "  listing | grep -v -x -F 'a line' | cmp - \"$kind/closure.txt\"\n";
     let compare = "  | cmp - \"$kind/closure.txt\"\n";
-    let third = "  | grep -v -x -F 'a line' \\\n  | cmp - \"$kind/closure.txt\"\n";
+    let further = "  | grep -v -x -F 'a line' \\\n  | cmp - \"$kind/closure.txt\"\n";
     let placed = "  mv -T \"$closure\" \"$kind/closure.txt\"\n  mv -T \"$seeded\" \"$kind/start-form.lock\" ||";
     let swapped = "  mv -T \"$seeded\" \"$kind/start-form.lock\"\n  mv -T \"$closure\" \"$kind/closure.txt\" ||";
     let made = "test -e \"$kind/start-form.lock\" || mkdir \"$kind\"\n";
@@ -2178,6 +2181,28 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             false,
             "| grep -v -x -F 'kept-threads",
             "| grep -v -F 'kept-threads",
+            key,
+        ),
+        (later, false, "'litrs v1.1.0'", "'litrs v1.1.1'", key),
+        (
+            later,
+            false,
+            "| grep -v -x -F 'litrs",
+            "| grep -v -F 'litrs",
+            key,
+        ),
+        (
+            later,
+            false,
+            "| grep -v -x -F 'litrs",
+            "| grep -v -x 'litrs",
+            key,
+        ),
+        (
+            later,
+            false,
+            "  | grep -v -x -F 'litrs v1.1.0' \\\n",
+            "",
             key,
         ),
         (
@@ -2273,7 +2298,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             later,
             false,
             compare,
-            third,
+            further,
             "a command stands between a filter",
         ),
         (
@@ -3751,6 +3776,96 @@ fn each_block_checks_the_program_that_cargo_runs_as_its_compiler_whole_directly_
             passed, through,
             "the guard's reads through a plain substitution, the first block: {own}"
         );
+    }
+}
+
+/// The later block's lines from its check of `closure.txt` through its `cmp`, run on stand-in listings
+/// against a stand-in `closure.txt`. The `cmp` passes a listing that holds the kind's lines with any of
+/// the three named lines among them, and it reports where the two differ for a listing that holds a
+/// line differing from a named line in a byte: another version, a feature, a longer name, or a character
+/// where the filter's text holds a dot.
+#[test]
+fn a_later_block_s_filters_take_the_three_named_lines_whole_and_leave_every_other_line_to_the_compare()
+ {
+    let [_, later] = blocks();
+    let (check, compare) = (
+        "regular \"$kind/closure.txt\"\n",
+        "  | cmp - \"$kind/closure.txt\"\n",
+    );
+    let from = later.find(check).expect("the check of the kind's listing");
+    let to = later[from..].find(compare).expect("the compare") + from + compare.len();
+    let script = [
+        "set -e -o pipefail\nkind=\"$PWD\"\nlisted=\"$LISTED\"\n",
+        function(later, "regular"),
+        &later[from..to],
+    ]
+    .concat();
+    let scratch = Scratch::new();
+    let kind = ["anyhow v1.0.105 default,std", "zmij v1.0.23"];
+    std::fs::write(scratch.path().join("closure.txt"), kind.join("\n") + "\n").unwrap();
+    let attribute = "unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)";
+    let supervisor = "kept-threads v0.1.0 (crates/kept-threads) child";
+    let literals = "litrs v1.1.0";
+    let newer = attribute.replace("v0.1.0", "v0.2.0");
+    let rows: [(&str, &[&str], bool); 14] = [
+        ("the kind's lines alone", &[], true),
+        (
+            "the three named lines",
+            &[attribute, supervisor, literals],
+            true,
+        ),
+        ("the attribute's line alone", &[attribute], true),
+        ("the supervisor's line alone", &[supervisor], true),
+        ("the third line alone", &[literals], true),
+        (
+            "the third crate at another version",
+            &["litrs v1.1.1"],
+            false,
+        ),
+        (
+            "the third crate with a feature",
+            &["litrs v1.1.0 check_suffix"],
+            false,
+        ),
+        (
+            "the third line with a longer version",
+            &["litrs v1.1.01"],
+            false,
+        ),
+        (
+            "a longer name that ends in the third crate's",
+            &["xlitrs v1.1.0"],
+            false,
+        ),
+        (
+            "another byte at a dot of the third line",
+            &["litrs v1x1.0"],
+            false,
+        ),
+        ("the third line behind a space", &[" litrs v1.1.0"], false),
+        (
+            "the supervisor with another feature",
+            &["kept-threads v0.1.0 (crates/kept-threads)"],
+            false,
+        ),
+        ("the attribute at another version", &[&newer], false),
+        (
+            "a fourth crate",
+            &[attribute, supervisor, literals, "indoc v2.0.7"],
+            false,
+        ),
+    ];
+    for (row, added, passes) in rows {
+        let mut listed: Vec<&str> = kind.iter().chain(added).copied().collect();
+        listed.sort_unstable();
+        let listed = listed.join("\n");
+        let set = [("LISTED", os(&listed))];
+        let (code, output) = ran(scratch.path(), &script, &set);
+        let differs = output.contains("closure.txt differ: ");
+        match passes {
+            true => assert_eq!((code, output.as_str()), (Some(0), ""), "{row}"),
+            false => assert_eq!((code, differs), (Some(1), true), "{row}: {output}"),
+        }
     }
 }
 

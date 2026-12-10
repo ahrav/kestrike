@@ -739,6 +739,7 @@ depends kept-threads 'libc v0.2.191,loom v0.7.2'
 regular "$kind/closure.txt"
 grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
   | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
+  | grep -v -x -F 'litrs v1.1.0' \
   | cmp - "$kind/closure.txt"
 
 lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
@@ -1029,8 +1030,8 @@ as no pair.
   the kind's directory stands and holds no `start-form.lock`, the block ends at `mkdir`, which refuses a
   directory that stands.
 - The repository tracks `Cargo.lock` at its root. A kind's measured runs are built from one resolved set of
-  the packages the executable links, but for the named lines: `kept-threads` is a library that a later tree's
-  test executable links and the start form's does not. A later build runs every Cargo command with `--locked` under the file
+  the packages the executable links, but for the named lines: `kept-threads` and `litrs` are libraries that a
+  later tree's test executable links and the start form's does not. A later build runs every Cargo command with `--locked` under the file
   its commit tracks, and each read of its checkout ends the block where that file is modified. Beside each
   read the function `locked` holds the file itself: a regular file and no link, whose blob, taken without
   filters, is the commit's. The start
@@ -1074,19 +1075,24 @@ as no pair.
   of the workspace reads alike in every tree, whatever characters the root's path holds. The `sed` cuts the
   mark `(*)` of a package printed before, with the spaces at a line's end. The listing is sorted and its
   repeated lines dropped by their bytes (`LC_ALL=C`), so it reads alike under every locale.
-- A later build prints the SHA-256 of its whole listing and then takes two lines out of it ahead of the `cmp`,
-  each by a whole-line, fixed-text filter of its own:
-  `unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)` and
-  `kept-threads v0.1.0 (crates/kept-threads) child`. They are the two lines a later tree may hold beyond the
-  first build's listing. The first crate is the `#[test]` attribute of the library's unit-test targets. The
-  second is the supervisor that runs one case alone in a child process, taken with the feature `child` alone.
-  Both are dev-dependencies of the library's test targets, which the start commit's manifest does not name.
-  The two lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
-  compares every other line of the listing. Another version, path or feature of either crate leaves a line
-  that neither filter takes, and so does a third crate's line, so the `cmp` ends the build there. A
-  dependency either crate gains is held by the lock file: the listing holds each package once, so a
+- A later build prints the SHA-256 of its whole listing and then takes three lines out of it ahead of the
+  `cmp`, each by a whole-line, fixed-text filter of its own:
+  `unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)`,
+  `kept-threads v0.1.0 (crates/kept-threads) child` and `litrs v1.1.0`. They are the three lines a later tree
+  may hold beyond the first build's listing. The first crate is the `#[test]` attribute of the library's
+  unit-test targets. The second is the supervisor that runs one case alone in a child process, taken with the
+  feature `child` alone. The third is a parser of Rust literals from crates.io, taken with no feature: the
+  test module `net/world_tests/narrate/rules/tests.rs` decodes a string literal with it,
+  `oracle/guard_tests.rs` names it among the crate roots the manifest's dependencies bind, and no file of the
+  cell's directory uses it. All three are dev-dependencies of the library's test targets, which the start
+  commit's manifest does not name.
+  The three lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
+  compares every other line of the listing. Another version, path or feature of one of the three crates
+  leaves a line that no filter takes, and so does a fourth crate's line, so the `cmp` ends the build there. A
+  dependency one of the crates gains is held by the lock file: the listing holds each package once, so a
   dependency on a package it already names with the features it lists, such as `quote`, leaves every line as
-  it stood. Ahead of the filters the function `depends` reads each crate's dependencies as Cargo resolves
+  it stood. Ahead of the filters the function `depends` reads the dependencies of each of the workspace's two
+  crates among the three, `unit-test-attribute` and `kept-threads`, as Cargo resolves
   them under the tracked `Cargo.lock`: one `cargo tree --locked` on the crate, over every target and feature
   and over normal, build and dev edges, so the read is of the lock as Cargo reads it, whatever its spelling.
   It drops the crate's own row and the mark of a repeated row and takes each remaining row once, whole. A row
@@ -1100,9 +1106,16 @@ as no pair.
   resolved them when the set was reviewed. It reads no expected value from the tree's own lock file. The
   block ends where either crate resolves with another row, a package of an allowed name at another version
   or from another source included, and it prints the crate and the rows it read. A crate that the
-  listing does not name is skipped. A change that ends the block here asks a ruling of its own: another
-  version, path or feature of either crate, a third crate's line, or another dependency of either crate,
-  by name, version or source.
+  listing does not name is skipped. `depends` has no row for `litrs`: Cargo 1.99.0 refuses the function's
+  read, a `cargo tree -p litrs` over every feature, for a package outside the workspace
+  (`cannot specify features for packages outside of workspace`). The tracked `Cargo.lock` holds that crate:
+  its entry there names the version 1.1.0, crates.io as the source, a checksum and no dependency, the
+  manifest asks for the version as `=1.1.0`, and every Cargo command of the block runs with `--locked` under
+  that file, which `locked` holds to the commit's blob. At that version the crate takes a dependency through
+  a feature alone, and a feature the crate is taken with stands in its line of the listing, so the filter
+  leaves such a line to the `cmp`. A change that ends the block here asks a ruling of its
+  own: another version, path or feature of one of the three crates, a fourth crate's line, or another
+  dependency of `unit-test-attribute` or `kept-threads`, by name, version or source.
   A kind's first build writes its whole listing as the kind's, and a further
   tree of the start form compares its whole listing with that file.
 - A `cmp` that fails means the later tree's manifests or its tracked lock file change a package of the
