@@ -207,6 +207,27 @@ fn fail_first_write(dev: &mut Device<'_, '_>, lsn: u64) {
     panic!("the block of LSN {lsn} was submitted");
 }
 
+/// Ticks while the metadata is `Open`, at most 256 times, and faults the first `fail` writes of the block of LSN
+/// `lsn` while each is pending. Returns the writes of that block the device saw, none of which preceded the call.
+fn fault_block_writes(dev: &mut Device<'_, '_>, lsn: u64, fail: usize) -> usize {
+    let mut seen = 0;
+    for _ in 0..256 {
+        if dev.volume.metadata_outcome() != MetadataOutcome::Open {
+            break;
+        }
+        tick(&mut dev.volume, &dev.control);
+        let writes: Vec<_> = (submitted(&dev.control, Operation::Write).into_iter())
+            .filter(|&(_, start)| start / IO_UNIT as u64 == DELTA + lsn)
+            .collect();
+        for &(token, _) in writes[seen..].iter().take(fail.saturating_sub(seen)) {
+            dev.control
+                .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+        }
+        seen = writes.len();
+    }
+    seen
+}
+
 /// The shard's store: the record names the predecessor owner with C as standby, the predecessor's first checkpoint
 /// [`named`] at cut 0 and its suffix `own`; the volume record enrolls the predecessor and C under the test layout.
 fn suffix_store(own: Suffix) -> Shared {
@@ -1345,22 +1366,7 @@ fn a_delta_block_that_keeps_failing_ends_the_metadata_after_its_retries() {
     );
     let retries = dev.volume.metadata.retries;
     // Every write of the REMOVE's block is faulted while pending.
-    let (mut faulted, mut seen) = (0, 0);
-    for _ in 0..256 {
-        if dev.volume.metadata_outcome() != MetadataOutcome::Open {
-            break;
-        }
-        tick(&mut dev.volume, &dev.control);
-        let writes: Vec<_> = (submitted(&dev.control, Operation::Write).into_iter())
-            .filter(|&(_, start)| start / IO_UNIT as u64 == DELTA + lsn)
-            .collect();
-        for &(token, _) in &writes[seen..] {
-            dev.control
-                .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-            faulted += 1;
-        }
-        seen = writes.len();
-    }
+    let faulted = fault_block_writes(&mut dev, lsn, usize::MAX);
     assert_eq!(
         faulted,
         retries as usize + 1,
@@ -1373,39 +1379,36 @@ fn a_delta_block_that_keeps_failing_ends_the_metadata_after_its_retries() {
     assert!(storage.is_closed(), "the failed suffix closes admission");
 }
 
-/// At the largest `metadata_retries` a block's writes still end: a block that has failed all but one of the times
-/// its retries allow is written again after its next failure, and the failure after that one, the first past the
-/// retries, ends the metadata `MetadataFailed`, which closes admission.
+/// At the largest `metadata_retries` a block that has failed all but one of the times its retries allow is written
+/// again after its next failure. Where that write persists, the durable prefix passes the block and the metadata
+/// stays `Open` with admission open. Where it fails, that failure is the first past the retries and ends the
+/// metadata `MetadataFailed`, which closes admission.
 #[test]
-fn a_delta_block_at_the_largest_retry_count_ends_the_metadata_on_the_failure_past_its_retries() {
-    let storage = storage(1);
-    let buffers = arena_with(4, 9);
-    let mut dev = tenure(&storage, &buffers, 16);
-    dev.volume.metadata.retries = u32::MAX;
-    dev.volume.metadata.delta_retry.1 = (u32::MAX - 1).into();
-    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
-    // Every write of the INSERT's block, the block of LSN 0, is faulted while pending.
-    let (mut faulted, mut seen) = (0, 0);
-    for _ in 0..256 {
-        if dev.volume.metadata_outcome() != MetadataOutcome::Open {
-            break;
-        }
-        tick(&mut dev.volume, &dev.control);
-        let writes: Vec<_> = (submitted(&dev.control, Operation::Write).into_iter())
-            .filter(|&(_, start)| start / IO_UNIT as u64 == DELTA)
-            .collect();
-        for &(token, _) in &writes[seen..] {
-            dev.control
-                .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-            faulted += 1;
-        }
-        seen = writes.len();
+fn a_delta_block_at_the_largest_retry_count_takes_its_last_retry_and_ends_on_the_failure_past_it() {
+    for (fail, outcome, durable) in [
+        (1, MetadataOutcome::Open, 1),
+        (2, MetadataOutcome::MetadataFailed, 0),
+    ] {
+        let storage = storage(1);
+        let buffers = arena_with(4, 9);
+        let mut dev = tenure(&storage, &buffers, 16);
+        dev.volume.metadata.retries = u32::MAX;
+        dev.volume.metadata.delta_retry.1 = (u32::MAX - 1).into();
+        drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+        // The INSERT's block is the block of LSN 0.
+        let written = fault_block_writes(&mut dev, 0, fail);
+        let durable_at = storage.with_suffix(|log| log.durable()).unwrap();
+        assert_eq!(
+            (
+                written,
+                dev.volume.metadata_outcome(),
+                storage.is_closed(),
+                durable_at
+            ),
+            (2, outcome, outcome != MetadataOutcome::Open, durable),
+            "{fail} failed writes of the block"
+        );
     }
-    assert_eq!(
-        (faulted, dev.volume.metadata_outcome(), storage.is_closed()),
-        (2, MetadataOutcome::MetadataFailed, true),
-        "the block's last retry and no write after it"
-    );
 }
 
 /// After a panic poisons the capture mutex the log closes, its sealed blocks drain to their units and the tick

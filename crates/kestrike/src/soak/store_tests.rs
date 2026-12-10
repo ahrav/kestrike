@@ -707,7 +707,8 @@ fn a_store_opened_on_shared_reach_refuses_a_single_reach_create_and_one_on_singl
     remove(&single);
 }
 
-/// The opens, reads and changes of one directory and of its immediate entries, from an inotify watch.
+/// The opens, reads and changes of one directory and of its immediate entries, from an inotify watch. The watch
+/// asks for every event but the two close events, so a handle opened ahead of the watch adds no event at its close.
 struct Watch(fs::File);
 
 impl Watch {
@@ -715,40 +716,46 @@ impl Watch {
         use std::os::fd::{AsRawFd, FromRawFd};
         // SAFETY: `inotify_init1` takes flags alone and returns a new descriptor or -1.
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        assert!(fd >= 0, "{}", io::Error::last_os_error());
+        if fd < 0 {
+            let refused = io::Error::last_os_error();
+            panic!("{}", crate::bind::fixture::inotify_premise(refused));
+        }
         // SAFETY: `fd` is an open descriptor that this function alone owns.
         let watch = unsafe { fs::File::from_raw_fd(fd) };
         let path = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).unwrap();
+        let mask = libc::IN_ALL_EVENTS & !(libc::IN_CLOSE_WRITE | libc::IN_CLOSE_NOWRITE);
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
-        let added = unsafe {
-            libc::inotify_add_watch(watch.as_raw_fd(), path.as_ptr(), libc::IN_ALL_EVENTS)
-        };
-        assert!(added >= 0, "{}", io::Error::last_os_error());
+        let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), path.as_ptr(), mask) };
+        let failed = io::Error::last_os_error();
+        assert!(added >= 0, "watching {}: {failed}", dir.display());
         Self(watch)
     }
 
-    /// Drains the queue and returns the name each event carries, `.` for an event on the directory itself.
+    /// Drains the queue and returns the name each event carries, `.` for an event that carries none: an event on
+    /// the directory itself, or the kernel's report of a queue that overflowed.
     fn touched(&mut self) -> BTreeSet<String> {
         use std::io::Read;
+        /// The bytes of an event before its name: the watch, the mask, the cookie and the name's length.
         const HEADER: usize = 16;
-        let (mut names, mut buffer) = (BTreeSet::new(), [0_u8; 4096]);
+        let (mut names, mut events) = (BTreeSet::new(), [0_u8; 4096]);
         loop {
-            let read = match self.0.read(&mut buffer) {
+            let read = match self.0.read(&mut events) {
                 Ok(0) => return names,
                 Ok(read) => read,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return names,
                 Err(error) => panic!("{error}"),
             };
-            let mut at = 0;
-            while at < read {
-                let len = buffer[at + HEADER - 4..at + HEADER].try_into().unwrap();
-                let name = &buffer[at + HEADER..at + HEADER + u32::from_ne_bytes(len) as usize];
-                let name = name.split(|&byte| byte == 0).next().unwrap();
+            // The kernel returns whole events, each a header and its name padded with NUL bytes.
+            let mut rest = &events[..read];
+            while let Some((header, after)) = rest.split_first_chunk::<HEADER>() {
+                let [.., l0, l1, l2, l3] = *header;
+                let (name, after) = after.split_at(u32::from_ne_bytes([l0, l1, l2, l3]) as usize);
+                let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
                 names.insert(match name {
                     [] => ".".to_owned(),
                     name => String::from_utf8_lossy(name).into_owned(),
                 });
-                at += HEADER + u32::from_ne_bytes(len) as usize;
+                rest = after;
             }
         }
     }
@@ -757,14 +764,34 @@ impl Watch {
 /// Each entry of a directory by name: its inode, its mode and its bytes.
 type Entries = BTreeMap<String, (u64, u32, Vec<u8>)>;
 
+/// The entries of `dir`, each of which must be a regular file.
 fn entries(dir: &Path) -> Entries {
     let read = |entry: io::Result<fs::DirEntry>| {
         let entry = entry.unwrap();
         let meta = entry.metadata().unwrap();
+        assert!(meta.is_file(), "{:?} is a regular file", entry.path());
         let held = (meta.ino(), meta.mode(), fs::read(entry.path()).unwrap());
         (entry.file_name().into_string().unwrap(), held)
     };
     fs::read_dir(dir).unwrap().map(read).collect()
+}
+
+/// Renames the directory `dir` to the same path with `.aside` appended and makes a directory of mode `mode` under
+/// its name. Returns the path the directory moved to.
+fn set_aside(dir: &Path, mode: u32) -> PathBuf {
+    let aside = PathBuf::from(format!("{}.aside", dir.display()));
+    fs::rename(dir, &aside).unwrap();
+    DirBuilder::new().mode(mode).create(dir).unwrap();
+    fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+    aside
+}
+
+/// Removes the directory `dir` with the files in it.
+fn remove_dir(dir: &Path) {
+    for entry in fs::read_dir(dir).unwrap() {
+        fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
 }
 
 /// A state directory whose store directory was renamed aside, with another directory left under its name.
@@ -780,12 +807,11 @@ struct Replaced {
 
 impl Replaced {
     /// Renames the store directory of `state` aside and makes a private directory under its name that holds
-    /// the bytes of `planted`.
-    fn of(state: &Path, planted: &Entries) -> Self {
-        let (named, aside) = (state.join(STORE_DIR), state.join("soak-store.aside"));
-        fs::rename(&named, &aside).unwrap();
-        DirBuilder::new().mode(0o700).create(&named).unwrap();
-        for (name, (_, _, bytes)) in planted {
+    /// `planted`, each name with its bytes.
+    fn of(state: &Path, planted: &[(&str, &[u8])]) -> Self {
+        let named = state.join(STORE_DIR);
+        let aside = set_aside(&named, 0o700);
+        for (name, bytes) in planted {
             Mappings::write_bytes(&named.join(name), bytes).unwrap();
         }
         let planted = entries(&named);
@@ -798,26 +824,36 @@ impl Replaced {
         }
     }
 
+    /// A control of the watch: opens the directory under the name and each planted entry, and returns the names
+    /// the watch reports for those opens beside the names opened.
+    fn opened(&mut self) -> [BTreeSet<String>; 2] {
+        let dir = fs::File::open(&self.named).unwrap();
+        let files = self.planted.keys().map(|name| self.named.join(name));
+        let files: Vec<_> = files.map(|path| fs::File::open(path).unwrap()).collect();
+        let seen = self.watch.touched();
+        drop((dir, files));
+        let names = self.planted.keys().cloned();
+        [seen, names.chain([".".to_owned()]).collect()]
+    }
+
     /// Removes the directory moved aside with the files in it, then `state` as [`remove`] does.
     fn remove(self, state: &Path) {
-        for entry in fs::read_dir(&self.aside).unwrap() {
-            fs::remove_file(entry.unwrap().path()).unwrap();
-        }
-        fs::remove_dir(&self.aside).unwrap();
+        remove_dir(&self.aside);
         remove(state);
     }
 }
 
 /// A store directory that is renamed aside after its check, with a directory holding an earlier run's records
 /// left under its name, redirects no open. The run takes the session after the last one from the directory the
-/// check opened, a shard create through the run's client writes its records and raises the watermark there, and
-/// no entry of the directory under the name is opened, created or changed.
+/// check opened, a shard create through the run's client writes its records there and raises the watermark in
+/// place, and no entry of the directory under the name is opened, created or changed.
 #[test]
 fn a_store_directory_replaced_behind_its_check_redirects_no_open() {
     let state = state("replaced");
     let mut lock = lock(&state);
+    let store = state.join(STORE_DIR);
     let first = volume_session(&mut lock, "vol-0a").unwrap().epoch().get();
-    let earlier = entries(&state.join(STORE_DIR));
+    let earlier = entries(&store);
     let last = volume_session(&mut lock, "vol-0a").unwrap().epoch().get();
     assert_eq!((first, last), (2, 4), "premise: two runs bumped the record");
     assert_eq!(
@@ -825,9 +861,13 @@ fn a_store_directory_replaced_behind_its_check_redirects_no_open() {
         ["page-1-0", "shard-1", "watermark"],
         "premise: the first run's records"
     );
+    // The watermark file stays open across the run, so no later file takes its inode number.
+    let mark = fs::File::open(store.join("watermark")).unwrap();
+    let marked = fs::read(store.join("watermark")).unwrap();
 
     let (dir, owner) = store_dir(&lock).unwrap();
-    let mut replaced = Replaced::of(&state, &earlier);
+    let planted = earlier.iter().map(|(name, held)| (&**name, &*held.2));
+    let mut replaced = Replaced::of(&state, &planted.collect::<Vec<_>>());
     let volume = VolumeId::new("vol-0a").unwrap();
     let Opened {
         session,
@@ -849,15 +889,25 @@ fn a_store_directory_replaced_behind_its_check_redirects_no_open() {
         (6, Ok(()), BTreeSet::new()),
         "the session follows the last one and nothing reaches the directory under the name"
     );
+    let [seen, opened] = replaced.opened();
+    assert_eq!(seen, opened, "control: the watch reports each open");
     assert_eq!(
         entries(&replaced.named),
         replaced.planted,
         "the planted records stand"
     );
+    let held = entries(&replaced.aside);
     assert_eq!(
-        entries(&replaced.aside).keys().collect::<Vec<_>>(),
+        held.keys().collect::<Vec<_>>(),
         ["page-1-0", "page-2-0", "shard-1", "shard-2", "watermark"],
         "the run's writes stand in the directory its check opened"
+    );
+    // The reload and both raises write the open file in place: the bump raises a mark the table holds, and the
+    // shard create brings one new mark, which finds a free slot.
+    assert_eq!(
+        (held["watermark"].0, held["watermark"].2 != marked),
+        (mark.metadata().unwrap().ino(), true),
+        "the watermark is the file that stood before the run, with the run's marks in it"
     );
     drop(lock);
     replaced.remove(&state);
@@ -871,7 +921,7 @@ fn a_first_run_whose_store_directory_is_replaced_behind_its_check_creates_nothin
     let state = state("replaced-first");
     let lock = lock(&state);
     let (dir, owner) = store_dir(&lock).unwrap();
-    let mut replaced = Replaced::of(&state, &Entries::new());
+    let mut replaced = Replaced::of(&state, &[]);
     let volume = VolumeId::new("vol-0a").unwrap();
     let opened = open_in(dir, owner, &volume, Reach::Shared).map(|opened| opened.session);
     let touched = replaced.watch.touched();
@@ -881,6 +931,8 @@ fn a_first_run_whose_store_directory_is_replaced_behind_its_check_creates_nothin
         (Ok(2), BTreeSet::new()),
         "the first session is taken and nothing reaches the directory under the name"
     );
+    let [seen, opened] = replaced.opened();
+    assert_eq!(seen, opened, "control: the watch reports the open");
     assert_eq!(
         entries(&replaced.named),
         Entries::new(),
@@ -893,4 +945,281 @@ fn a_first_run_whose_store_directory_is_replaced_behind_its_check_creates_nothin
     );
     drop(lock);
     replaced.remove(&state);
+}
+
+/// The first lookup of the watermark reads the held directory. The directory the check opened holds a watermark
+/// with the shard's mark and no shard record, and the directory left under its name holds a watermark with no
+/// mark: the run refuses on the held mark, writes nothing, and opens nothing under the name. A lookup by the name
+/// would read the unmarked watermark and create the shard.
+#[test]
+fn a_marked_watermark_in_the_held_directory_refuses_whatever_watermark_stands_under_the_name() {
+    let state = state("replaced-mark");
+    let mut lock = lock(&state);
+    let store = state.join(STORE_DIR);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    fs::remove_file(store.join("shard-1")).unwrap();
+    let marked = fs::read(store.join("watermark")).unwrap();
+    let unmarked = Watermark::default().encode();
+    assert_ne!(marked, unmarked, "premise: the two watermarks differ");
+
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let mut replaced = Replaced::of(&state, &[("watermark", &unmarked)]);
+    let volume = VolumeId::new("vol-0a").unwrap();
+    let refused = open_in(dir, owner, &volume, Reach::Shared).map(|opened| opened.session.get());
+    let touched = replaced.watch.touched();
+
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("holds its mark"), "{refused}");
+    assert_eq!(touched, BTreeSet::new(), "nothing under the name is opened");
+    let [seen, opened] = replaced.opened();
+    assert_eq!(seen, opened, "control: the watch reports each open");
+    assert_eq!(entries(&replaced.named), replaced.planted);
+    let held = entries(&replaced.aside);
+    assert_eq!(
+        (
+            held.keys().map(|name| &**name).collect::<Vec<_>>(),
+            &held["watermark"].2
+        ),
+        (vec!["page-1-0", "watermark"], &marked),
+        "the refusal creates no shard record and leaves the held watermark's bytes"
+    );
+    drop(lock);
+    replaced.remove(&state);
+}
+
+/// A symbolic link under the shard record's or the watermark's name refuses with its target unopened: the record's
+/// open for reading and its open for writing, the watermark's reload, and the watermark's first lookup while no
+/// shard record stands. Each target is a private file holding the bytes the entry held, so an open that followed
+/// the link would read a valid entry.
+#[test]
+fn a_linked_record_or_watermark_refuses_with_its_target_unopened() {
+    let state = state("linked");
+    let mut lock = lock(&state);
+    let (store, targets) = (state.join(STORE_DIR), state.join("targets"));
+    volume_session(&mut lock, "vol-0a").unwrap();
+    DirBuilder::new().mode(0o700).create(&targets).unwrap();
+    let mut watch = Watch::of(&targets);
+    // Moves the entry's bytes to a private file among the targets and leaves a link to it under the entry's name.
+    let link = |name: &str, watch: &mut Watch| {
+        let (entry, target) = (store.join(name), targets.join(name));
+        Mappings::write_bytes(&target, &fs::read(&entry).unwrap()).unwrap();
+        fs::remove_file(&entry).unwrap();
+        std::os::unix::fs::symlink(&target, &entry).unwrap();
+        assert_ne!(watch.touched(), BTreeSet::new(), "control: the watch sees");
+    };
+    let unlink = |name: &str| fs::rename(targets.join(name), store.join(name)).unwrap();
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let mut local = LocalStore {
+        dir: HeldDir::open(&store).unwrap(),
+        owner: owner(),
+    };
+    let item = local.read(&key).unwrap().expect("the shard record");
+    let exact = Write::Exact {
+        expect: item.version,
+        value: item.value,
+    };
+
+    link("shard-1", &mut watch);
+    let read = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    let written = local.write(&key, &exact);
+    assert_eq!(
+        (read.is_err(), written, watch.touched()),
+        (
+            true,
+            Outcome::NotCommitted(Refusal::Rejected),
+            BTreeSet::new()
+        ),
+        "a linked record: {read:?}"
+    );
+    unlink("shard-1");
+
+    link("watermark", &mut watch);
+    let reload = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    let kept = state.join("shard-1.kept");
+    fs::rename(store.join("shard-1"), &kept).unwrap();
+    let lookup = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    fs::rename(&kept, store.join("shard-1")).unwrap();
+    for refused in [reload, lookup] {
+        let refused = refused.unwrap_err();
+        assert!(refused.starts_with("soak watermark"), "{refused}");
+    }
+    assert_eq!(watch.touched(), BTreeSet::new(), "a linked watermark");
+    drop(fs::File::open(targets.join("watermark")).unwrap());
+    assert_eq!(
+        watch.touched(),
+        BTreeSet::from(["watermark".to_owned()]),
+        "control: the watch reports an open of a target"
+    );
+    unlink("watermark");
+
+    let direct = volume_session(&mut lock, "vol-0a").map(|session| session.epoch().get());
+    assert_eq!(direct, Ok(4), "control: the entries themselves admit a run");
+    drop(lock);
+    remove_dir(&targets);
+    remove(&state);
+}
+
+/// Runs `change` behind `step` of the `store_dir` that `call` makes on this thread.
+fn behind_step<T>(step: Admission, change: impl FnOnce() + 'static, call: impl FnOnce() -> T) -> T {
+    BEHIND.set(Some((step, Box::new(change))));
+    let value = call();
+    assert!(BEHIND.take().is_none(), "premise: {step:?} was reached");
+    value
+}
+
+/// `store_dir` judges the state directory it opened: a directory open to its group that takes the state
+/// directory's name behind the owner lock's rule refuses, and no store directory is created in it or in the
+/// directory the rule admitted.
+#[test]
+fn a_state_directory_replaced_behind_the_rule_refuses_on_the_opened_directory() {
+    let state = state("admit-rule");
+    let lock = lock(&state);
+    let named = state.clone();
+    let refused = behind_step(
+        Admission::Rule,
+        move || drop(set_aside(&named, 0o750)),
+        || store_dir(&lock).map(drop),
+    );
+    let aside = PathBuf::from(format!("{}.aside", state.display()));
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.ends_with("the opened directory differs"),
+        "{refused}"
+    );
+    assert_eq!(
+        [&state, &aside].map(|dir| dir.join(STORE_DIR).exists()),
+        [false, false],
+        "no store directory is created"
+    );
+    fs::remove_dir(&state).unwrap();
+    fs::rename(&aside, &state).unwrap();
+    drop(lock);
+    remove(&state);
+}
+
+/// `store_dir` creates and syncs through the state directory it opened: behind that open and its check, a
+/// private directory takes the state directory's name, and the store directory appears in the directory that was
+/// opened while the directory under the name is neither opened nor changed.
+#[test]
+fn a_state_directory_replaced_behind_its_open_receives_no_store_directory() {
+    let state = state("admit-state");
+    let lock = lock(&state);
+    let watch = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (named, placed) = (state.clone(), watch.clone());
+    let replace = move || {
+        drop(set_aside(&named, 0o700));
+        placed.set(Some(Watch::of(&named)));
+    };
+    let held = behind_step(Admission::State, replace, || store_dir(&lock).map(drop));
+    let aside = PathBuf::from(format!("{}.aside", state.display()));
+    let mut watch = watch.take().expect("the replacement's watch");
+    assert_eq!(
+        (held, watch.touched(), entries(&state)),
+        (Ok(()), BTreeSet::new(), Entries::new()),
+        "nothing reaches the directory under the name"
+    );
+    let made = fs::symlink_metadata(aside.join(STORE_DIR)).unwrap();
+    assert!(made.is_dir() && made.mode() & 0o777 == 0o700);
+    fs::remove_dir(&state).unwrap();
+    fs::rename(&aside, &state).unwrap();
+    drop(lock);
+    remove(&state);
+}
+
+/// `store_dir` judges the store directory it opened and not the directory under its name. A store directory open
+/// to its group refuses though a private directory takes its name behind the open, and a private store directory
+/// is admitted though a directory open to its group takes its name behind the open.
+#[test]
+fn a_store_directory_replaced_behind_its_open_is_judged_as_opened() {
+    for (case, opened, placed) in [("admit-open", 0o750, 0o700), ("admit-shut", 0o700, 0o750)] {
+        let state = state(case);
+        let lock = lock(&state);
+        let store = state.join(STORE_DIR);
+        store_dir(&lock).map(drop).unwrap();
+        fs::set_permissions(&store, fs::Permissions::from_mode(opened)).unwrap();
+        let named = store.clone();
+        let judged = behind_step(
+            Admission::Store,
+            move || drop(set_aside(&named, placed)),
+            || store_dir(&lock).map(drop),
+        );
+        match opened {
+            0o700 => assert_eq!(judged, Ok(()), "{case}"),
+            _ => {
+                let refused = judged.unwrap_err();
+                assert!(
+                    refused.ends_with("is not a private directory of this user"),
+                    "{case}: {refused}"
+                );
+            }
+        }
+        fs::remove_dir(&store).unwrap();
+        fs::rename(PathBuf::from(format!("{}.aside", store.display())), &store).unwrap();
+        drop(lock);
+        remove(&state);
+    }
+}
+
+/// A failed sync of the state directory refuses the run ahead of any record: the sync is the first directory
+/// step the run reaches, its error is the run's refusal, and the store directory holds no entry.
+#[test]
+fn a_failed_sync_of_the_state_directory_refuses_ahead_of_any_record() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let state = state("sync");
+    let mut lock = lock(&state);
+    let failed = Scripted::Errno(libc::EIO);
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::DirectorySync, failed)],
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let refused = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    let reached = SCRIPT.take().expect("the script this case set").reached;
+    assert_eq!(
+        reached,
+        [
+            (RecordStep::DirectoryOpen, None),
+            (RecordStep::DirectorySync, Some(failed))
+        ],
+        "the state directory's sync is the run's first step and its last"
+    );
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.starts_with("soak store: ") && refused.contains("os error 5"),
+        "{refused}"
+    );
+    assert_eq!(entries(&state.join(STORE_DIR)), Entries::new());
+    drop(lock);
+    remove(&state);
+}
+
+/// `HeldDir::at` admits each name the store builds and panics on a name that is not one plain path component,
+/// which would lead out of the held directory or name the directory itself.
+#[test]
+fn a_held_directory_names_one_plain_component() {
+    let state = state("names");
+    let dir = HeldDir::open(&state).unwrap();
+    for name in [
+        "soak-store",
+        "watermark",
+        "shard-1",
+        "page-1-0",
+        "volume-vol-0a",
+    ] {
+        let path = dir.at(name);
+        assert_eq!(
+            (
+                path.file_name(),
+                path.parent()
+                    .map(|held| held.starts_with("/proc/thread-self/fd"))
+            ),
+            (Some(name.as_ref()), Some(true)),
+            "{name}"
+        );
+    }
+    for name in ["", ".", "..", "/x", "../x", "a/b", "a\0b"] {
+        let named = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dir.at(name)));
+        assert!(named.is_err(), "{name:?} names no entry");
+    }
+    remove(&state);
 }

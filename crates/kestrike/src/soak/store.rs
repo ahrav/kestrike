@@ -17,10 +17,17 @@
 //! above the store's next one refuses its bootstrap `StaleSession`.
 //!
 //! HELD-DIRECTORY: [`store_dir`] opens the store directory once, checks the opened directory and returns it as a
-//! [`HeldDir`]. The store and its watermark log name every record, staging file and the watermark through that
-//! descriptor, so each open, create, rename and directory sync reaches the directory the check admitted. After the
-//! directory is renamed, or another directory takes its name, the run keeps reading and writing the directory it
-//! opened and opens no entry of the directory under the name.
+//! [`HeldDir`]. The store client and its watermark log name every record, staging file and the watermark through
+//! that descriptor, so each open, create, rename and directory sync reaches the directory the check admitted. After
+//! the directory is renamed, or another directory takes its name, the client keeps reading and writing the directory
+//! it opened and opens no entry of the directory under the name. The hold covers the client and its log alone: the
+//! receipt's alias check lists the store by its name.
+//!
+//! The owner lock's exclusion and the sessions' uniqueness hold for a store directory that stays under its name in
+//! the locked state directory from the first open through the last use of a client. A later run finds the store by
+//! that name, so it reads no session or label that a client wrote to a directory renamed away from it, and a
+//! directory moved under another state directory is reached under that directory's lock as well. A volume whose
+//! roots hold a session at or above the next run's refuses that run's bootstrap `StaleSession`.
 
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io;
@@ -28,6 +35,7 @@ use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
@@ -62,26 +70,28 @@ const SLOT_HEAD: usize = 8 + 4 + 32;
 /// every byte of the other.
 const SECOND: u64 = (SLOT_HEAD + ITEM_LIMIT).next_multiple_of(64 << 10) as u64;
 
-/// A directory held open by a path descriptor. [`HeldDir::at`] names an entry through the descriptor, so the name
-/// resolves in the directory that was opened whatever its own name links to later.
-pub(super) struct HeldDir(File);
+/// A directory held open by a path descriptor, which every clone shares. [`HeldDir::at`] names an entry through
+/// the descriptor, so the name resolves in the directory that was opened whatever its own name links to later.
+#[derive(Clone)]
+pub(super) struct HeldDir(Arc<File>);
 
 impl HeldDir {
-    /// Opens the directory at `path`. A symbolic link or a non-directory as the final component fails with
-    /// `ELOOP` or `ENOTDIR`. `O_PATH` opens a directory whose mode withholds read permission and gives a
-    /// descriptor that names the directory without reading it; `read(true)` meets the access mode `OpenOptions`
-    /// requires, which the kernel ignores under `O_PATH`.
+    /// Opens the directory at `path` as the device lock opens its directory: a path descriptor of a directory,
+    /// with a symbolic link or a non-directory as the final component failing `ELOOP` or `ENOTDIR`.
     fn open(path: &Path) -> io::Result<Self> {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(path)
-            .map(Self)
+        crate::bind::open_directory(path).map(|held| Self(Arc::new(held)))
     }
 
     /// The path of the entry `name` of this directory through the calling thread's descriptor table. It names
-    /// this directory while this value lives, and `name` must be one path component.
+    /// this directory while a clone of this value lives.
+    ///
+    /// # Panics
+    ///
+    /// When `name` is not one plain path component: empty, `.` or `..`, or holding `/` or a NUL byte. Every caller
+    /// passes a constant or a name built from a typed key, so such a name is a defect of this module.
     fn at(&self, name: &str) -> PathBuf {
+        let plain = !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']);
+        assert!(plain, "{name:?} is not one path component");
         PathBuf::from(format!("/proc/thread-self/fd/{}", self.0.as_raw_fd())).join(name)
     }
 }
@@ -281,21 +291,25 @@ const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzer
 /// 0700 directory of this user, under ancestors only root or this user can write, with a canonical path outside
 /// `/run` and `/var/run`, whose contents survive a reboot. The state directory is then opened once and that
 /// descriptor must be a 0700 directory of this user; the store directory's create, its open and the state
-/// directory's sync go through it. The store directory is created with mode `0o700` when absent, opened once, and
-/// the opened descriptor is required to be a directory, not a symbolic link, owned by this process's user with no
-/// group or other permission bits. The state directory is synced, so the directory's entry is durable before any
-/// record write.
+/// directory's sync go through it. The store directory is created with mode `0o700` when absent and opened once;
+/// the open admits a directory alone, not a symbolic link, and the opened descriptor must be owned by this
+/// process's user with no group or other permission bits. The state directory is synced, so the directory's entry
+/// is durable before any record write.
 fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     let failed = |error: io::Error| format!("soak store: {error}");
     let rule = "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run";
     let owner = lock
         .check_authority_directory()
         .map_err(|error| format!("{rule}: {error:?}"))?;
+    #[cfg(test)]
+    behind(Admission::Rule);
     let state = HeldDir::open(lock.state_dir()).map_err(|error| format!("{rule}: {error}"))?;
     let meta = state.0.metadata().map_err(failed)?;
-    if !meta.is_dir() || meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
+    if meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
         return Err(format!("{rule}: the opened directory differs"));
     }
+    #[cfg(test)]
+    behind(Admission::State);
     let named = state.at(STORE_DIR);
     match DirBuilder::new().mode(0o700).create(&named) {
         Ok(()) => {}
@@ -315,31 +329,61 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
         }
         Err(error) => return Err(failed(error)),
     };
+    #[cfg(test)]
+    behind(Admission::Store);
     let meta = dir.0.metadata().map_err(failed)?;
-    if !meta.is_dir() || meta.uid() != owner || meta.mode() & 0o077 != 0 {
+    if meta.uid() != owner || meta.mode() & 0o077 != 0 {
         return Err(shared());
     }
     Mappings::sync_directory_of(&named).map_err(failed)?;
     Ok((dir, owner))
 }
 
-/// The store's watermark log: a [`FileLog`] whose path names `watermark` through a descriptor of the held store
-/// directory that this value owns, so the path names that directory for as long as the log is in use.
+/// A step of [`store_dir`] behind which a test changes what the directories' names lead to: the owner lock's rule
+/// by name, the state directory's open with its check, and the store directory's open ahead of its check.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Admission {
+    Rule,
+    State,
+    Store,
+}
+
+/// A step and what a test runs once behind it.
+#[cfg(test)]
+pub(super) type Change = (Admission, Box<dyn FnOnce()>);
+
+#[cfg(test)]
+thread_local! {
+    /// The change the next [`store_dir`] on this thread makes behind its step.
+    pub(super) static BEHIND: std::cell::Cell<Option<Change>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn behind(step: Admission) {
+    match BEHIND.take() {
+        Some((at, change)) if at == step => change(),
+        other => BEHIND.set(other),
+    }
+}
+
+/// The store's watermark log: a [`FileLog`] whose path names `watermark` through the held store directory, beside
+/// a clone of that hold, so the path names that directory for as long as the log is in use.
 pub(super) struct HeldLog {
     log: FileLog,
     _dir: HeldDir,
 }
 
 impl HeldLog {
-    /// The log of `watermark` in `dir`, over a duplicate of `dir`'s descriptor.
+    /// The log of `watermark` in `dir`.
     ///
     /// # Errors
     ///
-    /// The duplication's error, or [`FileLog::new`]'s.
+    /// [`FileLog::new`]'s.
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
-        let dir = HeldDir(dir.0.try_clone()?);
         let log = FileLog::new(dir.at("watermark"))?;
-        Ok(Self { log, _dir: dir })
+        let _dir = dir.clone();
+        Ok(Self { log, _dir })
     }
 }
 

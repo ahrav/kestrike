@@ -30,7 +30,7 @@ pub struct VolumeConfig {
     pub read_ahead: u8,
     /// Table slots reserved for metadata commands; attach requires `metadata_commands >= 1`, `read_commands + metadata_commands + report_commands < depth` and a maintenance pool of at least this many buffers, each at least one metadata block long. The attach bootstrap's root probes and RESET writes hold one command at a time, and a warm bootstrap's named-slot and suffix reads hold up to `metadata_commands`. Fill writes hold each of these slots that no staged or outstanding metadata command claims, and a staged command waits for the writes holding its slot to end.
     pub metadata_commands: u32,
-    /// Times a metadata write whose terminal reported `Failed` is resubmitted with the same bytes before the volume records `MetadataFailed` and closes admission; attach requires at least one.
+    /// The retry budget of a RESET root write and of a suffix block: the failed results one such write or block may take and still be written again with the same bytes. Its failed result number `metadata_retries + 1` records `MetadataFailed` and closes admission, for every value up to `u32::MAX`; attach requires at least one. A queue that refuses a submit as full spends nothing, a RESET submit refused for good ends the metadata at once, a suffix block's submit refused for good is one failed result, and a checkpoint-unit command runs once with no retry. A failed RESET write is staged again at once and root writes run outside the recovery I/O share, so this count alone bounds the failed writes of one RESET slot, `1 + metadata_retries` of them.
     pub metadata_retries: u32,
     /// The feed whose coverage positions the storage takes and every root records.
     pub feed: super::super::coverage::FeedContract,
