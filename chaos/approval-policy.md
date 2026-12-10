@@ -27,21 +27,20 @@ request's branch and a new archive built from it.
   "Milestones and Dependencies" (a campaign run uses one archive and a new root) and
   KTD9 (committed statuses); the rest is this contract's proposal, listed for the
   owner.
-- **Stops for the owner.** Each of these waits for the owner's answer, and the loop
-  goes on with work that does not depend on it:
+- **Stops for the owner.** Each of these waits, and the loop goes on with work that
+  does not depend on it. The items on a merge and a ready mark, on the freeze and on
+  an edit under `frozen_paths` each wait for what the item states: no item of this
+  policy adds a stop for the owner to the route of a change to a path under
+  `frozen_paths`, or to "Landing" of `docs/DECISIONS.md` for any other change. Every
+  other item waits for the owner's answer:
   - a merge of a pull request, and marking a pull request ready for review. The loop
-    makes neither. Both wait, in the owner's place, for the campaign that works the
-    pull request's ticket: it marks the pull request ready and lands it as
-    `docs/DECISIONS.md` states under "Landing", and a pull request that changes a
-    path under `frozen_paths` takes, beside that, the route of the item on an edit
-    under `frozen_paths` below. For a pull request that changes no path under
-    `frozen_paths`, the campaign's ready mark rests on the entry of 2026-12-10 under
-    "Guidance" there, which quotes the owner's words and names the campaign's ruling
-    S73: those words give every merge and every ready mark to the campaign. Set at:
-    #297, "Landing and Review Policy" (a pull request opens as a draft);
-    `docs/DECISIONS.md`, "Landing", for how a pull request lands, and, under
-    "Guidance", the entry of 2026-12-10, for the owner's words that give every merge
-    and every ready mark to the campaign;
+    makes neither. A pull request that changes no path under `frozen_paths` is marked
+    ready and merged as `docs/DECISIONS.md` states under "Landing": this policy leaves
+    both acts as that section states them and names who acts by that reference alone.
+    A pull request that changes a path under `frozen_paths` lands as "Landing" states
+    and takes, beside that, the route of the item on an edit under `frozen_paths`
+    below. Set at: #297, "Landing and Review Policy" (a pull request opens as a
+    draft); `docs/DECISIONS.md`, "Landing", for how a pull request lands;
   - a change to an existing issue: the loop adds, edits and deletes no issue comment,
     and an edit or a close of an issue waits for the owner's approval of the exact
     change. Set at: #297, "Landing and Review Policy", which binds
@@ -91,10 +90,10 @@ request's branch and a new archive built from it.
   question, the run id and the receipts it rests on, the options with what each costs
   to undo, and one recommendation. The loop names the stop in its log and continues
   with the next scenario. Set at: this contract's proposal, listed for the owner.
-- **Review.** Each pull request opens as a draft and passes its review lanes before
-  the owner reads it. It is marked ready and merged as the first item of "Stops for
-  the owner" states. Set at: #297, "Landing and Review Policy"; that item, for who
-  marks it ready and who merges it.
+- **Review.** Each pull request opens as a draft and passes its review lanes. It is
+  marked ready and merged as the first item of "Stops for the owner" states, and this
+  item adds no stop for the owner to that. Set at: #297, "Landing and Review Policy";
+  that item, for how it is marked ready and merged.
 - **Findings.** Every broken invariant is reported in the form of
   `docs/agents/simulation.md`, "Report format", with the class, the agreed property
   and its citation. A result that breaks no agreed property is reported under its

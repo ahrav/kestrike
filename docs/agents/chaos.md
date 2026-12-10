@@ -537,11 +537,15 @@ The freeze, who sets a status after it and who runs the harness after the rehear
 ruled: OQ-1 of #297, on the owner's behalf by the owner's delegate, 25 November 2026
 (`chaos/interview.md`, "Ruled for the owner").
 
-- **The freeze commit** is the commit of `main` that merges pull request blotter pull request 2230, on the
+- **The freeze** is the full commit id of each merge into `main` that changes a frozen
+  path, and the record of each such merge names that id as the freeze
+  (`chaos/project.yaml`, `freeze:`; `docs/DECISIONS.md`, "Guidance", the entry of
+  2026-12-10). The ruling on OQ-1 named one such merge by its pull request, on the
   condition that the contract check at that commit, with that commit as the freeze id
   and the build digest of that pull request's archive, prints nothing and renders the
-  claim. The rehearsal ran under a freeze the workstream's lead confirms at review, and
-  every record of it says so.
+  claim; each later merge that changes a frozen path makes the next freeze. The
+  rehearsal ran under a freeze the workstream's lead confirms at review, and every
+  record of it says so.
 - **A status of `held` or `fixed`** is set as a record, as "Statuses" describes: a pull
   request's first lines and its entry in the loop's log give the contract check's exit
   with the freeze id, the build and the run ids, and its merge into `main` sets the
