@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::loss::{CreateError, Provider};
-use kestrike::failover::records::{Layout, VolumeId, delta_blocks};
+use kestrike::failover::records::{Layout, VolumeId};
 use kestrike::failover::zone_loop::config::ZoneBounds;
 use kestrike::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, DetachReply, Witness,
@@ -104,9 +104,12 @@ impl VolumeSpec {
             && key.is_none_or(|key| (1..=2048).contains(&key.len()) && key.is_ascii())
     }
 
+    /// Whether a volume of this spec holds `layout`: `Layout::check_created`
+    /// admits it, the rule the zone configuration holds its replacement
+    /// layout to, and its prefix ends ahead of the volume's last unit.
     fn holds(&self, layout: &Layout) -> bool {
         let units = (u64::from(self.size_gib) << 30) / IO_UNIT as u64;
-        VolumeGeometry::recorded(layout, units).is_ok() && delta_blocks(layout) > 0
+        layout.check_created().is_ok() && VolumeGeometry::recorded(layout, units).is_ok()
     }
 }
 
@@ -182,10 +185,8 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
     /// Sends at most one `CreateVolume` for `token` and `layout`. `create`
     /// returns `CreateError::Unknown` before any request when `token` lies
     /// outside the `ClientToken` form of 1 to 64 ASCII characters, or when
-    /// `holds` refuses `layout`: `Layout::check_floor` refuses it, its
-    /// prefix fills or exceeds a volume of the adapter's `VolumeSpec`, or
-    /// its checkpoint slots leave zero delta blocks, the layout
-    /// `LayoutRefusal::NoDeltaBlock` refuses.
+    /// `holds` refuses `layout`: `Layout::check_created` refuses it, or its
+    /// prefix fills or exceeds a volume of the adapter's `VolumeSpec`.
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
         let sendable = (1..=64).contains(&token.len()) && token.is_ascii();
         if !sendable || !self.spec.holds(&layout) {
