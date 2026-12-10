@@ -1066,6 +1066,15 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
         "{alone}{STORAGE_UNIT}\nrunning 1 test\ntest {TSAN_MOVED} ... ignored\n\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
     );
     let unrun = "reported no passing test result of storage_unit".to_owned();
+    let doc_tests = format!(
+        "{all_skipped}   Doc-tests kestrike\n\nrunning 2 tests\ntest crates/kestrike/src/lib.rs - (line 12) ... ok\n\
+         test crates/kestrike/src/lib.rs - (line 40) ... ok\n\n\
+         test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.30s\n\n"
+    );
+    let twice = format!("{alone}{}{TSAN_MOVED_RESULT}\n", moved_passed());
+    let cut_result = format!(
+        "{alone}{STORAGE_UNIT}\nrunning 1 test\ntest {TSAN_MOVED} ... ok\n\ntest result: ok. 1 passed; 0 fai"
+    );
     let rows = [
         (
             "a failed listing",
@@ -1221,6 +1230,30 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
             "a storage_unit whose tests were all ignored",
             Tsan {
                 run: Some(all_skipped),
+                ..Tsan::default()
+            },
+            unrun.clone(),
+        ),
+        (
+            "a storage_unit that passed no test ahead of a passing doc-test section",
+            Tsan {
+                run: Some(doc_tests),
+                ..Tsan::default()
+            },
+            unrun.clone(),
+        ),
+        (
+            "a storage_unit section with a second result line",
+            Tsan {
+                run: Some(twice),
+                ..Tsan::default()
+            },
+            "reported 2 test results of storage_unit, and one is required".to_owned(),
+        ),
+        (
+            "a storage_unit whose result line is cut",
+            Tsan {
+                run: Some(cut_result),
                 ..Tsan::default()
             },
             unrun,

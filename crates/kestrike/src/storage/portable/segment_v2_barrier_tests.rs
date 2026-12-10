@@ -4,8 +4,6 @@
 //!
 //! The test runs the caller over the synchronized fixture, which yields its generation and decoded body, and over a torn script whose closing header carries a later generation, which yields a retry. The fake host serves every read in program order, so the torn case exercises the attempt's generation check, and the barriers' effect on hardware ordering rests on the scan and the reader's module argument.
 
-// `scripts/scan-barriers.py` reads this module's caller in the library's test
-// executable.
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }

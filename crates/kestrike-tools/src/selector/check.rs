@@ -27,6 +27,7 @@ use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::classes::{SPACE, WORD, compiled};
 use crate::json::{self, Value};
 use crate::python;
+use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, Tokens};
 use crate::text::{Text, text};
 
 const HELP: &str = concat!(
@@ -736,11 +737,17 @@ fn torn_row_record(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     Ok(problems)
 }
 
-fn entries<'a>(value: &'a Value, path: &[&str]) -> Vec<(&'a Text, &'a Value)> {
-    match at(value, path) {
-        Some(Value::Object(object)) => object.iter().map(|(key, value)| (key, value)).collect(),
-        _ => Vec::new(),
+fn members(value: Option<&Value>) -> Option<Vec<(&Text, &Value)>> {
+    match value {
+        Some(Value::Object(object)) => {
+            Some(object.iter().map(|(key, value)| (key, value)).collect())
+        }
+        _ => None,
     }
+}
+
+fn entries<'a>(value: &'a Value, path: &[&str]) -> Vec<(&'a Text, &'a Value)> {
+    members(at(value, path)).unwrap_or_default()
 }
 
 static MOD_OR_FN: LazyLock<Regex> = LazyLock::new(|| {
@@ -1262,6 +1269,203 @@ fn native_chain_judges(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 
 const UNIT_TEST: &str = "macro_rules! unit_test {";
 
+/// `UnitTest` represents a `macro_rules! unit_test` definition selected by [`unit_tests`].
+struct UnitTest {
+    /// Byte offset of `macro_rules` in the source text.
+    start: usize,
+    /// Count of inline modules that enclose the definition; 0 at the file's top level.
+    depth: usize,
+    /// Text between the definition's brackets, with white space removed.
+    rules: String,
+}
+
+/// `handing` returns the `rules` of a `unit_test!` that passes every test to the root macro `name`.
+fn handing(name: &str) -> String {
+    format!("($($test:tt)*)=>{{$crate::{name}!{{$($test)*}}}};")
+}
+
+fn word<'a>(text: &'a str, entry: &Entry) -> &'a str {
+    match entry.kind() {
+        Token::Group { .. } => "",
+        _ => &text[entry.range()],
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Always,
+    Sometimes,
+    Never,
+}
+
+fn direct(tokens: &Tokens, group: usize) -> Vec<(usize, &Entry)> {
+    tokens
+        .direct_entries(Some(group))
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn round(entries: &[(usize, &Entry)], place: usize) -> Option<usize> {
+    entries
+        .get(place)
+        .and_then(|(index, entry)| match entry.kind() {
+            Token::Group {
+                bracket: Bracket::Parenthesis,
+                ..
+            } => Some(*index),
+            _ => None,
+        })
+}
+
+/// `predicates` returns the value of each comma-separated predicate of `entries`. A predicate whose
+/// first entry yields `""` from `word` is `Never`.
+fn predicates(tokens: &Tokens, text: &str, entries: &[(usize, &Entry)]) -> Vec<Held> {
+    let mut found = Vec::new();
+    let mut place = 0;
+    while place < entries.len() {
+        let parts =
+            round(entries, place + 1).map(|inner| predicates(tokens, text, &direct(tokens, inner)));
+        found.push(match (word(text, entries[place].1), parts.as_deref()) {
+            ("all", Some(parts)) if parts.contains(&Held::Never) => Held::Never,
+            ("all", Some(parts)) if parts.iter().all(|part| *part == Held::Always) => Held::Always,
+            ("any", Some(parts)) if parts.contains(&Held::Always) => Held::Always,
+            ("any", Some(parts)) if parts.iter().all(|part| *part == Held::Never) => Held::Never,
+            ("not", Some([Held::Always])) => Held::Never,
+            ("not", Some([Held::Never])) => Held::Always,
+            ("not", Some([Held::Sometimes])) => Held::Sometimes,
+            ("not", Some(_)) | ("false" | "", _) => Held::Never,
+            ("test" | "true", None) => Held::Always,
+            _ => Held::Sometimes,
+        });
+        while place < entries.len() && word(text, entries[place].1) != "," {
+            place += 1;
+        }
+        place += 1;
+    }
+    found
+}
+
+/// `removed` returns true where `entries` hold a `cfg` whose one predicate is `Never`, or a `cfg`
+/// with another count of predicates. `entries` are the content of an attribute, or the attributes
+/// of a `cfg_attr` whose predicate is `Always` or `Sometimes`.
+fn removed(tokens: &Tokens, text: &str, entries: &[(usize, &Entry)]) -> bool {
+    (0..entries.len()).any(|place| {
+        let Some(inner) = round(entries, place + 1) else {
+            return false;
+        };
+        let inner = direct(tokens, inner);
+        let values = predicates(tokens, text, &inner);
+        match word(text, entries[place].1) {
+            "cfg" => !matches!(values[..], [Held::Always | Held::Sometimes]),
+            "cfg_attr" => {
+                let behind = inner
+                    .iter()
+                    .position(|(_, entry)| word(text, entry) == ",")
+                    .map_or(inner.len(), |comma| comma + 1);
+                values.first() != Some(&Held::Never) && removed(tokens, text, &inner[behind..])
+            }
+            _ => false,
+        }
+    })
+}
+
+fn kept_in_tests(tokens: &Tokens, text: &str, attribute: usize) -> bool {
+    !removed(tokens, text, &direct(tokens, attribute))
+}
+
+/// `unit_tests` returns the `macro_rules! unit_test` definitions of `text` in source order. It
+/// selects a definition at the file's top level or in an inline module. It skips a definition where
+/// [`kept_in_tests`] refuses an attribute of the definition, of an enclosing module, or an inner
+/// attribute of the file or of such a module.
+fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
+    if !(text.contains("macro_rules") && text.contains("unit_test")) {
+        return Ok(Vec::new());
+    }
+    let tokens = rust_tokens::read(text).map_err(|refusal| {
+        fault(format!(
+            "{}: line {}: {}",
+            path.display(),
+            refusal.line(),
+            refusal.reason()
+        ))
+    })?;
+    let mut found = Vec::new();
+    let mut scopes = vec![(None, 0)];
+    while let Some((scope, depth)) = scopes.pop() {
+        let Some(entries) = tokens.direct_entries(scope) else {
+            continue;
+        };
+        let entries: Vec<(usize, &Entry)> = entries.collect();
+        let is = |place: usize, expected: &str| {
+            entries
+                .get(place)
+                .is_some_and(|(_, entry)| word(text, entry) == expected)
+        };
+        let group = |place: usize, expected: Bracket| {
+            entries
+                .get(place)
+                .and_then(|(index, entry)| match entry.kind() {
+                    Token::Group { bracket, .. } if *bracket == expected => Some(*index),
+                    _ => None,
+                })
+        };
+        let refused = |place: usize| {
+            group(place, Bracket::Square)
+                .is_some_and(|attribute| !kept_in_tests(&tokens, text, attribute))
+        };
+        if (0..entries.len())
+            .any(|place| is(place, "#") && is(place + 1, "!") && refused(place + 2))
+        {
+            continue;
+        }
+        let kept = |mut end: usize| loop {
+            if end >= 2 && is(end - 2, "#") && group(end - 1, Bracket::Square).is_some() {
+                if refused(end - 1) {
+                    return false;
+                }
+                end -= 2;
+            } else if end >= 1 && matches!(entries[end - 1].1.kind(), Token::DocComment) {
+                end -= 1;
+            } else {
+                return true;
+            }
+        };
+        for (place, (_, entry)) in entries.iter().enumerate() {
+            if is(place, "macro_rules") && is(place + 1, "!") && is(place + 2, "unit_test") {
+                if let Some((_, body)) = entries.get(place + 3)
+                    && let Token::Group { open, close, .. } = body.kind()
+                    && kept(place)
+                {
+                    found.push(UnitTest {
+                        start: entry.range().start,
+                        depth,
+                        rules: text[open + 1..*close].split_whitespace().collect(),
+                    });
+                }
+            } else if is(place, "mod")
+                && let Some(body) = group(place + 2, Bracket::Brace)
+            {
+                let visible = if place >= 2
+                    && is(place - 2, "pub")
+                    && group(place - 1, Bracket::Parenthesis).is_some()
+                {
+                    place - 2
+                } else if place >= 1 && is(place - 1, "pub") {
+                    place - 1
+                } else {
+                    place
+                };
+                if kept(visible) {
+                    scopes.push((Some(body), depth + 1));
+                }
+            }
+        }
+    }
+    found.sort_by_key(|item| item.start);
+    Ok(found)
+}
+
 static MOD_LINE: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?m)^(?:pub(?:\([^)]*\))? )?mod ({WORD}+);")));
 
@@ -1357,8 +1561,6 @@ struct Split {
     library: &'static [(&'static str, &'static str)],
 }
 
-const LIBRARY_HANDED: &str = "($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };";
-
 const FAILOVER: Split = Split {
     module: "failover",
     target: "failover_unit",
@@ -1418,15 +1620,17 @@ impl Split {
     ///   `tests` in the committed inventory list every such cited test.
     fn routing(&self, loaded: &Loaded, named: &BTreeSet<Text>) -> Result<Option<Routing>, Error> {
         let directory = loaded.top.join("crates/kestrike/src").join(self.module);
-        let text = source(&directory.join("mod.rs"))?;
-        let Some((above, below)) = text.split_once(UNIT_TEST) else {
+        let root = directory.join("mod.rs");
+        let text = source(&root)?;
+        let Some(marker) = unit_tests(&root, &text)?
+            .into_iter()
+            .find(|item| item.depth == 0)
+        else {
             return Ok(None);
         };
         let (module, target) = (self.module, self.target);
         let mut problems = Vec::new();
-        let handed =
-            format!("\n    ($($test:tt)*) => {{ $crate::{target}_test! {{ $($test)* }} }};\n}}\n");
-        if !below.starts_with(&handed) {
+        if marker.rules != handing(&format!("{target}_test")) {
             problems.push(text!(
                 "the unit_test! of ",
                 self.root(),
@@ -1435,30 +1639,31 @@ impl Split {
                 "_test!"
             ));
         }
-        if MOD_LINE.is_match(above) {
+        if MOD_LINE.is_match(&text[..marker.start]) {
             problems.push(text!(
                 self.root(),
                 " declares a module above its unit_test!"
             ));
         }
         let own = own_unit_tests(&directory)?;
-        let expected: Vec<String> = self
-            .library
-            .iter()
-            .map(|(file, _)| (*file).to_owned())
-            .collect();
-        if own != expected {
+        let files: Vec<&str> = own.iter().map(|(file, _)| file.as_str()).collect();
+        let expected: Vec<&str> = self.library.iter().map(|(file, _)| *file).collect();
+        if files != expected {
             problems.push(text!(
                 "the modules of ",
                 module,
                 " that define their own unit_test! are ",
-                list_repr(&own),
+                list_repr(&files),
                 ", not ",
                 list_repr(&expected)
             ));
         }
-        for file in own.iter().filter(|file| expected.contains(file)) {
-            if !source(&directory.join(file))?.contains(LIBRARY_HANDED) {
+        let library = handing("library_unit_test");
+        for (file, items) in own
+            .iter()
+            .filter(|(file, _)| expected.contains(&file.as_str()))
+        {
+            if items.iter().any(|item| item.rules != library) {
                 problems.push(text!(
                     "the unit_test! of crates/kestrike/src/",
                     module,
@@ -1616,7 +1821,7 @@ fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     Ok(problems)
 }
 
-fn own_unit_tests(directory: &Path) -> Result<Vec<String>, Error> {
+fn own_unit_tests(directory: &Path) -> Result<Vec<(String, Vec<UnitTest>)>, Error> {
     let mut own = Vec::new();
     let mut pending = vec![directory.to_path_buf()];
     while let Some(at_directory) = pending.pop() {
@@ -1625,18 +1830,16 @@ fn own_unit_tests(directory: &Path) -> Result<Vec<String>, Error> {
                 pending.push(path);
             } else if path.extension().is_some_and(|extension| extension == "rs")
                 && path != directory.join("mod.rs")
-                && source(&path)?.contains(UNIT_TEST)
             {
-                own.push(
-                    path.strip_prefix(directory)
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .into_owned(),
-                );
+                let items = unit_tests(&path, &source(&path)?)?;
+                if !items.is_empty() {
+                    let file = path.strip_prefix(directory).unwrap_or(&path);
+                    own.push((file.to_string_lossy().into_owned(), items));
+                }
             }
         }
     }
-    own.sort();
+    own.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(own)
 }
 
@@ -1692,37 +1895,136 @@ const HARDWARE_PROFILES: &str = "scripts/hardware-profiles.json";
 
 /// `hardware_cases` returns the test IDs the hardware runner starts in the library target's executable:
 /// the `id` of each case under `profiles.*.roles.*.cases` and each package's `case`.
-fn hardware_cases(top: &Path) -> Result<Vec<Text>, Error> {
+fn hardware_cases(top: &Path) -> Result<(Vec<Text>, Vec<Text>), Error> {
     let manifest = document(&top.join(HARDWARE_PROFILES))?;
-    let mut cases = Vec::new();
-    for (_, profile) in entries(&manifest, &["profiles"]) {
-        for (_, role) in entries(profile, &["roles"]) {
-            if let Some(Value::Array(listed)) = at(role, &["cases"]) {
-                cases.extend(listed.iter().filter_map(|case| match at(case, &["id"]) {
-                    Some(Value::String(id)) => Some(id.clone()),
-                    _ => None,
-                }));
+    let (mut cases, mut problems) = (Vec::new(), Vec::new());
+    let profiles = members(at(&manifest, &["profiles"]));
+    if profiles.is_none() {
+        problems.push(text!(HARDWARE_PROFILES, " holds no object of profiles"));
+    }
+    for (profile, body) in profiles.into_iter().flatten() {
+        let Some(roles) = members(at(body, &["roles"])) else {
+            problems.push(text!(
+                "the profile ",
+                profile,
+                " of ",
+                HARDWARE_PROFILES,
+                " holds no object of roles"
+            ));
+            continue;
+        };
+        for (role, body) in roles {
+            let of_role = || {
+                text!(
+                    "the role ",
+                    role,
+                    " of the profile ",
+                    profile,
+                    " of ",
+                    HARDWARE_PROFILES
+                )
+            };
+            let Some(Value::Array(listed)) = at(body, &["cases"]) else {
+                problems.push(text!(of_role(), " holds no list of cases"));
+                continue;
+            };
+            for case in listed {
+                match at(case, &["id"]) {
+                    Some(Value::String(id)) => cases.push(id.clone()),
+                    _ => problems.push(text!(of_role(), " holds a case whose id is no text")),
+                }
             }
         }
     }
-    for (_, package) in entries(&manifest, &["packages", "packages"]) {
-        if let Some(Value::String(case)) = at(package, &["case"]) {
-            cases.push(case.clone());
+    let packages = members(at(&manifest, &["packages", "packages"]));
+    if packages.is_none() {
+        problems.push(text!(HARDWARE_PROFILES, " holds no object of packages"));
+    }
+    for (package, body) in packages.into_iter().flatten() {
+        match at(body, &["case"]) {
+            Some(Value::String(case)) => cases.push(case.clone()),
+            _ => problems.push(text!(
+                "the package ",
+                package,
+                " of ",
+                HARDWARE_PROFILES,
+                " names a case that is no text"
+            )),
         }
     }
-    Ok(cases)
+    Ok((cases, problems))
 }
 
-/// `STORAGE_READERS` identifies files whose `storage::` test paths a lane runs in the library target.
-const STORAGE_READERS: [&str; 4] = [
+/// `STORAGE_TEXTS` lists files that name `storage::` tests for the library target.
+const STORAGE_TEXTS: [&str; 2] = [
     "scripts/rust-lane.sh",
-    "verification/barriers/expected.json",
-    "verification/orderings/expected.json",
     "crates/kestrike-tools/src/quint_check/keyops.rs",
 ];
 
-static STORAGE_TEST: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"\bstorage::{WORD}+(?:::{WORD}+)+")));
+const BARRIERS: &str = "verification/barriers/expected.json";
+
+const ORDERINGS: &str = "verification/orderings/expected.json";
+
+/// Group 1 of `STORAGE_TEST` captures paths whose first segment is `storage`.
+static STORAGE_TEST: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"(?:^|[^:\p{{L}}\p{{N}}_])(storage::{WORD}+(?:::{WORD}+)+)"
+    ))
+});
+
+fn texts(value: Option<&Value>) -> Option<Vec<Text>> {
+    let Some(Value::Array(items)) = value else {
+        return None;
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            Value::String(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `ordering_tests` returns the tests named by the lane entries of the orderings record. It reads
+/// `test` from each entry of a row's `twin` and `tests` from each entry of `kill`, `survives.passed`
+/// and `unrun.needs`. A list, entry, `test` or `tests` of another shape gives `None`.
+fn ordering_tests(record: &Value) -> Option<Vec<Text>> {
+    let Some(Value::Array(rows)) = at(record, &["rows"]) else {
+        return None;
+    };
+    let mut tests = Vec::new();
+    for row in rows {
+        if !matches!(row, Value::Object(_)) {
+            return None;
+        }
+        for list in [
+            &["twin"][..],
+            &["kill"],
+            &["survives", "passed"],
+            &["unrun", "needs"],
+        ] {
+            let entries = match at(row, list) {
+                None => continue,
+                Some(Value::Array(entries)) => entries,
+                Some(_) => return None,
+            };
+            for entry in entries {
+                let Value::Object(entry) = entry else {
+                    return None;
+                };
+                match entry.get("test") {
+                    None => {}
+                    Some(Value::String(test)) => tests.push(test.clone()),
+                    Some(_) => return None,
+                }
+                if let Some(listed) = entry.get("tests") {
+                    tests.extend(texts(Some(listed))?);
+                }
+            }
+        }
+    }
+    Some(tests)
+}
 
 const STORAGE_WITNESSES: [&str; 2] = ["storage", "storage::oracle_custody_tests"];
 
@@ -1733,36 +2035,89 @@ const STORAGE_WITNESSES: [&str; 2] = ["storage", "storage::oracle_custody_tests"
 fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let inventory = &loaded.committed;
     let mut named = library_named(loaded);
-    for (_, model) in entries(inventory, &["loom"]) {
-        if at(model, &["target"]).and_then(string).as_deref() == Some("kestrike") {
-            named.extend(text_list(at(model, &["tests"])));
+    let mut shapes = Vec::new();
+    let mut elsewhere = Vec::new();
+    for (model, entry) in entries(inventory, &["loom"]) {
+        let tests = text_list(at(entry, &["tests"]));
+        match at(entry, &["target"]).and_then(string) {
+            Some(target) if target == "kestrike" => named.extend(tests),
+            target => elsewhere.push((model, target, tests)),
         }
     }
     named.extend(text_list(at(inventory, &["miri", "tests"])));
-    if let Some(Value::Array(controls)) = at(inventory, &["miri", "controls"]) {
-        named.extend(
-            controls
-                .iter()
-                .filter_map(|control| match at(control, &["test"]) {
-                    Some(Value::String(test)) => Some(test.clone()),
-                    _ => None,
-                }),
-        );
+    match at(inventory, &["miri", "controls"]) {
+        Some(Value::Array(controls)) => {
+            for control in controls {
+                match at(control, &["test"]) {
+                    Some(Value::String(test)) => {
+                        named.insert(test.clone());
+                    }
+                    _ => shapes.push(Text::from(
+                        "a control of miri in scripts/test-inventory.json names a test that is no text",
+                    )),
+                }
+            }
+        }
+        _ => shapes.push(Text::from(
+            "miri in scripts/test-inventory.json holds no list of controls",
+        )),
     }
     named.extend(text_list(at(inventory, &["miri_sweep", "tests"])));
-    named.extend(hardware_cases(loaded.top)?);
-    for reader in STORAGE_READERS {
+    let (cases, misshaped) = hardware_cases(loaded.top)?;
+    named.extend(cases);
+    shapes.extend(misshaped);
+    match texts(at(&document(&loaded.top.join(BARRIERS))?, &["callers"])) {
+        Some(callers) => named.extend(callers),
+        None => shapes.push(text!(BARRIERS, " holds no list of callers that are text")),
+    }
+    match ordering_tests(&document(&loaded.top.join(ORDERINGS))?) {
+        Some(tests) => named.extend(tests),
+        None => shapes.push(text!(
+            ORDERINGS,
+            " holds no list of rows whose lane entries name their tests as text"
+        )),
+    }
+    for reader in STORAGE_TEXTS {
         let text = source(&loaded.top.join(reader))?;
         named.extend(
             STORAGE_TEST
-                .find_iter(&text)
-                .map(|found| Text::from(found.as_str())),
+                .captures_iter(&text)
+                .map(|found| Text::from(&found[1])),
         );
     }
     let Some(routing) = STORAGE.routing(loaded, &named)? else {
         return Ok(vec![STORAGE.unmarked()]);
     };
     let mut problems = Vec::new();
+    for (model, target, tests) in &elsewhere {
+        let declared = match target {
+            Some(target) => text!("the target ", target.as_str()),
+            None => Text::from("no target"),
+        };
+        for test in tests
+            .iter()
+            .filter(|test| test.starts_with(&routing.module))
+        {
+            let builds = if routing.builds(test) {
+                "storage_unit"
+            } else {
+                "kestrike"
+            };
+            if target.as_deref() != Some(builds) {
+                problems.push(text!(
+                    "the loom entry ",
+                    *model,
+                    " of scripts/test-inventory.json names ",
+                    declared,
+                    " for ",
+                    test,
+                    ", which the target ",
+                    builds,
+                    " builds"
+                ));
+            }
+        }
+    }
     for key in loaded.registry.rows().iter().map(|row| row.key()) {
         if key.cfg != "ordinary" && key.target == "kestrike" && routing.builds(&key.id) {
             problems.push(text!(
@@ -1806,12 +2161,24 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "storage_unit's tests in scripts/test-inventory.json hold no test beside the ones a record of the workspace job cites",
         ));
     }
-    for list in ["tests", "modules"] {
-        let library = ["ordinary", "kestrike", "required", "kestrike", list];
-        for name in text_list(at(inventory, &library)) {
+    let library = [
+        (
+            "the library's tests",
+            &["ordinary", "kestrike", "required", "kestrike", "tests"][..],
+        ),
+        (
+            "the library's modules",
+            &["ordinary", "kestrike", "required", "kestrike", "modules"],
+        ),
+        (
+            "the library's asan tests",
+            &["asan", "required", "kestrike", "tests"],
+        ),
+    ];
+    for (list, path) in library {
+        for name in text_list(at(inventory, path)) {
             if routing.builds(&text!(name, "::")) {
                 problems.push(text!(
-                    "the library's ",
                     list,
                     " in scripts/test-inventory.json name ",
                     name,
@@ -1820,7 +2187,7 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             }
         }
     }
-    Ok([routing.problems, problems].concat())
+    Ok([routing.problems, shapes, problems].concat())
 }
 
 fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
@@ -1884,7 +2251,7 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "storage::hit_tests or storage::publication_tests builds in another target than its own by crates/kestrike/src/storage",
         ));
     }
-    let (mut kinds, mut net) = (BTreeSet::new(), false);
+    let mut net = false;
     for path in &records {
         let plant = document(path)?;
         let name = path
@@ -1899,7 +2266,7 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             continue;
         };
         let target = match at(&plant, &["target"]) {
-            None | Some(Value::Null) => None,
+            None => None,
             Some(value) => match string(value) {
                 Some(target) => Some(target),
                 None => {
@@ -1909,7 +2276,6 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             },
         };
         let builds = builds_in(&proof);
-        kinds.insert(builds);
         net |= proof.starts_with("net::");
         if target.as_deref() != builds {
             problems.push(text!(
@@ -1919,11 +2285,6 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 proof
             ));
         }
-    }
-    if kinds != BTreeSet::from([None, Some("failover_unit"), Some("storage_unit")]) {
-        problems.push(Text::from(
-            "the store's proofs build in other targets than the library's, failover_unit and storage_unit",
-        ));
     }
     if !net {
         problems.push(Text::from("the store holds no proof of net"));

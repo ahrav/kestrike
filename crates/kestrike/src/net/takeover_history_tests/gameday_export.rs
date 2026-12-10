@@ -479,6 +479,7 @@ fn judgment(files: Files) -> (i32, String, Scratch) {
     }
     let record_path = scratch.0.join("record.json");
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    let built = ONE_BUILD.lock().unwrap_or_else(PoisonError::into_inner);
     let output = output_quiet(
         Command::new("bash")
             .arg(&launcher)
@@ -489,6 +490,7 @@ fn judgment(files: Files) -> (i32, String, Scratch) {
             .arg(&record_path),
     )
     .expect("bash starts the launcher");
+    drop(built);
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let Some(code) = output.status.code() else {
         panic!("the judge ended by {}: {stderr}", output.status);

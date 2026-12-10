@@ -1064,6 +1064,7 @@ TSAN_EXECUTABLES=(
   'kestrike unittests src\/lib\.rs'
   'storage_unit src\/storage_unit\.rs'
 )
+TSAN_PASSED='^test result: ok\. [1-9][0-9]* passed; 0 failed; [0-9]+ ignored; [0-9]+ measured; [0-9]+ filtered out; finished in [0-9]+\.[0-9]+s$'
 TSAN_RACE="ThreadSanitizer: data race"
 TSAN_FRAME=storage::gate::tests::contend
 TSAN_ACCESS="^SUMMARY: $TSAN_RACE .*/storage/gate\.rs:[0-9]+:[0-9]+ "
@@ -1141,8 +1142,15 @@ tsan() {
   [ -z "$reports" ] || fail "the sanitized run wrote reports$reports; see tsan-run/"
   [ "$code" -eq 0 ] || fail "the sanitized run exited $code; see run.txt"
   for executable in "${TSAN_EXECUTABLES[@]}"; do
-    result=$(sed -n "/^ *Running ${executable#* } (/,/^ *Running /{/^test result: ok\. [1-9][0-9]* passed;/p}" "$EVIDENCE/run.txt")
-    [ -n "$result" ] || fail "the sanitized run reported no passing test result of ${executable%% *}; see run.txt"
+    result=$(awk "
+      /^ *(Running|Doc-tests) / { inside = /^ *Running ${executable#* } \\(/; next }
+      inside && /^test result:/ { lines++; result = \$0 }
+      END { if (lines == 1) print result; else if (lines) print lines }" "$EVIDENCE/run.txt")
+    case $result in
+      [0-9]*) fail "the sanitized run reported $result test results of ${executable%% *}, and one is required; see run.txt" ;;
+    esac
+    [[ $result =~ $TSAN_PASSED ]] \
+      || fail "the sanitized run reported no passing test result of ${executable%% *}; see run.txt"
     results+=("${executable%% *} $result")
   done
   grep -qxF "test $TSAN_POSITIVE ... ok" "$EVIDENCE/run.txt" \

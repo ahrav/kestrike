@@ -43,10 +43,14 @@ block device.
   not exercise these contracts. Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover` or `net` that defines its own
-  `unit_test!`: `check` holds those names and modules to the test target
-  that builds them, and the pre-push hook starts it for neither change.
-  `admit` runs on Linux alone: from another host,
-  run it on a Linux host before the push. `check` runs the selector's rules and none of
+  `unit_test!`. `check` holds each such case under `storage::` to the
+  library's test target, holds the modules of `storage` and of `failover`
+  that define their own `unit_test!` to its lists of them, and requires in
+  the inventory's entries of `storage_unit`, `failover_unit` and `net_unit`
+  each test of that target a `workspace` record cites; the pre-push hook
+  starts it for neither change.
+  `check` and `admit` run on Linux alone: from another host,
+  run them on a Linux host before the push. `check` runs the selector's rules and none of
   its library's cases, which compare the inventory with the sources: after a
   change to the inventory or under `crates/kestrike-tools/src/selector/`, also
   run
