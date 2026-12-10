@@ -770,6 +770,7 @@ fn a_plant_that_names_another_target_than_its_proof_s_is_a_problem() {
             "storage::readiness::authority_model::a_case",
             Some("storage_unit"),
         ),
+        ("g-net-moved", "net::put_tests::a_case", Some("net_unit")),
     ] {
         fs::create_dir_all(store.join(name)).expect("the plant's directory is made");
         let target = target.map_or(String::new(), |target| {
@@ -1470,61 +1471,183 @@ fn a_miri_row_whose_id_holds_a_lone_surrogate_finds_its_ordinary_twin() {
     assert_eq!(rule(&scratch, super::miri_classes), Vec::<String>::new());
 }
 
-fn selected(text: &str) -> Vec<(usize, String)> {
+fn selected(text: &str) -> Vec<(String, bool, bool, bool)> {
     super::unit_tests(Path::new("a.rs"), text)
         .expect("the text reads")
         .into_iter()
-        .map(|item| (item.depth, item.rules))
+        .map(|item| {
+            assert_eq!(item.rules, "()=>{};");
+            (
+                item.modules.join("::"),
+                item.ordinary,
+                item.loom,
+                item.leads,
+            )
+        })
         .collect()
 }
 
 #[test]
-fn unit_tests_selects_the_definitions_a_test_build_compiles() {
+fn unit_tests_reads_each_definition_s_module_its_builds_and_its_place() {
     const ITEM: &str = "macro_rules! unit_test { () => {}; }";
-    let rules = "()=>{};".to_owned();
-    for (text, depth) in [
-        (ITEM.to_owned(), 0),
-        (format!("#[cfg(test)]\n{ITEM}"), 0),
+    let rows: [(String, &str, bool, bool, bool); 28] = [
+        (ITEM.to_owned(), "", true, true, true),
+        (format!("#[cfg(test)]\n{ITEM}"), "", true, true, true),
         (
             format!("/// A line.\n#[cfg(test)]\n#[allow(unused_macros)]\n{ITEM}"),
-            0,
+            "",
+            true,
+            true,
+            true,
         ),
-        (format!("#![cfg(test)]\n{ITEM}"), 0),
-        (
-            format!("#[cfg(all(test, feature = \"absent\"))]\n{ITEM}"),
-            0,
-        ),
-        (format!("#[cfg(any(loom, not(test)))]\n{ITEM}"), 0),
+        (format!("#![cfg(test)]\n{ITEM}"), "", true, true, true),
         (
             format!("#[cfg_attr(test, allow(unused_macros))]\n{ITEM}"),
-            0,
+            "",
+            true,
+            true,
+            true,
         ),
-        (format!("#[cfg_attr(not(test), cfg(any()))]\n{ITEM}"), 0),
+        (
+            format!("#[cfg_attr(not(test), cfg(any()))]\n{ITEM}"),
+            "",
+            true,
+            true,
+            true,
+        ),
+        (format!("fn helper() {{}}\n{ITEM}"), "", true, true, true),
+        (
+            format!("#[cfg(test)]\nmod tests {{\n    {ITEM}\n}}"),
+            "tests",
+            true,
+            true,
+            true,
+        ),
+        (
+            format!("pub(crate) mod tests {{ {ITEM} }}"),
+            "tests",
+            true,
+            true,
+            true,
+        ),
+        (
+            format!("mod outer {{ pub mod inner {{ {ITEM} }} }}"),
+            "outer::inner",
+            true,
+            true,
+            true,
+        ),
+        (format!("#[cfg(loom)]\n{ITEM}"), "", false, true, true),
+        (
+            format!("#[cfg(any(loom, not(test)))]\n{ITEM}"),
+            "",
+            false,
+            true,
+            true,
+        ),
         (
             format!("#[cfg(all(test, loom))]\nmod authority_model {{ {ITEM} }}"),
-            1,
+            "authority_model",
+            false,
+            true,
+            true,
         ),
-        (format!("#[cfg(test)]\nmod tests {{\n    {ITEM}\n}}"), 1),
-        (format!("pub(crate) mod tests {{ {ITEM} }}"), 1),
-        (format!("mod outer {{ pub mod inner {{ {ITEM} }} }}"), 2),
-    ] {
-        assert_eq!(selected(&text), [(depth, rules.clone())], "{text}");
+        (format!("#[cfg(not(loom))]\n{ITEM}"), "", true, false, true),
+        (
+            format!("#[cfg_attr(loom, allow(unused_macros), cfg(not(test)))]\n{ITEM}"),
+            "",
+            true,
+            false,
+            true,
+        ),
+        (
+            format!("#[cfg(all(test, feature = \"absent\"))]\n{ITEM}"),
+            "",
+            false,
+            false,
+            true,
+        ),
+        (
+            format!("#[cfg(target_os = \"linux\")]\n{ITEM}"),
+            "",
+            false,
+            false,
+            true,
+        ),
+        (format!("#[cfg(not(test))]\n{ITEM}"), "", false, false, true),
+        (format!("#[cfg(any())]\n{ITEM}"), "", false, false, true),
+        (format!("#[cfg(false)]\n{ITEM}"), "", false, false, true),
+        (
+            format!("#[cfg(test, loom)]\n{ITEM}"),
+            "",
+            false,
+            false,
+            true,
+        ),
+        (
+            format!("#[cfg_attr(test, cfg(any()))]\n{ITEM}"),
+            "",
+            false,
+            false,
+            true,
+        ),
+        (
+            format!("#[cfg(test)]\n#[cfg(not(test))]\n{ITEM}"),
+            "",
+            false,
+            false,
+            true,
+        ),
+        (
+            format!("#![cfg(not(test))]\n{ITEM}"),
+            "",
+            false,
+            false,
+            true,
+        ),
+        (
+            format!("#[cfg(not(test))]\nmod tests {{ {ITEM} }}"),
+            "tests",
+            false,
+            false,
+            true,
+        ),
+        (
+            format!("mod tests {{\n    #![cfg(not(test))]\n    {ITEM}\n}}"),
+            "tests",
+            false,
+            false,
+            true,
+        ),
+        (format!("mod before;\n{ITEM}"), "", true, true, false),
+        (
+            format!("#[tokio::test]\nasync fn early() {{}}\n{ITEM}"),
+            "",
+            true,
+            true,
+            false,
+        ),
+    ];
+    for (text, modules, ordinary, loom, leads) in rows {
+        assert_eq!(
+            selected(&text),
+            [(modules.to_owned(), ordinary, loom, leads)],
+            "{text}"
+        );
     }
+    assert_eq!(
+        selected(&format!(
+            "#[test]\nfn early() {{}}\nmod tests {{ {ITEM} }}\n{ITEM}"
+        )),
+        [
+            ("tests".to_owned(), true, true, true),
+            (String::new(), true, true, false)
+        ]
+    );
     for text in [
         format!("// {ITEM}"),
         format!("/* {ITEM} */"),
         format!("const TEXT: &str = \"{ITEM}\";"),
-        format!("#[cfg(not(test))]\n{ITEM}"),
-        format!("#[cfg(any())]\n{ITEM}"),
-        format!("#[cfg(false)]\n{ITEM}"),
-        format!("#[cfg(all(not(test), loom))]\n{ITEM}"),
-        format!("#[cfg(test, loom)]\n{ITEM}"),
-        format!("#[cfg_attr(test, cfg(any()))]\n{ITEM}"),
-        format!("#[cfg_attr(loom, allow(unused_macros), cfg(not(test)))]\n{ITEM}"),
-        format!("#[cfg(test)]\n#[cfg(not(test))]\n{ITEM}"),
-        format!("#![cfg(not(test))]\n{ITEM}"),
-        format!("#[cfg(not(test))]\nmod tests {{ {ITEM} }}"),
-        format!("mod tests {{\n    #![cfg(not(test))]\n    {ITEM}\n}}"),
         format!("fn holder() {{ {ITEM} }}"),
         "macro_rules! other_test { () => {}; }".to_owned(),
     ] {
@@ -1547,6 +1670,11 @@ fn a_keeper_whose_unit_test_stands_in_a_comment_or_under_a_cfg_that_removes_it_i
             "churn_tests.rs",
             super::UNIT_TEST.to_owned(),
             format!("#[cfg(not(test))]\n{}", super::UNIT_TEST),
+        ),
+        (
+            "writable_tests.rs",
+            super::UNIT_TEST.to_owned(),
+            format!("#[cfg(feature = \"absent\")]\n{}", super::UNIT_TEST),
         ),
     ] {
         let scratch = Top::new();
@@ -1782,4 +1910,116 @@ fn a_loom_entry_whose_target_differs_from_the_one_that_builds_its_tests_is_a_pro
             .all(|line| line.starts_with("the loom entry ") || line.ends_with(NO_LANE)),
         "{found:?}"
     );
+}
+
+const KEEPER: &str = "macro_rules! unit_test {\n    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };\n}\n";
+
+fn keeper_problem(words: &str) -> String {
+    format!("the unit_test! of crates/kestrike/src/storage/lookup_tests.rs{words}")
+}
+
+#[test]
+fn a_keeper_s_unit_test_in_another_module_behind_a_test_or_defined_twice_is_a_problem() {
+    let rows = [
+        (
+            format!("mod inner {{\n{KEEPER}}}\n"),
+            " stands in another module than the one whose tests it keeps",
+        ),
+        (
+            format!("#[test]\nfn early() {{}}\n{KEEPER}"),
+            " stands behind a module or a test of its module",
+        ),
+        (
+            format!("mod early;\n{KEEPER}"),
+            " stands behind a module or a test of its module",
+        ),
+        (
+            format!("{KEEPER}{KEEPER}"),
+            " is one of several in its file",
+        ),
+    ];
+    for (to, words) in rows {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        replace_in(&storage.join("lookup_tests.rs"), KEEPER, &to);
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [keeper_problem(words)],
+            "{to}"
+        );
+    }
+}
+
+const LOOM_ALONE: &str = " of storage that a lane runs in the library's target by name builds there in the Loom build alone";
+
+#[test]
+fn a_keeper_the_loom_build_alone_compiles_keeps_the_loom_tests_alone() {
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    replace_in(
+        &storage.join("lookup_tests.rs"),
+        KEEPER,
+        &format!("#[cfg(loom)]\n{KEEPER}"),
+    );
+    let found = rule(&scratch, super::storage_unit_cited);
+    assert!(
+        !found.is_empty()
+            && found.iter().all(|line| {
+                line.starts_with("the test storage::lookup_tests::") && line.ends_with(LOOM_ALONE)
+            }),
+        "{found:?}"
+    );
+    let scratch = Top::new();
+    let stray = "storage::readiness::authority_model::a_case_no_loom_entry_names";
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(inventory, &["miri_sweep", "tests"], stray);
+    });
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [format!("the test {stray}{LOOM_ALONE}")]
+    );
+}
+
+#[test]
+fn a_name_in_a_comment_of_the_lane_script_or_of_the_keyops_driver_is_no_name_a_lane_runs() {
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    for (file, comment) in [
+        ("scripts/rust-lane.sh", "# storage::churn_tests::a_name\n"),
+        (
+            "scripts/rust-lane.sh",
+            "  # A lane runs storage::churn_tests::a_name here.\n",
+        ),
+        (
+            "crates/kestrike-tools/src/quint_check/keyops.rs",
+            "// storage::churn_tests::a_name\n",
+        ),
+        (
+            "crates/kestrike-tools/src/quint_check/keyops.rs",
+            "/* \"storage::churn_tests::a_name\" */\n",
+        ),
+    ] {
+        let scratch = Top::new();
+        with_storage(&scratch);
+        scratch.edit("scripts/test-registry.json", |registry| {
+            rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
+        });
+        let path = scratch.scratch.0.join(file);
+        let text = fs::read_to_string(&path).expect("the file reads");
+        fs::write(&path, format!("{text}{comment}")).expect("the file is written");
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            std::slice::from_ref(&unnamed),
+            "{file}: {comment}"
+        );
+        let named = match file {
+            "scripts/rust-lane.sh" => "TSAN_EXTRA=storage::churn_tests::a_name\n",
+            _ => "const EXTRA: &str = \"storage::churn_tests::a_name\";\n",
+        };
+        fs::write(&path, format!("{text}{named}")).expect("the file is written");
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [""; 0],
+            "{file}: {named}"
+        );
+    }
 }
