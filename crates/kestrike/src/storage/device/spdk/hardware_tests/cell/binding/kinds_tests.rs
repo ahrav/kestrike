@@ -2308,6 +2308,7 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
                 "the owner's read" => &kernel_read,
                 _ => &scripted,
             },
+            stop_asked: &|| false,
         };
         let parting = (handed.cell.lock(), Some(1_000_000));
         let clean = hand.parted(
@@ -2339,6 +2340,57 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
         if row == "no answer" {
             assert!(asked.len() > 1, "{row}: the read is polled");
         }
+    }
+}
+
+/// The owner's hand-back gives its release the span of a parting for the wait behind the release's own bind: seven sixteenths of the limit, half of it less one sixteenth. Where the unit's stop is already requested it gives no time, so the release reads the identity once.
+#[test]
+fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_request() {
+    use super::super::super::commands::Hand;
+    use super::super::super::exercise::{record_name, start_record};
+    use super::super::super::state as files;
+    let _quiet = spawn_quiet();
+    for (asked, left) in [(false, "7000 ms"), (true, "0 ms")] {
+        let handed = Handed::new();
+        let state = &handed.cell.state;
+        let mut base = handed.cell.inputs("nvme1n1").base();
+        base.limit_s = 16;
+        let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
+        files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+        let unbound = || panic!("a hand-back binds nothing");
+        let told = Unbinding {
+            kind: &handed.local,
+            bind: &unbound,
+            steps: std::cell::RefCell::default(),
+        };
+        let now = std::cell::Cell::new(0u64);
+        let clock = || {
+            now.set(now.get() + 100_000);
+            Some(now.get())
+        };
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: LOCAL_SERIAL,
+            binder: &told,
+            early: false,
+            clock: &clock,
+            read: &|_: &dyn Reads, _: &str, _: &Recorded| Some("ok".to_owned()),
+            stop_asked: &|| asked,
+        };
+        hand.back(handed.cell.lock(), Some(&handed.recorded), false);
+        let steps = told.steps.take();
+        assert_eq!(
+            steps,
+            [format!("release_under with {left} left")],
+            "{asked}"
+        );
+        let back = handed.device();
+        assert_eq!(
+            (back.0, back.2.as_str()),
+            (None, "\n"),
+            "{asked}: the release"
+        );
     }
 }
 
@@ -3007,7 +3059,8 @@ impl Owner for Unbinding<'_> {
         whole: Option<&Recorded>,
         left: super::super::super::measure::Left<'_>,
     ) -> Result<Recorded, String> {
-        self.steps.borrow_mut().push("release_under".to_owned());
+        let left_ms = left().as_millis();
+        (self.steps.borrow_mut()).push(format!("release_under with {left_ms} ms left"));
         self.kind.release_under(lock, serial, whole, left)
     }
 

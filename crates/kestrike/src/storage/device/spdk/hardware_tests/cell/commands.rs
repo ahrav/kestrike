@@ -816,12 +816,16 @@ pub(crate) struct Hand<'a> {
     pub(crate) clock: &'a dyn Fn() -> Option<u64>,
     /// The read of a released record's block node: `kernel_read` in the owner.
     pub(crate) read: &'a dyn Fn(&dyn Reads, &str, &Recorded) -> Option<String>,
+    /// Whether the unit's stop was requested: `Serving::requested` in the owner.
+    pub(crate) stop_asked: &'a dyn Fn() -> bool,
 }
 
 impl Hand<'_> {
-    /// `whole` carries the admission record when the owner has one. The release's wait behind its own bind takes the
-    /// span of a parting, which ends ahead of the unit's stop timeout, and the node wait's window opens at the clock's
-    /// first reading after `release_under` returns.
+    /// `whole` carries the admission record when the owner has one. The hand-back holds no reading of a stop
+    /// request. Its release's wait behind its own bind takes no time where the stop is already requested when the
+    /// wait opens, and the span of a parting otherwise, which a stop timeout that starts behind the wait's opening
+    /// outlasts. The node wait's window of one whole limit opens at the clock's first reading after `release_under`
+    /// returns.
     pub(crate) fn back(&self, lock: OwnerLock, whole: Option<&Recorded>, took: bool) {
         let (dir, host) = (self.base.state.as_path(), self.binder.host());
         let held = || {
@@ -832,8 +836,12 @@ impl Hand<'_> {
         };
         returned(dir, self.ordinal, lock, held, |lock| {
             let (mut opened, mut now) = (|| (self.clock)(), || (self.clock)());
-            let span =
-                || Duration::from_micros(parting_end(Some(0), self.base.limit_s).unwrap_or(0));
+            let span = || match (self.stop_asked)() {
+                true => Duration::ZERO,
+                false => {
+                    Duration::from_micros(parting_end(Some(0), self.base.limit_s).unwrap_or(0))
+                }
+            };
             let released = released_then(
                 || (self.binder).release_under(lock, self.serial, whole, &span),
                 || window(&mut opened, self.base.limit_s).unwrap_or(0),
@@ -1202,6 +1210,7 @@ fn tenure(
         early: no_iommu_allowed(),
         clock: &clock_us,
         read: &kernel_read,
+        stop_asked: &Serving::requested,
     };
     let binding = (binder.host().instance_and_boot())
         .ok_or_else(|| Refused::new("host"))
