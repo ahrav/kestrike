@@ -1712,8 +1712,17 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
     let unbind = drivers.join("vfio-pci/unbind");
     let kernel_unbind = drivers.join("nvme/unbind");
     let sibling = handed.attribute.with_file_name("reset");
-    for (path, value) in [(&unbind, OTHER_BDF), (&kernel_unbind, BDF), (&sibling, BDF)] {
+    let address = "the write names another address than the record's";
+    let file = "the write names another control file than the release's two";
+    let rows = [
+        (&unbind, OTHER_BDF, address),
+        (&kernel_unbind, BDF, file),
+        (&sibling, BDF, file),
+    ];
+    for (path, value, why) in rows {
         assert_eq!(refused(path, value), elsewhere, "{path:?}");
+        let told = found.write(path, value).unwrap_err().to_string();
+        assert_eq!(told, why, "{path:?}");
         assert!(!path.exists(), "{path:?}");
     }
     assert_eq!(refused(&unbind, BDF), Ok(()));
@@ -2105,6 +2114,60 @@ fn a_release_refuses_with_its_record_where_the_recorded_device_shows_at_no_poll_
     assert_eq!(next.as_ref(), Ok(&handed.recorded));
     let back = handed.device();
     assert_eq!((back.0, back.2.as_str()), (None, "\n"));
+}
+
+/// A record whose saved override is a text is released with that text as the function's override, and the guard over that record passes no other value for a function on the kernel driver.
+#[test]
+fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no_other_value() {
+    use crate::bind::Kernel;
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    let saved = changed(&Record::local().approved_on(&handed.cell.host), |nvme| {
+        nvme.original_override = Some("pci-stub".to_owned());
+    });
+    saved.write(&handed.cell.state);
+    let lock = handed.cell.lock();
+    let (saved, current) = (handed.local).held(&lock, saved.pair()).unwrap().unwrap();
+    assert!(current && saved != handed.recorded);
+    drop(lock);
+    let guard = super::Restoring::of(&handed.local, &saved, SysfsKernel);
+    for value in ["\n", "nvme", "pci-stubs"] {
+        let refused = guard.write(&handed.attribute, value).unwrap_err();
+        assert_eq!(refused.to_string(), UNFIT, "{value:?}");
+        assert_eq!(handed.device().2, "(null)\n", "{value:?}");
+    }
+    let released = freed(|| handed.local.release(LOCAL_SERIAL, None));
+    assert_eq!(released.as_ref(), Ok(&saved));
+    let back = handed.device();
+    assert_eq!((back.0, back.2.as_str()), (None, "pci-stub"));
+}
+
+/// The read ahead of the owner's serve and of stop's first unit stop needs the host's instance: with that identity unread it refuses a record it would otherwise admit and leaves the record's bytes in place.
+#[test]
+fn the_unlocked_read_refuses_a_record_where_the_host_s_identity_is_unread() {
+    let handed = Handed::new();
+    let before = handed.cell.record();
+    let read = || handed.local.recorded_serial();
+    assert_eq!(read(), Ok(Some(LOCAL_SERIAL.to_owned())));
+    let identity = handed.cell.host.sys().join("devices/virtual/dmi/id");
+    std::fs::remove_file(identity.join("board_asset_tag")).unwrap();
+    assert_eq!(read(), Err("the host's identity".to_owned()));
+    assert!(before.is_some() && handed.cell.record() == before);
+}
+
+/// A driver link that cannot be read ends a release at the product's check of the recorded function, ahead of the guard's first write: the record, the state directory and the override stand.
+#[test]
+fn a_release_over_a_driver_link_that_cannot_be_read_is_refused_with_nothing_written() {
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    handed.relinked(None);
+    std::fs::write(handed.attribute.with_file_name("driver"), "").unwrap();
+    let before = (handed.device(), listing(&handed.cell.state));
+    let refused = freed(|| handed.local.release(LOCAL_SERIAL, Some(&handed.recorded)));
+    let refused = refused.unwrap_err();
+    assert!(refused.starts_with("release: NotRecorded("), "{refused}");
+    assert_eq!((handed.device(), listing(&handed.cell.state)), before);
+    assert!(!handed.control("nvme/bind").exists());
 }
 
 #[test]

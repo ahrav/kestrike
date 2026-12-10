@@ -7608,6 +7608,14 @@ fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_
         planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
         refused_as("release: the admitted serial: Duplicate");
         std::fs::remove_dir_all(class.join("nvme3")).unwrap();
+        if include_str!("binding.rs") != include_str!("binding_start.rs") {
+            let aside = bound.host.sys().join("aside");
+            std::fs::rename(&class, &aside).unwrap();
+            std::fs::write(&class, "").unwrap();
+            refused_as("release: the admitted serial: Unverifiable(\"controllers\")");
+            std::fs::remove_file(&class).unwrap();
+            std::fs::rename(&aside, &class).unwrap();
+        }
 
         std::fs::remove_dir_all(class.join("nvme2")).unwrap();
         assert_eq!(bound.host.resolved(SERIAL), Err("NotFound".to_owned()));
@@ -7884,6 +7892,36 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     stated(&bound.host, "nvme1", SERIAL);
     fresh.written(&bound.restored, RESTORED).unwrap();
     assert_eq!(std::fs::read_to_string(&bound.restored).unwrap(), RESTORED);
+
+    let another = "the recorded address holds another volume than the recorded one";
+    let held_back = |row: &str| {
+        std::fs::write(&bound.restored, UNRESTORED).unwrap();
+        let found = Restoring::of(&bound.host, &bound.recorded);
+        let refused = found.written(&bound.restored, RESTORED).expect_err(row);
+        assert_eq!(refused.to_string(), another, "{row}");
+        assert_eq!(
+            bound.overrides(),
+            overrides(UNRESTORED, UNRESTORED),
+            "{row}"
+        );
+    };
+    let namespace = bound.host.sys().join("class/nvme/nvme1/nvme1n1");
+    for (attribute, other) in [("nsid", "2\n"), ("size", "8\n")] {
+        let kept = std::fs::read_to_string(namespace.join(attribute)).unwrap();
+        std::fs::write(namespace.join(attribute), other).unwrap();
+        held_back(attribute);
+        std::fs::write(namespace.join(attribute), kept).unwrap();
+    }
+    stated(&bound.host, "nvme1", THIRD_SERIAL);
+    planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
+    let shown = bound.host.resolved(SERIAL).unwrap();
+    assert_eq!(shown.bdf(), "0000:00:1d.0");
+    held_back("the serial at another address");
+    std::fs::remove_dir_all(bound.host.sys().join("class/nvme/nvme3")).unwrap();
+    stated(&bound.host, "nvme1", SERIAL);
+    let found = Restoring::of(&bound.host, &bound.recorded);
+    found.written(&bound.restored, RESTORED).unwrap();
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
 }
 
 #[test]
