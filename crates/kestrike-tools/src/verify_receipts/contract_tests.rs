@@ -311,17 +311,22 @@ fn the_base_is_read_with_the_caller_s_replace_refs() {
     let top = &scratch.0;
     let base = commit(top, "base");
     let head = commit(top, "head");
+    // Replacing the base with another root keeps the history acyclic.
+    git(top, &["checkout", "--quiet", "--orphan", "stand-in"]);
+    write(top, CATALOG, &catalog(&[("a", "replacement")]));
     let stand_in = commit(top, "stand-in");
-    git(top, &["reset", "--quiet", "--hard", &head]);
+    git(top, &["checkout", "--quiet", "--detach", &head]);
     git(top, &["replace", &base, &stand_in]);
-    let compared = |environ: &Environ| {
-        base_contract(top, OsStr::new(&base), environ)
-            .unwrap()
-            .commit
-            .to_string()
+    let assert_base = |environ: &Environ, invariant: &str| {
+        let read = base_contract(top, OsStr::new(&base), environ).unwrap();
+        assert_eq!(read.commit, Text::from(base.as_str()));
+        assert_eq!(
+            read.invariants.get(&Text::from("a")),
+            Some(&Value::String(invariant.into()))
+        );
     };
-    assert_eq!(compared(&environ()), head);
+    assert_base(&environ(), "replacement");
     let mut unreplaced = environ();
     set(&mut unreplaced, "GIT_NO_REPLACE_OBJECTS", "1".into());
-    assert_eq!(compared(&unreplaced), base);
+    assert_base(&unreplaced, "one");
 }
