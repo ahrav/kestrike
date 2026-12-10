@@ -955,8 +955,7 @@ fn each_day_of_two_years_counts_one_past_the_day_before_it() {
 }
 
 /// The head's `loaded` names the blob of `scripts/select-tests.py` that the rows were recorded from, as
-/// 40 lowercase hexadecimal digits; the file at that path holds the cut library, so the rows stand for
-/// the recorded blob.
+/// 40 lowercase hexadecimal digits.
 #[test]
 fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
     let named = array(at(at(&RECORDED, "recorded"), "loaded"))

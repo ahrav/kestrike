@@ -1,11 +1,16 @@
 //! Lane fixtures share the live credit step so they follow changes to the workflow's command.
 
 use std::path::Path;
+use std::time::Duration;
 
 use kestrike_tools::json::{self, Value};
 
 use super::{Lane, own_path};
 use crate::rust_lane_workflows::workflow::receipt_credit;
+
+/// The credit step's limit. The step's admission of the committed catalog takes most of a minute
+/// in the launcher's build of the tool.
+const CREDIT: Duration = Duration::from_secs(120);
 
 pub(crate) fn credit(lane: &Lane, root: &Path, job: &str) -> Value {
     let mut command = lane.command("bash");
@@ -14,7 +19,7 @@ pub(crate) fn credit(lane: &Lane, root: &Path, job: &str) -> Value {
         .arg(receipt_credit(job))
         .current_dir(root)
         .env("PATH", own_path());
-    let run = lane.run(command);
+    let run = lane.run_within(command, CREDIT);
     let output = parsed(&run.stdout);
     for (exit, code) in [(0, 0_u64), (1, 1_u64)] {
         if member(&output, "code") == &Value::Integer(code.into()) {
