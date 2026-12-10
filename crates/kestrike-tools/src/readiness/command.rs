@@ -23,8 +23,7 @@ use super::{
 use crate::acceptance::{self, Digests, ExistingJudges, IMAGE, LANE_TIMEOUT, LaneAdapter, QUINT};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::environ::Environ;
-use crate::hardware_host::registry_rows;
-use crate::hardware_lane::profile_lane;
+use crate::hardware_lane::{profile_lane, registry_rows};
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, Refusal};
 use crate::hook::LAUNCHER;
 use crate::json::{self, Object, Value};

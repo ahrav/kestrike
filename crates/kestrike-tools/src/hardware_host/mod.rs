@@ -73,6 +73,8 @@ mod observer;
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod probe;
+#[cfg(test)]
+#[path = "registry_tests.rs"]
 mod registry;
 mod reservation;
 mod start;
@@ -91,7 +93,6 @@ pub use marker::{
 };
 pub(crate) use observer::past;
 pub use observer::{EventError, NODE, Observer, ObserverError, POLL};
-pub use registry::registry_rows;
 pub use reservation::{Reservation, reserve_host};
 pub(crate) use stop::send;
 pub use stop::{

@@ -4,8 +4,7 @@
 use std::fmt;
 use std::path::Path;
 
-use crate::hardware_host::registry_rows;
-use crate::hardware_lane::{Error, LaunchError, judge_launch};
+use crate::hardware_lane::{Error, LaunchError, judge_launch, registry_rows};
 use crate::host_stop::{Interrupted, Record};
 use crate::json::{self, Value};
 use crate::text::{Text, text};
