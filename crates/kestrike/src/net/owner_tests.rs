@@ -4343,7 +4343,10 @@ fn a_volume_lost_to_a_local_fill_write_refuses_a_later_get_of_an_absent_key() {
     let mut client = client(0, &client_pool, &releases, client_end);
     let nets = [net];
     let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
-    control.set_gone();
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    });
     let mut fill = reserve(&storage, &key(3), 0, filled.len()).expect("a fill");
     let mut taken = 0;
     let begun = turn;

@@ -600,7 +600,7 @@ fn derived_layout(unit: u32) -> Layout {
     area.layout()
 }
 
-pub(super) fn wide_root(unit: u32, other_version: bool, slot: Slot) -> Vec<u8> {
+pub(crate) fn wide_root(unit: u32, other_version: bool, slot: Slot) -> Vec<u8> {
     let wide = derived_layout(unit);
     let mut block = vec![0; unit as usize];
     super::super::recovery::encode(

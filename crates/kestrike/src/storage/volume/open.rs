@@ -12,7 +12,7 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::storage::device::{
     AtomicsRefusal, DeriveRefusal, ProfileRefusal, SpdkAttachError, SupplyRefusal,
 };
-use crate::storage::recovery::{AreaRefusal, LoadRefusal, MetadataOutcome, TileRefusal};
+use crate::storage::recovery::{AreaRefusal, LoadCause, LoadRefusal, MetadataOutcome, TileRefusal};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenReason {
@@ -30,6 +30,8 @@ pub enum OpenReason {
     Load(LoadRefusal),
     OwnerLock(std::io::ErrorKind),
     SingleReach(SingleReachCheck),
+    /// `Caused` formats a warm load's refusal code followed by ` cause={cause:?}`.
+    Caused(LoadRefusal, LoadCause),
     OpenedWarm,
     OpenedCold,
     OpenedFresh,
@@ -191,6 +193,17 @@ coded!(LoadRefusal:
     OtherEncoding
 );
 
+impl OpenReason {
+    /// A warm load ending in `Unloadable(refusal)` reports the refusal code with ` cause={cause:?}` for a recorded
+    /// cause and the metadata outcome's code alone otherwise.
+    pub fn unloadable(refusal: LoadRefusal, cause: Option<LoadCause>) -> Self {
+        match cause {
+            Some(cause) => Self::Caused(refusal, cause),
+            None => Self::Metadata(MetadataOutcome::Unloadable(refusal)),
+        }
+    }
+}
+
 impl fmt::Display for OpenReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -208,6 +221,10 @@ impl fmt::Display for OpenReason {
             Self::Load(refusal) => refusal.write_code(f),
             Self::OwnerLock(kind) => write!(f, "OpenReason::OwnerLock error={kind:?}"),
             Self::SingleReach(check) => check.write_code(f),
+            Self::Caused(refusal, cause) => {
+                refusal.write_code(f)?;
+                write!(f, " cause={cause:?}")
+            }
             Self::OpenedWarm => f.write_str("opened warm"),
             Self::OpenedCold => f.write_str("opened cold"),
             Self::OpenedFresh => f.write_str("opened fresh"),

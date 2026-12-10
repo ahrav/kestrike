@@ -41,14 +41,14 @@ use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
-    FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, label_committed, label_pending,
-    superseded, taken_over, transferred,
+    FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
+    label_pending, superseded, taken_over, transferred,
 };
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, Namespace, Record, ShardRecord, SuccessorRule, TenureBinding,
-    VolumeId, VolumeRecord,
+    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, ShardRecord, SuccessorRule,
+    TenureBinding, VolumeId, VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
@@ -205,8 +205,6 @@ pub enum Alarm {
     /// held was absent or failed to decode at or below the marked version, or a create or exact-version write
     /// committed at a version other than the one it names.
     Regression,
-    /// A [`Regression::Checkpoint`]: at the adopted checkpoint's generation, a shard record named no checkpoint, an
-    /// older one, or another one with the adopted checkpoint's `(session, capture)`.
     Checkpoint,
     /// The log failed to record a raised watermark, or a batch unwound.
     Log,
@@ -561,7 +559,10 @@ impl Tracked for ShardRecord {
         mark: &mut Watermark,
     ) -> Result<bool, Regression> {
         mark.check_checkpoint(self)?;
-        mark.observe(key, (version, (self.generation.get(), self.attempts)))
+        mark.check_presence(self, version)?;
+        let raised = mark.observe(key, (version, (self.generation.get(), self.attempts)))?;
+        mark.note_presence(self);
+        Ok(raised)
     }
 
     fn adopt(&self, mark: &mut Watermark) {
@@ -691,6 +692,13 @@ impl Tracked for Receipt {
 /// use kestrike::storage::store::{Client, Store, WatermarkLog};
 /// fn named<S: Store, L: WatermarkLog>() {
 ///     let _ = Client::<S, L>::supersede;
+/// }
+/// ```
+///
+/// ```compile_fail,E0624
+/// use kestrike::storage::store::{Client, Store, WatermarkLog};
+/// fn named<S: Store, L: WatermarkLog>() {
+///     let _ = Client::<S, L>::drop_checkpoint;
 /// }
 /// ```
 ///
@@ -1290,6 +1298,23 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<ShardRecord>,
     ) -> Result<Enrolled, StoreError> {
         self.replace(read, read.value).map(Enrolled)
+    }
+
+    /// On success, `drop_checkpoint` clears the checkpoint, cut and ancestry and preserves every other field.
+    ///
+    /// # Errors
+    ///
+    /// `drop_checkpoint` returns [`StoreError::Stale`] with [`Stale::Target`] when `read.value.checkpoint !=
+    /// Some(refused)` or the replacement fails `cleared`.
+    pub(crate) fn drop_checkpoint(
+        &mut self,
+        read: &Read<ShardRecord>,
+        target: Target,
+        refused: NamedCheckpoint,
+    ) -> Result<Read<ShardRecord>, StoreError> {
+        self.admit()?;
+        let next = dropped(&read.value, target, refused)?;
+        self.shard_write(read, &next)
     }
 
     /// Writes the flipped, bumped, taken-over, transferred or designated `next` over `read` and persists its raised

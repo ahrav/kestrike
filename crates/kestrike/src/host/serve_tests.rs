@@ -11,6 +11,7 @@ use crate::failover::fresh::tests::registrant;
 use crate::failover::records::Suffix;
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::retire::Target;
+use crate::host::fallback::{Held, Verdict};
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Role, Tenure};
 use crate::host::recover_tests::{fresh_own, own_holds, recovered, tenure};
@@ -26,12 +27,12 @@ use crate::storage::store::sim::Shared;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, DEPTH, TICK, config_for, facts};
 use crate::storage::warm_sim::{
-    block_unit, object_key, region, replacement_unit, shard_store_with, storage, suffix_block,
-    tenure_replacing,
+    SuffixRecord, block_unit, object_key, region, replacement_unit, shard_store_with, storage,
+    suffix_block, tenure_replacing,
 };
 use crate::storage::{
-    BufferArena, EngineBudget, INLINE_RECOVERY, IO_UNIT, MetadataOutcome, Operation, PoolKind,
-    Readiness, Storage, WorkBudget,
+    BufferArena, CaptureEntry, EngineBudget, INLINE_RECOVERY, IO_UNIT, MetadataOutcome, Operation,
+    PoolKind, Readiness, Storage, WorkBudget,
 };
 
 /// The bytes of object `n`: four metadata bytes, then a body of `fill`.
@@ -41,7 +42,7 @@ pub(crate) fn content(n: u8, fill: u8) -> Vec<u8> {
 
 /// A volume the record names this host's at `E = 4`, with a named checkpoint of objects `1..=4` and one certified
 /// suffix whose one block, on the media, replaces object 2. Returns the shard's store and the media.
-pub(super) fn warm_volume() -> (Shared, Media) {
+pub(crate) fn warm_volume() -> (Shared, Media) {
     let (store, media, _) = warm_volume_with(false);
     (store, media)
 }
@@ -54,12 +55,23 @@ pub(crate) fn warm_volume_certified(certified: u64) -> (Shared, Media) {
 
 /// [`warm_volume`], with the suffix block's bytes flipped when `damaged`, and the device unit of the replacement's
 /// payload.
-fn warm_volume_with(damaged: bool) -> (Shared, Media, u32) {
+pub(crate) fn warm_volume_with(damaged: bool) -> (Shared, Media, u32) {
     warm_volume_of(damaged, 1)
 }
 
 fn warm_volume_of(damaged: bool, certified: u64) -> (Shared, Media, u32) {
-    warm_volume_from(certified, |session, lsn, records| {
+    warm_volume_holding((certified, 1), damaged, |replace, _| vec![replace])
+}
+
+/// [`warm_volume`] whose recorded suffix is certified `certified` blocks and ends `end` blocks past its start. The
+/// on-media suffix block stores the records that `records` returns for the replacement record and captured entries,
+/// with every bit flipped when `damaged`. The third value is the device unit of the replacement's payload.
+pub(crate) fn warm_volume_holding(
+    (certified, end): (u64, u64),
+    damaged: bool,
+    records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
+) -> (Shared, Media, u32) {
+    warm_volume_encoded((certified, end), records, |session, lsn, records| {
         let mut block = suffix_block(session, lsn, records);
         if damaged {
             block.iter_mut().for_each(|byte| *byte = !*byte);
@@ -70,6 +82,14 @@ fn warm_volume_of(damaged: bool, certified: u64) -> (Shared, Media, u32) {
 
 pub(crate) fn warm_volume_from(
     certified: u64,
+    encode: impl FnOnce(u64, u64, &[crate::storage::warm_sim::SuffixRecord]) -> Vec<u8>,
+) -> (Shared, Media, u32) {
+    warm_volume_encoded((certified, 1), |replace, _| vec![replace], encode)
+}
+
+fn warm_volume_encoded(
+    (certified, end): (u64, u64),
+    records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
     encode: impl FnOnce(u64, u64, &[crate::storage::warm_sim::SuffixRecord]) -> Vec<u8>,
 ) -> (Shared, Media, u32) {
     let capturing = crate::storage::session_at(3, 0);
@@ -83,13 +103,14 @@ pub(crate) fn warm_volume_from(
         session: before,
         start: lap,
         certified: lap + certified,
-        end: lap + 1,
+        end: lap + end,
     }];
-    let records = shard_store_with(a.named, false, 4, (lap, &recorded));
-    let block = encode(before, lap, &[replace]);
+    let records = records(replace, &a.entries);
+    let store = shard_store_with(a.named, false, 4, (lap, &recorded));
+    let block = encode(before, lap, &records);
     let at = block_unit(lap) as usize * IO_UNIT;
     a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
-    (records, a.media, new_unit)
+    (store, a.media, new_unit)
 }
 
 /// This host's driver over `media` on `registry`, issuing as `own` from controller 1.
@@ -102,25 +123,25 @@ pub(crate) fn host_over(registry: &Control, media: &Media, own: Pair) -> (Reserv
 }
 
 /// The owner's packet arena and key entries, which an [`Endpoint`] borrows.
-pub(super) struct Wire {
+pub(crate) struct Wire {
     pub(super) packets: BufferArena<TestPlatform>,
     pub(super) entries: [crate::net::KeyEntry<'static>; 2],
 }
 
 impl Wire {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             packets: packet_arena(32, 16384),
             entries: entries(),
         }
     }
 
-    pub(super) fn pool(&self) -> PacketPool<'_> {
+    pub(crate) fn pool(&self) -> PacketPool<'_> {
         PacketPool::new(&self.packets, PoolKind::PacketReceive, 8).expect("a packet pool")
     }
 }
 
-pub(super) fn endpoint<'w, 'm>(
+pub(crate) fn endpoint<'w, 'm>(
     wire: &'w Wire,
     receive: &'m PacketPool<'w>,
 ) -> Endpoint<'w, 'm, 'w, Mux<'w>> {
@@ -147,7 +168,7 @@ pub(super) fn endpoint_on<'w, 'm>(
     }
 }
 
-pub(super) fn attachment(storage: &Storage<TestPlatform>) -> Attachment<'_, TestPlatform> {
+pub(crate) fn attachment(storage: &Storage<TestPlatform>) -> Attachment<'_, TestPlatform> {
     Attachment {
         storage,
         clock: ScriptedClock::trusted(),
@@ -158,7 +179,7 @@ pub(super) fn attachment(storage: &Storage<TestPlatform>) -> Attachment<'_, Test
 
 /// The hand-over of a bring-up whose case reads no final status: `link`'s cell, the holder, shard and run of the
 /// cases' restarting host, and a volume with no recovery attempt.
-pub(super) fn unread(link: &crate::host::link::Link) -> Handover<'_> {
+pub(crate) fn unread(link: &crate::host::link::Link) -> Handover<'_> {
     Handover {
         holder: crate::failover::takeover::tests::holder_of(crate::failover::restart::tests::host()),
         shard: crate::storage::store_tests::shard(),
@@ -170,7 +191,7 @@ pub(super) fn unread(link: &crate::host::link::Link) -> Handover<'_> {
 }
 
 /// A turn clock that ticks `control`'s device once per owner poll and fails the test past 4,000 polls.
-pub(super) fn turns(control: &SimControl) -> impl FnMut() -> u64 {
+pub(crate) fn turns(control: &SimControl) -> impl FnMut() -> u64 {
     let turn = Cell::new(0_u64);
     move || {
         turn.set(turn.get() + 1);
@@ -457,7 +478,7 @@ fn the_start_draws_the_boot_nonce_from_the_os_and_the_nonce_entry_takes_its_call
 }
 
 /// The warm restart's tenure over `media` on `registry`, recovered over `arena` on `clock`, and its driver's control.
-fn restarted<'a>(
+pub(crate) fn restarted<'a>(
     parts: (&Shared, &Control, &Media),
     arena: &'a BufferArena<TestPlatform>,
     clock: &'a Ticking,
@@ -491,7 +512,7 @@ fn restarted_at<'a>(
 
 /// Ends `custody` the way its caller must: a driver directly, a volume through its quiesced release, and an owner
 /// through its close, polls on `control`'s ticks until nothing blocks it, and its shutdown.
-fn release<'a>(
+pub(crate) fn release<'a>(
     custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
     control: &SimControl,
 ) -> Reserving {
@@ -1779,6 +1800,8 @@ struct HeldLoad {
     last: Option<crate::host::link::Status>,
     /// The final status the bring-up returned as not handed over.
     unpublished: Option<crate::host::link::Status>,
+    /// The cold fallback's verdict the bring-up returned.
+    verdict: Option<crate::host::fallback::Verdict>,
     /// What the volume's recovery status, as `recover` left it for the restart, reads at the bring-up's last turn.
     recovery: crate::failover::report::Recovery,
     /// Each report the agent sealed after the hand-over: its time since the hand-over's turn, its entries of the
@@ -1952,6 +1975,8 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         exit,
         custody,
         unpublished,
+        verdict,
+        ..
     } = *unbrought;
     drop(release(custody, &control));
 
@@ -1973,6 +1998,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         load,
         last,
         unpublished: unpublished.map(|status| *status),
+        verdict: verdict.map(|decided| decided.verdict()),
         recovery: attempts.recovery(at.get()),
         reports,
         unhealthy_from,
@@ -2002,6 +2028,11 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
         let renewed = held.renewed;
         assert_eq!(held.exit, Exit::Held { recovery: renewed }, "{block:?}");
         assert_eq!(renewed.attempts, 5, "{block:?}: the restart's own bump");
+        if block == Block::Damaged {
+            falls_back_with_no_final_status(&held, refusal);
+            continue;
+        }
+        assert_eq!(held.verdict, Some(Verdict::Hold(Held::Cause)), "{block:?}");
         assert!(
             (held.reports.iter()).any(|(since, ..)| *since > STALE_US),
             "{block:?}: a report past the staleness bound"
@@ -2051,11 +2082,43 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
         );
         let load = RefusedLoad {
             refusal,
+            cause: entry.load_cause,
             retention: entry.retention,
             served: 0,
         };
         assert_eq!(held.load, Some(load), "{block:?}");
     }
+}
+
+fn falls_back_with_no_final_status(held: &HeldLoad, refusal: crate::storage::LoadRefusal) {
+    use crate::storage::LoadCause;
+    assert_eq!(held.verdict, Some(Verdict::Drop));
+    assert_eq!(
+        held.exit,
+        Exit::Held {
+            recovery: held.renewed
+        }
+    );
+    assert_eq!((held.last, held.unpublished), (None, None));
+    let load = held.load.expect("the refused load stays reportable");
+    assert_eq!(
+        (load.refusal, load.cause),
+        (refusal, Some(LoadCause::Saved))
+    );
+    assert!(
+        load.retention.is_some(),
+        "the load's account stays reportable"
+    );
+    assert!(!held.reports.is_empty());
+    for (since, entries, _) in &held.reports {
+        assert!(entries.is_empty(), "{since} us after: {entries:?}");
+    }
+    let grace = crate::host::agent::RESTART_GRACE_US;
+    let unhealthy = held.unhealthy_from;
+    assert!(
+        unhealthy.is_none_or(|since| since >= grace),
+        "no held status latches: {unhealthy:?}"
+    );
 }
 
 /// A bring-up held on a refused warm load hands over its final status itself, with the recovery part of the
@@ -2078,6 +2141,11 @@ fn a_bring_up_held_on_a_refused_warm_load_hands_over_its_final_status_with_its_r
     for (block, refusal) in rows {
         let held = held_load(block, false);
         assert_eq!(held.unpublished, None, "{block:?}");
+        if block == Block::Damaged {
+            falls_back_with_no_final_status(&held, refusal);
+            continue;
+        }
+        assert_eq!(held.verdict, Some(Verdict::Hold(Held::Cause)), "{block:?}");
         let last = held.last.expect("the status the bring-up handed over");
         assert_eq!(
             (last.run(), last.phase, last.tenure, last.target, last.ended),
@@ -2118,13 +2186,15 @@ fn a_bring_up_held_on_a_refused_warm_load_hands_over_its_final_status_with_its_r
 fn a_held_bring_up_whose_hand_over_fails_returns_the_final_status_unpublished() {
     use crate::failover::report::{Ended, Phase};
     use crate::storage::LoadRefusal;
-    let held = held_load(Block::Damaged, true);
+    falls_back_with_no_final_status(&held_load(Block::Damaged, true), LoadRefusal::StaleWrite);
+    let held = held_load(Block::Unreadable, true);
     assert_eq!(
         held.exit,
         Exit::Held {
             recovery: held.renewed
         }
     );
+    assert_eq!(held.verdict, Some(Verdict::Hold(Held::Cause)));
     assert_eq!(held.last, None, "the cell holds nothing");
     let kept = held.unpublished.expect("the status the bring-up kept");
     assert_eq!(
@@ -2132,7 +2202,7 @@ fn a_held_bring_up_whose_hand_over_fails_returns_the_final_status_unpublished() 
         (Phase::Held, None, Some(held.renewed), Some(Ended::Held))
     );
     let entry = kept.entry.expect("the final status's entry");
-    assert_eq!(entry.load_refusal, Some(LoadRefusal::StaleWrite));
+    assert_eq!(entry.load_refusal, Some(LoadRefusal::Unreadable));
     assert_eq!(entry.recovery, held.recovery);
     assert!(!held.reports.is_empty());
     for (since, entries, _) in &held.reports {

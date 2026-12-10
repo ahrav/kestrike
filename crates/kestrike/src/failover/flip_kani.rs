@@ -1,10 +1,10 @@
 //! Kani proof of the tenure writers' next-record functions in `flip`, the functions the store client calls:
 //! [`flipped`](super::flip::flipped), [`bumped`](super::flip::bumped), [`bound`](super::flip::bound),
-//! [`taken_over`](super::flip::taken_over), [`transferred`](super::flip::transferred) and
-//! [`designated`](super::flip::designated).
+//! [`taken_over`](super::flip::taken_over), [`transferred`](super::flip::transferred),
+//! [`designated`](super::flip::designated) and [`dropped`](super::flip::dropped).
 //!
-//! - The step of `NoEpochReuse`: each writer's next record either keeps `(g, E)` and the owner and changes only the
-//!   standby, which is the designation, or raises `(g, E)` in lexicographic order, which is every other writer. One
+//! - The `NoEpochReuse` step: designation, both label writers and drop preserve `(g, owner, E)`; every other writer
+//!   raises `(g, E)` in lexicographic order. One
 //!   write therefore never returns a shard record's `(g, owner, E)` to an earlier value.
 //! - Each writer's record: the bump keeps `g`, the owner and the standby and raises `E` by one; the takeover keeps
 //!   `g`, names the successor owner, raises `E` by one and clears the standby; the transfer keeps `g`, names its
@@ -32,18 +32,18 @@
 #[cfg(kani)]
 mod verification {
     use super::super::flip::{
-        FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, label_committed,
+        FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
         label_pending, superseded, taken_over, transferred,
     };
     use super::super::records::{
-        ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, MAX_CHAIN, Reach, ShardRecord,
-        TenureBinding, VolumeId,
+        ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint, Reach,
+        ShardRecord, TenureBinding, VolumeId,
     };
     use super::super::retire::Target;
     use super::super::symbolic_kani::values::{
         binding_of_either_instance, host, shard, shard_record, target, volume,
     };
-    use crate::net::ownership::{Shard, ShardGeneration};
+    use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
     use crate::storage::FormatId;
 
     /// A tenure writer of the shard record.
@@ -81,6 +81,10 @@ mod verification {
             volume: VolumeId,
             host: Host,
         },
+        Dropped {
+            target: Target,
+            refused: NamedCheckpoint,
+        },
     }
 
     /// Why a writer refused.
@@ -108,11 +112,21 @@ mod verification {
             _ => FormatId(kani::any()),
         };
         let labelled = if kani::any() { read.shard } else { shard() };
-        match kani::any::<u8>() % 9 {
+        let refused = match read.checkpoint {
+            Some(named) if kani::any() => named,
+            _ => NamedCheckpoint {
+                slot: kani::any(),
+                session: kani::any(),
+                capture: kani::any(),
+                units: kani::any(),
+            },
+        };
+        match kani::any::<u8>() % 10 {
             8 => Writer::Successor {
                 volume: if kani::any() { read.active } else { volume() },
                 host: named,
             },
+            9 => Writer::Dropped { target, refused },
             6 => Writer::LabelPending {
                 shard: labelled,
                 target,
@@ -167,6 +181,9 @@ mod verification {
             }
             Writer::Successor { volume, host } => {
                 superseded(read, volume, host).map_err(Refused::Flip)
+            }
+            Writer::Dropped { target, refused } => {
+                dropped(read, target, refused).map_err(Refused::Tenure)
             }
         }
     }
@@ -254,6 +271,19 @@ mod verification {
                     None
                 }
             }
+            Writer::Dropped { target, refused } => {
+                let (generation, epoch) = (refused.session >> 32, refused.session as u32);
+                let stale = Target::of(read) != target
+                    || read.attempts == 0
+                    || read.checkpoint != Some(refused)
+                    || generation != read.generation.get()
+                    || generation == u64::from(u32::MAX)
+                    || epoch == 0
+                    || epoch % 2 == 1
+                    || epoch > ActivatedEpoch::MAX
+                    || 2 * u64::from(read.attempts) <= u64::from(epoch);
+                stale.then_some(Refused::Tenure(TenureRefusal::Target))
+            }
         }
     }
 
@@ -328,12 +358,19 @@ mod verification {
                 binding: None,
                 ..*read
             },
+            Writer::Dropped { .. } => ShardRecord {
+                checkpoint: None,
+                cut: 0,
+                ancestry: Ancestry::default(),
+                ..*read
+            },
         }
     }
 
     /// Over one write of any tenure writer over any read record: the writer refuses exactly on its rule's condition
     /// with its rule's refusal, and a written record is the one its rule names; the designation keeps `(g, owner, E)`
-    /// and changes only the standby, and every other writer raises `(g, E)` in lexicographic order. The covers
+    /// and changes only the standby, each label writer changes only the label, the drop changes only the checkpoint,
+    /// the cut and the ancestry, and every other writer raises `(g, E)` in lexicographic order. The covers
     /// witness reachable cases: each writer's write, the flip and the bump from a read with a full ancestry, a
     /// checkpoint, a nonzero cut and a standby, each refusal arm, a takeover by the named successor whose stale target
     /// and exhausted `E` overlap, a flip with no spare at the last generation, and for the transfer its stale refusal,
@@ -369,6 +406,17 @@ mod verification {
                         } == read
                     );
                 }
+                Writer::Dropped { .. } => {
+                    assert!(after == before);
+                    assert!(
+                        ShardRecord {
+                            checkpoint: read.checkpoint,
+                            cut: read.cut,
+                            ancestry: read.ancestry,
+                            ..next
+                        } == read
+                    );
+                }
                 Writer::Flip
                 | Writer::Bump
                 | Writer::Bound { .. }
@@ -396,7 +444,8 @@ mod verification {
             | Writer::Transfer { .. }
             | Writer::LabelPending { .. }
             | Writer::LabelCommitted { .. }
-            | Writer::Successor { .. } => false,
+            | Writer::Successor { .. }
+            | Writer::Dropped { .. } => false,
         };
         let exhausted = Err(Refused::Tenure(TenureRefusal::AttemptsExhausted));
         let stale = Err(Refused::Tenure(TenureRefusal::Target));
@@ -442,7 +491,8 @@ mod verification {
             | Writer::Designation { .. }
             | Writer::LabelPending { .. }
             | Writer::LabelCommitted { .. }
-            | Writer::Successor { .. } => false,
+            | Writer::Successor { .. }
+            | Writer::Dropped { .. } => false,
         };
         kani::cover!(next == stale && shard_alone);
         // An otherwise eligible transfer that names no checkpoint, and one whose target is the record's owner, each
@@ -471,7 +521,8 @@ mod verification {
             | Writer::Designation { .. }
             | Writer::LabelPending { .. }
             | Writer::LabelCommitted { .. }
-            | Writer::Successor { .. } => (false, false),
+            | Writer::Successor { .. }
+            | Writer::Dropped { .. } => (false, false),
         };
         kani::cover!(next == stale && checkpoint_alone);
         kani::cover!(next == stale && owner_alone);
@@ -507,7 +558,8 @@ mod verification {
             | Writer::Takeover { .. }
             | Writer::Designation { .. }
             | Writer::Transfer { .. }
-            | Writer::Successor { .. } => (false, None, false),
+            | Writer::Successor { .. }
+            | Writer::Dropped { .. } => (false, None, false),
         };
         let eligible = labelled && tenure;
         let held_pending = |same: bool| {
@@ -527,6 +579,60 @@ mod verification {
         kani::cover!(next == stale && committing && eligible && held_pending(false));
         kani::cover!(next == stale && pending && !labelled && tenure && !held_committed);
         kani::cover!(next == stale && committing && !labelled && tenure && held_pending(true));
+        let dropping = matches!(writer, Writer::Dropped { .. });
+        kani::cover!(next.is_ok() && dropping && populated);
+        kani::cover!(next == stale && dropping && read.checkpoint.is_some());
+        if let Writer::Dropped { target, refused } = writer {
+            let (generation, epoch) = (refused.session >> 32, refused.session as u32);
+            let tenure = Target::of(&read) == target;
+            let attempted = read.attempts > 0;
+            let held = read.checkpoint == Some(refused);
+            let own = generation == read.generation.get();
+            let reserved = generation == u64::from(u32::MAX);
+            let activated = epoch != 0 && epoch % 2 == 0 && epoch <= ActivatedEpoch::MAX;
+            let older = 2 * u64::from(read.attempts) > u64::from(epoch);
+            let captured = own && !reserved && activated && older;
+            let eligible = tenure && attempted && held;
+            let renamed = read
+                .checkpoint
+                .is_some_and(|named| named != refused && named.session == refused.session);
+            kani::cover!(next == stale && !tenure && attempted && held && captured);
+            kani::cover!(
+                next == stale && tenure && !attempted && held && own && !reserved && activated
+            );
+            kani::cover!(
+                next == stale && tenure && attempted && read.checkpoint.is_none() && captured
+            );
+            kani::cover!(next == stale && tenure && attempted && renamed && captured);
+            kani::cover!(
+                next == stale
+                    && eligible
+                    && !own
+                    && generation != 0
+                    && !reserved
+                    && activated
+                    && older
+            );
+            kani::cover!(next == stale && eligible && own && reserved && activated && older);
+            kani::cover!(next == stale && eligible && own && !reserved && epoch == 0);
+            kani::cover!(next == stale && eligible && own && !reserved && epoch % 2 == 1 && older);
+            kani::cover!(
+                next == stale && eligible && own && !reserved && epoch == u32::MAX - 1 && older
+            );
+            kani::cover!(
+                next == stale
+                    && eligible
+                    && own
+                    && !reserved
+                    && activated
+                    && 2 * u64::from(read.attempts) == u64::from(epoch)
+            );
+            let single_reach = read.reach != Reach::Shared
+                && read.standby.is_none()
+                && read.spare.is_none()
+                && read.attempts <= ATTEMPTS_MAX;
+            kani::cover!(next.is_ok() && single_reach);
+        }
         let overlap = match writer {
             Writer::Takeover { target, successor } => {
                 Target::of(&read) != target && read.standby == Some(successor)
@@ -538,7 +644,8 @@ mod verification {
             | Writer::Transfer { .. }
             | Writer::LabelPending { .. }
             | Writer::LabelCommitted { .. }
-            | Writer::Successor { .. } => false,
+            | Writer::Successor { .. }
+            | Writer::Dropped { .. } => false,
         };
         kani::cover!(next == stale && overlap && read.attempts >= ATTEMPTS_MAX);
         kani::cover!(

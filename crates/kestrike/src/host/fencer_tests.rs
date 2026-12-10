@@ -1591,12 +1591,7 @@ fn a_second_table_over_a_released_driver_sees_no_terminal_of_the_first() {
         assert_eq!((report.delivered, report.stale), (0, 0), "{sequence}");
         assert_eq!(
             second.submit_reservation(ReservationCommand::Report { not_before: 0 }, 0),
-            Err(crate::storage::Refusal::Device(
-                crate::storage::SubmitRefusal {
-                    reason: crate::storage::RefusalReason::DeviceGone,
-                    code: None,
-                }
-            )),
+            Err(crate::storage::Refusal::DeviceLost),
             "{sequence}: the stopped driver accepts no command of a later table"
         );
     }

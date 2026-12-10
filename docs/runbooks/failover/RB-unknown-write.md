@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when the record names it owner, or its standby wait when a takeover write did not commit; after a transfer write the host the record names owner reaches its restart; a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md); on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again while the record reads `E = 0`, or its same-host restart once the record reads `E = 1`; or the procedure stops with the shard left to the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -212,6 +212,7 @@ So the operator's job is to read, confirm that the record decides, and not to wr
     `E` above the count the gate reads. Unless a tick of the gate made the reading of condition 6 before that
     bump, this leaves the gate no release of the action: after this procedure go
     to [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
+    A warm load refused with a cause the cold fallback covers reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint and the next restart's record names none.
   - The record names the writer owner at `E = 0`, which a fresh acquisition's unknown bump or enrollment write
     leaves: no restart follows. On a shard record of single reach the next incarnation runs the single-reach
     fresh acquisition again, with no retirement request: watch the

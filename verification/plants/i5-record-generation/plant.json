@@ -8,7 +8,7 @@
   "files": [
     "crates/kestrike/src/storage/record/predicate.rs"
   ],
-  "restores": "`accepts` drops the clause `session >> 32 == reader >> 32`, so a record written under another generation than its reader's is accepted; the patch restores no fixed defect and removes that condition for the score.",
+  "restores": "`accepts` drops the clause `session >> 32 == reader >> 32`, so a record written under another generation than its reader's is accepted where every clause the patch keeps holds: the header's allocation word, session and cache version equal the index entry's, and the session's epoch is even, nonzero and at or below the reader's epoch; the patch restores no fixed defect and removes that condition for the score.",
   "proof": "storage::recovery::corruption_tests::every_matrix_case_ends_in_its_declared_refusal_and_action",
   "expected": [
     "upload",

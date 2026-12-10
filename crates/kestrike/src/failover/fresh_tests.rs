@@ -2892,3 +2892,97 @@ fn a_standby_waits_for_the_fresh_owners_activation() {
         "the attach binds the owner's and the standby's own instances"
     );
 }
+
+/// After the drop clears generation 3's checkpoint, the flip writes an unnamed generation 4 record at `E = 0`.
+/// `replace` and `replace_all` refuse a replacement that names the dropped checkpoint before issuing a store
+/// request, and the record stays unnamed. The fresh acquisition of that record confirms it, fences every page under
+/// its session and activates, and the tenure of the confirmed record opens cold.
+#[test]
+fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_acquisition_activates()
+ {
+    use crate::failover::records::{Ancestry, NamedCheckpoint, SuccessorRule, Suffix};
+    let named = NamedCheckpoint {
+        slot: 1,
+        session: (3 << 32) | 2,
+        capture: 1,
+        units: 4,
+    };
+    let created = ShardRecord {
+        owner: Host::new(SPARE).unwrap(),
+        spare: Some((volume_id(), host())),
+        ..shard_of()
+    };
+    let store = Shared::new();
+    let mut seed = client(&store);
+    seed.create_shard(created).unwrap();
+    seed.create(Key::Volume(volume_id()), unactivated_record())
+        .unwrap();
+    let suffix = Suffix {
+        session: named.session,
+        start: 5,
+        certified: 6,
+        end: 7,
+    };
+    crate::failover::takeover::tests::rewrite(&store, |_| ShardRecord {
+        attempts: 1,
+        checkpoint: Some(named),
+        cut: 5,
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..created
+    });
+    let key = Key::Shard(shard());
+    let mut owner = client(&store);
+    let read = owner.read::<ShardRecord>(key).unwrap();
+    let committed = owner.bump(&read).unwrap().committed().clone();
+    let target = Target::of(committed.value());
+    let dropped = owner.drop_checkpoint(&committed, target, named).unwrap();
+    owner.flip(&dropped).unwrap();
+    let unnamed = ShardRecord {
+        generation: crate::net::ownership::ShardGeneration::new(4).unwrap(),
+        spare: None,
+        ..shard_record(0)
+    };
+    assert_eq!(shard_now(&store), unnamed);
+    let naming = ShardRecord {
+        checkpoint: Some(named),
+        ..unnamed
+    };
+    let flipped = owner.read::<ShardRecord>(key).unwrap();
+    let mut second = client(&store);
+    let reread = second.read::<ShardRecord>(key).unwrap();
+    let refused = Err(StoreError::Successor(SuccessorRule::Checkpoint));
+    let requests = store.0.borrow().requests(&key);
+    for (writer, read) in [(&mut owner, &flipped), (&mut second, &reread)] {
+        assert_eq!(writer.replace(read, naming).map(drop), refused);
+        let all = writer.replace_all([(read, naming)]);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all.into_iter().next().unwrap().map(drop), refused);
+    }
+    assert_eq!(
+        store.0.borrow().requests(&key),
+        requests,
+        "each refusal comes before any request"
+    );
+    assert_eq!(shard_now(&store), unnamed);
+    let log = Log::default();
+    let mut local = records(&log);
+    let activated = run(&store, &mut plane(), &mut local, &mut Card::new(&log)).unwrap();
+    assert_eq!(*log.borrow(), FULL);
+    assert_eq!(activated.session().get(), (4 << 32) | 2);
+    assert!(!local.refused, "the activation released its retention");
+    let confirmed = ShardRecord {
+        attempts: 1,
+        ..unnamed
+    };
+    assert_eq!(shard_now(&store), confirmed);
+    for page in 0..unnamed.pages.get() {
+        let read = client(&store)
+            .read::<CoveragePage>(Key::Page(shard(), page))
+            .unwrap();
+        assert_eq!(read.value().fence, activated.session().get());
+    }
+    let coverage = activated.fencing().coverage().unwrap();
+    let layout = unactivated_record().layout;
+    let warm = crate::storage::WarmSource::new(&confirmed, layout, activated.session(), coverage);
+    assert!(warm.is_none(), "the tenure of an unnamed record opens cold");
+}

@@ -840,13 +840,56 @@ fn a_statement_that_ends_before_the_gate_step_refuses_unsupported_with_no_medium
     let mut authority = ServingAuthority::fixture();
     authority.pending_fence = Some(Fenced::assumed_record_for(super::gate_fixture::own()));
     let mut volume = attach_with(&storage, &arena, disk, authority);
-    control.set_gone();
+    control.end_single_reach();
     ticks(&mut volume, &control, 8);
     assert_eq!(
         volume.metadata_outcome(),
         MetadataOutcome::Unfenced(GateRefusal::Unsupported)
     );
     assert_eq!(medium(&control), 0);
+}
+
+#[test]
+fn a_device_gone_before_the_gate_step_loses_the_volume_with_no_medium_command() {
+    let _gated = gated();
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = single_reach();
+    let mut authority = ServingAuthority::fixture();
+    authority.pending_fence = Some(Fenced::assumed_record_for(super::gate_fixture::own()));
+    let mut volume = attach_with(&storage, &arena, disk, authority);
+    control.set_gone();
+    ticks(&mut volume, &control, 8);
+    assert!(volume.is_lost(), "the first poll reads the loss");
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
+    assert_eq!(volume.readiness(), State::Withheld);
+    assert_eq!(control.admissions(), 0);
+    assert_eq!(medium(&control), 0);
+}
+
+#[test]
+fn a_device_gone_before_a_gate_step_with_no_room_for_a_pick_admits_no_medium() {
+    let _gated = gated();
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = single_reach();
+    let mut authority = ServingAuthority::fixture();
+    authority.pending_fence = Some(Fenced::assumed_record_for(super::gate_fixture::own()));
+    let mut volume = attach_with(&storage, &arena, disk, authority);
+    control.set_gone();
+    for _ in 0..8 {
+        control.tick(64);
+        let _ = volume.poll_storage(0, &mut Vec::with_capacity(1));
+    }
+    let ended = (
+        volume.readiness(),
+        control.admissions(),
+        medium(&control),
+        volume.metadata_outcome(),
+    );
+    assert_eq!(
+        ended,
+        (State::Withheld, 0, 0, MetadataOutcome::Bootstrapping),
+        "(readiness, medium admissions, medium commands, outcome)"
+    );
 }
 
 #[test]
@@ -917,7 +960,7 @@ fn a_single_reach_gate_admits_the_medium_once_on_a_pass_and_never_on_a_wait_or_a
         control.state_single_reach(stated, crate::failover::records::Reach::Instance);
         let mut volume = attach_with(&storage, &arena, disk, authority);
         if ends {
-            control.set_gone();
+            control.end_single_reach();
         }
         ticks(&mut volume, &control, 32);
         let _ = volume.gate_step();

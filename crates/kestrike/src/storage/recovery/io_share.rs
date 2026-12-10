@@ -29,6 +29,8 @@
 //! During a sealed cold bootstrap the share charges 4096 bytes at `Volume::submit` for each of these reads: a later
 //! piece of a longer slot A, a piece of slot B read at the byte a verified longer slot A names, and a piece of a
 //! slot B candidate. The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
+//! Behind a refused warm load on a sealed area, the share charges every cold root read, the reads of slot A's first
+//! block and of slot B at its fixed block address included.
 //!
 //! SUFFIX-RESERVE: bulk charges (reads and checkpoint units) leave [`RESERVE`] bytes of the capacity unspent, which
 //! only suffix blocks take, so with a checkpoint or a load taking all the bulk room, a suffix block is refused only
@@ -55,7 +57,7 @@ pub(crate) const RESERVE: u64 = super::delta::UNIT_LEN as u64;
 /// owner draining `bytes / owners` per `interval` ticks from a bucket of at most that many bytes. While the host runs
 /// at most `owners` owners, none attaching again within one interval of its previous attach's last charge, the
 /// owners' charges in any span of one interval sum to at most `bytes` plus the owners' bucket capacities, at most
-/// `2 * bytes`. Root probes and root writes, at most `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside
+/// `2 * bytes`. The gate's two nominal root probes and the root writes, at most `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside
 /// the share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostShare {

@@ -18,10 +18,17 @@
 //!   that unwinds yields [`Rerun::Unwound`].
 //! - HELD-LOAD: a bring-up that ends [`Exit::Held`] over a warm load that ended refused returns the owner, which
 //!   holds the refusal, the retention account and the read count. [`bring_up`] reads them
-//!   ([`Unbrought::refused_load`]), builds the incarnation's one final status from them and from the volume's
-//!   recovery status ([`held_load_status`]) and hands it over to the incarnation's status cell ([`hand_over`])
-//!   before it returns, so before the caller tears the owner down. A hand-over that failed on every try comes back
+//!   ([`Unbrought::refused_load`]). For a refused warm load with `Exit::Held`, [`bring_up`] builds the final status
+//!   from [`Unbrought::refused_load`] and the volume's recovery status ([`held_load_status`]). When
+//!   [`Unbrought::verdict`] returns `Some(Verdict::Drop)`, [`bring_up`] retains the final status for
+//!   [`fall_back`](super::fallback::fall_back). Otherwise, [`bring_up`] attempts [`hand_over`] to the incarnation's
+//!   status cell before returning.
+//!   A hand-over that failed on every try comes back
 //!   in [`Unbrought::unpublished`]. Every other end of a bring-up publishes nothing.
+//! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
+//!   verdict ([`fallback::verdict`](super::fallback::verdict)) from the owner in its custody and returns it in
+//!   [`Unbrought::verdict`]. [`fall_back`](super::fallback::fall_back) moves a retained final status to
+//!   [`Unbrought::unpublished`] when the clear does not commit.
 //! - STORED-FORMAT-RETIRES: a bootstrap that ends `MetadataOutcome::ForeignFormat`, a root pair whose whole root
 //!   another encoding version wrote, under an authority that stands yields [`Exit::Retire`] at the tenure's
 //!   `(g, owner, E)`, the request a restart refused on `restart::Check::Volume` raises: no retry changes a stored
@@ -48,6 +55,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::exit::{Exit, Rerun};
+use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
 use super::link::{Run, Status, StatusCell};
 use super::recover::{Role, Tenure, hand_over, held_load_status, survey};
@@ -62,7 +70,7 @@ use crate::net::ownership::Shard;
 use crate::net::{
     Blockers, Bundle, Datagrams, Handoff, Keys, Owner, OwnerConfig, PacketPool, Shutdown,
 };
-use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
     AuthorityReport, Basis, Disk, EngineBudget, FormatId, Labeled, MetadataOutcome, PhysicalClock,
     Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
@@ -101,13 +109,48 @@ pub enum Custody<'s, 'a, 'm, P: Platform, D: Disk, T> {
 }
 
 /// A bring-up that ended short of `Live`: the incarnation's [`Exit`] and the custody it holds.
+///
+/// [`Unbrought::verdict`] returns the stored verdict to every holder:
+///
+/// ```
+/// use kestrike::host::fallback::Verdict;
+/// use kestrike::host::serve::Unbrought;
+/// use kestrike::net::Datagrams;
+/// use kestrike::storage::{Disk, Platform};
+/// fn read<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+///     unbrought: &Unbrought<'_, 'a, '_, P, D, T>,
+/// ) -> Option<Verdict> {
+///     unbrought.verdict()
+/// }
+/// ```
+///
+/// Only code in this module or its descendants can assign directly to the `verdict` field:
+///
+/// ```compile_fail,E0616
+/// use kestrike::host::serve::Unbrought;
+/// use kestrike::net::Datagrams;
+/// use kestrike::storage::{Disk, Platform};
+/// fn assign<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+///     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
+/// ) {
+///     unbrought.verdict = None;
+/// }
+/// ```
 pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub exit: Exit,
     pub custody: Custody<'s, 'a, 'm, P, D, T>,
-    /// The final status of HELD-LOAD when every try of its hand-over failed, for the supervisor that receives the
-    /// incarnation's end to hand over before the volume's next incarnation starts (STARTING-ORDER in [`super`]);
-    /// `None` for a bring-up that built no final status and for one that handed its status over.
+    /// A final status of HELD-LOAD that awaits its hand-over by the supervisor that receives the incarnation's end,
+    /// before the volume's next incarnation starts (STARTING-ORDER in [`super`]): the status whose hand-over failed
+    /// on every try, or the status [`fall_back`](super::fallback::fall_back) released after a clear that did not
+    /// commit.
     pub unpublished: Option<Box<Status>>,
+    /// The final status [`bring_up`] retains under a verdict of [`Verdict::Drop`] until
+    /// [`fall_back`](super::fallback::fall_back) settles it.
+    withheld: Option<Box<Status>>,
+    /// The cold fallback's verdict ([`fallback::verdict`](super::fallback::verdict)) for a bring-up that ended
+    /// [`Exit::Held`] at its tenure with a stored read naming a checkpoint (DECIDE-BEFORE-HAND-OVER), which
+    /// [`fall_back`](super::fallback::fall_back) acts on; `None` for every other end.
+    verdict: Option<Decided>,
 }
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> {
@@ -140,6 +183,55 @@ pub struct Handover<'w> {
     pub recovery: RecoveryStatus,
     /// The tries [`hand_over`] takes.
     pub tries: u32,
+}
+
+/// The private field of `Keeper` confines calls of [`Owner::warm_read`] to this module.
+pub(crate) struct Keeper(());
+
+pub(super) fn take_named<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+) -> Option<Read<ShardRecord>> {
+    owner.warm_read(&Keeper(())).take()
+}
+
+pub(super) fn named_read<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+) -> Option<Read<ShardRecord>> {
+    owner.warm_read(&Keeper(())).clone()
+}
+
+impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> {
+    #[cfg(test)]
+    pub(super) fn name(&mut self, read: Read<ShardRecord>) {
+        if let Custody::Owner(owner) = &mut self.custody {
+            *owner.warm_read(&Keeper(())) = Some(read);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn decide(&mut self, decided: Decided) {
+        self.verdict = Some(decided);
+    }
+
+    #[cfg(test)]
+    pub(super) fn withhold(&mut self, status: Status) {
+        self.withheld = Some(Box::new(status));
+    }
+}
+
+impl<P: Platform, D: Disk, T> Unbrought<'_, '_, '_, P, D, T> {
+    pub fn verdict(&self) -> Option<Verdict> {
+        self.verdict.as_ref().map(Decided::verdict)
+    }
+
+    #[cfg(test)]
+    pub(super) fn decided(&self) -> Option<Decided> {
+        self.verdict.clone()
+    }
+
+    pub(super) fn attempt(&mut self) -> (Option<Decided>, Option<Box<Status>>) {
+        (self.verdict.take(), self.withheld.take())
+    }
 }
 
 /// An owner, or the bring-up that ended before it with its exit and custody. [`bring_up`]'s owner is `Live`.
@@ -228,10 +320,12 @@ where
         exit,
         custody: Custody::Owner(Box::new(owner)),
         unpublished: None,
+        withheld: None,
+        verdict: None,
     };
-    // HELD-LOAD: the owner in custody alone holds the refusal, so the final status goes out here, ahead of the
-    // caller's teardown. An owner whose turn unwound is read for nothing.
     let held_exit = matches!(unbrought.exit, Exit::Held { .. });
+    unbrought.verdict = held_exit.then(|| verdict(&mut unbrought)).flatten();
+    let falls_back = unbrought.verdict() == Some(Verdict::Drop);
     let load = held_exit.then(|| unbrought.refused_load()).flatten();
     let last = held_load_status(
         (&held.holder, held.shard, held.run),
@@ -239,8 +333,12 @@ where
         held.recovery,
         at,
     );
-    unbrought.unpublished =
-        last.and_then(|status| hand_over(held.status, status, held.tries).err());
+    if falls_back {
+        unbrought.withheld = last.map(Box::new);
+    } else {
+        unbrought.unpublished =
+            last.and_then(|status| hand_over(held.status, status, held.tries).err());
+    }
     Err(Box::new(unbrought))
 }
 
@@ -537,6 +635,7 @@ where
         arena,
         lineage: _,
         enrolled,
+        named,
     } = tenure;
     let Attachment {
         storage,
@@ -555,6 +654,8 @@ where
             exit: Exit::Fault(text),
             custody,
             unpublished: None,
+            withheld: None,
+            verdict: None,
         })
     };
     if storage.is_issued() {
@@ -616,11 +717,11 @@ where
             Custody::Owner(Box::new(owner)),
         ));
     }
-    let named = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
+    let enrollment = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
     let unproven =
-        owner.volume_label() != Labeled::Shared && (records.is_none() || named.is_none());
+        owner.volume_label() != Labeled::Shared && (records.is_none() || enrollment.is_none());
     if let Some(records) = records {
-        records.enroll(named);
+        records.enroll(enrollment);
     }
     if unproven {
         let recovery = owner.tenure().target();
@@ -628,8 +729,11 @@ where
             exit: Exit::Held { recovery },
             custody: Custody::Owner(Box::new(owner)),
             unpublished: None,
+            withheld: None,
+            verdict: None,
         }));
     }
+    *owner.warm_read(&Keeper(())) = named;
     Ok(owner)
 }
 

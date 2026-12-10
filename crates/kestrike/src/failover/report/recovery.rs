@@ -3,10 +3,14 @@
 //! start and end on it: [`recover`](crate::host::recover::recover) for the restart or fresh sequence it runs and
 //! [`stand_by`](crate::host::recover::stand_by) for each takeover, so an attempt's kind is the sequence that ran.
 
-use super::{Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass};
+use super::{
+    Carried, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
+};
+use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
 use crate::storage::store::StoreError;
+use crate::storage::{LoadCause, LoadRefusal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryRefusal {
@@ -18,12 +22,22 @@ pub struct RecoveryRefusal {
     lineage: bool,
 }
 
-/// One volume's recovery attempts since the writer's boot: their count and the last attempt's kind, start time and
-/// outcome, on the owner's turn clock.
+/// RecoveryStatus tracks one volume's attempt count since writer boot, the last attempt's kind, start time on the
+/// owner's turn clock, and outcome, and any retained cold-fallback record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryStatus {
     attempts: u32,
     last: Option<Attempt>,
+    /// The cold-fallback record, and whether [`RecoveryStatus::acknowledge`] took an owner's entry that reports it.
+    fell_back: Option<(FellBack, bool)>,
+    dropped: Option<Target>,
+}
+
+/// The refusal and cause of a warm load whose checkpoint the cold fallback dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FellBack {
+    pub refusal: LoadRefusal,
+    pub cause: LoadCause,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,10 +58,17 @@ impl RecoveryStatus {
     pub const NO_ATTEMPT: Self = Self {
         attempts: 0,
         last: None,
+        fell_back: None,
+        dropped: None,
     };
 
-    /// A start while an attempt runs replaces that attempt, which stays counted.
+    /// A start while an attempt runs replaces that attempt, which stays counted. A start clears the cold-fallback
+    /// record once [`RecoveryStatus::acknowledge`] took an entry that reports the record.
     pub fn start(&mut self, kind: RecoveryKind, now_us: u64) {
+        if self.fell_back.is_some_and(|(_, reached)| reached) {
+            self.fell_back = None;
+            self.dropped = None;
+        }
         self.attempts = self.attempts.saturating_add(1);
         self.last = Some(Attempt {
             kind,
@@ -103,6 +124,35 @@ impl RecoveryStatus {
             },
             Outcome::Completed => false,
         })
+    }
+
+    /// The cold-fallback record persists until the first start after [`RecoveryStatus::acknowledge`] takes an entry
+    /// that reports the record.
+    pub fn fell_back(&mut self, refusal: LoadRefusal, cause: LoadCause, dropped: Target) {
+        self.fell_back = Some((FellBack { refusal, cause }, false));
+        self.dropped = Some(dropped);
+    }
+
+    pub fn fallen_back(&self) -> Option<FellBack> {
+        self.fell_back.map(|(fell_back, _)| fell_back)
+    }
+
+    pub fn fallen_back_behind(&self, attach: Target) -> Option<FellBack> {
+        let behind = self.dropped.is_some_and(|dropped| {
+            (dropped.generation, dropped.owner) == (attach.generation, attach.owner)
+                && dropped.attempts < attach.attempts
+        });
+        self.fallen_back().filter(|_| behind)
+    }
+
+    /// `acknowledge` marks the cold-fallback record as reported when `carried.reported` matches the record for
+    /// `carried.attach` ([`RecoveryStatus::fallen_back_behind`]). A [`Carried`] comes from the seal of a report that
+    /// holds its entry ([`Writer::carried`](super::Writer::carried)), so the mark follows that seal.
+    pub fn acknowledge(&mut self, carried: &Carried) {
+        let reported = self.fallen_back_behind(carried.attach) == Some(carried.reported);
+        if let Some((_, acknowledged)) = self.fell_back.as_mut() {
+            *acknowledged |= reported;
+        }
     }
 
     fn end(&mut self, outcome: Outcome) {

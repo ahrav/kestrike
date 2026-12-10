@@ -5,6 +5,7 @@
 use super::super::device::Disk;
 use super::super::os::Platform;
 use super::super::readiness::{State, Word};
+use super::super::recovery::LoadCause;
 use super::attach::Volume;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +90,10 @@ pub struct WarmReport {
     /// its limits leaves unread.
     pub suffix_dropped: u64,
     pub suffix_unread: u64,
+    /// `suffix_missed` counts suffix blocks whose decode returned `BlockHole::Unread`.
+    pub suffix_missed: u64,
+    /// `suffix_overlong` counts the suffixes recorded longer than their region.
+    pub suffix_overlong: u64,
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
     pub slot_superseded: u64,
     pub slot_withheld: u64,
@@ -99,6 +104,10 @@ pub struct WarmReport {
     /// Entries installed at the commit. An entry whose pair the load's reading or sample alone judges expired counts
     /// here: it installs as a member that reads expired and holds its units.
     pub installed: u64,
+    /// The class of the refusal that ended the load. `None` when the load has no refusal or the refusing check has
+    /// no class.
+    pub cause: Option<LoadCause>,
+    pub cold_root: bool,
 }
 
 impl RecoveryReport {
@@ -143,10 +152,42 @@ impl Milestone {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Record {
+    phases: [PhaseReport; RECOVERY_PHASES],
+    transitions: [Option<Transition>; RECOVERY_TRANSITIONS],
+    peak_jobs: u32,
+    peak_input_bytes: u64,
+    peak_output_bytes: u64,
+    held_units: u64,
+    suffix_missed: u64,
+    suffix_overlong: u64,
+    cause: Option<LoadCause>,
+    cold_root: bool,
+    warm: WarmRecord,
+}
+
+/// Each field of `Record` and `WarmRecord` carries the meaning [`RecoveryReport`] or [`WarmReport`] documents for
+/// the field of the same name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct WarmRecord {
+    failed_units: u32,
+    unread_units: u32,
+    first_damage: Option<super::super::recovery::checkpoint::UnitDamage>,
+    suffix_damage: u32,
+    suffix_tails: u32,
+    suffix_dropped: u64,
+    suffix_unread: u64,
+    slot_superseded: u64,
+    slot_withheld: u64,
+    omitted: u64,
+    installed: u64,
+}
+
 /// `Recorder` is the volume's report as it grows, with the hooks' state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Recorder {
-    report: RecoveryReport,
+    report: Record,
     /// The time of the tick running now.
     now: u64,
     /// Whether a tick ran.
@@ -211,6 +252,18 @@ impl Recorder {
         warm.suffix_unread = load.suffix.unread.len() as u64;
         warm.slot_superseded = load.slot_superseded;
         warm.slot_withheld = load.slot_withheld;
+        self.report.suffix_missed = load.suffix.missed;
+        self.report.suffix_overlong = load.suffix.overlong;
+    }
+
+    pub(super) fn warm_rooted(&mut self, cold: bool) {
+        self.report.cold_root = cold;
+    }
+
+    pub(super) fn warm_droppable(&self) -> bool {
+        let report = &self.report;
+        let caused = matches!(report.cause, Some(LoadCause::Saved | LoadCause::Limit));
+        caused && report.warm.unread_units == 0 && report.suffix_missed == 0
     }
 
     pub(super) fn warm_converted(&mut self, omitted: u64) {
@@ -223,6 +276,12 @@ impl Recorder {
         self.warm_decided = true;
     }
 
+    pub(super) fn warm_caused(&mut self, cause: Option<LoadCause>) {
+        if self.warm_loaded {
+            self.report.cause = cause;
+        }
+    }
+
     /// Records an ending `Unloadable`, `Collided` or `MetadataFailed` outcome as the deciding result of a load that
     /// recorded its account.
     pub(super) fn warm_refused(&mut self) {
@@ -230,7 +289,46 @@ impl Recorder {
     }
 
     pub(super) fn report(&self) -> RecoveryReport {
-        self.report
+        let Record {
+            phases,
+            transitions,
+            peak_jobs,
+            peak_input_bytes,
+            peak_output_bytes,
+            held_units,
+            suffix_missed,
+            suffix_overlong,
+            cause,
+            cold_root,
+            warm,
+        } = self.report;
+        RecoveryReport {
+            phases,
+            transitions,
+            peak_jobs,
+            peak_input_bytes,
+            peak_output_bytes,
+            held_units,
+            io_peak_bytes: 0,
+            io_saturated_windows: 0,
+            warm: WarmReport {
+                failed_units: warm.failed_units,
+                unread_units: warm.unread_units,
+                first_damage: warm.first_damage,
+                suffix_damage: warm.suffix_damage,
+                suffix_tails: warm.suffix_tails,
+                suffix_dropped: warm.suffix_dropped,
+                suffix_unread: warm.suffix_unread,
+                suffix_missed,
+                suffix_overlong,
+                slot_superseded: warm.slot_superseded,
+                slot_withheld: warm.slot_withheld,
+                omitted: warm.omitted,
+                installed: warm.installed,
+                cause,
+                cold_root,
+            },
+        }
     }
 
     /// `current` holds when `word` still holds the last state observed.
@@ -322,6 +420,17 @@ impl Recorder {
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+    /// A warm load ending in `Unloadable` reports its refusal code with any recorded cause. Other outcomes report
+    /// their own codes.
+    pub fn open_reason(&self) -> super::OpenReason {
+        match self.metadata_outcome() {
+            super::super::MetadataOutcome::Unloadable(refusal) => {
+                super::OpenReason::unloadable(refusal, self.recovery.report.cause)
+            }
+            outcome => super::OpenReason::Metadata(outcome),
+        }
+    }
+
     /// `recovery_report` is this attach's recovery report so far.
     pub fn recovery_report(&self) -> RecoveryReport {
         RecoveryReport {
@@ -350,10 +459,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         (self.recovery_io.peak(), self.recovery_io.saturated())
     }
 
-    /// The recorder's report of this attach where it lies: [`Self::recovery_report`] without the recovery I/O
-    /// share's two figures, which read 0 here.
-    pub(crate) fn recovery_record(&self) -> &RecoveryReport {
-        &self.recovery.report
+    pub(crate) fn recovery_record(&self) -> RecoveryReport {
+        self.recovery.report()
     }
 
     /// Whether the attach's recovery times have an origin: its initialization start was stamped at a tick's time.

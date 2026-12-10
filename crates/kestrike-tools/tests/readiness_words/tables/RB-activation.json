@@ -785,7 +785,7 @@
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "9", "field": "Target proof"}],
-   "equals": "each place that builds an owner process's serving duties in the code the deployment the change leaves runs, in this change or in the earlier change that shipped it (`Duties::new`, `host/duties.rs`), with the builder calls behind it."},
+   "equals": "each place that builds an owner process's serving duties in the code the deployment the change leaves runs, in this change or in the earlier change that shipped it (`Duties::new`, `host/duties.rs`), with the builder calls behind it, and each place of that code that calls the cold fallback."},
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "4", "field": "Precondition"}],
