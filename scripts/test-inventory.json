@@ -951,6 +951,7 @@
             "failover::rollout::tests::host_move::a_host_move_is_refused_while_a_restored_action_holds_its_host",
             "failover::rollout::tests::host_move::a_host_move_is_refused_while_a_transfer_onto_its_host_is_unreleased",
             "failover::rollout::tests::host_move::a_host_move_is_refused_while_an_owner_it_stands_by_for_is_in_flight_or_its_own_report_shows_an_exit_or_roll",
+            "failover::rollout::tests::host_move::a_host_move_is_refused_while_an_owner_it_stands_by_for_is_stale_not_serving_or_due_to_roll",
             "failover::rollout::tests::host_move::a_host_move_is_refused_while_an_unreleased_restart_holds_an_owner_it_stands_by_for",
             "failover::rollout::tests::host_move::a_host_move_waits_out_the_rebuild_the_zone_holds_a_standing_halt_input_and_a_latched_halt",
             "failover::rollout::tests::host_move::a_host_under_a_move_counts_in_the_flight_and_a_full_host_cap_refuses_a_move",

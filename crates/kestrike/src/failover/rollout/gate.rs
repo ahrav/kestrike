@@ -283,14 +283,17 @@ pub enum Reason {
     /// A shard the host stands by for has its owner's host in flight, the flight already holds an owner and its
     /// standby together, or the transfer's target stands by for another owner in flight.
     OwnerInFlight,
-    /// The owner of a shard the action touches has no serving entry at its recorded tenure.
+    /// The owner of a shard the action touches has no serving entry at its recorded tenure. For a `HostMove`: the
+    /// owner of a shard the host stands by for has none.
     OwnerNotServing,
-    /// The owner of a shard the host stands by for reports a roll due or active. The gate reads the owner's report
+    /// The owner of a shard the host stands by for reports a roll due or active; the host is an action's or a
+    /// `HostMove`'s. The gate reads the owner's report
     /// alone, so the refusal stands while that entry reads `roll_due` set, whether or not the owner's duties start the
     /// due roll: duties with no capture policy or no roll cap keep the flag set for the rest of their tenure.
     Roll,
     /// A needed report is missing or stale, or a zone host reports no build: a host with no unreleased restart, or
-    /// the host of the restart a delivery names.
+    /// the host of the restart a delivery names. For a `HostMove`: the owner of a shard the host stands by for has
+    /// no fresh report.
     Stale,
     /// The survey's store reads failed, a shard with a census slot has no record, or the tick read no zone view
     /// because its directory or the directory's succession failed.
@@ -1590,6 +1593,14 @@ impl Gate {
         let pairs = observation.pairs();
         if let Err(reason) = room(&pairs, (&flight.hosts, flight.transfers), host, false, caps) {
             return Decision::Refused(reason);
+        }
+        // The move takes the host down as a restart of the gate does, so each owner the host stands by for passes
+        // the check that restart's admission runs for it.
+        let guarded = (observation.records()).filter(|record| record.standby == Some(host));
+        for record in guarded {
+            if let Err(reason) = owner_ready(record, observation) {
+                return Decision::Refused(reason);
+            }
         }
         let read_us = Some(observation.now_us);
         self.moves.insert(host, Move { id, read_us });

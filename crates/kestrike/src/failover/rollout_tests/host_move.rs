@@ -190,6 +190,68 @@ fn a_host_move_is_refused_while_an_owner_it_stands_by_for_is_in_flight_or_its_ow
     }
 }
 
+/// Host 4 stands by for shard 2 of host 2 and shard 5 of host 1. Its move is refused while either owner's report
+/// is stale, either owner's entry is not serving, or either owner reports a roll due, as the gate's restart of a
+/// standby host is, and records no move. A move that stands answers its repeat `Accepted` beside such an owner.
+#[test]
+fn a_host_move_is_refused_while_an_owner_it_stands_by_for_is_stale_not_serving_or_due_to_roll() {
+    type Spoil = fn(&mut World);
+    let cases: [(&str, Spoil, Reason); 6] = [
+        (
+            "the report of shard 2's owner is stale",
+            |world| world.hosts.get_mut(&host(2)).unwrap().fresh = false,
+            Reason::Stale,
+        ),
+        (
+            "the report of shard 5's owner is stale",
+            |world| world.hosts.get_mut(&host(1)).unwrap().fresh = false,
+            Reason::Stale,
+        ),
+        (
+            "shard 2's owner entry reads withdrawn",
+            |world| world.entry(2).serving = Some(Serving::Withdrawn),
+            Reason::OwnerNotServing,
+        ),
+        (
+            "shard 5's owner entry withholds",
+            |world| world.entry(5).withheld = true,
+            Reason::OwnerNotServing,
+        ),
+        (
+            "shard 2's owner reports a roll due and none active",
+            |world| world.entry(2).roll_due = Some(true),
+            Reason::Roll,
+        ),
+        (
+            "shard 5's owner reports a roll due and none active",
+            |world| world.entry(5).roll_due = Some(true),
+            Reason::Roll,
+        ),
+    ];
+    for (name, spoil, reason) in cases {
+        let mut world = ownerless();
+        let mut gate = gate_with(2, 2);
+        spoil(&mut world);
+        assert_eq!(world.entry(2).roll_active, None, "{name}");
+        let refused = tick(&mut gate, &mut world, vec![host_move(4)]);
+        assert_eq!(refused.decisions, [Decision::Refused(reason)], "{name}");
+        assert_eq!(moves(&gate), [], "{name}");
+        let mut healthy = ownerless();
+        healthy.now_us = world.now_us + 1;
+        let recorded = tick(&mut gate, &mut healthy, vec![host_move(4)]);
+        assert_eq!(recorded.decisions, [Decision::Accepted], "{name}");
+        world.now_us = healthy.now_us + 1;
+        let repeated = tick(&mut gate, &mut world, vec![host_move(4)]);
+        assert_eq!(repeated.decisions, [Decision::Accepted], "{name}");
+        assert_eq!(moves(&gate).len(), 1, "{name}");
+    }
+    let mut world = ownerless();
+    let mut gate = gate_with(2, 2);
+    world.entry(3).roll_due = Some(true);
+    let other = tick(&mut gate, &mut world, vec![host_move(4)]);
+    assert_eq!(other.decisions, [Decision::Accepted]);
+}
+
 #[test]
 fn a_host_move_is_refused_while_an_unreleased_restart_holds_an_owner_it_stands_by_for() {
     let mut world = ownerless();
