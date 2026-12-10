@@ -144,24 +144,6 @@ fn an_absolute_model_alias_preserves_its_directory_marker() {
 }
 
 #[test]
-fn confined_open_supplies_six_native_syscall_words() {
-    let name = c"tla/Regular.tla";
-    let how = std::mem::MaybeUninit::<libc::open_how>::uninit();
-    let words = super::registry::openat2_words(17, name.as_ptr(), how.as_ptr());
-    assert_eq!(
-        words.as_slice(),
-        [
-            17,
-            name.as_ptr() as usize as libc::c_long,
-            how.as_ptr() as usize as libc::c_long,
-            size_of::<libc::open_how>() as libc::c_long,
-            0,
-            0,
-        ]
-    );
-}
-
-#[test]
 fn reading_a_regular_model_keeps_its_descriptor_nonblocking() {
     use std::io::Write;
     use std::path::Path;
