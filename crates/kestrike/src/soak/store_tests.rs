@@ -1193,6 +1193,43 @@ fn a_failed_sync_of_the_state_directory_refuses_ahead_of_any_record() {
     remove(&state);
 }
 
+/// A failed directory sync behind a publication refuses the first run and rolls nothing back: the rename already
+/// ran, so the published entry stands in the store directory with its durability unconfirmed. The second
+/// directory sync of a first run follows the watermark's publication, the third its reload and the fourth the
+/// first page's publication.
+#[test]
+fn a_failed_sync_behind_a_publication_refuses_and_leaves_the_published_entry() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    for (passed, published, refusal) in [
+        (1, vec!["watermark"], "soak watermark: "),
+        (2, vec!["watermark"], "soak watermark: "),
+        (3, vec!["page-1-0", "watermark"], "soak store: "),
+    ] {
+        let state = state(&format!("sync-{passed}"));
+        let mut lock = lock(&state);
+        let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Pass); passed];
+        outcomes.push((RecordStep::DirectorySync, Scripted::Errno(libc::EIO)));
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let refused = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+        let left = SCRIPT.take().expect("the script this case set").outcomes;
+        assert_eq!(left, [], "premise: the run reached each scripted sync");
+        let refused = refused.unwrap_err();
+        assert!(refused.starts_with(refusal), "{passed}: {refused}");
+        let standing = entries(&state.join(STORE_DIR));
+        assert_eq!(
+            standing.keys().map(|name| &**name).collect::<Vec<_>>(),
+            published,
+            "{passed}: the published entries stand and no later record is written"
+        );
+        drop(lock);
+        remove(&state);
+    }
+}
+
 /// `HeldDir::at` admits each name the store builds and panics on a name that is not one plain path component,
 /// which would lead out of the held directory or name the directory itself.
 #[test]
