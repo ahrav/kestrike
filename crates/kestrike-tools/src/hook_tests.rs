@@ -10,6 +10,75 @@ use crate::restart::{Start, started_again};
 use crate::rust_text::FUNCTION;
 use crate::text::Text;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn an_absent_chaos_digest_list_refuses_the_push_before_its_checks() {
+    const ROLE: &str = "KESTRIKE_HOOK_MISSING_DIGEST";
+    const LIBRARY: &str = "KESTRIKE_HOOK_TEST_MISSING_LIBRARY";
+    if let Some(place) = started_again(ROLE) {
+        let missing = match std::env::var(LIBRARY).unwrap().as_str() {
+            "harness" => crate::hook::table::digest_inputs("absent-harness", "chaos_judges"),
+            "judges" => crate::hook::table::digest_inputs("chaos_harness", "absent-judges"),
+            _ => panic!("unknown missing library"),
+        };
+        assert!(missing.is_err());
+        crate::hook::table::SHARED_INPUTS
+            .set(missing)
+            .expect("a fresh hook process");
+        std::process::exit(i32::from(crate::tools::pre_push_checks::run(&place, &[])));
+    }
+    for missing in ["harness", "judges"] {
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args([
+                "--exact",
+                "hook::tests::an_absent_chaos_digest_list_refuses_the_push_before_its_checks",
+                "--nocapture",
+            ])
+            .env(LIBRARY, missing)
+            .stdin(Stdio::null());
+        let start = Start::of(&mut command, ROLE);
+        command.env("TMPDIR", start.place());
+        let output = crate::restart::bounded(command, std::time::Duration::from_secs(30));
+        start.expect_taken();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(
+            output.stderr,
+            format!("pre-push: the build lists no source files for the chaos {missing} digest\n")
+                .as_bytes()
+        );
+    }
+}
+
+#[test]
+fn each_chaos_digest_input_selects_the_contract_and_judges_individually() {
+    let none = Members::default();
+    let files = ["chaos_harness", "chaos_judges"].map(|library| {
+        let paths = crate::judges::files(library).expect("the build lists the digest inputs");
+        assert!(!paths.is_empty());
+        paths
+    });
+    let mut missed = Vec::new();
+    for file in files.into_iter().flatten() {
+        let path = crate::judges::below_top(file);
+        let affected = crate::hook::validator_change(&[&path], &[]).expect("the build inventories");
+        let checks = checks_for(
+            &[&path],
+            Some(&none),
+            Some(&none),
+            false,
+            affected,
+            Held::default(),
+        );
+        for required in [Check::Contract, Check::Judges] {
+            if !checks.contains(&required) {
+                missed.push(format!("{path}: missing {required:?}"));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
 /// The run order holds the twelve checks of the hook, each at the index of its `Check`, with the argument
 /// vectors the hook runs.
 #[test]
@@ -48,7 +117,16 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "chaos/READINESS.md",
         ],
         &["bash", "scripts/tool.sh", "chaos-receipt-replay"],
-        &["python3", "-I", "chaos/tests/test_judges.py"],
+        &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--",
+            "chaos_",
+        ],
         &[
             "cargo",
             "test",
@@ -440,7 +518,10 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
             ),
             (Check::Contract, Some("chaos/ledger.json")),
             (Check::Replay, Some("chaos/ledger.json")),
-            (Check::Judges, Some("chaos/tests/test_judges.py")),
+            (
+                Check::Judges,
+                Some("crates/kestrike-tools/src/chaos_judges/mod.rs")
+            ),
             (
                 Check::Gameday,
                 Some("crates/kestrike-tools/tests/gameday_judge.rs")
@@ -801,12 +882,17 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&none)),
-            [Check::Links, Check::LinksSelfTest, Check::Gameday],
+            [
+                Check::Links,
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::Gameday
+            ],
             "{path}"
         );
         assert_eq!(
             checks_for(&[path], Some(&none), Some(&none), false, false, unheld),
-            [Check::Links, Check::LinksSelfTest],
+            [Check::Links, Check::LinksSelfTest, Check::Judges],
             "{path}"
         );
     }
@@ -822,6 +908,7 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
             selected(&[path], Some(&none), Some(&none)),
             [
                 Check::LinksSelfTest,
+                Check::Judges,
                 Check::Gameday,
                 Check::HostStop,
                 Check::TlaCheck
@@ -830,7 +917,12 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
         );
         assert_eq!(
             checks_for(&[path], Some(&none), Some(&none), false, false, unheld),
-            [Check::LinksSelfTest, Check::HostStop, Check::TlaCheck],
+            [
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::HostStop,
+                Check::TlaCheck
+            ],
             "{path}"
         );
     }

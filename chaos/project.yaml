@@ -40,9 +40,8 @@ differs_from_production:
 tools:
   - campaign, the supervisor binary built from crates/campaign-supervisor on the worker
   - the simulation archive that campaign sim archive writes, with its build digest
-  - the tools binary built by scripts/tool.sh for the validator
-  - python3 for the harness, probes and judges
-  - the AWS CLI and gh, for the credential probes of chaos/harness/reach.py
+  - the tools binary built by scripts/tool.sh for the validator, harness, probes and judges
+  - the AWS CLI and gh, for the credential probes of the tool chaos-reach-probe
 telemetry:
   - the sweep status document that campaign sweep-status prints for a root
   - the root's suspects.jsonl, a line for each listed suspect
@@ -53,9 +52,9 @@ budgets:
   - a run deadline of 3600 s of wall clock for one campaign process, the workstream lead's sizing, ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026
   - the rehearsal budget, at most 12 runs for the whole campaign, at most 3 hours for the whole campaign, whichever ends first, the six hours of #297 shortened to three for the rehearsal of record, ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026
 trusted_base:
-  - the harness, chaos/harness/, and the campaign binary it drives, including campaign's classification of each run as pass, caught, uncredited or suspect
-  - the judges under chaos/judges/ and their arithmetic over the evidence copies
-  - the python interpreter and its environment, for the harness, the probes and the judges
+  - the harness, crates/kestrike-tools/src/chaos_harness/, and the campaign binary it drives, including campaign's classification of each run as pass, caught, uncredited or suspect
+  - the judges under crates/kestrike-tools/src/chaos_judges/ and their arithmetic over the evidence copies
+  - the Rust toolchain that builds the tools binary, and its environment, for the harness, probes and judges
   - the simulation worker's own checks that raise the rule texts the invariants name, each named in its row's oracle
   - each invariant's control, the control profile or failing history its row names, as a stand-in for the real defect it imitates, except k9-placement-judged-open, the control of ks-no-fill-admitted-after-close, which plants no cache defect: it skips the owner's close, so the check fails an open owner's legal grant
   - the reach control requires-invalidated-of-cluster-pressure, a campaign binary built outside the repository from a required-event table that requires an event cluster-pressure never reaches, as a stand-in for a change that stops a profile reaching a required event; it changes the table the gate reads and leaves the cache and the worker as they are
@@ -64,7 +63,7 @@ trusted_base:
   - the copy's build path: campaign sim archive builds the worker from the checkout and campaign sweep verifies the archive before its first run and after its last, which ties a receipt to the worker; the campaign binary that classifies each run is built from the checkout and lies outside that digest
   - the archive pins the worker binary and the files it records beside it
   - the freeze pins the validator sources and build inputs
-  - the campaign binary, python3, the AWS CLI and gh float
+  - the campaign binary, the installed Rust toolchain, the AWS CLI and gh float
   - the installed probe_fence.py that writes each fence receipt floats
   - the installed render_loop.py and vacuity_check.py float
   - the simulated datagram links both apply each link fault and write its record, so the injection oracle of ks-cluster-link-faults reads the injector's own report
@@ -103,12 +102,10 @@ trusted_base:
   - ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026: the greatest planted depth of 3 and one ordering control at each depth, which the figure covers
   - the production deployment carries no claim, since every run is a simulation on this worker
 frozen_paths:
-  - chaos/harness/
-  - chaos/judges/
-  - chaos/project.yaml
-  - chaos/approval-policy.md
   - crates/kestrike-tools/src/chaos_contract/
+  - crates/kestrike-tools/src/chaos_harness/
   - crates/kestrike-tools/src/chaos_judges/
+  - crates/kestrike-tools/src/chaos_replay/
   - crates/kestrike-tools/Cargo.toml
   - crates/kestrike-tools/build.rs
   - crates/kestrike-tools/src/args.rs
@@ -132,6 +129,8 @@ frozen_paths:
   - crates/kestrike-tools/src/hook/plan.rs
   - crates/kestrike-tools/src/hook/reads.rs
   - crates/kestrike-tools/src/hook/table.rs
+  - crates/kestrike-tools/src/host_stop_controller/fault.rs
+  - crates/kestrike-tools/src/host_stop_controller/mod.rs
   - crates/kestrike-tools/src/json.rs
   - crates/kestrike-tools/src/judges.rs
   - crates/kestrike-tools/src/lib.rs
@@ -147,7 +146,17 @@ frozen_paths:
   - crates/kestrike-tools/src/red_green/tree.rs
   - crates/kestrike-tools/src/rust_text.rs
   - crates/kestrike-tools/src/stream.rs
+  - crates/kestrike-tools/src/temp_dir.rs
   - crates/kestrike-tools/src/text.rs
+  - crates/kestrike-tools/src/tools/chaos_judge_figure.rs
+  - crates/kestrike-tools/src/tools/chaos_judge_invariant.rs
+  - crates/kestrike-tools/src/tools/chaos_judge_ordering_validity.rs
+  - crates/kestrike-tools/src/tools/chaos_judge_reach.rs
+  - crates/kestrike-tools/src/tools/chaos_judge_reach_validity.rs
+  - crates/kestrike-tools/src/tools/chaos_judge_validity.rs
+  - crates/kestrike-tools/src/tools/chaos_reach_probe.rs
+  - crates/kestrike-tools/src/tools/chaos_receipt_replay.rs
+  - crates/kestrike-tools/src/tools/chaos_run_scenario.rs
   - crates/kestrike-tools/src/tools/chaos_validate_contract.rs
   - crates/kestrike-tools/src/tools/mod.rs
   - .cargo/
@@ -155,4 +164,6 @@ frozen_paths:
   - Cargo.lock
   - Cargo.toml
   - scripts/tool.sh
-freeze: the full commit id of the owner's merge that changes any frozen path
+  - chaos/project.yaml
+  - chaos/approval-policy.md
+freeze: the full commit id of the merge into main that changes any frozen path, which the driver of the campaign that works the change's ticket makes by hand, behind the driver's gate on main's tip and a passing secret scan of the pull request's exact head, once a sitting of three judges, of two model families or more, has approved the change's exact diff by name under the vote rule of the entry of 2026-12-10 under Guidance in docs/DECISIONS.md and the lead of the ticket has marked the pull request ready; the record of each such merge names that id as the freeze

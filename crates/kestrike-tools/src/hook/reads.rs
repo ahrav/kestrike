@@ -560,6 +560,9 @@ fn registry_parents() -> impl Iterator<Item = &'static str> {
         .map(|(at, _)| &LINKS_REGISTRY[..at])
 }
 
+/// `holds_links_registry` returns true when the tree of `commit` has an entry at the registry's path or
+/// holds a parent directory of that path as a symbolic link. A checkout can supply the registry through
+/// such a link.
 pub(super) fn holds_links_registry(reads: Reads<'_>, commit: &Text) -> Result<bool, Failure> {
     let paths: Vec<_> = std::iter::once(LINKS_REGISTRY)
         .chain(registry_parents())
@@ -571,7 +574,22 @@ pub(super) fn holds_links_registry(reads: Reads<'_>, commit: &Text) -> Result<bo
     )
 }
 
-/// `links` uses dependencies from `commit` and their checkout attribute paths for exact selection.
+/// `links` returns the paths whose change needs the links check at `commit`: the registry, each file the
+/// registry names, and `.gitattributes` at the root and in each directory above those files. A checkout
+/// attribute can change the bytes the links check reads.
+///
+/// If `commit` lacks the registry and no parent directory of the registry is a symbolic link, `links`
+/// returns the registry's path and its parent directories. Removing the registry or a link that supplied
+/// it then selects the links check, which refuses that tree.
+///
+/// When `links` returns `None`, a nonempty diff selects the links check, which reports the defect.
+/// `links` returns `None` when:
+///
+/// - [`link_inputs`] refuses the registry's bytes;
+/// - a named path contains a non-plain component;
+/// - the named paths exceed [`LISTED`] bytes in one listing;
+/// - the tree holds a named path as anything other than a regular blob;
+/// - `commit` lacks the registry and a parent directory of the registry is a symbolic link.
 pub(super) fn links(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, Failure> {
     let Some(bytes) = shown_file(reads, commit, LINKS_REGISTRY)? else {
         let parents: Vec<_> = registry_parents().collect();

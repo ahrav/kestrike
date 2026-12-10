@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::chaos_checks::{CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RAN};
+use super::chaos_checks::{CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RUN};
 use super::exits::WHERE;
 use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, VALIDATOR, VERUS_PACKAGE, directory};
 
@@ -336,6 +336,8 @@ fn a_tip_with_no_cargo_row_keeps_its_worktree_under_the_scratch_parent() {
     assert_eq!(fx.worktrees(), 1);
 }
 
+/// This case requires Linux because the judges' Cargo row runs only on Linux.
+#[cfg(target_os = "linux")]
 #[test]
 fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout() {
     let fx = Fixture::checking();
@@ -351,16 +353,16 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
     ));
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN, HOST_STOP_RUN]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN, HOST_STOP_RUN]);
     assert_eq!(
         fx.lines(".lock"),
-        ["yes"],
-        "the row's cargo holds the lock's descriptor"
+        ["yes", "yes"],
+        "the rows' cargo holds the lock's descriptor"
     );
     assert_eq!(
         fx.lines(".fds"),
         ["yes"],
-        "the validator builds under the lock"
+        "the contract check, a row that builds the tools, holds the lock's descriptor"
     );
     assert_eq!(
         fx.lines(".git"),
@@ -370,7 +372,7 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
     let logged = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
     let mut lines = logged.lines();
     let directory = lines.next().expect("the directory is logged");
-    assert_eq!(fx.cargo_dirs(), [directory]);
+    assert_eq!(fx.cargo_dirs(), [directory, directory]);
     in_own(&fx, directory);
     assert_eq!(lines.next(), Some("drwx------"), "{logged}");
     assert!(fx.left().is_empty(), "{:?}", fx.left());

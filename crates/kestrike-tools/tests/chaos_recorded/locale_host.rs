@@ -28,23 +28,26 @@ use kestrike_tools::json::{self, Object, Value};
 use super::contract_host::{
     BINARY, Scratch, differences, finished, installed, member, noted, planted, settled, text, unhex,
 };
-use super::support::{COMMIT, PYTHON};
+use super::support::{COMMIT, PYTHON, top};
 
 const RECORDED: &str = include_str!("locale_host_rows.json");
 const LEDGER: &str = include_str!("../chaos_contract_streams/ledger.json");
 const PROJECT: &str = include_str!("../chaos_contract_streams/project.yaml");
 
 /// Each locale of the rows with its recorded row count.
-const LOCALES: [(&str, usize); 9] = [
+const LOCALES: [(&str, usize); 12] = [
     ("zh_TW.big5", 46),
     ("zh_HK.big5hkscs", 46),
-    ("ko_KR.euckr", 46),
-    ("zh_CN.gb2312", 3),
-    ("zh_CN.gbk", 3),
-    ("C", 3),
-    ("hy_AM.armscii8", 1),
-    ("zh_TW.euctw", 1),
-    ("ka_GE.georgianps", 1),
+    ("ko_KR.euckr", 48),
+    ("zh_CN.gb2312", 5),
+    ("zh_CN.gbk", 4),
+    ("C", 6),
+    ("hy_AM.armscii8", 4),
+    ("zh_TW.euctw", 4),
+    ("ka_GE.georgianps", 4),
+    ("en_US.iso88591", 3),
+    ("ru_RU.koi8r", 2),
+    ("en_US.utf8", 2),
 ];
 
 /// The names under `names/`: the sequences where Python's codecs of BIG5, BIG5-HKSCS and EUC-KR
@@ -113,7 +116,6 @@ fn recorded() -> (Object, Vec<Object>) {
         };
         let id = text(member(row, "id"));
         assert!(ids.insert(id), "the id {id} names two rows");
-        assert_eq!(text(member(row, "tool")), "chaos-validate-contract");
         rows.push(row.clone());
     }
     (recorded, rows)
@@ -141,16 +143,29 @@ fn zeroed(written: &mut [u8]) -> usize {
     found
 }
 
-/// In startup diagnostics, [`zeroed`] replaces the thread's sixteen hexadecimal digits with ASCII zeros.
+/// `ran` starts the row's tool in `scratch` with `LC_ALL` set from the row's `locale`, then the
+/// overrides of its `environment`, and returns
+/// what the tool wrote on its two streams and its exit status. The tool's top is `scratch`, or
+/// this checkout for a row whose `top` says `checkout`. The recorded `checkout` rows exit with
+/// code 2 before the harness writes to the checkout, and `ran` panics where such a run left an
+/// entry of its run id under `chaos/runs` or `chaos/receipts`. Under the mode `closed-err` the
+/// tool starts without descriptor 2, and under the mode `startup` `ran` reads the thread's digits
+/// of standard error as zeros.
 fn ran(row: &Object, scratch: &Path) -> (Vec<u8>, Vec<u8>, Option<i32>) {
     let label = text(member(row, "id"));
     let Value::Array(args) = member(row, "args") else {
         panic!("{label}: args is no array");
     };
     let bytes = |value: &Value| OsString::from_vec(unhex(text(value)));
+    let within = row.get("top").map(text);
+    let top = match within {
+        None => scratch.to_owned(),
+        Some("checkout") => top(),
+        Some(other) => panic!("{label}: {other} is no top"),
+    };
     let mut command = Command::new(BINARY);
     command
-        .arg(scratch)
+        .arg(&top)
         .arg(text(member(row, "tool")))
         .args(args.iter().map(bytes))
         .current_dir(scratch)
@@ -192,6 +207,18 @@ fn ran(row: &Object, scratch: &Path) -> (Vec<u8>, Vec<u8>, Option<i32>) {
         .spawn()
         .unwrap_or_else(|error| panic!("{label}: the tool starts: {error}"));
     let (out, mut err, code) = finished(child, label);
+    if within.is_some() {
+        let run = args.get(1).map(bytes).expect("a run id");
+        let run = run.to_str().expect("a run id is ASCII");
+        for entry in [
+            format!("chaos/runs/{run}"),
+            format!("chaos/receipts/{run}"),
+            format!("chaos/receipts/.{run}.staging"),
+        ] {
+            let left = std::fs::symlink_metadata(top.join(&entry));
+            assert!(left.is_err(), "{label}: the run left {entry}");
+        }
+    }
     if mode == "startup" {
         let _ = zeroed(&mut err);
     }

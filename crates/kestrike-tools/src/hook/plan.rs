@@ -80,6 +80,7 @@ impl Plan {
     ///
     /// The read of `git remote` fails, or `probe` reports `Err` once it returns.
     pub fn new(destination: &OsStr, probe: Probe) -> Result<Self, Failure> {
+        super::table::build_inputs()?;
         let environ = push_environ();
         let reads = Reads {
             environ: &environ,
@@ -367,7 +368,8 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
 
 /// For a tip with no comparison base, `unbased_checks` always includes `Admit` and `Reconcile`, behind
 /// `SelectTests` where `holds_check` returns true for it. It includes `Links` when `registry` is true,
-/// which says the tip holds `LINKS_REGISTRY`, or the tip holds the links tool. It includes each of
+/// or the tip holds the links tool. `registry` is true when the tip contains an entry at `LINKS_REGISTRY`
+/// or a symlink at an ancestor of `LINKS_REGISTRY`. It includes each of
 /// `LinksSelfTest`, `Judges`, `Gameday`, `HostStop`, `Suite` and `TlaCheck` when `holds_check` returns
 /// true for that check. When `holds_check` returns true for `Contract`, `unbased_checks` includes
 /// `Contract` followed immediately by `Replay`.
