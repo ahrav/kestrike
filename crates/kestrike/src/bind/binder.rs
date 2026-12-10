@@ -28,6 +28,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::checkpoint;
+use super::count::recount;
 use super::eni::{ENA_DRIVER, ENA_PCI, Eni, EniError, IpShows, NetState, Sighting, replay_order};
 use super::group::GroupError;
 use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
@@ -166,6 +167,11 @@ impl fmt::Display for BindError {
                 error: None,
                 state,
             } => write!(f, "{step} did not take effect; device now {state:?}"),
+            Self::Identity(IdentityError::OpenFile(namespace)) => write!(
+                f,
+                "{self:?}: the kernel counts an open file of {namespace} or of one of its \
+                 partitions that the check's readings did not show"
+            ),
             Self::Identity(error) => write!(f, "identity: {error}"),
             other => write!(f, "{other:?}"),
         }
@@ -507,7 +513,8 @@ impl<K: Kernel> Binder<K> {
 
     /// Every check a bind needs, run once early and again immediately before
     /// the controller leaves its kernel driver; the claim holds the whole
-    /// namespace until it drops. The early run passes `closing` as `false`:
+    /// namespace until it drops, and the path beside it is the node the
+    /// claim was opened at. The early run passes `closing` as `false`:
     /// its in-use check reads the tables the process table lists and makes
     /// no closing pass, since it only refuses early. The run before the
     /// driver move passes `true`.
@@ -516,9 +523,9 @@ impl<K: Kernel> Binder<K> {
         device: &DeviceRequest<'_>,
         posture: VfioPosture,
         closing: bool,
-    ) -> Result<(Controller, DeviceState, File), BindError> {
+    ) -> Result<(Controller, DeviceState, File, Box<Path>), BindError> {
         let controller = self.host.resolve(device).map_err(BindError::Identity)?;
-        let claim = self
+        let (claim, node) = self
             .host
             .check_unused_through(&controller.namespace, closing)
             .map_err(BindError::Identity)?;
@@ -531,7 +538,7 @@ impl<K: Kernel> Binder<K> {
         if original.driver.as_deref() != Some(KERNEL_DRIVER) {
             return Err(BindError::Changed);
         }
-        Ok((controller, original, claim))
+        Ok((controller, original, claim, node))
     }
 
     /// Callers run ENI checks early and repeat them with the first `Sighting`
@@ -655,7 +662,14 @@ impl<K: Kernel> Binder<K> {
     /// one in or after the next-hop resolution can leave the ENI's neighbor
     /// entries refreshed. Driver writes
     /// start only after a device's second check resolves it in the state the
-    /// first check recorded. A refusal by a second check, or a failed driver
+    /// first check recorded, and the controller's only after the count's
+    /// second claim read the size a first open sets: the kernel's count of
+    /// the namespace's open files found none, unless a file was opened
+    /// afresh, or another process set that size, between the count's two
+    /// claims
+    /// (`Identity(OpenFile)` where one stands that the checks' readings
+    /// missed and the claim reads the size the count set). A refusal by a
+    /// second check or the count, or a failed driver
     /// step, restores the devices this bind moved where it can, removes the
     /// record once they are restored, and reports the device's actual state
     /// read after the restore. A device another actor has moved onto a third
@@ -688,7 +702,9 @@ impl<K: Kernel> Binder<K> {
                     .device
                     .map(|device| {
                         self.preflight(&device, request.posture, false).map(
-                            |(controller, original, claim)| (device, controller, original, claim),
+                            |(controller, original, claim, _)| {
+                                (device, controller, original, claim)
+                            },
                         )
                     })
                     .transpose()?;
@@ -814,6 +830,11 @@ impl<K: Kernel> Binder<K> {
     /// Repeats each device's checks and the loaded modules' identity under
     /// the device locks the caller holds, then moves it, the controller
     /// first, noting each device in `moved` before its first driver write.
+    /// Between the controller's checks and its move the kernel counts the
+    /// namespace's open files ([`recount`]): the `unbind` write follows
+    /// only a claim that read the size a first open sets, whose open found
+    /// none outside the binder unless a file was opened afresh, or another
+    /// process set that size, between the count's two claims.
     /// Every bind holds a device's lock from its ownership check through its
     /// move, so of two binds naming one device, the second finds it locked,
     /// recorded or on `vfio-pci` and moves nothing.
@@ -826,15 +847,26 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<(), BindError> {
         if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);
-            let (again, state, claim) = checkpoint::step("secondCapture", &controller.bdf, || {
-                self.preflight(&device, request.posture, true)
-            })?;
+            let (again, state, claim, node) =
+                checkpoint::step("secondCapture", &controller.bdf, || {
+                    self.preflight(&device, request.posture, true)
+                })?;
             if again != controller || state != original {
                 return Err(BindError::Changed);
             }
             self.host
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
+            // The walk's readings can miss an open file that no table
+            // shows as they read it. The kernel's own count misses none
+            // that exists from the count's set of the size to the claim's
+            // last open, unless another process set the device's block size
+            // between the count's two claims, and its refusal comes
+            // before the device is noted as moved and before its first
+            // driver write. The count opens the node the check claimed, by
+            // the path the check opened.
+            let claim = recount(&self.kernel, &node, &controller.namespace, claim)
+                .map_err(BindError::Identity)?;
             moved.push(controller.bdf.clone());
             self.move_to_vfio(&controller.bdf, KERNEL_DRIVER, Some(claim))?;
         }

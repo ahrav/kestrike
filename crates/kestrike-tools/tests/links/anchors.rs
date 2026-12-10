@@ -1,8 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::process::{Command, Stdio};
 
 use kestrike_tools::json::{Object, Value};
@@ -10,7 +9,7 @@ use kestrike_tools::links::Outcome;
 use kestrike_tools::text::Text;
 
 use super::deadline::{DEADLINE, within};
-use super::support::{MODEL, MODEL_PROBES, Tree, ended, lines, object, string};
+use super::support::{MODEL, MODEL_PROBES, Tree, ended, line_spelling, lines, object, string};
 
 pub(super) const PLANTED: &str = "crates/planted/item.rs";
 const BRACES: &str = "fn braces(x: u8) -> &'static str { let close = '}'; let open = \"{\"; if x > 0 { open } else { \"end\" } }";
@@ -749,6 +748,55 @@ fn a_cited_name_whose_status_fails_is_no_file_of_the_tree() {
 }
 
 #[test]
+fn a_nonsearchable_parent_reports_permission_denied_and_exits_two() {
+    for path in ["docs/locked/cited.txt", "docs/locked/cited.rs"] {
+        let tree = Tree::new("status-permission");
+        let (models, registry) = super::support::declared_models(path, "one", None);
+        for (path, model) in models {
+            fs::write(tree.path(&path), model).unwrap();
+        }
+        fs::write(tree.path(super::support::REGISTRY), registry).unwrap();
+        let mut registry = tree.registry();
+        let cited = super::support::rows(&mut registry)
+            .iter_mut()
+            .map(object)
+            .find(|row| row.get("anchors").is_some())
+            .unwrap();
+        let Some(Value::String(name)) = cited.get("name") else {
+            panic!("the cited row has an action name");
+        };
+        let label = format!("{MODEL} action {name} anchor 0");
+        let file = tree.path(path);
+        let parent = file.parent().unwrap();
+        fs::create_dir(parent).unwrap();
+        fs::File::create_new(&file)
+            .unwrap()
+            .write_all(b"one")
+            .unwrap();
+        let original = fs::metadata(parent).unwrap().permissions();
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o600)).unwrap();
+        let lookup = fs::symlink_metadata(&file);
+        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
+            .arg(&tree.root)
+            .args(["model-links", "check"])
+            .output();
+        fs::set_permissions(parent, original).unwrap();
+        let Err(permission) = lookup else {
+            eprintln!("search permission is not enforced for this process");
+            return;
+        };
+        assert_eq!(permission.raw_os_error(), Some(libc::EACCES));
+        let output = output.unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("model-links: {label}: {path} cannot be read: {permission}\n")
+        );
+    }
+}
+
+#[test]
 fn an_absent_quote_on_a_text_file_with_a_digest_gives_the_count_line() {
     let tree = Tree::new("count-first");
     fs::write(tree.path("tla/Planted.txt"), "Fresh == {1}\n").expect("the file is written");
@@ -839,14 +887,11 @@ fn an_ending_anchor_drops_the_refusals_before_it_and_reads_nothing_behind_it() {
     }
 }
 
-/// `copied` returns a `Tree` containing the Rust source file `docs/pipe.rs` and invalid UTF-8 in
-/// `docs/bad.txt`. `copied` applies `change` to a copy of the `CBegin` row and appends the copy to
-/// the registry. A check that reads an anchor on the Rust file asks the probe once more, and one
-/// that reads an anchor on `docs/bad.txt` ends there.
 fn copied(label: &str, change: impl FnOnce(&mut Object)) -> Tree {
     let tree = Tree::new(label);
-    fs::write(tree.path("docs/pipe.rs"), "one\n").expect("the file is written");
-    fs::write(tree.path("docs/bad.txt"), b"\xff").expect("the file is written");
+    let mut file =
+        fs::File::create_new(tree.path("docs/bad.rs")).expect("the Rust file is created");
+    file.write_all(b"\xff").expect("invalid UTF-8 is written");
     tree.change_row("CBegin", |rows, at| {
         let mut row = rows[at].clone();
         change(object(&mut row));
@@ -856,10 +901,7 @@ fn copied(label: &str, change: impl FnOnce(&mut Object)) -> Tree {
 }
 
 fn unread() -> Value {
-    Value::Array(vec![
-        anchor_of("docs/pipe.rs", "one", None),
-        anchor_of("docs/bad.txt", "one", None),
-    ])
+    Value::Array(vec![anchor_of("docs/bad.rs", "one", None)])
 }
 
 fn absent(row: &mut Object) {
@@ -869,8 +911,8 @@ fn absent(row: &mut Object) {
 /// A row with both an anchor and an abstraction, a row of an unknown name and a second row of one
 /// name each take their row rule's line and the line of their absent quote. A row of a kind the
 /// model does not enroll and a row for an unenrolled model take their one line, and their anchors
-/// stay unread; in the control the same anchors on a row of an unknown name read the Rust file and
-/// end the check at the text file.
+/// stay unread. The control reads the first Rust anchor of an unknown action and reports its
+/// invalid UTF-8.
 #[test]
 fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_none() {
     let tree = Tree::new("row-rules");
@@ -920,29 +962,37 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
         row.insert("kind", string("no-such-kind"));
         row.insert("anchors", unread());
     });
-    holds(
+    reads(
         &tree,
         &[&format!(
             "{MODEL} no-such-kind CBegin: {MODEL} does not enroll no-such-kind rows"
         )],
+        0,
     );
     let tree = copied("row-unenrolled", |row| {
-        row.insert("model", string("tla/NotEnrolled.tla"));
+        row.insert("model", string("tla/NotEnrolled.fixture"));
         row.insert("anchors", unread());
     });
-    holds(
+    reads(
         &tree,
-        &["tla/NotEnrolled.tla action CBegin: the row's model is not enrolled"],
+        &["tla/NotEnrolled.fixture action CBegin: the row's model is not enrolled"],
+        0,
     );
     let control = copied("row-read", |row| {
         row.insert("name", string("Bogus"));
         row.insert("anchors", unread());
     });
-    let line = format!(
-        "{MODEL} action Bogus anchor 1: docs/bad.txt cannot be read: invalid utf-8 sequence of 1 \
-         bytes from index 0"
+    let line = Text::join(
+        "",
+        [
+            &Text::from(format!(
+                "{MODEL} action Bogus anchor 0: docs/bad.rs cannot be read: "
+            )),
+            &line_spelling(&control.path("docs/bad.rs")),
+            &Text::from(" is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"),
+        ],
     );
-    assert_eq!(control.probed(), (ended(&line), MODEL_PROBES + 1));
+    assert_eq!(control.probed(), (Outcome::Ended(line), MODEL_PROBES + 1));
 }
 
 #[test]
@@ -1057,11 +1107,12 @@ fn the_line_of_a_rust_file_that_is_no_utf8_keeps_the_bytes_of_its_resolved_path(
     let anchor = anchor_at(Value::String(cited.clone()), "fn bytes(", None);
     let at = append(&tree, "CAbandon", anchor);
     let name = cited.to_os().expect("the cited path names bytes");
-    let resolved = Text::from_os(tree.root.join(name).as_os_str());
+    let resolved = tree.root.join(name);
     assert!(
         resolved.to_str().is_none(),
-        "the resolved path holds U+DCFF"
+        "the resolved path holds a byte outside UTF-8"
     );
+    let resolved = line_spelling(&resolved);
     let line = Text::join(
         "",
         [

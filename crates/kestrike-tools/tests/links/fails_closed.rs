@@ -5,7 +5,9 @@ use kestrike_tools::links::Outcome;
 use kestrike_tools::text::Text;
 
 use super::anchors::{PLANTED, add_anchor};
-use super::support::{MODEL, REGISTRY, Tree, ended, lines, models_of, object, string};
+use super::support::{
+    MODEL, REGISTRY, Tree, ended, line_spelling, lines, models_of, object, string,
+};
 
 fn first_anchor(tree: &Tree, name: &str, change: impl FnOnce(&mut kestrike_tools::json::Object)) {
     tree.change_row(name, |rows, at| {
@@ -125,7 +127,7 @@ fn fails_closed() {
     tree_row("no-header", |tree| {
         fs::write(tree.path(MODEL), "Next == A\n").expect("the model is written");
         ended(
-            "the TLC runner refuses the model: module line 'Next == A' precedes the module header",
+            "'tla/Lifecycle.tla': the TLC runner refuses the model: module line 'Next == A' precedes the module header",
         )
     });
     tree_row("no-next", |tree| {
@@ -146,13 +148,59 @@ fn fails_closed() {
         let head =
             "tla/Lifecycle.tla action CAbandon anchor 1: crates/planted/item.rs cannot be read: ";
         let tail = " is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0";
-        let path = Text::from_os(tree.path(PLANTED).as_os_str());
+        let path = line_spelling(&tree.path(PLANTED));
         Outcome::Ended(Text::join(
             "",
             [&Text::from(head), &path, &Text::from(tail)],
         ))
     });
     super::support::passing_control("closed-control");
+}
+
+#[test]
+fn invalid_rust_bytes_report_the_cited_and_resolved_spellings_on_one_line() {
+    for (split, escaped) in [('\n', "\\n"), ('\r', "\\r")] {
+        let mut tree = Tree::new("decode-paths");
+        let moved = tree.scratch.0.join("root's native spelling");
+        fs::rename(&tree.root, &moved).unwrap();
+        tree.root = moved;
+        let cited = format!("docs/cited{split}line.rs");
+        let resolved = tree.path(&format!("docs/resolved{split}line.rs"));
+        let mut target = fs::File::create_new(&resolved).expect("the new Rust file opens");
+        std::io::Write::write_all(&mut target, b"\xff").expect("invalid UTF-8 is written");
+        drop(target);
+        std::os::unix::fs::symlink(&resolved, tree.path(&cited)).unwrap();
+        let label = add_anchor(&tree, &cited, "fn x(", None);
+        let Outcome::Ended(line) = tree.check() else {
+            panic!("the decode fails")
+        };
+        assert!(!line.code_points().any(|point| matches!(point, 10 | 13)));
+        let resolved = Text::from_os(resolved.as_os_str()).repr();
+        assert!(resolved.contains(&format!("resolved{escaped}line.rs")));
+        assert_eq!(
+            line,
+            Text::from(format!(
+                "{label}: 'docs/cited{escaped}line.rs' cannot be read: {resolved} is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"
+            ))
+        );
+    }
+}
+
+#[test]
+fn an_unclosed_comment_in_a_named_anchor_reports_one_line() {
+    let tree = Tree::new("unclosed-path");
+    let cited = "docs/unclosed\ncomment.rs";
+    std::io::Write::write_all(&mut fs::File::create_new(tree.path(cited)).unwrap(), b"/*").unwrap();
+    add_anchor(&tree, cited, "fn x(", None);
+    tree.change_row("CAbandon", |rows, at| {
+        object(&mut rows[at]).insert("name", string("CAbandon\ncontinued"))
+    });
+    assert_eq!(
+        tree.check(),
+        ended(
+            "'tla/Lifecycle.tla action CAbandon\\ncontinued anchor 1': 'docs/unclosed\\ncomment.rs' cannot be read: 'docs/unclosed\\ncomment.rs':1 opens a block comment that never closes"
+        )
+    );
 }
 
 fn tree_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {

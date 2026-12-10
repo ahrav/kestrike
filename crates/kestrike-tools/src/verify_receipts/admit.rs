@@ -27,7 +27,7 @@ use super::shapes::check_shape;
 use super::shared::{Crash, read_json, spelled};
 use super::starts::Starts;
 use super::values::{member, members};
-use super::world_tests::rule_texts;
+use super::world_rules::rule_texts;
 use crate::classes::{SPACE, compiled};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error as JudgeError;

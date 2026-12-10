@@ -6704,17 +6704,39 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
     }
 }
 
-/// Behind a failed confirmation the owner ends over the pending text or no record, and serves over the confirmed text
-/// or a record it cannot read.
+/// `announced` returns `true` after a failed final ready publication only if `cell-ready.1` holds the final line.
+/// It returns `false` if `cell-ready.1` holds the pending line or other text, if the entry is absent, or if the
+/// read fails. Each trace contains zero `RecordStep::Unlink` steps.
 #[test]
 fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_text_may_stand() {
     use super::binding::{RecordStep, Scripted};
+    use super::owner_tests::put;
+    use std::io::ErrorKind;
+    type Plant = fn(&Path, &super::inputs::Base);
+    type Refusal = Option<(ErrorKind, Option<i32>)>;
     let pass = |step| (step, Scripted::Pass);
     let fail = |step| (step, Scripted::Errno(libc::EIO));
     let (rename, sync) = (RecordStep::Rename, RecordStep::DirectorySync);
-    let failed = |(_, outcome): &&(RecordStep, Option<Scripted>)| {
-        matches!(outcome, Some(Scripted::Errno(_)))
-    };
+    fn ended_at_the_error(what: &str, reached: &[(RecordStep, Option<Scripted>)]) {
+        let failed = |(_, outcome): &&(RecordStep, Option<Scripted>)| {
+            matches!(outcome, Some(Scripted::Errno(_)))
+        };
+        assert_eq!(
+            reached.iter().filter(failed).count(),
+            1,
+            "{what}: {reached:?}"
+        );
+        assert!(
+            reached.last().is_some_and(|last| failed(&last)),
+            "{what}: a record step follows the injected error: {reached:?}"
+        );
+        let unlinks = reached.iter().filter(|(at, _)| *at == RecordStep::Unlink);
+        assert_eq!(
+            unlinks.count(),
+            0,
+            "{what}: a record's unlink step is reached: {reached:?}"
+        );
+    }
     for (outcomes, serves) in [
         (vec![pass(rename), pass(rename), fail(rename)], false),
         (vec![pass(sync), pass(sync), fail(sync)], true),
@@ -6725,7 +6747,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         let (announced, reached) =
             super::owner_tests::scripted(outcomes, Box::new(|_| {}), announce);
         assert_eq!(announced, serves, "{reached:?}");
-        assert_eq!(reached.iter().filter(failed).count(), 1, "{reached:?}");
+        ended_at_the_error("the first table", &reached);
         let (text, digest) = match serves {
             true => (
                 ready_record(base, 1, &loaded_digest()),
@@ -6739,22 +6761,43 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         assert_eq!(ready_digest(dir, 1, base), Ok(digest));
     }
 
-    let effects: [(&str, Effect, bool); 4] = [
-        ("no record", |_| {}, false),
+    let os = |errno: i32| {
+        let kind = std::io::Error::from_raw_os_error(errno).kind();
+        Some((kind, Some(errno)))
+    };
+    let data: Refusal = Some((ErrorKind::InvalidData, None));
+    let plants: [(&str, Plant, Refusal); 6] = [
+        ("no record", |_, _| {}, None),
         (
             "a directory",
-            |path| std::fs::create_dir(path).unwrap(),
-            true,
+            |path, _| std::fs::create_dir(path).unwrap(),
+            data,
         ),
         (
             "bytes of no text",
-            |path| super::owner_tests::put(path, b"\xff\n").unwrap(),
-            true,
+            |path, _| put(path, b"\xff\n").unwrap(),
+            data,
         ),
         (
-            "a read that cannot be made",
-            |path| std::os::unix::fs::symlink("cell-open.1", path).unwrap(),
-            true,
+            "a link to a file that holds the final line",
+            |path, base| {
+                let line = ready_record(base, 1, &loaded_digest());
+                put(&path.with_file_name("witness"), line.as_bytes()).unwrap();
+                std::os::unix::fs::symlink("witness", path).unwrap();
+                let followed = std::fs::read_to_string(path).unwrap();
+                assert_eq!(followed, line, "a read that follows the link");
+            },
+            os(libc::ELOOP),
+        ),
+        (
+            "text one byte past the limit",
+            |path, _| put(path, &vec![b'a'; state::TEXT_LIMIT + 1]).unwrap(),
+            data,
+        ),
+        (
+            "a socket",
+            |path, _| drop(std::os::unix::net::UnixListener::bind(path).unwrap()),
+            os(libc::ENXIO),
         ),
     ];
     fn settled(dir: &Path) -> Tree {
@@ -6764,39 +6807,46 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
             .filter(|(path, ..)| !staged(path))
             .collect()
     }
-    for (what, effect, serves) in effects {
+    fn brief(tree: &Option<Tree>) -> Vec<(&Path, u32, Option<&Path>, usize, String)> {
+        let entries = tree.iter().flatten();
+        let brief = entries.map(|(path, mode, link, bytes)| {
+            let digest = super::tools::sha256_of(bytes);
+            (path.as_path(), *mode, link.as_deref(), bytes.len(), digest)
+        });
+        brief.collect()
+    }
+    for (what, plant, unread) in plants {
         let cell = Cell::new(Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
         let left = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let (taken, at, mut renames) = (std::rc::Rc::clone(&left), dir.to_owned(), 0);
+        let (taken, at, mut renames) =
+            (std::rc::Rc::clone(&left), (dir.to_owned(), base.clone()), 0);
         let observe = Box::new(move |step: RecordStep| {
             renames += usize::from(step == RecordStep::Rename);
             if renames == 3 && step == RecordStep::Rename {
-                let ready = at.join("cell-ready.1");
+                let ready = at.0.join("cell-ready.1");
                 std::fs::remove_file(&ready).unwrap();
-                effect(&ready);
-                *taken.borrow_mut() = Some(settled(&at));
+                plant(&ready, &at.1);
+                *taken.borrow_mut() = Some(settled(&at.0));
             }
         });
         let outcomes = vec![pass(rename), pass(rename), fail(rename)];
         let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest()).is_ok();
         let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
-        assert_eq!(announced, serves, "{what}: {reached:?}");
-        assert_eq!(
-            reached.iter().filter(failed).count(),
-            1,
-            "{what}: {reached:?}"
+        assert!(!announced, "{what}: {reached:?}");
+        ended_at_the_error(what, &reached);
+        let (before, after) = (left.borrow(), Some(settled(dir)));
+        assert!(
+            *before == after,
+            "{what}: a settled entry changed behind the plant: {:?} became {:?}",
+            brief(&before),
+            brief(&after)
         );
-        let after = Some(settled(dir));
-        assert_eq!(*left.borrow(), after, "{what}: no write behind the read");
-        let unlinks = reached.iter().filter(|(at, _)| *at == RecordStep::Unlink);
-        assert_eq!(
-            unlinks.count(),
-            0,
-            "{what}: no unlink is attempted: {reached:?}"
-        );
+        let refused = state::read(dir, "cell-ready.1").err();
+        let refused = refused.map(|error| (error.kind(), error.raw_os_error()));
+        assert_eq!(refused, unread, "{what}: the read of the entry");
         let read = super::units::ready_state(dir, 1, base);
-        assert_eq!(read.is_err(), serves, "{what}: {read:?}");
+        assert_eq!(read.is_err(), unread.is_some(), "{what}: {read:?}");
         let mut units = Fake {
             live: Vec::new(),
             stopped: Vec::new(),
@@ -6810,6 +6860,158 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         );
         assert!(waited.is_err(), "{what}: start's reader: {waited:?}");
     }
+}
+
+/// The final line remains in place after confirmation fails, and the owner's read of `cell-ready.1` fails with
+/// `EIO`. The read failure ends the owner, but `start` accepts the final line.
+#[test]
+fn a_failed_read_of_the_final_ready_line_ends_the_owner_while_start_accepts_the_line() {
+    use super::binding::{Binder, Host, INSTANCE, RecordStep, Scripted};
+    use super::commands::{UNREAD, submitted};
+    let sync = RecordStep::DirectorySync;
+    let unsynced = (sync, Scripted::Errno(libc::ENOSPC));
+    let outcomes = vec![(sync, Scripted::Pass), (sync, Scripted::Pass), unsynced];
+    let cell = Cell::new(Opened::Warm).unannounced();
+    let (base, dir) = (&cell.exercise.base, cell.dir());
+    UNREAD.set(Some(libc::EIO));
+    let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest()).is_ok();
+    let (announced, reached) = super::owner_tests::scripted(outcomes, Box::new(|_| {}), announce);
+    assert_eq!(UNREAD.take(), None, "the read was made: {reached:?}");
+    assert!(!announced, "{reached:?}");
+    assert_eq!(
+        reached.last(),
+        Some(&(sync, Some(unsynced.1))),
+        "{reached:?}"
+    );
+    let unlinks = reached.iter().filter(|(at, _)| *at == RecordStep::Unlink);
+    assert_eq!(unlinks.count(), 0, "{reached:?}");
+    let held = state::read(dir, "cell-ready.1").unwrap();
+    assert_eq!(held, Some(ready_record(base, 1, &loaded_digest())));
+    let mut units = Fake {
+        live: Vec::new(),
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let waited = super::units::awaited(
+        (dir, base, 1),
+        &loaded_digest(),
+        &mut units,
+        (&mut counting(), 9),
+    );
+    let accepted = waited.unwrap().map(|(opening, _)| opening.open);
+    assert_eq!(accepted, Some(Opened::Warm), "start accepts the final line");
+
+    assert_eq!(end_published(base, 1, Ended::Failed), 1);
+    let ended = state::read(dir, &record_name("end", 1)).unwrap();
+    assert_eq!(ended, Some(end_record(base, 1, Ended::Failed)));
+    let held = state::read(dir, "cell-ready.1").unwrap();
+    let line = ready_record(base, 1, &loaded_digest());
+    assert_eq!(held, Some(line), "the final line behind the failed end");
+    let binder = Binder::new(
+        Host::rooted(&dir.join("host"), INSTANCE, BOOT),
+        dir.to_owned(),
+    );
+    let vars = vars(dir);
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let mut units = Recording::new(&|| Ok(()));
+    let (now, mut out) = (std::cell::Cell::new(0), Vec::new());
+    let unopened = submitted(
+        &var,
+        &binder,
+        (base, 1, EXECUTABLE, &loaded_digest()),
+        &mut units,
+        &|| stepped(&now),
+        |open| opened_by(open, &mut out),
+        |_| panic!("start unwinds behind a ready record it accepted"),
+    );
+    assert_eq!(unopened, Ok(()), "start's submission");
+    let open = open_record(base, 1, &opened(Opened::Warm));
+    let printed = String::from_utf8(out).unwrap();
+    assert_eq!(printed, format!("\nOPEN {}\n", open.trim_end()));
+    assert_eq!(exit_told(unopened), 0, "start's exit");
+    assert_eq!(units.ran.len(), 1, "one unit launched");
+}
+
+/// A symbolic link at `cell-ready.1` fails the read after the final publication's error, and `announced` returns
+/// `false`. When `announced` returns `false`, `tended` stops the driver.
+#[test]
+fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
+    use super::binding::{RecordStep, Scripted};
+    use super::commands::tended;
+    let cell = Cell::new(Opened::Warm).unannounced();
+    let (base, dir) = (&cell.exercise.base, cell.dir());
+    let owner = Scratch::new();
+    let shape = super::owner_tests::shape();
+    let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+    let mut rig = super::sim::Sim::new(&arena, shape.bytes);
+    super::owner::zero(&mut rig, owner.path(), &shape, &mut || Ok(())).unwrap();
+    let storages = super::owner::Storages::default();
+    let (record, tenure) = super::owner_tests::opened(&mut rig, owner.path(), &storages);
+    let (ready, rename, mut renames) = (dir.join("cell-ready.1"), RecordStep::Rename, 0);
+    let observe = Box::new(move |step: RecordStep| {
+        renames += usize::from(step == rename);
+        if renames == 3 && step == rename {
+            std::fs::remove_file(&ready).unwrap();
+            std::os::unix::fs::symlink("cell-open.1", &ready).unwrap();
+        }
+    });
+    let pass = (rename, Scripted::Pass);
+    let outcomes = vec![pass, pass, (rename, Scripted::Errno(libc::EIO))];
+    let announce = || announced(base, 1, &record, &loaded_digest());
+    let (noted, reached) = super::owner_tests::scripted(outcomes, observe, announce);
+    assert_eq!(noted, Err(None), "{reached:?}");
+    let failed = (rename, Some(Scripted::Errno(libc::EIO)));
+    assert_eq!(reached.last(), Some(&failed), "{reached:?}");
+    let renames = reached.iter().filter(|(at, _)| *at == rename);
+    assert_eq!(renames.count(), 3, "{reached:?}");
+    let unread = state::read(dir, "cell-ready.1").err();
+    let unread = unread.and_then(|error| error.raw_os_error());
+    assert_eq!(unread, Some(libc::ELOOP), "the read of the planted link");
+    let (attached, stops) = (rig.attached(), rig.stops);
+    let served = tended(&mut rig, Some(tenure), noted.is_ok(), |_, _| {
+        panic!("a refused announcement is served")
+    });
+    let stopped = (attached, served, rig.attached(), rig.stops - stops);
+    assert_eq!(stopped, (true, false, false, 1));
+    let source = include_str!("commands.rs");
+    let tenure = &source[source.find("\nfn tenure(").unwrap()..];
+    let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
+    let order = [
+        "let noted = announced(base, ordinal, &record, workload_sha256);",
+        "let served = tended(&mut rig, tenure, noted.is_ok(), ",
+        "let parted = hand.parted(boot, &binding, stopped, lock);",
+        "parted && served",
+    ];
+    let places = order.map(|step| tenure.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+    assert!(tenure.ends_with(order[3]), "{tenure}");
+}
+
+#[test]
+fn a_final_ready_publication_that_succeeds_is_served_with_no_read_back() {
+    use super::commands::{UNREAD, tended};
+    let cell = Cell::new(Opened::Warm).unannounced();
+    let (base, dir) = (&cell.exercise.base, cell.dir());
+    let owner = Scratch::new();
+    let shape = super::owner_tests::shape();
+    let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+    let mut rig = super::sim::Sim::new(&arena, shape.bytes);
+    super::owner::zero(&mut rig, owner.path(), &shape, &mut || Ok(())).unwrap();
+    let storages = super::owner::Storages::default();
+    let (record, tenure) = super::owner_tests::opened(&mut rig, owner.path(), &storages);
+    UNREAD.set(Some(libc::EIO));
+    let noted = announced(base, 1, &record, &loaded_digest());
+    assert_eq!(UNREAD.take(), Some(libc::EIO), "the read fault stays armed");
+    assert_eq!(noted, Ok(()));
+    let held = state::read(dir, "cell-ready.1").unwrap();
+    assert_eq!(held, Some(ready_record(base, 1, &loaded_digest())));
+    let (mut serves, stops) = (0, rig.stops);
+    let served = tended(&mut rig, Some(tenure), noted.is_ok(), |_, _| {
+        serves += 1;
+        true
+    });
+    let stopped = rig.stops - stops;
+    assert_eq!((served, serves, stopped), (true, 1, 0));
 }
 
 #[test]
@@ -8376,7 +8578,7 @@ fn scratch_admitted(root: &Path) -> Result<(), String> {
     matrix_socket_room(root)
 }
 
-fn private_scratch() -> Scratch {
+pub(super) fn private_scratch() -> Scratch {
     let scratch = Scratch::new();
     let temporary = match scratch_admitted(scratch.path()) {
         Ok(()) => return scratch,

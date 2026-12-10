@@ -19,7 +19,7 @@ use crate::paths::tests::{Scratch, names_in};
 
 const LIMIT: Duration = Duration::from_secs(120);
 
-fn case_id(module: &str, name: &str) -> String {
+pub(super) fn case_id(module: &str, name: &str) -> String {
     let (_, path) = module
         .split_once("::")
         .expect("a test module lies under the crate");
