@@ -223,72 +223,6 @@ const REPLACED: &str = "Cargo reads this entry in place of a file the chaos judg
 /// other reservation. The standard library's listing, status calls and opens allocate on their
 /// own account.
 pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
-    tree_digest_read(judge, root, false)
-}
-
-/// `tree_digest_reserving` is [`tree_digest`] for the chaos judge tool: it reserves
-/// [`READ_BYTES`] bytes at once ahead of each hashed file's first read, as the frozen judges'
-/// `read_regular` asks its whole bound, and hashes a longer file in reads of that size.
-///
-/// # Errors
-///
-/// `tree_digest_reserving` returns the errors of [`tree_digest`]. A refused reservation of a
-/// read's [`READ_BYTES`] bytes is a [`TreeError::Io`] of kind `OutOfMemory` without a system
-/// error number, with the file's path.
-pub fn tree_digest_reserving(judge: &str, root: &Path) -> Result<String, TreeError> {
-    tree_digest_read(judge, root, true)
-}
-
-/// `unreserved` gives the error of a refused reservation that names no file. It allocates
-/// nothing.
-fn unreserved() -> TreeError {
-    TreeError::Io {
-        path: PathBuf::new(),
-        error: io::ErrorKind::OutOfMemory.into(),
-    }
-}
-
-/// `joined` pushes each nonempty part of `parts` onto an initially empty path, using one fallible
-/// reservation.
-fn joined(parts: &[&OsStr]) -> Result<PathBuf, TreeError> {
-    let mut room = parts.len();
-    for part in parts {
-        room = room.checked_add(part.len()).ok_or_else(unreserved)?;
-    }
-    let mut text = OsString::new();
-    text.try_reserve_exact(room).map_err(|_| unreserved())?;
-    let mut path = PathBuf::from(text);
-    for part in parts.iter().filter(|part| !part.is_empty()) {
-        path.push(part);
-    }
-    Ok(path)
-}
-
-/// `text_of` gives `parts` as one text in one fallible reservation.
-fn text_of(parts: &[&str]) -> Result<String, TreeError> {
-    let mut room = 0_usize;
-    for part in parts {
-        room = room.checked_add(part.len()).ok_or_else(unreserved)?;
-    }
-    let mut text = String::new();
-    text.try_reserve_exact(room).map_err(|_| unreserved())?;
-    for part in parts {
-        text.push_str(part);
-    }
-    Ok(text)
-}
-
-fn lowercase(digest: [u8; 32]) -> [u8; 64] {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = [0; 64];
-    for (at, byte) in digest.iter().enumerate() {
-        text[2 * at] = DIGITS[usize::from(byte >> 4)];
-        text[2 * at + 1] = DIGITS[usize::from(byte & 0xf)];
-    }
-    text
-}
-
-fn tree_digest_read(judge: &str, root: &Path, reserving: bool) -> Result<String, TreeError> {
     entry(judge).ok_or(TreeError::Name)?;
     let shared_files: &[&str] = if SHARING.contains(&judge) {
         SHARED_FILES
@@ -395,7 +329,7 @@ fn tree_digest_read(judge: &str, root: &Path, reserving: bool) -> Result<String,
     for path in &hashed {
         let (base, below) = from_top(path);
         let at = joined(&[root.as_os_str(), OsStr::new(base), OsStr::new(below)])?;
-        let file = match file_sha256(&at, reserving) {
+        let file = match file_sha256(&at) {
             Ok(file) => file,
             Err(Unread::Io(error)) => return Err(TreeError::Io { path: at, error }),
             Err(Unread::Irregular) => {
@@ -414,6 +348,55 @@ fn tree_digest_read(judge: &str, root: &Path, reserving: bool) -> Result<String,
         digest.push(char::from(digit));
     }
     Ok(digest)
+}
+
+/// `unreserved` gives the error of a refused reservation that names no file. It allocates
+/// nothing.
+fn unreserved() -> TreeError {
+    TreeError::Io {
+        path: PathBuf::new(),
+        error: io::ErrorKind::OutOfMemory.into(),
+    }
+}
+
+/// `joined` pushes each nonempty part of `parts` onto an initially empty path, using one fallible
+/// reservation.
+fn joined(parts: &[&OsStr]) -> Result<PathBuf, TreeError> {
+    let mut room = parts.len();
+    for part in parts {
+        room = room.checked_add(part.len()).ok_or_else(unreserved)?;
+    }
+    let mut text = OsString::new();
+    text.try_reserve_exact(room).map_err(|_| unreserved())?;
+    let mut path = PathBuf::from(text);
+    for part in parts.iter().filter(|part| !part.is_empty()) {
+        path.push(part);
+    }
+    Ok(path)
+}
+
+/// `text_of` gives `parts` as one text in one fallible reservation.
+fn text_of(parts: &[&str]) -> Result<String, TreeError> {
+    let mut room = 0_usize;
+    for part in parts {
+        room = room.checked_add(part.len()).ok_or_else(unreserved)?;
+    }
+    let mut text = String::new();
+    text.try_reserve_exact(room).map_err(|_| unreserved())?;
+    for part in parts {
+        text.push_str(part);
+    }
+    Ok(text)
+}
+
+fn lowercase(digest: [u8; 32]) -> [u8; 64] {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = [0; 64];
+    for (at, byte) in digest.iter().enumerate() {
+        text[2 * at] = DIGITS[usize::from(byte >> 4)];
+        text[2 * at + 1] = DIGITS[usize::from(byte & 0xf)];
+    }
+    text
 }
 
 /// `listed_files` returns the judge's hashed paths from `tree`, relative to the package's directory
@@ -590,11 +573,6 @@ fn held(root: &Path, below: &[&str]) -> Result<(), TreeError> {
     Ok(())
 }
 
-/// The most bytes one read of a hashed file asks for under [`tree_digest_reserving`]: one more
-/// than the bound the frozen chaos judges set for a judge file, `SOURCE_BYTES` of
-/// `chaos/judges/core/common.py`.
-const READ_BYTES: usize = (1 << 22) + 1;
-
 /// [`file_sha256`] returns `Unread::Io` when opening the file, reading its metadata, reserving the
 /// buffer, or reading the file fails. It returns `Unread::Irregular` when `is_file()` returns
 /// `false` for the opened file.
@@ -605,10 +583,9 @@ enum Unread {
 
 /// `file_sha256` opens `path` once, and the open fails on a symbolic link at the last component. It
 /// requires the opened file to be regular and hashes what it reads from that descriptor, in reads
-/// of 64 KiB. With `reserving` it reserves [`READ_BYTES`] bytes at once ahead of the first read
-/// and hashes chunks of at most [`READ_BYTES`] bytes. A failed buffer reservation yields an
-/// [`Unread::Io`] of kind `OutOfMemory` without a system error number.
-fn file_sha256(path: &Path, reserving: bool) -> Result<[u8; 32], Unread> {
+/// of up to 64 KiB. A failed buffer reservation yields an [`Unread::Io`] of kind `OutOfMemory`
+/// without a system error number.
+fn file_sha256(path: &Path) -> Result<[u8; 32], Unread> {
     let unreserved = |_| Unread::Io(io::ErrorKind::OutOfMemory.into());
     let mut file = fs::OpenOptions::new()
         .read(true)
@@ -620,18 +597,6 @@ fn file_sha256(path: &Path, reserving: bool) -> Result<[u8; 32], Unread> {
     }
     let mut hasher = Sha256::new();
     let mut buffer = Vec::new();
-    if reserving {
-        buffer.try_reserve_exact(READ_BYTES).map_err(unreserved)?;
-        let most = u64::try_from(READ_BYTES).unwrap_or(u64::MAX);
-        loop {
-            buffer.clear();
-            match (&mut file).take(most).read_to_end(&mut buffer) {
-                Ok(0) => return Ok(hasher.finalize().into()),
-                Ok(_) => hasher.update(&buffer),
-                Err(error) => return Err(Unread::Io(error)),
-            }
-        }
-    }
     buffer.try_reserve_exact(1 << 16).map_err(unreserved)?;
     buffer.resize(1 << 16, 0);
     loop {

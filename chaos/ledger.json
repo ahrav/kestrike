@@ -45,7 +45,7 @@
     {
       "id": "ks-run-keeps-earlier-runs",
       "text": "The harness refuses a run id whose run directory or receipt directory exists, so no run writes over an earlier run's evidence or receipts.",
-      "enforced_by": "chaos/harness/run_scenario.py looks for chaos/runs/<run-id> and chaos/receipts/<run-id> before it creates anything, also in its dry-run form, refuses the run id with exit 2 when either exists, and creates both with exist_ok false. The probe names the receipt directory fences, which holds the credential fences' probe receipts",
+      "enforced_by": "chaos-run-scenario (crates/kestrike-tools/src/chaos_harness/) checks chaos/runs/<run-id> and chaos/receipts/<run-id> before creating either directory, including on --dry-run. It refuses an existing path with exit 2 and creates each new run directory exclusively. The probe names the receipt directory fences, which holds the credential fences' probe receipts",
       "probe": {
         "identity": "bash scripts/tool.sh chaos-reach-probe identity",
         "command": "bash scripts/tool.sh chaos-run-scenario ks-upload-no-fault fences --dry-run",

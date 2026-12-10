@@ -201,7 +201,7 @@ class Recorded(unittest.TestCase):
                     self.assertEqual(sorted(run["runs"]), sorted(run["profiles"]))
                     self.assertTrue(all(span["first"] == 0 and span["next"] > 0 for span in run["runs"].values()))
 
-    def test_the_fifth_fences_record_names_the_prior_command(self) -> None:
+    def test_the_fifth_fence_uses_the_harness_dry_run_and_its_record_reports_refusal(self) -> None:
         ledger = json.loads((CHAOS / "ledger.json").read_bytes())
         fence = next(row for row in ledger["fences"] if row["id"] == "ks-run-keeps-earlier-runs")
         receipt = json.loads((CHAOS / "receipts" / "fences" / f"{fence['id']}.json").read_bytes())

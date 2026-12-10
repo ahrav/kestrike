@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{NAMES, TreeError, digest, files, tree_digest, tree_digest_reserving};
+use super::{NAMES, TreeError, digest, files, tree_digest};
 use crate::heap::{asked, limited};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -44,37 +44,22 @@ fn each_limit_gives_the_build_s_digest_or_a_refused_reservation() {
         "the list of hashed paths grows past 2048 bytes"
     );
     let first = top.join(super::below_top(hashed[0]));
-    let read = |limit: usize, reserving: bool| {
-        limited(limit, || match reserving {
-            true => tree_digest_reserving(judge, &top),
-            false => tree_digest(judge, &top),
-        })
-    };
-    for reserving in [false, true] {
-        let least = if reserving { (1 << 22) + 1 } else { 1 << 16 };
+    let read = |limit| limited(limit, || tree_digest(judge, &top));
+    let least = 65536;
+    assert_eq!(refusal(read(2048)), Ok(PathBuf::new()), "the list's growth");
+    for limit in [8192, 1 << 15, least - 1] {
         assert_eq!(
-            refusal(read(2048, reserving)),
-            Ok(PathBuf::new()),
-            "the list's growth"
+            refusal(read(limit)),
+            Ok(first.clone()),
+            "{limit}: a read buffer"
         );
-        for limit in [8192, 1 << 15, least - 1] {
-            assert_eq!(
-                refusal(read(limit, reserving)),
-                Ok(first.clone()),
-                "{limit}: a read buffer"
-            );
-        }
-        for limit in [least, 1 << 23, usize::MAX] {
-            assert_eq!(
-                read(limit, reserving).ok(),
-                Some(compiled.clone()),
-                "{limit}"
-            );
-        }
+    }
+    for limit in [least, 1 << 23, usize::MAX] {
+        assert_eq!(read(limit).ok(), Some(compiled.clone()), "{limit}");
     }
     for judge in NAMES {
         let compiled = digest(judge).map(str::to_owned);
-        assert_eq!(tree_digest_reserving(judge, &top).ok(), compiled, "{judge}");
+        assert_eq!(tree_digest(judge, &top).ok(), compiled, "{judge}");
     }
 }
 
