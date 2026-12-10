@@ -473,13 +473,15 @@ and approvals.
   start among them: that each is compatible with the target is no comparison of the two. Each zone runs its
   own reconciler service, and every statement of this step on the reconciler service's build holds for the
   build of each zone's reconciler: read each, compare it with the target and with the builds of its own
-  zone's hosts, and ahead of a send, a `Resume` or a move read the reconciler of the act's own zone. A
-  zone's reconciler decodes the shard records of the store under its own read range. So make RB-wave step
+  zone's hosts, and ahead of a send, a `Resume` or a move read the reconciler of the act's own zone. For a change that wires or enables the reconciler service, each reconciler executable the change's deployment can start stands beside the running build: read each, make the same comparisons for it and make the read of the shard records below under its read range. A zone's reconciler decodes the shard records of the store under its own read range. So make RB-wave step
   1's read of the stored shard records for it: where a retained shard record is stored in format 4 and shard
   format 4 lies outside the shard record read range a zone's reconciler build declares, also where the
-  release's target reads it, or a shard record or its format cannot be read, this step fails. The hold on
-  writes of a format-4 shard record that RB-wave step 2 states stands from before that read until the act
-  has ended. The read of a stored shard record's format: `TBD - BLOCKS EXECUTION`. The GD-13 exception
+  release's target reads it, or a shard record or its format cannot be read, this step fails. Ahead of a
+  send, a `Resume` or a move, that read counts only where a hold on writes of a format-4 shard record is
+  shown to stand from before the read, wherever shard format 4 lies outside the read range of this zone's
+  reconciler build and whatever the target reads: the controller takes it as part of the hold that step 2
+  of the runbook that asked for the entry states (RB-wave step 2, or RB-rollback step 2 for a rollback),
+  which states it for that build's range and gives its end. The read of a stored shard record's format: `TBD - BLOCKS EXECUTION`. The GD-13 exception
   covers the reconciler's comparison with the drill's target alone, recorded as failing by design where it
   fails. The reconciler's comparisons with the builds the zone's hosts run and report, and its read of the
   shard records, stay required of the drill.
@@ -562,7 +564,7 @@ and approvals.
   A supervisor bound to that earlier
   build passes only for a process the wave has not restarted; for an owner the wave restarted, the supervisor
   starts the target.
-  A restarted owner found on the earlier build fails the check: the pending act is withheld, and the
+  A restarted owner found on a build other than the release's target fails the check: the pending act is withheld, and the
   installed wave is stopped as the step that asked for the entry states. At a send (RB-wave step 2,
   RB-rollback step 2) and ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3)
   that stop is by [RB-emergency-stop](RB-emergency-stop.md), also where the wave reads `Done`; ahead of a
@@ -580,7 +582,7 @@ and approvals.
   either direction, fail the entry. The controller's evidence that a restart of the wave starts the target,
   and the read of the executable a restarted owner runs at its new tenure, are
   `TBD - BLOCKS EXECUTION`.
-  If a rollout relies on a planned rollback, prepare that rollback's format comparison record before starting the rollout, with a verified set for the forward release's target digest: RB-wave steps 1 and 2 check it, and the two targets' compatibility in both directions, ahead of each `Start` the rollback would undo.
+  If a rollout relies on a planned rollback, prepare that rollback's format comparison record before starting the rollout, with a verified set for the forward release's target digest and for each digest a fresh host of the zone reports: RB-wave steps 1 and 2 check it, and the compatibility in both directions of the rollback's target with the forward target and with the build of each such digest, ahead of each `Start` the rollback would undo.
   Confirm the actual outgoing
   descriptor and current deployment at each send. **Last deployment check:** the current deployment check
   that counts for a send is the last one, made for the command about to be queued, behind the sending step's
@@ -997,7 +999,7 @@ and approvals.
   holding by the record of that reading, and for a change that enters at step 12 steps 1 to 11 holding by the
   signed record of their last take.
 - **Target proof:** the change's commit; the launch record of each host step 11 lists, read again at the
-  signature as step 11's Target proof reads it; the build each zone's reconciler service runs, read again then; and the inputs of step 12's reread, as step 12's sentence on that
+  signature as step 11's Target proof reads it; the build each zone's reconciler service runs and each reconciler executable the change's deployment can start, read again then; and the inputs of step 12's reread, as step 12's sentence on that
   reread names them.
 - **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes both halves of step 11's
   recheck from current launch evidence, that each recorded binding still holds and that no process that reads or
@@ -1018,7 +1020,7 @@ and approvals.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a gate opened in production is closed by a later change; ownership writes made in
   between stay.
-- **Evidence:** the signed record; the current launch evidence of every host step 11 lists; the build each zone's reconciler service runs as read at the signature; `{approver}`'s
+- **Evidence:** the signed record; the current launch evidence of every host step 11 lists; the build each zone's reconciler service runs and each reconciler executable the change's deployment can start, as read at the signature; `{approver}`'s
   recheck of each recorded binding against it; `{approver}`'s recorded finding that no process beyond those step 11's
   deployment evidence lists reads or writes a format family on a listed host; and step 12's reread; for a change that enters
   at step 12, the signed record, the current launch evidence that step 12's reread reads, and that reread.
