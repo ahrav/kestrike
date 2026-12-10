@@ -361,23 +361,35 @@ mod cases {
             return restarted(DIAGNOSTIC, DIAGNOSTIC_AT, "diagnostic", &[]);
         };
         let leaf = place.join("stand-in");
-        let mut holder = None;
-        let script = "{ printf 'writer message:'; printf '%16384s' .; printf 'over the limit'; } >&2; exit 7";
-        let error = install_with(&leaf, b"", 0o755, script, LIMIT, |_, _| {
-            holder = Some(Holder::forked());
-        })
-        .expect_err("the writer exits with status 7");
-        holder.expect("the inheriting fork ran").released();
-        assert!(childless());
-        assert_eq!(error.kind(), io::ErrorKind::Other);
-        let text = error.to_string();
-        let prefix = "writer ended with exit status: 7: ";
-        let diagnostic = text
-            .strip_prefix(prefix)
-            .expect("the exit status is reported");
-        assert_eq!(diagnostic.len(), 16 * 1024);
-        assert!(diagnostic.starts_with("writer message:"));
-        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+        let rows = [
+            (
+                "printf 'writer message:' >&2; exit 7",
+                "writer message:".to_owned(),
+            ),
+            (
+                "{ printf 'writer message:'; printf '%16384s' .; printf 'over the limit'; } >&2; exit 7",
+                format!(
+                    "writer message:{}",
+                    " ".repeat(16 * 1024 - "writer message:".len())
+                ),
+            ),
+        ];
+        for (script, expected) in rows {
+            let mut holder = None;
+            let error = install_with(&leaf, b"", 0o755, script, LIMIT, |_, _| {
+                holder = Some(Holder::forked());
+            })
+            .expect_err("the writer exits with status 7");
+            holder.expect("the inheriting fork ran").released();
+            assert!(childless());
+            assert_eq!(error.kind(), io::ErrorKind::Other);
+            let text = error.to_string();
+            let diagnostic = text
+                .strip_prefix("writer ended with exit status: 7: ")
+                .expect("the exit status is reported");
+            assert_eq!(diagnostic, expected);
+            assert_eq!(fs::read_dir(&place).unwrap().count(), 0);
+        }
     }
 
     fn held(place: &Path) {

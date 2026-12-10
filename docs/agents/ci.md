@@ -3713,19 +3713,19 @@ the host stop row, `process_support/` for the links row), the files those cases 
 the helper through which its cases start a test executable again, as the row's
 test executables compile them. A helper that a host stop case takes from
 another case module selects no row for the host stop cases: they take
-helpers of `crates/kestrike-tools/tests/pre_push_checks/push.rs` and of
-`crates/kestrike-tools/tests/chaos_receipt_replay/`, and their scratch root
-from `crates/kestrike-tools/tests/scratch_support.rs`, and a change to those
-alone does not run the host stop row, so a writer who changes one of them
-runs the host stop row's command, which that row's bullet above gives whole, by hand. The
+helpers from `crates/kestrike-tools/tests/pre_push_checks/push.rs`,
+`crates/kestrike-tools/tests/chaos_receipt_replay/` and
+`crates/kestrike-tools/tests/stand_in/`, and their scratch root from
+`crates/kestrike-tools/tests/scratch_support.rs`. Run the host stop row's
+command by hand for changes to these helpers. The
 links row names the three files of other case modules that its bullet
 lists, since its signal cases and its run cases are built on the helpers of
 those files. A case of `crates/kestrike-tools/tests/pre_push_checks/functions.rs`
 scans the case files of both rows for `crate::` paths, the paths of a braced
 group included, and takes the file that the first two names of each path
 spell under `crates/kestrike-tools/tests/`. It fails where such a file of
-another case module neither selects the row nor is one of these three, and
-where a braced group has no end. It reads text, so a path in a comment or a
+another case module neither selects the row nor belongs to the manual inputs
+above, and where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
 `crate::` path does not. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers

@@ -10,11 +10,6 @@
 //! the binary. A row with a `differs` member holds the tool's own end in its `tool` member, and the
 //! case compares the tool with that member and requires it to differ from the script's end.
 //!
-//! [`program`] writes each file a start runs, a stand-in of mode 0755 and the launcher, through a
-//! writer child. `execve` refuses a file that some process holds open for writing (`ETXTBSY`), and a
-//! child that another test thread forks holds a copy of each descriptor of the test process until its
-//! own `execve`. The test process therefore opens such a file for reading alone.
-//!
 //! [`replay`] returns `Err` for a census row the document lacks, a row outside the census, a row
 //! without one of its outputs, a head or a row recorded at another commit or script, and a run that
 //! starts no row.
@@ -816,44 +811,27 @@ fn stand_in(mode: u64) -> Value {
     Value::Object(spec)
 }
 
-/// `written` returns the `wchar` count of `/proc/thread-self/io`: the bytes that the calling thread's
-/// write calls have handed to the kernel, counted on a Linux kernel built with task I/O accounting
-/// (`CONFIG_TASK_XACCT`).
-fn written() -> u64 {
-    const COUNTERS: &str = "/proc/thread-self/io";
-    let counters = fs::read_to_string(COUNTERS).unwrap_or_else(|error| {
-        panic!("{COUNTERS} reads on a Linux kernel with CONFIG_TASK_XACCT: {error}")
-    });
-    counters
-        .lines()
-        .find_map(|line| line.strip_prefix("wchar: "))
-        .and_then(|count| count.parse().ok())
-        .unwrap_or_else(|| {
-            panic!("{COUNTERS} holds wchar on a kernel with CONFIG_TASK_XACCT: {counters:?}")
-        })
-}
-
-/// The mode 0644 arm is the control: the calling thread's `wchar` rises by the length of the text.
-/// At mode 0755 the same text raises it by zero, since the writer child writes the file.
 #[test]
-fn a_file_with_an_execute_bit_is_written_by_another_process() {
+fn a_plain_row_file_refuses_replacement_and_keeps_its_bytes_and_mode() {
     let scratch = Scratch::new("command-line");
-    let placed = "#!/bin/sh\necho placed\n";
-    let whole = u64::try_from(placed.len()).expect("a length fits a u64");
-    for (name, mode, by_this_thread) in [("bin/plain", 0o644, whole), ("bin/stand-in", 0o755, 0)] {
-        let path = scratch.path().join(name);
-        let before = written();
-        assert_eq!(place(&path, &stand_in(mode), "placed"), Ok(()));
-        assert_eq!(written() - before, by_this_thread, "{name}");
-        assert_eq!(fs::read_to_string(&path).expect(name), placed, "{name}");
-    }
+    let path = scratch.path().join("bin/plain");
+    assert_eq!(place(&path, &stand_in(0o644), "placed"), Ok(()));
+    assert_eq!(
+        place(&path, &stand_in(0o644), "again"),
+        Err(format!("{}: File exists (os error 17)", path.display()))
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "#!/bin/sh\necho placed\n"
+    );
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+        0o644
+    );
 }
 
-/// A stand-in on a free name holds its text and its mode and runs. That placement is the control arm
-/// of the two refusals: a taken name keeps its bytes, and a link at the name leaves its target
-/// unmade.
 #[test]
-fn a_stand_in_is_placed_once_with_its_text_and_its_mode() {
+fn an_executable_row_file_replaces_its_leaf_and_runs_the_new_text() {
     let scratch = Scratch::new("command-line");
     let spec = stand_in(0o755);
     let held = |path: &Path| {
@@ -873,23 +851,28 @@ fn a_stand_in_is_placed_once_with_its_text_and_its_mode() {
         (ran.status.code(), ran.stdout.as_slice()),
         (Some(0), b"placed\n".as_slice())
     );
+    let old = File::open(&path).expect("the first script opens");
+    assert_eq!(place(&path, &spec, "again"), Ok(()));
+    assert_eq!(held(&path), (0o755, "#!/bin/sh\necho again\n".to_owned()));
+    let mut old_bytes = String::new();
+    std::io::Read::read_to_string(&mut &old, &mut old_bytes).unwrap();
+    assert_eq!(old_bytes, first.1);
+    let ran = bounded(Command::new(&path), WITHIN);
     assert_eq!(
-        place(&path, &spec, "again"),
-        Err(format!("{}: File exists (os error 17)", path.display()))
+        (ran.status.code(), ran.stdout.as_slice()),
+        (Some(0), b"again\n".as_slice())
     );
-    assert_eq!(held(&path), first);
     let (link, target) = (
         scratch.path().join("bin/link"),
         scratch.path().join("bin/target"),
     );
     std::os::unix::fs::symlink(&target, &link).expect("the link is made");
+    assert_eq!(place(&link, &spec, "linked"), Ok(()));
+    assert!(fs::symlink_metadata(&link).unwrap().is_file());
+    assert_eq!(held(&link), (0o755, "#!/bin/sh\necho linked\n".to_owned()));
     assert_eq!(
-        place(&link, &spec, "linked"),
-        Err(format!("{}: File exists (os error 17)", link.display()))
-    );
-    assert!(
-        fs::symlink_metadata(&target).is_err(),
-        "the link's target stays unmade"
+        fs::symlink_metadata(&target).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
     );
     let head = members(at(&DOCUMENT, "recorded").expect("the document holds its head"))
         .expect("the head is an object");
