@@ -36,6 +36,30 @@
 //! `Identity(Unverifiable("processes"))` before any driver write; run it
 //! again once the starts have stopped.
 //!
+//! Behind the second check the kernel counts the open files of the
+//! namespace's block device and of its partitions. The bind sets the
+//! device's soft block size to another size than a first open sets,
+//! through its exclusive claim, closes the claim, opens it again and reads
+//! the size: the kernel sets the size at an open that finds no open file
+//! and at no other. Where an open file stood from the bind's set of the
+//! size to that open, in any process and whether a descriptor, a ring, a
+//! socket's queue or a mapping holds it, and no other process set the
+//! size meanwhile, the bind sets the size it found again and refuses with
+//! `Identity(OpenFile("<namespace>"))` before any driver write, and prints
+//! that the kernel counts an open file the check's readings did not show.
+//! Each set that changes the size makes the kernel write the device's
+//! dirty pages back and then drop its page cache, and a store that a
+//! process holding the namespace open makes through a mapping between the
+//! two is lost with no error, so the refusal can cost that process a
+//! store. The size's
+//! set takes `CAP_SYS_ADMIN`; without it the bind refuses with
+//! `Identity(Unverifiable("canary"))`. A process that opens the namespace
+//! afresh during the bind's last calls is not counted, nor is an open file
+//! beside which another process sets the device's block size between the
+//! bind's two claims, and the count reads neither of the namespace's two
+//! character devices. So nothing may start on the volume, or set its
+//! block size, while a bind of it runs.
+//!
 //! A bind admits the ENI's network state only inside the domain release
 //! restores: its MTU, link state, global IPv4 addresses and main-table IPv4
 //! routes (see [`Host::net_state`]). A route of the ENI in a table other

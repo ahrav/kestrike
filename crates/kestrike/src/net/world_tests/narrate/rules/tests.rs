@@ -14,6 +14,7 @@ use super::{
     CLUSTER, CLUSTER_SHARED, COMPLETE_MISREAD, HISTORY_SHARED, ORACLE, WORLD, listing, resolve,
     scoped, texts,
 };
+use crate::oracle::guard_tests::{Lexeme, lexeme};
 
 /// A source file: its path under `src/` and its text, with its test items
 /// blanked, as [`blank_tests`] and [`blank_unnamed`] do.
@@ -167,18 +168,30 @@ fn blank(bytes: &mut [u8], range: std::ops::RangeInclusive<usize>) {
     }
 }
 
-/// `text` with its line comments blanked, its literals kept.
+/// `blank_comments` blanks line and block comments in `text` and preserves
+/// literals.
 fn blank_comments(text: &str) -> String {
     let mut bytes = text.as_bytes().to_vec();
-    let mut at = 0;
-    while at < text.len() {
-        let end = skip(text.as_bytes(), at);
-        if text.as_bytes()[at] == b'/' && end > at {
+    for (at, end) in passed(text) {
+        if text.as_bytes()[at] == b'/' {
             blank(&mut bytes, at..=end);
+        }
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
+/// Returns the inclusive byte range of each comment and each string or
+/// character literal of `text`, in source order.
+fn passed(text: &str) -> Vec<(usize, usize)> {
+    let (mut out, mut at) = (Vec::new(), 0);
+    while at < text.len() {
+        let (kind, end) = lexed(text, at);
+        if matches!(kind, Lexeme::Comment | Lexeme::Str | Lexeme::Char) {
+            out.push((at, end));
         }
         at = end + 1;
     }
-    String::from_utf8(bytes).unwrap()
+    out
 }
 
 /// `text` with every function a `#[test]` alone on its line marks blanked,
@@ -196,7 +209,7 @@ fn blank_tests(text: &str) -> String {
         }
         let mut open = at;
         while text.as_bytes()[open] != b'{' {
-            open = skip(text.as_bytes(), open) + 1;
+            open = skip(text, open) + 1;
         }
         blank(&mut bytes, at..=close(text, open));
     }
@@ -253,7 +266,7 @@ fn items(text: &str) -> Vec<(String, std::ops::RangeInclusive<usize>)> {
     let bytes = text.as_bytes();
     let (mut out, mut blocks, mut start, mut at) = (Vec::new(), vec![true], 0, 0);
     while at < bytes.len() {
-        at = skip(bytes, at);
+        let end = skip(text, at);
         match bytes[at] {
             b'{' => {
                 let module = text[start..at].split_whitespace().any(|word| word == "mod");
@@ -286,7 +299,7 @@ fn items(text: &str) -> Vec<(String, std::ops::RangeInclusive<usize>)> {
             }
             _ => {}
         }
-        at += 1;
+        at = end + 1;
     }
     out
 }
@@ -352,29 +365,22 @@ fn blank_unnamed(sources: &mut [Source]) {
     }
 }
 
-/// The end of the string, character literal, lifetime or line comment that
-/// starts at `at` in `text`, or `at` itself for any other byte.
-fn skip(text: &[u8], at: usize) -> usize {
-    match text[at] {
-        b'"' => {
-            let mut end = at + 1;
-            while text[end] != b'"' {
-                end += if text[end] == b'\\' { 2 } else { 1 };
-            }
-            end
-        }
-        b'\'' if text.get(at + 1) == Some(&b'\\') => {
-            at + 2 + text[at + 2..].iter().position(|&b| b == b'\'').unwrap()
-        }
-        b'\'' if text.get(at + 2) == Some(&b'\'') => at + 2,
-        b'/' if text.get(at + 1) == Some(&b'/') => {
-            at + text[at..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .unwrap_or(text.len() - at - 1)
-        }
-        _ => at,
-    }
+/// Returns the kind of the lexeme at `at` and its inclusive end. `at` must
+/// point to the first byte of a lexeme in `text`; advance to `end + 1` to
+/// visit each lexeme once.
+///
+/// # Panics
+///
+/// `lexed` panics if a string literal remains open at the end of `text`,
+/// so the scan fails closed where it cannot tell content from code.
+fn lexed(text: &str, at: usize) -> (Lexeme, usize) {
+    let (kind, end) = lexeme(text, at);
+    assert!(kind != Lexeme::Unclosed, "a string stays open from {at}");
+    (kind, end - 1)
+}
+
+fn skip(text: &str, at: usize) -> usize {
+    lexed(text, at).1
 }
 
 /// The offset of the bracket that closes the one at `open`.
@@ -382,7 +388,7 @@ fn close(text: &str, open: usize) -> usize {
     let bytes = text.as_bytes();
     let (mut depth, mut at) = (0, open);
     loop {
-        at = skip(bytes, at);
+        let end = skip(text, at);
         match bytes[at] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => {
@@ -393,7 +399,7 @@ fn close(text: &str, open: usize) -> usize {
             }
             _ => {}
         }
-        at += 1;
+        at = end + 1;
     }
 }
 
@@ -403,7 +409,7 @@ fn split(text: &str, angles: bool) -> Vec<&str> {
     let bytes = text.as_bytes();
     let (mut parts, mut start, mut depth, mut at) = (Vec::new(), 0, 0i32, 0);
     while at < bytes.len() {
-        at = skip(bytes, at);
+        let end = skip(text, at);
         match bytes[at] {
             b'(' | b'[' | b'{' => depth += 1,
             b'<' if angles => depth += 1,
@@ -415,7 +421,7 @@ fn split(text: &str, angles: bool) -> Vec<&str> {
             }
             _ => {}
         }
-        at += 1;
+        at = end + 1;
     }
     parts.push(text[start..].trim());
     parts.retain(|part| !part.is_empty());
@@ -484,7 +490,7 @@ impl Scan {
                 from = at + 1;
                 let value = source.text[at..].split_once('=').unwrap().1.trim_start();
                 if value.starts_with('"') {
-                    let end = skip(value.as_bytes(), 0);
+                    let end = skip(value, 0);
                     found.push((source.path == path, unescape(&value[..=end])));
                 }
             }
@@ -508,7 +514,7 @@ impl Scan {
         let line = source.text[..pos].matches('\n').count() + 1;
         let site = format!("{}:{line}: {arg:?}", source.path);
         let arg = arg.trim();
-        if arg.starts_with('"') && skip(arg.as_bytes(), 0) == arg.len() - 1 {
+        if arg.starts_with('"') && skip(arg, 0) == arg.len() - 1 {
             self.rules.insert(unescape(arg));
             return;
         }
@@ -680,7 +686,7 @@ fn in_scope(text: &str, from: usize, to: usize) -> bool {
     let bytes = text.as_bytes();
     let (mut depth, mut at) = (0i32, from);
     while at < to {
-        at = skip(bytes, at);
+        let end = skip(text, at);
         match bytes[at] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth -= 1,
@@ -689,7 +695,7 @@ fn in_scope(text: &str, from: usize, to: usize) -> bool {
         if depth < 0 {
             return false;
         }
-        at += 1;
+        at = end + 1;
     }
     true
 }
@@ -837,14 +843,14 @@ fn arrow(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
     let (mut depth, mut at) = (0i32, 0);
     while at + 1 < bytes.len() {
-        at = skip(bytes, at);
+        let end = skip(text, at);
         match bytes[at] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth -= 1,
             b'=' if depth == 0 && bytes.get(at + 1) == Some(&b'>') => return Some(at),
             _ => {}
         }
-        at += 1;
+        at = end + 1;
     }
     None
 }
@@ -855,14 +861,14 @@ fn item_end_at(text: &str, from: usize, stop: u8) -> usize {
     let bytes = text.as_bytes();
     let (mut depth, mut at) = (0i32, from);
     while at < bytes.len() {
-        at = skip(bytes, at);
+        let end = skip(text, at);
         match bytes[at] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth -= 1,
             byte if byte == stop && depth == 0 => return at - from,
             _ => {}
         }
-        at += 1;
+        at = end + 1;
     }
     bytes.len() - from
 }
@@ -1234,6 +1240,16 @@ fn an_unsupported_rule_expression_fails_the_catalog() {
             "use super::Failure as F;\nfn f() {}\n",
             "imports or renames Failure's variants",
         ),
+        (
+            "fn f(first: &FirstFailure) {\n    first.record(Failure::Violation(\
+                Obligation::Bytes, r\"x\"));\n}\n",
+            "unsupported expression",
+        ),
+        (
+            "const RAW: &str = r\"x\";\nfn f(first: &FirstFailure) {\n    first.record(\
+                Failure::Violation(Obligation::Bytes, RAW));\n}\n",
+            "no string constant RAW",
+        ),
     ] {
         let source = Source {
             path: "net/world_tests/added.rs".into(),
@@ -1301,12 +1317,201 @@ fn test_items_leave_the_scan_and_harness_code_stays() {
 /// the item after it stays.
 #[test]
 fn a_brace_in_a_test_attributes_string_opens_no_body() {
-    let text = "#[test]\n#[should_panic(expected = \"a list: [Item { field\")]\n\
-        fn t() {\n    plant();\n}\nfn harness() {\n    \"kept\";\n}\n";
-    let blanked = blank_tests(text);
-    let kept = text.find("fn harness").unwrap();
-    assert_eq!(&blanked[kept..], &text[kept..]);
-    assert!(blanked[..kept].trim().is_empty(), "{blanked}");
+    for text in [
+        "#[test]\n#[should_panic(expected = \"a list: [Item { field\")]\n\
+            fn t() {\n    plant();\n}\nfn harness() {\n    \"kept\";\n}\n",
+        "#[test]\n#[should_panic(expected = r#\"an \"Item {\" field\"#)]\n\
+            fn t() {\n    plant();\n}\nfn harness() {\n    \"kept\";\n}\n",
+    ] {
+        let blanked = blank_tests(text);
+        let kept = text.find("fn harness").unwrap();
+        assert_eq!(&blanked[kept..], &text[kept..]);
+        assert!(blanked[..kept].trim().is_empty(), "{blanked}");
+    }
+}
+
+/// `blank_tests` treats a raw string with an odd number of inner quotes as
+/// one literal, so a test function's body closes at its own brace. It
+/// blanks the whole multiline call that holds a second such string and
+/// keeps the next item. `blank_comments` blanks a block comment that holds
+/// a raw string opener, so `blank_tests` keeps `fn harness` and `const K`.
+#[test]
+fn a_raw_string_with_inner_quotes_leaves_no_test_body_behind() {
+    for text in [
+        r##"#[test]
+fn t() {
+    let digest = r#""k":""#;
+    check(
+        &json.replace(digest, r#""k":"0"#),
+    );
+}
+fn harness() {}
+"##,
+        r##"#[test]
+fn t() {
+    /* r#" */
+    let a = 1;
+}
+fn harness() {
+    let b = r#"x"#;
+}
+const K: u8 = 0;
+"##,
+    ] {
+        let open = text.find('{').unwrap();
+        assert_eq!(close(text, open), text.find("\n}\n").unwrap() + 1, "{text}");
+        let blanked = blank_tests(&blank_comments(text));
+        let kept = text.find("fn harness").unwrap();
+        assert_eq!(&blanked[kept..], &text[kept..]);
+        assert!(blanked[..kept].trim().is_empty(), "{blanked}");
+    }
+    let text = "let a = \"/*\";\n/* x\ny */ let b = r\"/*\";\n";
+    assert_eq!(
+        blank_comments(text),
+        "let a = \"/*\";\n    \n     let b = r\"/*\";\n"
+    );
+}
+
+/// The scan reads a raw string as one literal. A raw string that ends in a
+/// backslash ends at its own quote. One with `#` marks ends at the first
+/// quote its full count of marks follows, whatever quotes and brackets it
+/// holds. Raw byte and raw C strings follow the same delimiter rule. An
+/// `r` inside an identifier, a literal's suffix, a lifetime's name or a
+/// raw identifier belongs to that lexeme, and the quote after it opens an
+/// ordinary string. A string that stays open fails the scan.
+#[test]
+fn a_raw_string_is_one_literal() {
+    for (text, literals, closed) in [
+        (r#"(r"a\", "b")"#, vec![(1, 5), (8, 10)], 11),
+        (r##"f(r#"a ")" b"#, c)"##, vec![(2, 13)], 17),
+        (r##"[br#"a"b"#, 0]"##, vec![(1, 9)], 13),
+        (r#"(bar"\"", "z")"#, vec![(4, 7), (10, 12)], 13),
+        (r###"f(r##"a "#)" b"##, c)"###, vec![(2, 16)], 20),
+        (r##"(r#gen, r#"x"#)"##, vec![(8, 13)], 14),
+        (r##"(r#"a \"#)"##, vec![(1, 8)], 9),
+        (r#"r"a\" (x)"#, vec![(0, 4)], 8),
+        (r#"(r"", x)"#, vec![(1, 3)], 7),
+        (r#"(b"\"", x)"#, vec![(2, 5)], 9),
+        (r#"(c"\"", x)"#, vec![(2, 5)], 9),
+        (r##"(cr#"a"b"#, 0)"##, vec![(1, 9)], 13),
+        (r#"(_r"\"", x)"#, vec![(3, 6)], 10),
+        (r#"(0r"\"", x)"#, vec![(3, 6)], 10),
+        (r#"(ér"\"", x)"#, vec![(4, 7)], 11),
+        (r#"(abr"\"", x)"#, vec![(4, 7)], 11),
+        (r#"('r"a\"b")"#, vec![(3, 8)], 9),
+        (r##"(r#r"\"")"##, vec![(4, 7)], 8),
+        (r#"("a"r"\"")"#, vec![(1, 4), (5, 8)], 9),
+        (r#"("a"br"\"")"#, vec![(1, 5), (6, 9)], 10),
+        (r##"(r#"a"#r"\"")"##, vec![(1, 7), (8, 11)], 12),
+        (r#"(#r"\")"#, vec![(2, 5)], 6),
+        (r##"("a"#r"\")"##, vec![(1, 3), (5, 8)], 9),
+        (r##"("a"r#r"\")"##, vec![(1, 4), (6, 9)], 10),
+        (r##"(cr#"a"r"b"#, 0)"##, vec![(1, 11)], 15),
+        (r##"(/* r#" */ r#"x"#, y)"##, vec![(1, 9), (11, 16)], 20),
+        (r#"(/* a /* b */ " */ x)"#, vec![(1, 17)], 20),
+        (r#"("/*", x)"#, vec![(1, 4)], 8),
+        (r##"("a"r"\""#r"\")"##, vec![(1, 4), (5, 8), (10, 13)], 14),
+        (r###"(r##"a"##r"\"")"###, vec![(1, 9), (10, 13)], 14),
+        (
+            r##"(/* r#" */"a"#r"\")"##,
+            vec![(1, 9), (10, 12), (14, 17)],
+            18,
+        ),
+        (r##"(ar#r"\")"##, vec![(4, 7)], 8),
+        (r#"(cr"a\", x)"#, vec![(1, 6)], 10),
+        (r#"(/*/ x */)"#, vec![(1, 8)], 9),
+        (r#"(/* /*/ */ */)"#, vec![(1, 12)], 13),
+        (r###"f(r##"a "x# "b"##, c)"###, vec![(2, 16)], 20),
+        (r#"('\"', '"', "x")"#, vec![(1, 4), (7, 9), (12, 14)], 15),
+        (
+            r##"(r#"a"#r#"b"#r"\" "c", '"')"##,
+            vec![(1, 7), (9, 11), (13, 16), (18, 20), (23, 25)],
+            26,
+        ),
+        (
+            r##"(br#"a"#r"\"" '"')"##,
+            vec![(1, 8), (9, 12), (14, 16)],
+            17,
+        ),
+        (r##"('r#r"\" '"')"##, vec![(5, 10)], 12),
+        (r#"(/* /* /* */ */ */)"#, vec![(1, 17)], 18),
+        (r#"("", x)"#, vec![(1, 2)], 6),
+        (r##"f("#bigint")"##, vec![(2, 10)], 11),
+        ("(\u{2028}r\"a\\\", \"b\")", vec![(4, 8), (11, 13)], 14),
+        (r#"('\'','"')"#, vec![(1, 4), (6, 8)], 9),
+        (r#"('é','"')"#, vec![(1, 4), (6, 8)], 9),
+        (r##"(r#r#r"\", x)"##, vec![(5, 8)], 12),
+    ] {
+        assert_eq!(passed(text), literals, "{text}");
+        let open = text.find(['(', '[', '{']).unwrap();
+        assert_eq!(close(text, open), closed, "{text}");
+    }
+    for (text, literals) in [
+        ("b", vec![]),
+        ("br", vec![]),
+        ("cr", vec![]),
+        ("r#", vec![]),
+        ("x r", vec![]),
+        (r#"/* r#""#, vec![(0, 5)]),
+        (r#"r"a\""#, vec![(0, 4)]),
+        (r##"r#"a\"#"##, vec![(0, 6)]),
+        (r#"cr"a\""#, vec![(0, 5)]),
+        (r#"x // r""#, vec![(2, 6)]),
+    ] {
+        assert_eq!(passed(text), literals, "{text}");
+    }
+    for marks in 1..=8 {
+        let (full, short) = ("#".repeat(marks), "#".repeat(marks - 1));
+        let text = format!("r{full}\"a \"{short} \"b\"{full}");
+        assert_eq!(passed(&text), [(0, text.len() - 1)], "{text}");
+        let suffixed = format!("{text}r\"\\\"\" '\"'");
+        let (string, character) = (text.len() + 1, text.len() + 6);
+        assert_eq!(
+            passed(&suffixed),
+            [
+                (0, text.len()),
+                (string, string + 3),
+                (character, character + 2)
+            ],
+            "{suffixed}"
+        );
+    }
+    for ahead in (0..0x3000).filter_map(char::from_u32) {
+        let (text, at) = (format!("{ahead}r\"\""), ahead.len_utf8());
+        let literal = match ahead {
+            '"' => continue,
+            'b' | 'c' => (0, 3),
+            '_' | '\'' => (at + 1, at + 2),
+            _ if ahead.is_alphanumeric() => (at + 1, at + 2),
+            _ => (at, at + 2),
+        };
+        assert_eq!(passed(&text), [literal], "{ahead:?}");
+    }
+    for open in [r##"(r#"a", "b")"##, r#"("a)"#] {
+        assert!(std::panic::catch_unwind(|| passed(open)).is_err(), "{open}");
+    }
+    assert_eq!(close(r###"r#"{ "a"#r"x" }"#"###, 3), 14);
+    assert!(std::panic::catch_unwind(|| close("{ /* }", 0)).is_err());
+    let groups = "\"a\"#r\"x\" ".repeat(64);
+    let literals: Vec<_> = (0..64)
+        .flat_map(|group| [(group * 9, group * 9 + 2), (group * 9 + 4, group * 9 + 7)])
+        .collect();
+    assert_eq!(passed(&groups), literals);
+}
+
+#[test]
+fn a_raw_strings_content_is_no_code_to_a_walker() {
+    let text = "fn a() {\n    r#\"\"}\"\"#;\n}\nfn b() {}\n";
+    let names: Vec<String> = items(text).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(
+        split(r##"a, r#"",""#, b"##, false),
+        ["a", r##"r#"",""#"##, "b"]
+    );
+    assert!(in_scope(r##"r#""}""#; x"##, 0, 11));
+    assert_eq!(arrow(r##"r#""=>""# => x"##), Some(10));
+    assert_eq!(item_end_at(r##"r#"";""#; x"##, 0, b';'), 8);
+    assert!(!raises_by_name(r##"mark(r#""K_RULE""#)"##, "K_RULE"));
 }
 
 /// A file a `#[path]` attribute declares is its declarer's child module,
@@ -1423,7 +1628,7 @@ fn catalog_constants() -> Vec<(String, String)> {
         };
         let value = value.trim_start();
         if value.starts_with('"') {
-            let end = skip(value.as_bytes(), 0);
+            let end = skip(value, 0);
             out.push((name, unescape(&value[..=end])));
         }
     }
@@ -1438,7 +1643,6 @@ fn catalog_constants() -> Vec<(String, String)> {
 /// sources' comments are blanked before this reads them.
 fn raises_by_name(text: &str, name: &str) -> bool {
     let bytes = text.as_bytes();
-    let edge = |byte: Option<&u8>| byte.is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_');
     let mut exempt = Vec::new();
     for (at, word) in text.match_indices("Expect::Violation") {
         let open = past_space(text, at + word.len());
@@ -1456,21 +1660,14 @@ fn raises_by_name(text: &str, name: &str) -> bool {
     }
     let mut at = 0;
     while at < bytes.len() {
-        let end = skip(bytes, at);
-        if end > at {
-            at = end + 1;
-            continue;
-        }
-        let named = bytes[at..].starts_with(name.as_bytes())
-            && edge(bytes.get(at.wrapping_sub(1)))
-            && edge(bytes.get(at + name.len()));
-        if named {
-            let renamed = text[at + name.len()..].trim_start().starts_with("as ");
+        let end = skip(text, at);
+        if &text[at..=end] == name {
+            let renamed = text[end + 1..].trim_start().starts_with("as ");
             if renamed || !exempt.iter().any(|range| range.contains(&at)) {
                 return true;
             }
         }
-        at += 1;
+        at = end + 1;
     }
     false
 }

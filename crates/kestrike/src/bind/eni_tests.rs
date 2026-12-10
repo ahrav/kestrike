@@ -1135,6 +1135,26 @@ impl Kernel for Ordered<'_> {
     fn group_status(&self, _: &fs::File) -> std::io::Result<u32> {
         unreachable!("a capture queries no group")
     }
+
+    fn open_device(&self, _: &std::path::Path, _: bool) -> std::io::Result<fs::File> {
+        unreachable!("a capture opens no block device")
+    }
+
+    fn device_geometry(&self, _: &fs::File) -> std::io::Result<(u32, u64)> {
+        unreachable!("a capture reads no block device")
+    }
+
+    fn block_size(&self, _: &fs::File) -> std::io::Result<u32> {
+        unreachable!("a capture reads no block device")
+    }
+
+    fn set_block_size(&self, _: &fs::File, _: u32) -> std::io::Result<()> {
+        unreachable!("a capture sets no block size")
+    }
+
+    fn sync_device(&self, _: &fs::File) -> std::io::Result<()> {
+        unreachable!("a capture syncs no block device")
+    }
 }
 
 #[test]
@@ -1777,6 +1797,26 @@ impl Kernel for SharedClock {
 
     fn group_status(&self, _: &fs::File) -> std::io::Result<u32> {
         unreachable!("resolution queries no group")
+    }
+
+    fn open_device(&self, _: &std::path::Path, _: bool) -> std::io::Result<fs::File> {
+        unreachable!("resolution opens no block device")
+    }
+
+    fn device_geometry(&self, _: &fs::File) -> std::io::Result<(u32, u64)> {
+        unreachable!("resolution reads no block device")
+    }
+
+    fn block_size(&self, _: &fs::File) -> std::io::Result<u32> {
+        unreachable!("resolution reads no block device")
+    }
+
+    fn set_block_size(&self, _: &fs::File, _: u32) -> std::io::Result<()> {
+        unreachable!("resolution sets no block size")
+    }
+
+    fn sync_device(&self, _: &fs::File) -> std::io::Result<()> {
+        unreachable!("resolution syncs no block device")
     }
 }
 

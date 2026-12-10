@@ -11,7 +11,8 @@ use crate::text::Text;
 const TOOL: &str = "hardware-lane run";
 const USAGE: &str = "usage: hardware-lane run --profile PROFILE --role ROLE [options]";
 const HELP: &str = "usage: hardware-lane run --profile PROFILE --role ROLE [options]\n\n\
-Check the inputs for one hardware role.\n\n\
+Check the inputs for one hardware role, build its test executable, run the role's cases\n\
+and write the role's receipt.\n\n\
 Options: -h, --help; --manifest PATH; --artifacts DIR; --custody DIR; --cargo PROGRAM;\n\
          --platform ROW; --episode NAME; --observer DIR; --controller COMMAND;\n\
          --environment FILE; --controller-seconds SECONDS; --run-id ID\n";

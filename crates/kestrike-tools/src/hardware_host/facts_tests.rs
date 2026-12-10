@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 
 use super::{FactsError, Kernel, device_identities, host_facts, read, word};
 use crate::cpuinfo::cpu_model;
-use crate::hardware_host::registry::tests::recording;
+use crate::hardware_host::registry::recording;
 use crate::hardware_host::within::{fifo, partner, released};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -879,6 +879,26 @@ fn a_tree_changes_nothing_behind_a_link_entry() {
     let kept = fs::metadata(control.root().join("kept")).expect("the directory stands");
     assert_eq!(kept.permissions().mode() & 0o7777, 0o500);
     assert!(control.root().join("kept/inner").is_dir());
+}
+
+#[test]
+fn the_receipt_preserves_a_wide_finite_memlock_limit_beside_infinity() {
+    let tree = Scratch::new("host-wide-memlock");
+    let kernel = Kernel::new(
+        ["Linux", "stand-in", "6.12.0", "#1 SMP", "i686"].map(Text::from),
+        Text::from("i686"),
+        4096,
+        [8 * 1024 * 1024 * 1024 + 4096, u64::MAX],
+    );
+    let facts = host_facts(
+        &tree.0.join("proc"),
+        &tree.0.join("sys"),
+        &kernel,
+        &Value::Null,
+    )
+    .expect("the stand-in facts are read");
+    let expected = json::parse("[8589938688,-1]").expect("the receipt's memlock array");
+    assert_eq!(facts.get("memlock"), Some(&expected));
 }
 
 #[test]
