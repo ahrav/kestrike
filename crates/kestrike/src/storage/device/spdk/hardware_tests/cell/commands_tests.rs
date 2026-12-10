@@ -1291,6 +1291,51 @@ fn a_clean_end_whose_confirmation_fails_over_other_text_attempts_its_failed_line
     }
 }
 
+/// The owner's clean end line is refused because another file took the staging name as the line's file sync was
+/// reached, and the end record holds other text by then. The confirmation writes no failed line over that text,
+/// since the write would begin by unlinking the staging name: it removes the record, and the file at the staging
+/// name keeps its bytes.
+#[test]
+fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leaves_that_file() {
+    use super::binding::RecordStep;
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    tenured(dir, &base, 1);
+    let name = record_name("end", 1);
+    let mut calls = 0;
+    let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
+        calls += 1;
+        if calls != 2 {
+            return state::publish(dir, name, bytes);
+        }
+        let (target, staging) = (dir.join(name), dir.join(format!("{name}.tmp")));
+        let observe = Box::new(move |step| {
+            if step == RecordStep::FileSync {
+                std::fs::remove_file(&staging).unwrap();
+                std::fs::write(&staging, b"another writer's file").unwrap();
+                std::fs::remove_file(&target).unwrap();
+                super::owner_tests::put(&target, b"other text\n").unwrap();
+            }
+        });
+        let (published, _) =
+            super::owner_tests::scripted(vec![], observe, || state::publish(dir, name, bytes));
+        published
+    };
+    let ended = end_published_by(&base, 1, Ended::Clean, &mut planting);
+    assert_eq!(
+        (ended, calls),
+        (1, 2),
+        "the pending line and the clean line are the two writes"
+    );
+    assert_eq!(
+        std::fs::read(dir.join(format!("{name}.tmp")))
+            .ok()
+            .as_deref(),
+        Some(&b"another writer's file"[..])
+    );
+    assert_eq!(state::read(dir, &name).unwrap(), None);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Unrecorded {
     Arrives,
