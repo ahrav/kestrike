@@ -7,8 +7,8 @@
 use std::path::Path;
 
 use crate::oracle::guard_tests::{
-    EXTERNAL_CRATES, FORBIDDEN_TOKENS, KEYWORDS, UNTERMINATED, attribute_names_path, depth,
-    is_identifier, sources, tokens, use_tree_violations,
+    EXTERNAL_CRATES, FORBIDDEN_TOKENS, UNTERMINATED, attribute_names_path, depth, ends_in_name,
+    sources, tokens, use_tree_violations,
 };
 
 /// The external crate the core hashes with.
@@ -55,9 +55,7 @@ fn violations(file: &str, source: &str) -> Vec<String> {
             found.push(format!("{file}: external crate `{token}`"));
         }
         if token == "::" && !matches!(next, "std" | "core" | "alloc" | HASHER) {
-            let continues = i > 0
-                && !KEYWORDS.contains(&previous)
-                && (previous == ">" || is_identifier(previous));
+            let continues = previous == ">" || ends_in_name(&tokens[..i]);
             if !continues {
                 found.push(format!("{file}: absolute path `::{next}`"));
             }
@@ -116,10 +114,18 @@ fn cut_core_sources_import_only_std_sha2_and_the_core() {
 #[test]
 fn a_combining_mark_continues_an_identifier_before_a_path_separator() {
     assert!(violations("identity.rs", "let item = a\u{301}::Thing;").is_empty());
-    assert_eq!(
-        violations("identity.rs", "let item = ::fixture::Thing;"),
-        ["identity.rs: absolute path `::fixture`"]
-    );
+    for text in [
+        "let item = ::fixture::Thing;",
+        "break 'a ::fixture::Thing;",
+        "break 'á ::fixture::Thing;",
+        "break 'a\u{301} ::fixture::Thing;",
+    ] {
+        assert_eq!(
+            violations("identity.rs", text),
+            ["identity.rs: absolute path `::fixture`"],
+            "{text}"
+        );
+    }
 }
 
 #[test]

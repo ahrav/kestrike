@@ -139,6 +139,12 @@ pub(crate) fn is_identifier(text: &str) -> bool {
     chars.next().is_some_and(identifier_start) && chars.all(is_xid_continue)
 }
 
+pub(crate) fn ends_in_name(tokens: &[&str]) -> bool {
+    tokens.split_last().is_some_and(|(&last, before)| {
+        before.last() != Some(&"'") && !KEYWORDS.contains(&last) && is_identifier(last)
+    })
+}
+
 fn ident_end(source: &str, mut at: usize) -> usize {
     loop {
         match char_at(source, at) {
@@ -377,9 +383,7 @@ fn violations(file: &str, source: &str) -> Vec<String> {
         }
         if token == "::" && !matches!(next, "std" | "core" | "alloc") {
             let previous = at(i.wrapping_sub(1));
-            let continues = i > 0
-                && !KEYWORDS.contains(&previous)
-                && (previous == ">" || previous.chars().all(is_xid_continue));
+            let continues = previous == ">" || ends_in_name(&tokens[..i]);
             if !continues {
                 found.push(format!("{file}: absolute path `::{next}`"));
             }
@@ -724,10 +728,32 @@ fn pattern_whitespace_separates_source_tokens() {
 
 #[test]
 fn an_unclosed_string_produces_only_the_unterminated_finding() {
-    for text in [r##"let _ = r#"open"##, r#"let _ = "open"#] {
+    assert_eq!(
+        violations("row.rs", "let _ = ::fixture::Thing;"),
+        ["row.rs: absolute path `::fixture`"]
+    );
+    for text in [
+        r##"let _ = r#"::fixture::Thing"##,
+        r#"let _ = "::fixture::Thing"#,
+    ] {
         assert_eq!(
             violations("row.rs", text),
             [format!("row.rs: {UNTERMINATED}")]
+        );
+    }
+}
+
+#[test]
+fn a_label_or_number_supplies_no_path_prefix() {
+    assert!(violations("row.rs", "let _ = a\u{301}::Thing;").is_empty());
+    for text in [
+        "marker!(1 ::fixture::Thing);",
+        "break 'a\u{301} ::fixture::Thing;",
+    ] {
+        assert_eq!(
+            violations("row.rs", text),
+            ["row.rs: absolute path `::fixture`"],
+            "{text}"
         );
     }
 }
