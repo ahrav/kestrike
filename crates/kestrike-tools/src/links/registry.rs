@@ -332,22 +332,34 @@ pub(super) fn open_model(root: &Path, name: &Path) -> io::Result<Option<File>> {
 }
 
 #[cfg(target_os = "linux")]
+pub(super) fn openat2_words(
+    dir: libc::c_int,
+    name: *const libc::c_char,
+    how: *const libc::open_how,
+) -> [libc::c_long; 6] {
+    type Word = libc::c_long;
+    [
+        Word::from(dir),
+        name as usize as Word,
+        how as usize as Word,
+        size_of::<libc::open_how>() as Word,
+        0,
+        0,
+    ]
+}
+
+#[cfg(target_os = "linux")]
 fn confined(dir: &File, name: &Path, resolve: u64) -> io::Result<File> {
     let name = CString::new(name.as_os_str().as_bytes())?;
     // SAFETY: All fields of `open_how` are integers, for which zero is valid.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     how.flags = u64::from((READ_FLAGS | libc::O_CLOEXEC).cast_unsigned());
     how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | resolve;
+    let [fd, path, options, size, fifth, sixth] =
+        openat2_words(dir.as_raw_fd(), name.as_ptr(), &raw const how);
     // SAFETY: `dir` owns its descriptor; the pathname and `how` live across the syscall.
-    let opened = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            dir.as_raw_fd(),
-            name.as_ptr(),
-            &raw const how,
-            size_of::<libc::open_how>(),
-        )
-    };
+    // The six `c_long` words supply musl's variadic arguments. The kernel reads the first four.
+    let opened = unsafe { libc::syscall(libc::SYS_openat2, fd, path, options, size, fifth, sixth) };
     if opened == -1 {
         return Err(io::Error::last_os_error());
     }
