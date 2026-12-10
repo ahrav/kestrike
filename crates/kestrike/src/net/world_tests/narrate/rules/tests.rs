@@ -1551,6 +1551,7 @@ fn a_raw_string_is_one_literal() {
         assert_eq!(passed(text), literals, "{text}");
     }
     assert_eq!(skip(b"f(\"#bigint\")", 4), 4);
+    assert_eq!(close(r###"r#"{ "a"#r"x" }"#"###, 3), 14);
     assert!(std::panic::catch_unwind(|| close("{ /* }", 0)).is_err());
     let groups = "\"a\"#r\"x\" ".repeat(64);
     let literals: Vec<_> = (0..64)
