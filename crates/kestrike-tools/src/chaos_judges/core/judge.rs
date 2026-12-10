@@ -798,7 +798,8 @@ fn judged(
     // `decided` returns. If the retried allocation fails outside `fallible`, the armed
     // allocator writes `<row>: cannot report the verdict: MemoryError` on standard error and
     // exits 2.
-    if arming.is_some() && folder.is_some() {
+    let reserving = arming.is_some() && folder.is_some();
+    if reserving {
         armed(arming, libc::STDERR_FILENO, &cannot, INVALID.exit());
         reserve();
     } else if arming.is_some() {
@@ -820,7 +821,7 @@ fn judged(
     // call to `interpreter::exhausted()` clears the exhaustion flag; `short()` replaces the
     // decision's verdict with a judge fault if an allocation refusal released the reserve.
     let _ = interpreter::exhausted();
-    let verdict = match short() {
+    let verdict = match reserving && short() {
         true => Err(fault("MemoryError: ")),
         false => verdict,
     };

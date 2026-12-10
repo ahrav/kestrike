@@ -247,8 +247,7 @@ pub fn disarm() {
 /// `fallible` runs `work` with the calling thread exempt from the armed ending: an allocation
 /// that fails inside `work` returns null to its caller, so a reservation through `try_reserve`
 /// gives its error to the code that asked. An allocation that fails in infallible code inside
-/// `work` ends the process through the allocation error handler. Calls nest. A refusal inside
-/// `work` leaves the mapping of [`reserve`] held.
+/// `work` ends the process through the allocation error handler. Calls nest.
 pub fn fallible<T>(work: impl FnOnce() -> T) -> T {
     /// `Leave` releases one exemption level when `work` returns or unwinds.
     struct Leave;
@@ -371,16 +370,15 @@ const ROOM: usize = 1 << 22;
 /// `RESERVED` points to the mapping [`reserve`] holds, or is null.
 static RESERVED: AtomicPtr<libc::c_void> = AtomicPtr::new(std::ptr::null_mut());
 
-/// `SHORT` holds from a refusal that released the mapping of [`reserve`], or from a refused
-/// mapping, until [`short`] clears the flag or [`reserve`] maps a new region.
+/// `SHORT` records an allocation refusal that released the decision reserve.
 static SHORT: AtomicBool = AtomicBool::new(false);
 
 /// `reserve` maps [`ROOM`] bytes for a stage whose refused allocation the tool reports with a
 /// result it must allocate for, as a judge files the receipt of a judge fault. At the first
-/// allocation the system refuses outside [`fallible`] while the mapping stands, the allocator
+/// allocation the system refuses while the mapping stands, the allocator
 /// unmaps it, records the refusal for [`short`] and retries the allocation once. If the retry
 /// fails, an armed allocator ends the process according to the installed record and an
-/// unarmed allocator returns null. A mapping the system refuses sets the refusal flag.
+/// unarmed allocator returns null. If the mapping fails, the decision proceeds.
 /// `reserve` first unmaps a mapping an earlier call left and allocates nothing from the heap.
 pub fn reserve() {
     released();
@@ -399,7 +397,7 @@ pub fn reserve() {
     if mapped {
         RESERVED.store(room, Ordering::Release);
     }
-    SHORT.store(!mapped, Ordering::Release);
+    SHORT.store(false, Ordering::Release);
 }
 
 /// `released` unmaps the mapping of [`reserve`] and returns `true`, or returns `false` where
@@ -416,17 +414,17 @@ fn released() -> bool {
 }
 
 /// `short` unmaps the mapping of [`reserve`] if it still stands and returns `true` if the
-/// refusal flag still records a failed mapping or an allocation refusal that released the
-/// mapping from that `reserve`. `short` clears the refusal flag and allocates nothing.
+/// refusal flag records an allocation that released the mapping. `short` clears the flag
+/// and allocates nothing.
 pub fn short() -> bool {
     released();
     SHORT.swap(false, Ordering::AcqRel)
 }
 
-/// `yielded` releases the mapping of [`reserve`] for a refused allocation of a thread outside
-/// [`fallible`] and sets the refusal flag. It returns `true` if it released the mapping.
+/// `yielded` releases the decision reserve once and records the refusal. A fallible
+/// caller receives the second refusal as an allocation error.
 fn yielded() -> bool {
-    if EXEMPT.try_with(Cell::get).is_ok_and(|depth| depth > 0) || !released() {
+    if !released() {
         return false;
     }
     SHORT.store(true, Ordering::Release);
