@@ -876,10 +876,12 @@ fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
     }
 }
 
-/// The judges' Cargo row, one of the checks, runs on Linux alone, so the case does too.
+/// `pushed_past_git` pushes [`SELECTED`] with a `git` wrapper as the only `git` on `PATH`. The
+/// wrapper runs Git and then the shell text `after`, in which `$0` is the wrapper's own path and
+/// `$1 $2` are Git's first two arguments; a wrapper that removes itself leaves each later start
+/// of `git` with no program.
 #[cfg(target_os = "linux")]
-#[test]
-fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
+fn pushed_past_git(after: &str) -> (Fixture, super::push::Run) {
     let mut fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     let tools = fx.temp.join("tools");
@@ -895,7 +897,7 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
     executable(
         &linked.join("git"),
         &format!(
-            "#!/bin/sh\nif [ \"$1 $2\" = 'worktree add' ]; then \"{git}\" \"$@\"; status=$?; rm -f \"$0\"; exit \"$status\"; fi\nexec \"{git}\" \"$@\"\n",
+            "#!/bin/sh\n\"{git}\" \"$@\"\nstatus=$?\n{after}\nexit \"$status\"\n",
             git = which("git").display()
         ),
     );
@@ -913,6 +915,14 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
     fx.set("PATH", searched);
     let run = fx.push(&[(&head, &fx.base)]);
     fx.set("PATH", path);
+    (fx, run)
+}
+
+/// `unremoved` asserts that `run` exits 1 with no failed check and ends in the line that names
+/// the tip's worktree and the `git` that could not start, and that the worktree stays registered
+/// with its directory removed.
+#[cfg(target_os = "linux")]
+fn unremoved(fx: &Fixture, run: &super::push::Run) {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let named = format!(
         "pre-push: could not remove worktree {}/kestrike-pre-push-",
@@ -929,11 +939,39 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
         run.stderr
     );
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK]);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
     assert_eq!(fx.worktrees(), 2, "the worktree stays registered");
     fx.git(&["worktree", "prune"]);
     assert_eq!(fx.worktrees(), 1);
+}
+
+/// The second `git worktree remove` of the push is the judges' base arm's, the last one ahead of
+/// the tip's. The judges' Cargo row runs on Linux alone, so the case does too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
+    let (fx, run) = pushed_past_git(
+        "if [ \"$1 $2\" = 'worktree remove' ]; then\n\
+         \x20 if [ -e \"$0.once\" ]; then rm -f \"$0\"; else : > \"$0.once\"; fi\n\
+         fi",
+    );
+    assert_eq!(
+        fx.ran(),
+        [CONTRACT_CHECK, CONTRACT_CHECK, JUDGES_RUN, JUDGES_RUN]
+    );
+    for arm in [contract_command(), JUDGES_RUN.to_owned()] {
+        let compared = format!("{arm}: refs/heads/x: remote base {}: ", &fx.base[..12]);
+        assert!(run.stderr.contains(&compared), "{}", run.stderr);
+    }
+    unremoved(&fx, &run);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_git_that_cannot_start_for_the_base_checkout_exits_1_and_names_the_tip_s_worktree() {
+    let (fx, run) = pushed_past_git("if [ \"$1 $2\" = 'worktree add' ]; then rm -f \"$0\"; fi");
+    assert_eq!(fx.ran(), [CONTRACT_CHECK]);
+    unremoved(&fx, &run);
 }
 
 /// A `git worktree add` that ends after registering a locked worktree whose directory lacks its `.git`
