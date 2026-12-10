@@ -231,10 +231,6 @@ pub(crate) const TEST_FEED: super::super::coverage::FeedContract =
 #[cfg(test)]
 pub(crate) const TEST_METADATA_UNITS: u64 = 16;
 
-/// The record chunk length of [`test_volume`], in bytes.
-#[cfg(test)]
-pub(crate) const TEST_CHUNK_LEN: u32 = 8192;
-
 /// A [`TEST_METADATA_UNITS`]-unit metadata prefix, the root area and the units past it, precedes the `payload_bytes` payload, so the volume's `raw_bytes` are `payload_bytes + TEST_METADATA_UNITS * IO_UNIT`.
 #[cfg(test)]
 pub(crate) fn test_volume(payload_bytes: usize, slot_count: usize) -> VolumeConfig {
@@ -265,9 +261,7 @@ pub(crate) fn test_volume_with(
         feed: TEST_FEED,
         block_roots: 0,
         reserve_units: 1,
-        record: super::super::record::RecordConfig {
-            chunk_len: TEST_CHUNK_LEN,
-        },
+        record: super::super::record::RecordConfig { chunk_len: 8192 },
         nodes: super::super::placement::NodeMask::from_nodes(&[0]).expect("node zero fits"),
         maintenance: None,
         recovery: test_recovery(),

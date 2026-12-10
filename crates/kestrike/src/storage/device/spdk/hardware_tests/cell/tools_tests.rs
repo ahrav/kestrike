@@ -179,13 +179,14 @@ const IDENTITY: &str = "storage::device::spdk::hardware_tests::cell::commands_te
 const UNRECORDED_START: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing";
 const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables";
 const UNFINISHED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_is_reaped";
+const FILTERED_MERGE: &str = super::merge_tests::FILTERED;
 const LINGERING: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself";
 const STAYS: &str = "cell launcher fixture: stays alive as process ";
 const ENDS: &str = "cell launcher fixture: ends by itself";
 const LINGER: Duration = Duration::from_secs(3);
 
 /// Runs `body` as case `id` in a one-case child of the test executable. The process that owns that child sets `SIGCHLD` to its default first. Under an inherited `SIG_IGN` the kernel reaps the child at its exit, the owner's wait fails with `ECHILD`, and the owner panics.
-fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
+pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
     assert_eq!(children_awaited(), Ok(()));
     assert!(!ignored(libc::SIGCHLD));
     crate::exact_child::run(id, Duration::from_secs(60), body);
@@ -227,6 +228,12 @@ fn error_stream(said: &Path) -> String {
     }
 }
 
+/// The host's kernel admits a thread's seccomp filter: a thread that installs one returns.
+fn filter_premise() -> Result<(), String> {
+    let installed = std::thread::spawn(|| refuse_calls(&[])).join();
+    installed.map_err(|_| "this host refuses a seccomp filter".to_owned())
+}
+
 /// Each case that runs a one-case child sets the signal state it rests on itself. The test executable is started here on each of those cases with the signal state of `launcher_s_signals`, and each case passes: a case that took its state from its launcher fails there.
 #[test]
 fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
@@ -248,6 +255,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (STALLED_PRELAUNCH, 2),
         (IDENTITY, 5),
         (UNFINISHED, 2),
+        (FILTERED_MERGE, 1),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let other_kinds = [(UNRECORDED_START, 6), (ENTRY_EXITS, 5)]
@@ -260,6 +268,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         let premise = match id {
             FULL_OWNER => super::commands_tests::owner_cleanup_premise(),
             IDENTITY => super::commands_tests::identity_premise(),
+            FILTERED_MERGE => filter_premise(),
             _ => Ok(()),
         };
         if let Err(premise) = premise {
@@ -1795,7 +1804,7 @@ fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
         let shell = sh();
         let image = flags(shell.image().as_raw_fd());
         assert_eq!(image, libc::FD_CLOEXEC, "the sealed image's descriptor");
-        refuse_sockets();
+        refuse_calls(&[libc::SYS_socket, libc::SYS_socketpair]);
         let paired = std::os::unix::net::UnixStream::pair().map_err(|error| error.kind());
         assert_eq!(
             paired.err(),
@@ -1822,8 +1831,8 @@ fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
     });
 }
 
-/// Installs on the calling thread a seccomp filter that answers `socket` and `socketpair` with `EPERM` and admits every other call. The filter holds for the thread, each thread it starts afterwards and each process those threads start.
-fn refuse_sockets() {
+/// Installs on the calling thread a seccomp filter that answers each call of `calls` with `EPERM` and admits every other call. The filter holds for the thread, each thread it starts afterwards and each process those threads start.
+pub(crate) fn refuse_calls(calls: &[libc::c_long]) {
     let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt,
@@ -1833,14 +1842,15 @@ fn refuse_sockets() {
     let number = |call: libc::c_long| u32::try_from(call).expect("a system call number");
     let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
     let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).expect("an errno");
-    // The system call's number is the first word of `seccomp_data`.
-    let filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        statement(equal, 2, number(libc::SYS_socket)),
-        statement(equal, 1, number(libc::SYS_socketpair)),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, refused),
-    ];
+    // The system call's number is the first word of `seccomp_data`. A call that matches jumps over the later
+    // comparisons and the admitting statement to the refusing one.
+    let mut filter = vec![statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0)];
+    for (at, call) in calls.iter().enumerate() {
+        let over = u8::try_from(calls.len() - at).expect("the calls fit one jump");
+        filter.push(statement(equal, over, number(*call)));
+    }
+    filter.push(statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW));
+    filter.push(statement(libc::BPF_RET, 0, refused));
     let program = libc::sock_fprog {
         len: u16::try_from(filter.len()).expect("the filter's statements fit a u16 count"),
         filter: filter.as_ptr().cast_mut(),

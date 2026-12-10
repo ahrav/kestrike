@@ -257,8 +257,7 @@ pub use config::{
 };
 #[cfg(test)]
 pub(crate) use config::{
-    TEST_CHUNK_LEN, TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume,
-    test_volume_with,
+    TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume, test_volume_with,
 };
 pub use cpus::{CpuSet, MAX_CPUS};
 pub use fence::{Basis, Fenced, GateRefusal, GateStep};

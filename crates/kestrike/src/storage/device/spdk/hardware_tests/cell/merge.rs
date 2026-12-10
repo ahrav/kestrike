@@ -1,4 +1,4 @@
-//! The ignored `merge` case combines the files of one run's units. Each unit corresponds to one `measure` command. Only a successful merge produces `cell-samples`, which contains the common header, one span per phase from the earliest `begin_us` to the latest `end_us`, and all units' rows in `KESTRIKE_CELL_UNITS` order. For each phase, `cell-record` reports `rows`, `hit_bytes` and acknowledged `fill_bytes` per unit and in total.
+//! The ignored `merge` case combines the files of one run's units. Each unit corresponds to one `measure` command. A merge whose checks pass publishes `cell-samples` ahead of its `cell-record`, and the record of exit 0 states the merge's success. `cell-samples` contains the common header, one span per phase from the earliest `begin_us` to the latest `end_us`, and all units' rows in `KESTRIKE_CELL_UNITS` order. For each phase, `cell-record` reports `rows`, `hit_bytes` and acknowledged `fill_bytes` per unit and in total.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -20,7 +20,7 @@ use super::binding::{KIND, OwnerLock, serial_admitted, serial_normal};
 use super::device::limits;
 use super::inputs::{CLASSES, MAX_RECORD, Reader, SEED_LIMIT, node_name};
 use super::measure::{PATTERN_BYTES, settled, share_ppm, state_rule, tagged};
-use super::owner::FORM;
+use super::owner::{CHUNK_LEN, FORM};
 use super::phases::WORDS;
 use super::record::{IDENTITY, RECORD, SAMPLES};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
@@ -30,7 +30,7 @@ use super::tape::Header;
 use super::tools::sha256_of;
 use crate::storage::geometry::OBJECT_LIMIT;
 use crate::storage::os::HugepageSize;
-use crate::storage::{IO_UNIT, MAX_CPUS, MAX_READ_AHEAD, TEST_CHUNK_LEN};
+use crate::storage::{IO_UNIT, MAX_CPUS, MAX_READ_AHEAD};
 
 pub(crate) const USAGE: &str = "\
 merge: the samples of N measure units of one run, merged into one samples file and one record of the run.
@@ -116,7 +116,7 @@ judge runs on the merged file.
 Exit 0: the merged cell-samples and the run's cell-record of exit 0 stand and RECORD is printed. Exit 1: a
 refusal, a write that failed or a print of RECORD that failed; the cell-record that stands reads exit 1 with
 its refusal and a samples_sha256 of null, and no cell-samples stands, but for two cases stated below: a record
-that can be neither written again nor removed, which may read exit 0 or be gone, and a samples file whose
+that can be neither written again nor removed, which may read exit 0 or be absent, and a samples file whose
 removal fails. Behind a
 record's write that failed, or
 a print of RECORD that failed, the merge writes the record again
@@ -124,18 +124,19 @@ with exit 1, or removes it, before it removes the samples
 file; the record written again holds the refusal the first one held, then the failure, or the limit in the
 place of both where its causes are left out; a removal that
 fails is named on standard error and, where RECORD is printed and states its causes, in the printed refusal,
-and its file may stand. A record of exit 1 that
-stands as the merge wrote it, read back at the failed print, stays as it was written. The lines of an exit 1
+and its file may stand. At a failed print the merge reads the stored record back: a record of exit 1 that
+holds the line the merge last sent to publish stays as it is, and where the file holds another line or the
+read fails, the merge tries the retraction above. The lines of an exit 1
 on standard error are written behind the release of the run's lock, with the record and the samples file as they
 then stay. Where
 the record was
 written again and the samples file's removal then fails, the merge writes the record once more with that
 refusal. Where the failed record can be neither written again nor removed, it stands as the failed write or
-the failed print left it, a record of exit 0 among the cases, or is gone where its removal failed behind the
-unlink; the samples file stays, and the
+the failed print left it, a record of exit 0 among the cases, or is absent, where no write of it landed or
+its removal failed behind the unlink; the samples file stays, and the
 command ends with exit 1 and names the record's failed removal on standard error; where the record that then
-stands is the one written again, whose write failed behind its rename, the merge tries the samples file's
-removal as well. Exit 2: this text, for a
+stands is the exit 1 line the merge last sent, whose write failed behind its rename, the merge tries the
+samples file's removal as well. Exit 2: this text, for a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
 missing directory, two units of one directory, the run's owner lock or the removal of an earlier file.";
 
@@ -621,7 +622,7 @@ impl Shaped {
         self.read_ops > 0
             && self.read_commands > 0
             && pooled
-            && self.buffer_bytes.is_multiple_of(TEST_CHUNK_LEN)
+            && self.buffer_bytes.is_multiple_of(CHUNK_LEN)
             && depth >= TICK.submit_burst.max(TICK.terminal_burst)
             && table
             && shares
@@ -1200,8 +1201,8 @@ struct Closing<'c, 'e> {
     given: &'c Given,
     publish: &'c mut Publish<'e>,
     remove: &'c mut Remove<'e>,
-    /// The record the command prints. It also holds the notes of the removals that failed behind the last
-    /// publication.
+    /// The record prepared for standard output. Behind the last publication it gains the notes of the removals
+    /// that failed, unless its refusal states the record limit in the place of its causes.
     written: Value,
     /// The line `put` last handed to `publish`. `stands` compares the stored file with it.
     sent: String,
