@@ -1,0 +1,192 @@
+{
+ "kind": "ebs",
+ "inputs": [
+  {
+   "path": "crates/kestrike-tools/src/measure/bounds.rs",
+   "sha256": "9c285790637152438bc740963c70def37a2b0b4ec37614bd2bc53cf9e4e4ec94"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/fio.rs",
+   "sha256": "360dd6d6e35958bf0f31606c044bcd00bac98b91467d6ac05a1aad5a053fdcc7"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/input.rs",
+   "sha256": "752c2a16445bafc623633be0ca82417b100096ff88b93a64a7bc8a45fcf92002"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/judge.rs",
+   "sha256": "72bf3618266856430c2410e5abc0d1f7737a9eed62ba77a340a1f7c01bbbb13a"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/mod.rs",
+   "sha256": "692896ec20a927ae51f13ab4f67ad2b521178bbe7928d94d0d90da110dfcdf6d"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/reader.rs",
+   "sha256": "0c5cb68f27e1b985fbe4bd8b574c8a59ea2c2012d63ee154edd326126251b639"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/samples.rs",
+   "sha256": "64e77075a19a491b39441f72b5df316e9047eee101c6ce9d5b96d72e46b64fc7"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/sha256.rs",
+   "sha256": "dec344178100c6adf78c7ac11e5942f038aa16d87c6c95830ccf2747b31b56a1"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/tape.rs",
+   "sha256": "b8f9e4db4d2b3d239ed5e4fb42de4b0d2341c2d0da8acaaca7693a6f8a4ce6e2"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/targets.rs",
+   "sha256": "6a9db43a7ce6121eb29dc56290f44b39c3379c20ed730485ff96f5bb71d55917"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/workload.rs",
+   "sha256": "5d5953be949b08335bac494008ffbc58000359e4017f09e7a8235c3ea333dfad"
+  },
+  {
+   "path": "crates/kestrike-tools/src/tools/measure_judge.rs",
+   "sha256": "82a6ce7e74a1e702302d84d30e5618dc071176255a881f0ee853674b5c4ab45e"
+  },
+  {
+   "path": "crates/kestrike-tools/src/tools/measure_tape.rs",
+   "sha256": "99d53b4905db04a203bcbce5f48608ef2d12954120ad352e479f4cebfc6f994b"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding.rs",
+   "sha256": "7988c2603e71bc45a983ffe9d275dfc6e40927ceed74a4621cb8b1ea8f756460"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding_start.rs",
+   "sha256": "2e970e0ec02b17f289b71bcd443ec0876341ab738397cb50618f8a2b05e63114"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/cap.rs",
+   "sha256": "f4a5604b8e53f8460bf0697da5c1e6ac59827663884907868a5bd1ee381fba6e"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/device.rs",
+   "sha256": "dbbf03bf436e4b00f8e766dfd670f18081cd8e24dcfdc5c604f24b0cd4d13393"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs",
+   "sha256": "f3800cb933930ae6503060749033e0c81a6ca67f4329c52075e99cb55ec2e2ee"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/json.rs",
+   "sha256": "b8e2b9cf9604a002022ea509966f4fc1d184883b7cc3136e2b02eb35c9a1fb91"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/measure.rs",
+   "sha256": "ebf51cc2ab44e2599bd0f307cd890d87ed62b6afda91384d10eee6973ec5785e"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/mod.rs",
+   "sha256": "0587e63bf424b3593abde53e034ed65d63939377868c3a7dc5d622e3a1d13a80"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/ops.rs",
+   "sha256": "735939a166a075c301b0cda695859bebd59c6b78744340ea3069b28fd854e8df"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/owner.rs",
+   "sha256": "d7b2066c4ac915905d68bba203045e9cdee3183ef648e081fe12091768c22b03"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/phases.rs",
+   "sha256": "70fc34b85a171693f478043d9ffc01486ebfb8947d5d39d4cc0d413c390821c2"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs",
+   "sha256": "0c4230d5fc40c7238bb5b3f68e6fcd0e5d28ea9bec2c83643d4843261091dbe5"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/samples.rs",
+   "sha256": "6fda834395762910aea0b66177f4caff30e091cde83a8783a33b7f88fd5091fa"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/shape.rs",
+   "sha256": "5936abc55269955d9de6b175dc0011b38eb51257716edd472a468ec6dfe7b6de"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md",
+   "sha256": "e9b3b1b79b1c2784474d7d5d137410a7e88647e5ee4d038bc2940bc3a3de1d8c"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/state.rs",
+   "sha256": "cde94a10eca8cebf93d7ff8840659a43e27d8551c369c67e0a03e94c1fd17224"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tape.rs",
+   "sha256": "8cc72f1834b0968ae88a4237c78efb075bb35f972df70e9268f5dea35653730d"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tick.patch",
+   "sha256": "40ff9a44d548f4b9290b83eb8891a9789558d1501cf20513d6d13fb65891df1f"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/timed.rs",
+   "sha256": "ebace89909bb30ed20b6c7a229f564342d205b717cdcd37e1f20545e78f65447"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tools.rs",
+   "sha256": "18ce4f76312b91668d1a732826134dbb2bce39ec0f79bcc50b45d77bf777484f"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/warmed.patch",
+   "sha256": "91040ca3cba1dcf97ca0e737d56dcc62b150059923f9013d0910d16c04b38854"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/workload.rs",
+   "sha256": "ddab20aec46176118ba77bc49369804c1ad8303cd787bb3e18bc4390e694fa1e"
+  },
+  {
+   "path": "verification/measurement/targets/value-rules.md",
+   "sha256": "dabd0a531aa050819cbc4232972d0902154d69e54b7c01863b5e3f421e422c11"
+  }
+ ],
+ "sizes": {
+  "object_bytes": [
+   8192,
+   15743,
+   241011,
+   8076
+  ],
+  "metadata_bytes": [
+   48,
+   48,
+   48,
+   0
+  ],
+  "weights": [
+   1,
+   1,
+   1,
+   1
+  ],
+  "large_object_bytes": 241011,
+  "volume_gib": 64,
+  "population_objects": 600000,
+  "keys": "uniform"
+ },
+ "rates": {
+  "concurrency": 8,
+  "requests_per_second": 1200,
+  "miss_share": 0.05,
+  "raw_flush": false
+ },
+ "durations": {
+  "steady_s": 300,
+  "saturation_s": 60,
+  "restart_span_s": 60,
+  "refill_cap_s": 1800
+ },
+ "seeds": [
+  1,
+  2,
+  3,
+  4,
+  5
+ ]
+}
