@@ -2228,22 +2228,150 @@ fn a_comment_inside_a_keeper_s_unit_test_is_no_fault_and_another_macro_is_one() 
 }
 
 #[test]
-fn a_keeper_s_module_line_of_the_root_under_other_attributes_is_a_problem() {
-    const LINE: &str = "#[cfg(all(test, not(loom), target_os = \"linux\", target_pointer_width = \"64\"))]\nmod litmus_tests;";
-    for to in [
-        "#[cfg(not(test))]\nmod litmus_tests;".to_owned(),
-        "mod litmus_tests;".to_owned(),
-        format!("#[cfg(test)]\n{LINE}"),
+fn a_keeper_s_module_line_outside_the_form_of_its_build_is_a_problem() {
+    const ROOT: &str = "crates/kestrike/src/storage/mod.rs";
+    const LITMUS: &str = "#[cfg(all(test, not(loom), target_os = \"linux\", target_pointer_width = \"64\"))]\nmod litmus_tests;";
+    const CREDIT: &str = "#[cfg(all(test, loom))]\nmod credit_model;";
+    const GATE: &str =
+        "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\nmod gate;";
+    const OUTSIDE: &str = " under attributes outside the forms this check reads";
+    const LOOM: &str = " for the Loom build alone, and the ordinary build compiles its tests";
+    const ORDINARY: &str = " for the ordinary build, and the Loom build alone compiles its tests";
+    let keeper = |parent: &str, name: &str, words: &str| {
+        format!("crates/kestrike/src/storage/{parent} declares the keeper {name}{words}")
+    };
+    let rows = [
+        (
+            "mod.rs",
+            LITMUS,
+            "#[cfg(not(test))]\nmod litmus_tests;".to_owned(),
+            keeper("mod.rs", "litmus_tests", OUTSIDE),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            "mod litmus_tests;".to_owned(),
+            keeper("mod.rs", "litmus_tests", OUTSIDE),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            format!("#[cfg(test)]\n{LITMUS}"),
+            keeper("mod.rs", "litmus_tests", OUTSIDE),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            "#[cfg(all(test, loom))]\nmod litmus_tests;".to_owned(),
+            keeper("mod.rs", "litmus_tests", LOOM),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            String::new(),
+            format!("{ROOT} holds no mod line of the keeper litmus_tests"),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            LITMUS.replace("mod litmus_tests;", "mod litmus_tests {}"),
+            format!("{ROOT} holds no mod line of the keeper litmus_tests"),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            LITMUS.replace(
+                "mod litmus_tests;",
+                "#[path = \"litmus_tests.rs\"]\nmod other_tests;",
+            ),
+            keeper(
+                "mod.rs",
+                "litmus_tests",
+                " under another name through #[path]",
+            ),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            format!("{LITMUS}\n{LITMUS}"),
+            keeper("mod.rs", "litmus_tests", " in several mod lines"),
+        ),
+        (
+            "mod.rs",
+            CREDIT,
+            "#[cfg(test)]\nmod credit_model;".to_owned(),
+            keeper("mod.rs", "credit_model", ORDINARY),
+        ),
+        (
+            "mod.rs",
+            CREDIT,
+            LITMUS.replace("litmus_tests", "credit_model"),
+            keeper("mod.rs", "credit_model", ORDINARY),
+        ),
+        (
+            "mod.rs",
+            GATE,
+            "#[cfg(test)]\nmod gate;".to_owned(),
+            keeper("mod.rs", "gate", OUTSIDE),
+        ),
+        (
+            "device/mod.rs",
+            "#[cfg(test)]\nmod arena_tests;",
+            "#[cfg(not(test))]\nmod arena_tests;".to_owned(),
+            keeper("device/mod.rs", "arena_tests", OUTSIDE),
+        ),
+        (
+            "device/spdk/statistics.rs",
+            "#[cfg(all(test, loom))]\nmod statistics_model;",
+            "#[cfg(test)]\nmod statistics_model;".to_owned(),
+            keeper("device/spdk/statistics.rs", "statistics_model", ORDINARY),
+        ),
+    ];
+    for (parent, line, to, problem) in rows {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        replace_in(&storage.join(parent), line, &to);
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [problem],
+            "{parent}: {to}"
+        );
+    }
+}
+
+#[test]
+fn a_keeper_inside_its_file_under_another_build_than_its_own_is_a_problem() {
+    for (file, module, to) in [
+        (
+            "readiness.rs",
+            "#[cfg(all(test, loom))]\nmod authority_model {",
+            "#[cfg(test)]\nmod authority_model {",
+        ),
+        (
+            "gate.rs",
+            "#[cfg(test)]\nmod tests {",
+            "#[cfg(all(test, loom))]\nmod tests {",
+        ),
     ] {
         let scratch = Top::new();
         let storage = with_storage(&scratch);
-        replace_in(&storage.join("mod.rs"), LINE, &to);
+        replace_in(&storage.join(file), module, to);
         assert_eq!(
             rule(&scratch, super::storage_unit_cited),
-            [
-                "crates/kestrike/src/storage/mod.rs declares the keeper litmus_tests under attributes outside the forms this check reads"
-            ],
-            "{to}"
+            [format!(
+                "the unit_test! of crates/kestrike/src/storage/{file} stands in a module of another build than the one that compiles its tests"
+            )],
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn each_file_counted_for_the_loom_build_is_a_keeper() {
+    for file in super::STORAGE_LOOM {
+        assert!(
+            super::STORAGE_LIBRARY.iter().any(|(kept, _)| *kept == file),
+            "{file}"
         );
     }
 }

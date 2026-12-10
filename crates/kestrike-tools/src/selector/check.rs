@@ -1391,7 +1391,15 @@ fn spelled(tokens: &Tokens, text: &str, group: usize) -> String {
     pieces.into_iter().map(|(_, piece)| piece).collect()
 }
 
-fn declared(path: &Path, text: &str) -> Result<Vec<(String, Vec<String>)>, Error> {
+/// `Line` is a top-level `mod` item of a source file. `attributes` holds its outer attributes with
+/// white space removed, and `file` is true where the item ends in `;` and so declares a module file.
+struct Line {
+    name: String,
+    attributes: Vec<String>,
+    file: bool,
+}
+
+fn declared(path: &Path, text: &str) -> Result<Vec<Line>, Error> {
     let tokens = rust_tokens::read(text).map_err(|refusal| {
         fault(format!(
             "{}: line {}: {}",
@@ -1422,20 +1430,33 @@ fn declared(path: &Path, text: &str) -> Result<Vec<(String, Vec<String>)>, Error
             } else {
                 place
             };
-            found.push((word(text, name).to_owned(), outer(text, &entries, visible)));
+            found.push(Line {
+                name: word(text, name).to_owned(),
+                attributes: outer(text, &entries, visible),
+                file: is(place + 2, ";"),
+            });
         }
     }
     Ok(found)
 }
 
-const KEEPER_MODULES: [&str; 6] = [
+/// `ORDINARY_LINES` identifies module files whose tests the ordinary build compiles.
+const ORDINARY_LINES: [&str; 4] = [
+    "cfg(test)",
     "cfg(all(test,target_os=\"linux\",target_pointer_width=\"64\"))",
     "cfg(all(test,not(loom),target_os=\"linux\",target_pointer_width=\"64\"))",
-    "cfg(all(test,loom,target_os=\"linux\",target_pointer_width=\"64\"))",
-    "cfg(all(test,loom))",
-    "cfg(all(target_os=\"linux\",target_pointer_width=\"64\"))",
     "cfg(all(test,target_arch=\"aarch64\",target_os=\"linux\",not(miri),not(loom)))",
 ];
+
+/// `LOOM_LINES` identifies module files that the Loom build alone compiles.
+const LOOM_LINES: [&str; 2] = [
+    "cfg(all(test,loom))",
+    "cfg(all(test,loom,target_os=\"linux\",target_pointer_width=\"64\"))",
+];
+
+/// `HOLDER_LINES` identifies module files enabled in both production and test builds on 64-bit Linux
+/// targets.
+const HOLDER_LINES: [&str; 1] = ["cfg(all(target_os=\"linux\",target_pointer_width=\"64\"))"];
 
 fn inner_cfg(text: &str, entries: &[(usize, &Entry)]) -> bool {
     (0..entries.len()).any(|place| {
@@ -1652,19 +1673,48 @@ struct Split {
     module: &'static str,
     target: &'static str,
     library: &'static [(&'static str, &'static str)],
+    loom: &'static [&'static str],
+    by_file: bool,
 }
 
 const FAILOVER: Split = Split {
     module: "failover",
     target: "failover_unit",
     library: &FAILOVER_LIBRARY,
+    loom: &[],
+    by_file: false,
 };
+
+const STORAGE_LOOM: [&str; 14] = [
+    "credit_model.rs",
+    "device/spdk/statistics/statistics_model.rs",
+    "durable_prefix_model.rs",
+    "escrow_model.rs",
+    "fill_model.rs",
+    "grace_model.rs",
+    "lookup_model.rs",
+    "parked_model.rs",
+    "policy_model.rs",
+    "publication_model.rs",
+    "readiness.rs",
+    "volume/helpers_model.rs",
+    "volume/warm_model.rs",
+    "writable_model.rs",
+];
 
 const STORAGE: Split = Split {
     module: "storage",
     target: "storage_unit",
     library: &STORAGE_LIBRARY,
+    loom: &STORAGE_LOOM,
+    by_file: true,
 };
+
+fn stem(file: &str) -> &str {
+    file.strip_suffix(".rs")
+        .unwrap_or(file)
+        .trim_end_matches("/mod")
+}
 
 /// `Routing` groups problems found by [`Split::routing`] with the test names and prefixes used to
 /// validate the dedicated target's inventory entry.
@@ -1711,6 +1761,85 @@ impl Split {
             self.root(),
             " defines no unit_test! of the modules declared below it"
         )
+    }
+
+    fn counted(&self, file: &str) -> Build {
+        if self.loom.contains(&file) {
+            Build::Loom
+        } else {
+            Build::Ordinary
+        }
+    }
+
+    fn line(
+        &self,
+        directory: &Path,
+        file: &str,
+        prefix: &str,
+        parents: &mut BTreeMap<PathBuf, Vec<Line>>,
+    ) -> Result<Option<Text>, Error> {
+        let stem = stem(file);
+        let (parent, name) = match stem.rsplit_once('/') {
+            None => (PathBuf::from("mod.rs"), stem),
+            Some((above, name)) => {
+                let nested = listed(&directory.join(above))?.iter().any(|(path, kind)| {
+                    kind.is_file() && path.file_name().is_some_and(|held| held == "mod.rs")
+                });
+                let parent = if nested {
+                    Path::new(above).join("mod.rs")
+                } else {
+                    PathBuf::from(format!("{above}.rs"))
+                };
+                (parent, name)
+            }
+        };
+        let shown = format!("crates/kestrike/src/{}/{}", self.module, parent.display());
+        let lines = match parents.entry(directory.join(parent)) {
+            std::collections::btree_map::Entry::Occupied(held) => held.into_mut(),
+            std::collections::btree_map::Entry::Vacant(place) => {
+                let lines = declared(place.key(), &rust_source(place.key())?)?;
+                place.insert(lines)
+            }
+        };
+        let keeper =
+            |words: &str| Some(text!(shown.as_str(), " declares the keeper ", name, words));
+        let own: Vec<&Line> = lines
+            .iter()
+            .filter(|line| line.file && line.name == name)
+            .collect();
+        let line = match &own[..] {
+            [line] => line,
+            [] => {
+                let renamed = format!("path=\"{name}.rs\"");
+                return Ok(
+                    if lines.iter().any(|line| line.attributes.contains(&renamed)) {
+                        keeper(" under another name through #[path]")
+                    } else {
+                        Some(text!(shown, " holds no mod line of the keeper ", name))
+                    },
+                );
+            }
+            _ => return Ok(keeper(" in several mod lines")),
+        };
+        let counted = self.counted(file);
+        let whole = format!("{}::{}::", self.module, stem.replace('/', "::"));
+        let (reads, other): (&[&str], &[&str]) = match counted {
+            _ if prefix != whole => (&HOLDER_LINES, &[]),
+            Build::Ordinary => (&ORDINARY_LINES, &LOOM_LINES),
+            Build::Loom => (&LOOM_LINES, &ORDINARY_LINES),
+        };
+        Ok(match &line.attributes[..] {
+            [one] if reads.contains(&one.as_str()) => None,
+            [one] if other.contains(&one.as_str()) => keeper(match counted {
+                Build::Ordinary => {
+                    " for the Loom build alone, and the ordinary build compiles its tests"
+                }
+                Build::Loom => {
+                    " for the ordinary build, and the Loom build alone compiles its tests"
+                }
+            }),
+            _ => keeper(" under attributes outside the forms this check reads"),
+        })
     }
 
     /// - `mod.rs` passes its tests to the dedicated target's macro and places its `unit_test!`
@@ -1761,22 +1890,35 @@ impl Split {
         if marker.after_test {
             problems.push(self.misplaced(" stands behind a test of its module"));
         }
-        for (name, attributes) in declared(&root, &text)? {
-            let keeper = self
-                .library
-                .iter()
-                .any(|(file, _)| file.strip_suffix(".rs") == Some(name.as_str()));
-            let read = matches!(&attributes[..], [one] if KEEPER_MODULES.contains(&one.as_str()));
-            if keeper && !read {
-                problems.push(text!(
-                    self.root(),
-                    " declares the keeper ",
-                    name,
-                    " under attributes outside the forms this check reads"
-                ));
+        if !self.by_file {
+            for line in declared(&root, &text)? {
+                let keeper = self
+                    .library
+                    .iter()
+                    .any(|(file, _)| file.strip_suffix(".rs") == Some(line.name.as_str()));
+                let read =
+                    matches!(&line.attributes[..], [one] if ORDINARY_LINES.contains(&one.as_str()));
+                if keeper && !read {
+                    problems.push(text!(
+                        self.root(),
+                        " declares the keeper ",
+                        line.name,
+                        " under attributes outside the forms this check reads"
+                    ));
+                }
             }
         }
         let own = own_unit_tests(&directory)?;
+        if self.by_file {
+            let mut parents = BTreeMap::new();
+            for (file, prefix) in self.library {
+                if own.iter().any(|(held, _)| held == file)
+                    && let Some(problem) = self.line(&directory, file, prefix, &mut parents)?
+                {
+                    problems.push(problem);
+                }
+            }
+        }
         let files: Vec<&str> = own.iter().map(|(file, _)| file.as_str()).collect();
         let expected: Vec<&str> = self.library.iter().map(|(file, _)| *file).collect();
         if files != expected {
@@ -1819,11 +1961,7 @@ impl Split {
                     " hands its tests to another macro than library_unit_test!",
                 ));
             }
-            let own = file
-                .strip_suffix(".rs")
-                .unwrap_or(file)
-                .trim_end_matches("/mod")
-                .replace('/', "::");
+            let own = stem(file).replace('/', "::");
             if let Some(name) = &item.module
                 && *prefix != format!("{module}::{own}::{name}::")
             {
@@ -1834,7 +1972,13 @@ impl Split {
             if item.after_module || item.after_test {
                 problems.push(of_file(" stands behind a module or a test of its module"));
             }
-            if build == Build::Loom {
+            let counted = self.counted(file);
+            if item.module.is_some() && build != counted {
+                problems.push(of_file(
+                    " stands in a module of another build than the one that compiles its tests",
+                ));
+            }
+            if counted == Build::Loom {
                 let prefix = Text::from(*prefix);
                 for test in named
                     .iter()
