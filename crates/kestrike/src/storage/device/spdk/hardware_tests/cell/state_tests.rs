@@ -208,7 +208,7 @@ fn a_creator_that_waited_stages_nothing_for_a_directory_installed_meanwhile() {
     lock_file(&device, own_uid()).unwrap().try_lock().unwrap();
 }
 
-/// The duplicate shares the creator's open file description, so closing the creator's descriptor alone would leave the lock held.
+/// The duplicate shares the creator's open file description, so closing the creator's descriptor alone would leave the lock held. The case reads the listing of `/proc/self/fd` to its end and then duplicates, so the listing holds the creator's descriptors alone: a duplicate made while the listing is open can take the first number past the descriptor table's size, which the listing's next read returns as a second descriptor of the lock file.
 #[test]
 fn a_first_creation_unlocks_its_lock_while_a_duplicate_of_its_descriptor_stays_open() {
     use std::os::fd::{BorrowedFd, OwnedFd};
@@ -220,12 +220,14 @@ fn a_first_creation_unlocks_its_lock_while_a_duplicate_of_its_descriptor_stays_o
     let path = lock_path(&device).unwrap();
     let kept = std::cell::RefCell::new(Vec::<OwnedFd>::new());
     let installing = |staged: &std::path::Path, live: &std::path::Path| {
-        for entry in std::fs::read_dir("/proc/self/fd").unwrap() {
+        let named = |entry: std::io::Result<std::fs::DirEntry>| {
             let entry = entry.unwrap();
-            if !std::fs::read_link(entry.path()).is_ok_and(|target| target == path) {
-                continue;
-            }
-            let fd = entry.file_name().to_str().unwrap().parse().unwrap();
+            let linked = std::fs::read_link(entry.path()).is_ok_and(|target| target == path);
+            linked.then(|| entry.file_name().to_str().unwrap().parse::<i32>().unwrap())
+        };
+        let listing = std::fs::read_dir("/proc/self/fd").unwrap();
+        let held: Vec<i32> = listing.filter_map(named).collect();
+        for fd in held {
             // SAFETY: `fd` names this case's lock file, which `made_private_by` holds open until `installing` returns.
             let held = unsafe { BorrowedFd::borrow_raw(fd) };
             kept.borrow_mut().push(held.try_clone_to_owned().unwrap());
