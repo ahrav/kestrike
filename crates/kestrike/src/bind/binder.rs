@@ -683,7 +683,7 @@ impl<K: Kernel> Binder<K> {
     /// its removal error outranks the refusal, which the next run
     /// reproduces. `Unrestored` keeps the record for `--release`.
     pub fn bind(&self, request: &BindRequest<'_>) -> Result<Mappings, BindError> {
-        let _lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
+        let lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
             .map_err(BindError::Lock)?;
         let path = mappings_path(&self.state_dir);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
@@ -749,7 +749,7 @@ impl<K: Kernel> Binder<K> {
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
         checkpoint::step("consultRecords", "", || {
-            self.check_unrecorded(&bdfs, request.others)
+            self.check_unrecorded(&lock, &bdfs, request.others)
         })?;
         // Resolving the next hops can remove and refresh neighbor entries,
         // a change to the ENI's network state, so it runs once the ownership
@@ -897,19 +897,26 @@ impl<K: Kernel> Binder<K> {
     /// every address in `bdfs` against it, and returns the first refusal. The
     /// caller holds every device lock of `bdfs`, so each other owner that
     /// takes the device locks keeps its record of those devices unchanged
-    /// meanwhile. An entry naming this binder's own state directory, by
-    /// device and inode, is skipped, so one list of every owner's directory
-    /// serves each owner.
+    /// meanwhile. An entry naming the directory `lock` holds, by device and
+    /// inode, is skipped, so one list of every owner's directory serves
+    /// each owner. The skip reads the lock's descriptor, so a directory
+    /// that the binder's state path names in the locked directory's place
+    /// is consulted as another owner's.
     ///
     /// `check_unrecorded` looks up and reads each record through one directory descriptor, and refuses with
     /// `Mappings(Format("state directory"))` when the entry of `others` names another directory once the record
     /// is read or confirmed absent.
-    fn check_unrecorded(&self, bdfs: &[&str], others: &[PathBuf]) -> Result<(), BindError> {
+    fn check_unrecorded(
+        &self,
+        lock: &OwnerLock,
+        bdfs: &[&str],
+        others: &[PathBuf],
+    ) -> Result<(), BindError> {
         let io = |error| BindError::Mappings(MappingsError::Io(error));
         let replaced = || BindError::Mappings(MappingsError::Format("state directory"));
         let changed = || BindError::Mappings(MappingsError::Format("record changed"));
         let absent = |lookup: &io::Result<fs::Metadata>| matches!(lookup, Err(error) if error.kind() == io::ErrorKind::NotFound);
-        let own = fs::metadata(&self.state_dir).ok();
+        let own = lock.directory().metadata().map_err(io)?;
         let name = OsStr::new(MAPPINGS_NAME);
         for state_dir in others {
             let held =
@@ -917,9 +924,7 @@ impl<K: Kernel> Binder<K> {
                     Ok(_) if error.kind() == io::ErrorKind::NotADirectory => replaced(),
                     _ => io(error),
                 })?;
-            if let Some(own) = &own
-                && held.is(own).map_err(io)?
-            {
+            if held.is(&own).map_err(io)? {
                 continue;
             }
             let ahead = held.link_metadata(name);
@@ -1322,7 +1327,7 @@ impl<K: Kernel> Binder<K> {
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
-        let _lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
+        let lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
             .map_err(BindError::Lock)?;
         let path = mappings_path(&self.state_dir);
         let mappings = checkpoint::step("readRecord", "", || Mappings::read(&path))
@@ -1357,7 +1362,7 @@ impl<K: Kernel> Binder<K> {
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
         checkpoint::step("releaseConsult", "", || {
-            self.check_unrecorded(&bdfs, others)
+            self.check_unrecorded(&lock, &bdfs, others)
         })?;
         let mut on_vfio = Vec::new();
         for (bdf, original, ids) in devices {
