@@ -98,19 +98,27 @@ fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long()
     assert!(expanded.join("Real.tla").as_os_str().as_bytes().len() > libc::PATH_MAX as usize);
     symlink("part", tla.join("Relative.tla")).unwrap();
     symlink(tla.join("part"), tla.join("Absolute.tla")).unwrap();
-    for (leaf, path) in [
-        ("Relative.tla", "tla/Relative.tla"),
-        ("Absolute.tla", "tla/Absolute.tla"),
+    symlink("Absolute.tla", tla.join("LaterAbsolute.tla")).unwrap();
+    symlink(tla.join("Absolute.tla"), tla.join("TwoAbsolute.tla")).unwrap();
+    for leaf in [
+        "Relative.tla",
+        "Absolute.tla",
+        "LaterAbsolute.tla",
+        "TwoAbsolute.tla",
     ] {
-        let (enrolled, cited) =
-            super::check::inside_with(&root, &Text::from(path), super::anchor::resolved_under)
-                .ok()
-                .flatten()
-                .expect("the alias is enrolled");
+        let path = format!("tla/{leaf}");
+        let (enrolled, cited) = super::check::inside_with(
+            &root,
+            &Text::from(path.as_str()),
+            super::anchor::resolved_under,
+        )
+        .ok()
+        .flatten()
+        .expect("the alias is enrolled");
         assert_eq!(enrolled, leaf);
         let file = super::registry::open_model(&root, std::path::Path::new(&cited))
-            .unwrap()
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{path}: {error}"))
+            .unwrap_or_else(|| panic!("{path}: refused as outside the tree"));
         assert_eq!(
             super::registry::model_bytes(file).unwrap(),
             b"Next == TRUE\n",
@@ -134,12 +142,120 @@ fn an_absolute_model_alias_preserves_its_directory_marker() {
             .unwrap()
             .is_some()
     );
-    for (alias, marker) in [("slash.tla", "/"), ("dot.tla", "/.")] {
+    for (alias, marker) in [
+        ("slash.tla", "/"),
+        ("dot.tla", "/."),
+        ("dot-slash.tla", "/./"),
+    ] {
         let mut target = regular.clone().into_os_string();
         target.push(marker);
         symlink(target, root.join(alias)).unwrap();
-        let found = super::registry::open_model(&root, Path::new(alias)).unwrap_err();
-        assert_eq!(found.kind(), std::io::ErrorKind::NotADirectory, "{marker}");
+        symlink(alias, root.join("outer.tla")).unwrap();
+        for name in [alias, "outer.tla"] {
+            let found = super::registry::open_model(&root, Path::new(name)).unwrap_err();
+            assert_eq!(
+                found.kind(),
+                std::io::ErrorKind::NotADirectory,
+                "{name}: {marker}"
+            );
+        }
+        fs::remove_file(root.join("outer.tla")).unwrap();
+    }
+}
+
+#[test]
+fn relative_and_absolute_model_hops_share_the_forty_link_limit() {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    let scratch = Scratch::new("model-link-budget");
+    let root = scratch.0.canonicalize().unwrap();
+    fs::File::create_new(root.join("model")).unwrap();
+    symlink("model", root.join("hop1")).unwrap();
+    for n in 2..=40 {
+        symlink(format!("hop{}", n - 1), root.join(format!("hop{n}"))).unwrap();
+    }
+    symlink(root.join("hop39"), root.join("absolute40")).unwrap();
+    symlink(root.join("hop40"), root.join("absolute41")).unwrap();
+    assert!(
+        super::registry::open_model(&root, Path::new("absolute40"))
+            .unwrap()
+            .is_some()
+    );
+    let error = super::registry::open_model(&root, Path::new("absolute41")).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ELOOP));
+}
+
+#[test]
+fn a_missing_component_is_reported_after_rebasing_an_absolute_alias() {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    let scratch = Scratch::new("model-absolute-missing");
+    let root = scratch.0.canonicalize().unwrap();
+    fs::File::create_new(root.join("model")).unwrap();
+    for (component, errno) in [
+        ("missing".to_owned(), libc::ENOENT),
+        ("a".repeat(256), libc::ENAMETOOLONG),
+    ] {
+        symlink(root.join(component).join("../model"), root.join("alias")).unwrap();
+        let error = super::registry::open_model(&root, Path::new("alias")).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(errno));
+        fs::remove_file(root.join("alias")).unwrap();
+    }
+}
+
+#[test]
+fn the_confined_opener_forwards_openat2_and_six_native_words() {
+    let scratch = Scratch::new("links-openat2-forwarding");
+    let dir = fs::File::open(&scratch.0).unwrap();
+    let name = c"a-model.tla";
+    let result = super::registry::confined_with(
+        &dir,
+        name,
+        libc::O_NONBLOCK,
+        libc::RESOLVE_NO_SYMLINKS,
+        |number, fd, path, parameters, size, fifth, sixth| {
+            assert_eq!(number, libc::SYS_openat2);
+            assert_eq!(fd, libc::c_long::from(dir.as_raw_fd()));
+            assert_eq!(path as usize, name.as_ptr() as usize);
+            assert_eq!(size as usize, size_of::<libc::open_how>());
+            assert_eq!((fifth, sixth), (0, 0));
+            // SAFETY: `parameters` points to the initialized storage for the synchronous call.
+            let how = unsafe { &*(parameters as usize as *const libc::open_how) };
+            assert_eq!(
+                how.flags,
+                u64::from((libc::O_NONBLOCK | libc::O_CLOEXEC).cast_unsigned())
+            );
+            assert_eq!(how.mode, 0);
+            assert_eq!(
+                how.resolve,
+                libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | libc::RESOLVE_NO_SYMLINKS
+            );
+            Err(std::io::Error::from_raw_os_error(libc::ENOENT))
+        },
+    );
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOENT));
+}
+
+#[test]
+fn unavailable_and_denied_confined_opens_name_openat2() {
+    let scratch = Scratch::new("links-openat2-errors");
+    let dir = fs::File::open(&scratch.0).unwrap();
+    for (code, description) in [
+        (
+            libc::ENOSYS,
+            "confined lookup requires openat2 (Linux 5.6 or later)",
+        ),
+        (libc::EPERM, "confined lookup with openat2 was denied"),
+    ] {
+        let injected = || std::io::Error::from_raw_os_error(code);
+        let error = super::registry::confined_with(&dir, c"model", 0, 0, |_, _, _, _, _, _, _| {
+            Err(injected())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), format!("{description}: {}", injected()));
+        assert_eq!(error.kind(), injected().kind());
     }
 }
 
@@ -159,8 +275,8 @@ fn reading_a_regular_model_keeps_its_descriptor_nonblocking() {
         .unwrap();
     let witness = file.try_clone().unwrap();
     let flags = || {
-        // SAFETY: The witness keeps the descriptor open, and F_GETFL takes only its number.
-        let found = unsafe { libc::fcntl(witness.as_raw_fd(), libc::F_GETFL) };
+        // SAFETY: The witness holds the descriptor open through the call.
+        let found = unsafe { libc::fcntl(witness.as_raw_fd(), libc::F_GETFL, 0 as libc::c_ulong) };
         assert_ne!(found, -1, "{}", std::io::Error::last_os_error());
         found
     };
@@ -481,8 +597,9 @@ impl Lease {
     ///
     /// `breaking` panics if `F_GETLEASE` fails.
     fn breaking(&self) -> bool {
-        // SAFETY: the value keeps the descriptor open, and `F_GETLEASE` takes no argument.
-        let held = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETLEASE) };
+        // SAFETY: `self.file` holds the descriptor open through the call.
+        let held =
+            unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETLEASE, 0 as libc::c_ulong) };
         assert!(held >= 0, "F_GETLEASE: {}", std::io::Error::last_os_error());
         held != libc::F_WRLCK
     }
@@ -929,7 +1046,7 @@ fn the_read_of_a_text_file_is_a_blocking_one() {
     let (_scratch, path) = cited_text("links-blocking-read");
     let nonblocking = |file: &fs::File| {
         // SAFETY: `file` keeps the descriptor open, and `F_GETFL` touches no memory of the caller.
-        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL, 0 as libc::c_ulong) };
         assert!(flags >= 0, "{}", std::io::Error::last_os_error());
         flags & libc::O_NONBLOCK != 0
     };

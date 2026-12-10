@@ -1,12 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(target_os = "linux")]
 use std::{
-    ffi::CString,
-    fs::{File, OpenOptions},
+    ffi::{CStr, CString, OsStr},
+    fs::{File, Metadata, OpenOptions},
     io::{self, Read},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
     },
     path::Path,
 };
@@ -299,66 +302,205 @@ pub(super) fn open_model(root: &Path, name: &Path) -> io::Result<Option<File>> {
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(root)?;
-    match confined(&dir, name, 0) {
-        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            let cited = root.join(name);
-            if let Ok(link) = cited.read_link()
-                && let Ok(relative) = link.strip_prefix(root)
-                && !relative.as_os_str().is_empty()
-            {
-                let spelling = link.as_os_str().as_bytes();
-                let directory = (spelling.ends_with(b"/") || spelling.ends_with(b"/."))
-                    .then(|| relative.join("."));
-                let relative = directory.as_deref().unwrap_or(relative);
-                match confined(&dir, relative, 0) {
-                    Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {}
-                    Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => {
-                        return Ok(None);
-                    }
-                    result => return result.map(Some),
-                }
-            }
-            let target = match cited.canonicalize() {
-                Ok(target) => target,
-                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => return Ok(None),
-                Err(error) => return Err(error),
-            };
-            let Ok(relative) = target.strip_prefix(root) else {
-                return Ok(None);
-            };
-            let relative = if relative.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                relative
-            };
-            confined(&dir, relative, libc::RESOLVE_NO_SYMLINKS).map(Some)
+    let name = CString::new(name.as_os_str().as_bytes())?;
+    let result = match confined(&dir, &name, READ_FLAGS, 0) {
+        Err(error)
+            if error.raw_os_error() == Some(libc::EXDEV) && !name.to_bytes().starts_with(b"/") =>
+        {
+            walk(&dir, root, &name)
         }
-        Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => Ok(None),
+        result => result,
+    };
+    match result {
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => Ok(None),
         result => result.map(Some),
     }
 }
 
 #[cfg(target_os = "linux")]
-fn confined(dir: &File, name: &Path, resolve: u64) -> io::Result<File> {
-    type Word = libc::c_long;
-    let name = CString::new(name.as_os_str().as_bytes())?;
-    // SAFETY: All fields of `open_how` are integers, for which zero is valid.
-    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags = u64::from((READ_FLAGS | libc::O_CLOEXEC).cast_unsigned());
-    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | resolve;
-    // SAFETY: `dir` owns its descriptor; the pathname and `how` live across the syscall.
-    // The six `c_long` words supply musl's variadic arguments. The kernel reads the first four.
-    let opened = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            Word::from(dir.as_raw_fd()),
-            name.as_ptr() as usize as Word,
-            (&raw const how) as usize as Word,
-            size_of::<libc::open_how>() as Word,
-            0 as Word,
-            0 as Word,
+const DIRECTORY_FLAGS: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
+#[cfg(target_os = "linux")]
+const NO_LINKS: u64 = libc::RESOLVE_NO_SYMLINKS;
+
+/// `pending` holds single path components. For an absolute symlink target, `walk` resolves the
+/// suffix from `root` if `strip_prefix(spelling)` succeeds; otherwise it returns `EXDEV`.
+#[cfg(target_os = "linux")]
+fn walk(root: &File, spelling: &Path, name: &CStr) -> io::Result<File> {
+    let mut route = Vec::new();
+    let mut dir = None;
+    let mut pending = Vec::new();
+    let mut links = 40_u8;
+    queue(&mut pending, name.to_bytes());
+    loop {
+        let current = dir.as_ref().unwrap_or(root);
+        let part = pending.pop().unwrap_or_else(|| b".".to_vec());
+        if part == b".." {
+            route
+                .pop()
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EXDEV))?;
+            dir = reopen(root, &route)?;
+            continue;
+        }
+        let part = CString::new(part)?;
+        let probe = confined(current, &part, libc::O_PATH | libc::O_NOFOLLOW, NO_LINKS)?;
+        let status = probe.metadata()?;
+        if status.is_symlink() {
+            links = links
+                .checked_sub(1)
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::ELOOP))?;
+            let target = link_text(&probe)?;
+            if target.starts_with(b"/") {
+                let relative = Path::new(OsStr::from_bytes(&target))
+                    .strip_prefix(spelling)
+                    .map_err(|_| io::Error::from_raw_os_error(libc::EXDEV))?;
+                route.clear();
+                dir = None;
+                queue_absolute_suffix(&mut pending, &target, relative);
+            } else {
+                queue(&mut pending, &target);
+            }
+        } else if pending.is_empty() {
+            let dir = reopen(root, &route)?;
+            let file = confined(dir.as_ref().unwrap_or(root), &part, READ_FLAGS, NO_LINKS)?;
+            matches_entry(&status, &file)?;
+            return Ok(file);
+        } else if !status.is_dir() {
+            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+        } else if part != c"." {
+            route.push((part, status));
+            dir = Some(probe);
+        }
+    }
+}
+
+/// A trailing slash or final dot requires a directory even when the rebased suffix loses that marker.
+#[cfg(target_os = "linux")]
+fn queue_absolute_suffix(pending: &mut Vec<Vec<u8>>, target: &[u8], relative: &Path) {
+    if target.ends_with(b"/") || target.ends_with(b"/.") {
+        pending.push(b".".to_vec());
+    }
+    queue(pending, relative.as_os_str().as_bytes());
+}
+
+#[cfg(target_os = "linux")]
+fn queue(pending: &mut Vec<Vec<u8>>, name: &[u8]) {
+    if name.ends_with(b"/") {
+        pending.push(b".".to_vec());
+    }
+    pending.extend(
+        name.rsplit(|&byte| byte == b'/')
+            .filter(|part| !part.is_empty())
+            .map(<[u8]>::to_vec),
+    );
+}
+
+/// Reopening one directory name at a time checks each recorded device and inode from `root`.
+#[cfg(target_os = "linux")]
+fn reopen(root: &File, route: &[(CString, Metadata)]) -> io::Result<Option<File>> {
+    let mut dir = None;
+    for (part, status) in route {
+        let next = confined(
+            dir.as_ref().unwrap_or(root),
+            part,
+            DIRECTORY_FLAGS,
+            NO_LINKS,
+        )?;
+        matches_entry(status, &next)?;
+        dir = Some(next);
+    }
+    Ok(dir)
+}
+
+#[cfg(target_os = "linux")]
+fn matches_entry(expected: &Metadata, file: &File) -> io::Result<()> {
+    let found = file.metadata()?;
+    if (expected.dev(), expected.ino()) == (found.dev(), found.ino()) {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(libc::ESTALE))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn link_text(link: &File) -> io::Result<Vec<u8>> {
+    let mut text = vec![0_u8; libc::PATH_MAX as usize];
+    // SAFETY: `link` stays open for the call, the name is NUL-terminated, and `text` is writable for its length.
+    let read = unsafe {
+        libc::readlinkat(
+            link.as_raw_fd(),
+            c"".as_ptr(),
+            text.as_mut_ptr().cast(),
+            text.len(),
         )
     };
+    let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
+    if read >= text.len() {
+        return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
+    }
+    text.truncate(read);
+    Ok(text)
+}
+
+#[cfg(target_os = "linux")]
+fn confined(dir: &File, name: &CStr, flags: libc::c_int, resolve: u64) -> io::Result<File> {
+    confined_with(
+        dir,
+        name,
+        flags,
+        resolve,
+        |number, fd, name, how, size, fifth, sixth| {
+            // SAFETY: The borrowed directory, pathname and open parameters outlive the callback.
+            unsafe { openat2_words(number, fd, name, how, size, fifth, sixth) }
+        },
+    )
+}
+
+#[cfg(target_os = "linux")]
+type Word = libc::c_long;
+
+#[cfg(target_os = "linux")]
+pub(super) fn confined_with(
+    dir: &File,
+    name: &CStr,
+    flags: libc::c_int,
+    resolve: u64,
+    call: impl FnOnce(Word, Word, Word, Word, Word, Word, Word) -> io::Result<File>,
+) -> io::Result<File> {
+    // SAFETY: All fields of `open_how` are integers, for which zero is valid.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = u64::from((flags | libc::O_CLOEXEC).cast_unsigned());
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | resolve;
+    call(
+        libc::SYS_openat2,
+        Word::from(dir.as_raw_fd()),
+        name.as_ptr() as usize as Word,
+        (&raw const how) as usize as Word,
+        size_of::<libc::open_how>() as Word,
+        0,
+        0,
+    )
+    .map_err(|error| {
+        let reason = match error.raw_os_error() {
+            Some(libc::ENOSYS) => "confined lookup requires openat2 (Linux 5.6 or later)",
+            Some(libc::EPERM) => "confined lookup with openat2 was denied",
+            _ => return error,
+        };
+        io::Error::new(error.kind(), format!("{reason}: {error}"))
+    })
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn openat2_words(
+    number: Word,
+    fd: Word,
+    name: Word,
+    how: Word,
+    size: Word,
+    fifth: Word,
+    sixth: Word,
+) -> io::Result<File> {
+    // SAFETY: The caller keeps `fd` open and the storage referenced by `name` and `how` live through the syscall.
+    let opened = unsafe { libc::syscall(number, fd, name, how, size, fifth, sixth) };
     if opened == -1 {
         return Err(io::Error::last_os_error());
     }
