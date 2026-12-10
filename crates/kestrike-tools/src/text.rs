@@ -21,10 +21,21 @@ use std::collections::TryReserveError;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::ops::Range;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
 
-#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Text(Vec<u8>);
+
+impl Clone for Text {
+    fn clone(&self) -> Self {
+        self.try_clone().unwrap_or_else(no_memory)
+    }
+}
+
+/// A reservation error with no public allocation layout ends an infallible operation by aborting.
+pub(crate) fn no_memory<T, E>(_: E) -> T {
+    std::process::abort()
+}
 
 /// The assigned code points that Python 3.9.25's `str.isprintable()` classifies as nonprintable under
 /// Unicode 13.0: the categories Cc, Cf, Cs, Co, Zl and Zp, and the Zs code points from U+00A0 up.
@@ -145,15 +156,21 @@ fn decode(bytes: &[u8]) -> (u32, usize) {
 /// `push_repr` appends `code` as [`Text::repr`] writes it inside the quotes. The caller escapes the quote
 /// character.
 pub(crate) fn push_repr(code: u32, out: &mut String) {
+    write_repr_code(code, out, false).expect("a string takes every write");
+}
+
+fn write_repr_code(code: u32, out: &mut dyn fmt::Write, unassigned: bool) -> fmt::Result {
     match code {
-        0x5c => out.push_str("\\\\"),
-        0x9 => out.push_str("\\t"),
-        0xa => out.push_str("\\n"),
-        0xd => out.push_str("\\r"),
-        _ if !is_unprintable(code) => out.extend(char::from_u32(code)),
-        0..0x100 => out.push_str(&format!("\\x{code:02x}")),
-        0x100..0x1_0000 => out.push_str(&format!("\\u{code:04x}")),
-        _ => out.push_str(&format!("\\U{code:08x}")),
+        0x5c => out.write_str("\\\\"),
+        0x9 => out.write_str("\\t"),
+        0xa => out.write_str("\\n"),
+        0xd => out.write_str("\\r"),
+        _ if !is_unprintable(code) && !unassigned => {
+            out.write_char(char::from_u32(code).expect("surrogates are nonprintable"))
+        }
+        0..0x100 => write!(out, "\\x{code:02x}"),
+        0x100..0x1_0000 => write!(out, "\\u{code:04x}"),
+        _ => write!(out, "\\U{code:08x}"),
     }
 }
 
@@ -199,11 +216,11 @@ impl Text {
     }
 
     pub fn push_str(&mut self, text: &str) {
-        self.0.extend_from_slice(text.as_bytes());
+        self.try_push_str(text).unwrap_or_else(no_memory);
     }
 
     pub fn push_text(&mut self, text: &Text) {
-        self.0.extend_from_slice(&text.0);
+        self.try_push_text(text).unwrap_or_else(no_memory);
     }
 
     /// `try_reserve` reserves capacity for `bytes` additional encoded bytes. Capacity overflow or
@@ -211,6 +228,43 @@ impl Text {
     /// reservation, a push of up to `bytes` encoded bytes uses the available capacity.
     pub(crate) fn try_reserve(&mut self, bytes: usize) -> Result<(), TryReserveError> {
         self.0.try_reserve(bytes)
+    }
+
+    pub(crate) fn try_clone(&self) -> Result<Self, TryReserveError> {
+        self.try_slice(0..self.0.len())
+    }
+
+    fn try_slice(&self, range: Range<usize>) -> Result<Self, TryReserveError> {
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(range.len())?;
+        copy.extend_from_slice(&self.0[range]);
+        Ok(Self(copy))
+    }
+
+    /// Copies bytes `0..end`. `end` must equal the byte length or mark the start of a code point.
+    pub(crate) fn try_byte_prefix(&self, end: usize) -> Result<Self, TryReserveError> {
+        assert!(
+            self.0.get(end).is_none_or(|b| b & 0xc0 != 0x80),
+            "a code point boundary"
+        );
+        self.try_slice(0..end)
+    }
+
+    pub(crate) fn try_prefix(&self, count: usize) -> Result<Self, TryReserveError> {
+        let end = self.spans().take(count).last().map_or(0, |(_, end, _)| end);
+        self.try_slice(0..end)
+    }
+
+    pub(crate) fn try_push_text(&mut self, piece: &Text) -> Result<(), TryReserveError> {
+        self.try_reserve(piece.0.len())?;
+        self.0.extend_from_slice(&piece.0);
+        Ok(())
+    }
+
+    pub(crate) fn try_push_str(&mut self, piece: &str) -> Result<(), TryReserveError> {
+        self.try_reserve(piece.len())?;
+        self.0.extend_from_slice(piece.as_bytes());
+        Ok(())
     }
 
     /// `push_range` appends the bytes `range` of `text`, which holds whole code points.
@@ -233,14 +287,7 @@ impl Text {
     /// `from_os` decodes as Python's `os.fsdecode` does under a UTF-8 locale with `surrogateescape`: each
     /// valid UTF-8 sequence becomes its scalar value and each other byte the surrogate U+DC00 plus the byte.
     pub fn from_os(bytes: &OsStr) -> Self {
-        let mut text = Self::new();
-        for chunk in bytes.as_bytes().utf8_chunks() {
-            text.0.extend_from_slice(chunk.valid().as_bytes());
-            for &byte in chunk.invalid() {
-                encode(0xdc00 | u32::from(byte), &mut text.0);
-            }
-        }
-        text
+        try_text!(bytes).unwrap_or_else(no_memory)
     }
 
     /// `to_os` encodes as Python's `os.fsencode` does under a UTF-8 locale with `surrogateescape`: each
@@ -275,11 +322,18 @@ impl Text {
     /// `partition` panics if `separator` is not ASCII. A byte of 0x80 or more stands inside the encoding of a
     /// code point, and an ASCII byte is a whole code point.
     pub fn partition(&self, separator: u8) -> (Self, Self) {
+        self.try_partition(separator).unwrap_or_else(no_memory)
+    }
+
+    pub(crate) fn try_partition(&self, separator: u8) -> Result<(Self, Self), TryReserveError> {
         assert!(separator.is_ascii(), "the separator is one ASCII byte");
-        match self.0.iter().position(|&byte| byte == separator) {
-            Some(at) => (self.slice(0, at), self.slice(at + 1, self.0.len())),
-            None => (self.clone(), Self::new()),
-        }
+        Ok(match self.0.iter().position(|&byte| byte == separator) {
+            Some(at) => (
+                self.try_slice(0..at)?,
+                self.try_slice(at + 1..self.0.len())?,
+            ),
+            None => (self.try_clone()?, Self::new()),
+        })
     }
 
     /// `rpartition` returns the text before the last `separator` and the text after it, or an empty text and
@@ -322,7 +376,7 @@ impl Text {
     }
 
     fn slice(&self, start: usize, end: usize) -> Self {
-        Self(self.0[start..end].to_vec())
+        self.try_slice(start..end).unwrap_or_else(no_memory)
     }
 
     /// `strip` matches `str.strip()`: it keeps the text from its first to its last code point for which
@@ -392,14 +446,21 @@ impl Text {
 
     /// `join` writes `items` in order with `separator` between each two.
     pub fn join<'a>(separator: &str, items: impl IntoIterator<Item = &'a Text>) -> Self {
+        Self::try_join(separator, items).unwrap_or_else(no_memory)
+    }
+
+    pub(crate) fn try_join<'a>(
+        separator: &str,
+        items: impl IntoIterator<Item = &'a Text>,
+    ) -> Result<Self, TryReserveError> {
         let mut joined = Self::new();
         for (at, item) in items.into_iter().enumerate() {
             if at > 0 {
-                joined.push_str(separator);
+                joined.try_push_str(separator)?;
             }
-            joined.push_text(item);
+            joined.try_push_text(item)?;
         }
-        joined
+        Ok(joined)
     }
 
     /// `is_printable` holds when [`Text::repr`] writes every code point of the text as it is, apart from the
@@ -460,28 +521,59 @@ impl Text {
     /// `repr_prefix` returns the first `limit` code points of [`Text::repr`]. It chooses the quote from the
     /// whole text. The returned prefix ends inside an escape if the escape crosses `limit`.
     pub fn repr_prefix(&self, limit: usize) -> String {
-        let quote = if self.0.contains(&b'\'') && !self.0.contains(&b'"') {
+        struct Prefix {
+            text: String,
+            remaining: usize,
+        }
+        impl fmt::Write for Prefix {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                if self.remaining >= s.len() {
+                    self.text.push_str(s);
+                    self.remaining -= s.chars().count();
+                } else {
+                    for c in s.chars() {
+                        if self.remaining == 0 {
+                            return Err(fmt::Error);
+                        }
+                        self.text.push(c);
+                        self.remaining -= 1;
+                    }
+                }
+                Ok(())
+            }
+        }
+        let mut prefix = Prefix {
+            text: String::new(),
+            remaining: limit,
+        };
+        let _filled = self.write_repr(&mut prefix, |_| false);
+        prefix.text
+    }
+
+    fn quote(&self) -> char {
+        if self.0.contains(&b'\'') && !self.0.contains(&b'"') {
             '"'
         } else {
             '\''
-        };
-        let mut out = String::from(quote);
-        let mut count = 1;
-        for code in self.code_points() {
-            if count >= limit {
-                break;
-            }
-            let start = out.len();
-            if code == u32::from(quote) {
-                out.push('\\');
-                out.push(quote);
-            } else {
-                push_repr(code, &mut out);
-            }
-            count += out[start..].chars().count();
         }
-        out.push(quote);
-        out.chars().take(limit).collect()
+    }
+
+    pub(crate) fn write_repr(
+        &self,
+        out: &mut dyn fmt::Write,
+        unassigned: fn(char) -> bool,
+    ) -> fmt::Result {
+        let quote = self.quote();
+        out.write_char(quote)?;
+        for code in self.code_points() {
+            if code == u32::from(quote) {
+                out.write_char('\\')?;
+                out.write_char(quote)?;
+            } else {
+                write_repr_code(code, out, char::from_u32(code).is_some_and(unassigned))?;
+            }
+        }
+        out.write_char(quote)
     }
 }
 
@@ -489,11 +581,13 @@ impl Text {
 /// surrogate as `\udXXX`.
 impl fmt::Display for Text {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = String::with_capacity(self.0.len());
-        for code in self.code_points() {
-            push_backslashed(code, &mut out);
+        let mut start = 0;
+        for (at, end, code) in self.spans().filter(|&(_, _, code)| is_surrogate(code)) {
+            f.write_str(std::str::from_utf8(&self.0[start..at]).expect("scalar values"))?;
+            write!(f, "\\u{code:04x}")?;
+            start = end;
         }
-        f.write_str(&out)
+        f.write_str(std::str::from_utf8(&self.0[start..]).expect("scalar values"))
     }
 }
 
@@ -505,7 +599,7 @@ impl fmt::Debug for Text {
 
 impl From<&str> for Text {
     fn from(text: &str) -> Self {
-        Self(text.as_bytes().to_vec())
+        try_text!(text).unwrap_or_else(no_memory)
     }
 }
 
@@ -519,6 +613,53 @@ impl PartialEq<&str> for Text {
     fn eq(&self, other: &&str) -> bool {
         self.0 == other.as_bytes()
     }
+}
+
+/// Returns the recorded reservation error when `write` propagates the sink's `fmt::Error`.
+pub(crate) fn try_written(
+    write: impl FnOnce(&mut dyn fmt::Write) -> fmt::Result,
+) -> Result<String, TryReserveError> {
+    #[derive(Default)]
+    struct Sink {
+        text: String,
+        refused: Option<TryReserveError>,
+    }
+    impl fmt::Write for Sink {
+        fn write_str(&mut self, piece: &str) -> fmt::Result {
+            self.text.try_reserve(piece.len()).map_err(|error| {
+                self.refused = Some(error);
+                fmt::Error
+            })?;
+            self.text.push_str(piece);
+            Ok(())
+        }
+    }
+    let mut sink = Sink::default();
+    match write(&mut sink) {
+        Ok(()) => Ok(sink.text),
+        Err(_) => Err(sink
+            .refused
+            .expect("the formatter propagates a write error")),
+    }
+}
+
+pub(crate) fn try_join_str(
+    separator: &str,
+    items: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Result<String, TryReserveError> {
+    try_written(|out| {
+        for (at, item) in items.into_iter().enumerate() {
+            if at > 0 {
+                out.write_str(separator)?;
+            }
+            out.write_str(item.as_ref())?;
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn try_format(args: fmt::Arguments<'_>) -> Result<String, TryReserveError> {
+    try_written(|out| out.write_fmt(args))
 }
 
 /// The reason builder `text!` and the values it writes.
@@ -540,53 +681,16 @@ mod pieces {
         }
     }
 
-    impl Piece for str {
-        fn push_to(&self, text: &mut Text) {
-            text.push_str(self);
-        }
+    macro_rules! infallible_pieces {
+        ($($kind:ty),+) => {$(
+            impl Piece for $kind {
+                fn push_to(&self, text: &mut Text) {
+                    self.try_push_to(text).unwrap_or_else(super::no_memory);
+                }
+            }
+        )+};
     }
-
-    impl Piece for String {
-        fn push_to(&self, text: &mut Text) {
-            text.push_str(self);
-        }
-    }
-
-    impl Piece for Text {
-        fn push_to(&self, text: &mut Text) {
-            text.push_text(self);
-        }
-    }
-
-    impl Piece for OsStr {
-        fn push_to(&self, text: &mut Text) {
-            text.push_text(&Text::from_os(self));
-        }
-    }
-
-    impl Piece for Path {
-        fn push_to(&self, text: &mut Text) {
-            self.as_os_str().push_to(text);
-        }
-    }
-
-    impl Piece for PathBuf {
-        fn push_to(&self, text: &mut Text) {
-            self.as_os_str().push_to(text);
-        }
-    }
-
-    impl Piece for i32 {
-        fn push_to(&self, text: &mut Text) {
-            text.push_str(&self.to_string());
-        }
-    }
-
-    impl Piece for usize {
-        fn push_to(&self, text: &mut Text) {
-            text.push_str(&self.to_string());
-        }
-    }
+    infallible_pieces!(str, String, Text, OsStr, Path, PathBuf, i32, usize);
 
     /// `text!(a, b, ...)` is the [`Text`] of each [`Piece`] in order.
     macro_rules! text {
@@ -597,10 +701,91 @@ mod pieces {
         }};
     }
 
-    pub(crate) use text;
+    use std::collections::TryReserveError;
+
+    pub(crate) trait TryPiece {
+        fn try_push_to(&self, text: &mut Text) -> Result<(), TryReserveError>;
+    }
+
+    impl<T: TryPiece + ?Sized> TryPiece for &T {
+        fn try_push_to(&self, text: &mut Text) -> Result<(), TryReserveError> {
+            (**self).try_push_to(text)
+        }
+    }
+
+    impl TryPiece for Text {
+        fn try_push_to(&self, text: &mut Text) -> Result<(), TryReserveError> {
+            text.try_push_text(self)
+        }
+    }
+
+    impl TryPiece for str {
+        fn try_push_to(&self, text: &mut Text) -> Result<(), TryReserveError> {
+            text.try_push_str(self)
+        }
+    }
+
+    impl TryPiece for String {
+        fn try_push_to(&self, text: &mut Text) -> Result<(), TryReserveError> {
+            text.try_push_str(self)
+        }
+    }
+
+    impl TryPiece for OsStr {
+        fn try_push_to(&self, text: &mut Text) -> Result<(), TryReserveError> {
+            use std::os::unix::ffi::OsStrExt as _;
+            for chunk in self.as_bytes().utf8_chunks() {
+                text.try_push_str(chunk.valid())?;
+                for &byte in chunk.invalid() {
+                    text.try_reserve(3)?;
+                    super::encode(0xdc00 | u32::from(byte), &mut text.0);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl TryPiece for Path {
+        fn try_push_to(&self, text: &mut Text) -> Result<(), TryReserveError> {
+            self.as_os_str().try_push_to(text)
+        }
+    }
+
+    impl TryPiece for PathBuf {
+        fn try_push_to(&self, text: &mut Text) -> Result<(), TryReserveError> {
+            self.as_os_str().try_push_to(text)
+        }
+    }
+
+    macro_rules! decimal_pieces {
+        ($($kind:ty),+) => {$(
+            impl TryPiece for $kind {
+                fn try_push_to(&self, text: &mut Text) -> Result<(), TryReserveError> {
+                    text.try_push_str(&super::try_format(format_args!("{self}"))?)
+                }
+            }
+        )+};
+    }
+    decimal_pieces!(
+        i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+    );
+
+    macro_rules! try_text {
+        ($($piece:expr),+ $(,)?) => {{
+            'built: {
+                let mut text = $crate::text::Text::new();
+                $(if let Err(error) = $crate::text::TryPiece::try_push_to(&$piece, &mut text) {
+                    break 'built Err(error);
+                })+
+                Ok::<_, std::collections::TryReserveError>(text)
+            }
+        }};
+    }
+
+    pub(crate) use {text, try_text};
 }
 
-pub(crate) use pieces::{Piece, text};
+pub(crate) use pieces::{Piece, TryPiece, text, try_text};
 
 #[cfg(test)]
 #[path = "text_tests.rs"]

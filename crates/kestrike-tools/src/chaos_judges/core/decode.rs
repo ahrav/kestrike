@@ -8,7 +8,7 @@
 //! the hook's `ValueError` takes two, and raising a `JSONDecodeError` inside a container takes three.
 //! A step past `levels` is the interpreter's `RecursionError`.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, TryReserveError};
 use std::ops::Range;
 
 /// Byte ranges of a top-level member's quoted name and value in the validated UTF-8 input.
@@ -16,6 +16,7 @@ pub(super) type MemberSpan = (Range<usize>, Range<usize>);
 
 use crate::json::Text;
 use crate::python;
+use crate::text::try_format;
 use crate::tools::chaos_validate_contract::fallible;
 
 /// The digits of the longest integer the interpreter converts.
@@ -48,7 +49,7 @@ pub(super) enum Fault {
 
 /// `words` gives `str(error)` of `fault` raised on `text`: a `JSONDecodeError` names its line, its
 /// column and its offset in code points.
-pub(super) fn words(text: &str, fault: &Fault) -> String {
+pub(super) fn words(text: &str, fault: &Fault) -> Result<String, TryReserveError> {
     match fault {
         Fault::Decode(message, at) => {
             let before = &text[..*at];
@@ -59,21 +60,27 @@ pub(super) fn words(text: &str, fault: &Fault) -> String {
                 .next()
                 .map_or(0, |tail| tail.chars().count())
                 + 1;
-            format!("{message}: line {line} column {column} (char {position})")
+            try_format(format_args!(
+                "{message}: line {line} column {column} (char {position})"
+            ))
         }
-        Fault::Deep => "the document nests deeper than the parser reads".to_owned(),
-        Fault::Digits(digits) => format!(
+        Fault::Deep => try_format(format_args!(
+            "the document nests deeper than the parser reads"
+        )),
+        Fault::Digits(digits) => try_format(format_args!(
             "Exceeds the limit ({DIGITS}) for integer string conversion: value has {digits} digits; \
              use sys.set_int_max_str_digits() to increase the limit"
-        ),
-        Fault::Repeated(name) => {
-            let shown = Text::from_code_points(name.code_points().take(80))
-                .expect("the code points of a text");
-            let shown = python::repr_3_9(&crate::json::Value::String(shown));
-            format!("the member {shown} stands twice in one object")
-        }
-        Fault::Memory => String::new(),
+        )),
+        Fault::Repeated(name) => repeated_words(name),
+        Fault::Memory => Ok(String::new()),
     }
+}
+
+pub(super) fn repeated_words(name: &Text) -> Result<String, TryReserveError> {
+    let shown = python::try_quoted_3_9(&name.try_prefix(80)?)?;
+    try_format(format_args!(
+        "the member {shown} stands twice in one object"
+    ))
 }
 
 struct Scan<'a> {
@@ -298,10 +305,20 @@ impl Scan<'_> {
         if open + hook > self.levels {
             return Err(Fault::Deep);
         }
-        match twice.map(Text::from_code_points) {
-            Some(name) => Err(Fault::Repeated(name.expect("the code points of a text"))),
-            None => Ok(at + 1),
+        let Some(points) = twice else {
+            return Ok(at + 1);
+        };
+        let mut name = Text::new();
+        let bytes = points
+            .iter()
+            .map(|&p| char::from_u32(p).map_or(3, char::len_utf8))
+            .sum();
+        fallible(|| name.try_reserve(bytes)).map_err(|_| Fault::Memory)?;
+        for point in points {
+            name.push_code_point(point)
+                .expect("the scanner read a code point");
         }
+        Err(Fault::Repeated(name))
     }
 
     fn array(&self, begin: usize, open: usize) -> Result<usize, Fault> {
