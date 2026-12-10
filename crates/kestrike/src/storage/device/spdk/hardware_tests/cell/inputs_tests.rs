@@ -1253,6 +1253,114 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
     assert!(!scratch.path().join("state").exists());
 }
 
+/// The gate admits each end by the kernel's answer to a filter of no type: an ordinary pipe's, or that of a kernel without notification pipes. A notification pipe's answer at either end, and any other answer, is refused at the input check, with no byte written to `ready` or read from `go`, the ends' flags as they were and no state directory.
+#[test]
+fn a_notification_pipe_or_a_pipe_of_an_unread_kind_is_refused_at_the_input_check_with_no_announcement()
+ {
+    use super::measure::{filtered, ordinary, stepping_by};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let answer = |code: i32| Err(std::io::Error::from_raw_os_error(code));
+    assert_eq!(ordinary(answer(libc::ENODEV)), Ok(()));
+    assert_eq!(ordinary(answer(libc::ENOTTY)), Ok(()));
+    let notified = Err("KESTRIKE_CELL_STEP: a notification pipe".to_owned());
+    assert_eq!(ordinary(answer(libc::EINVAL)), notified);
+    let unread = |code: Option<i32>| {
+        let code = code.map_or(String::new(), |code| format!(": errno {code}"));
+        Err(format!(
+            "KESTRIKE_CELL_STEP: a pipe whose kind is unread{code}"
+        ))
+    };
+    assert_eq!(ordinary(Ok(())), unread(None));
+    for code in [libc::EBADF, libc::EFAULT, libc::ENOSYS, libc::EPERM] {
+        assert_eq!(ordinary(answer(code)), unread(Some(code)), "{code}");
+    }
+
+    let (go, mut release) = std::io::pipe().unwrap();
+    let (word, ready) = std::io::pipe().unwrap();
+    let ends = (go.as_raw_fd(), ready.as_raw_fd());
+    let flags = || {
+        // SAFETY: `F_GETFL` takes only the descriptor and command arguments.
+        [ends.0, ends.1].map(|fd| unsafe { libc::fcntl(fd, libc::F_GETFL) })
+    };
+    let before = flags();
+    let asked = &RefCell::new(Vec::new());
+    let by = |notification: Option<i32>, other: i32| {
+        move |fd: i32| {
+            asked.borrow_mut().push(fd);
+            answer(if Some(fd) == notification {
+                libc::EINVAL
+            } else {
+                other
+            })
+        }
+    };
+    assert_eq!(stepping_by(ends, &by(None, libc::ENODEV)), Ok(()));
+    assert_eq!(stepping_by(ends, &by(None, libc::ENOTTY)), Ok(()));
+    assert_eq!(asked.take(), [ends.0, ends.1, ends.0, ends.1]);
+    for end in [ends.0, ends.1] {
+        assert_eq!(stepping_by(ends, &by(Some(end), libc::ENODEV)), notified);
+    }
+    assert_eq!(
+        stepping_by(ends, &by(None, libc::EBADF)),
+        unread(Some(libc::EBADF))
+    );
+    let side = "KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side";
+    let swapped = (ends.1, ends.0);
+    assert_eq!(
+        stepping_by(swapped, &by(None, libc::ENODEV)),
+        Err(side.to_owned())
+    );
+    assert_eq!(
+        asked.take(),
+        [ends.0, ends.0, ends.1, ends.0],
+        "a refused side asks no kind"
+    );
+    assert_eq!(flags(), before);
+
+    // On this kernel's own pipes: a notification pipe where the kernel makes one, and otherwise the answer that shows it makes none.
+    let mut made = [0; 2];
+    // SAFETY: `made` is writable for the two descriptors `pipe2` returns.
+    let notification = unsafe { libc::pipe2(made.as_mut_ptr(), libc::O_EXCL | libc::O_CLOEXEC) };
+    let own = |fd: i32| filtered(fd).map_err(|error| error.raw_os_error());
+    match notification {
+        0 => {
+            // SAFETY: a result of 0 means the kernel opened both descriptors for this call, and these values alone own them.
+            let (read, write) =
+                unsafe { (OwnedFd::from_raw_fd(made[0]), OwnedFd::from_raw_fd(made[1])) };
+            assert_eq!(own(ends.0), Err(Some(libc::ENODEV)));
+            let pairs = [(read.as_raw_fd(), ends.1), (ends.0, write.as_raw_fd())];
+            for pair in pairs {
+                assert_eq!(stepping_by(pair, &filtered), notified, "{pair:?}");
+            }
+        }
+        _ => {
+            let refused = std::io::Error::last_os_error().raw_os_error();
+            assert_eq!(
+                refused,
+                Some(libc::ENOPKG),
+                "the kernel makes no notification pipe"
+            );
+            assert_eq!(own(ends.0), Err(Some(libc::ENOTTY)));
+        }
+    }
+    assert_eq!(stepping_by(ends, &filtered), Ok(()));
+    assert_eq!(flags(), before);
+
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let pair = format!("{},{}", ends.0, ends.1);
+    let stepped = given(&whole, &[("STEP", &pair)]);
+    let read = on_low_cpus(|| checked(&|name| stepped.get(name).cloned().map(Into::into)));
+    assert!(read.is_ok_and(|read| read.step.is_some()));
+    assert!(!scratch.path().join("state").exists());
+    std::io::Write::write_all(&mut release, b"g").unwrap();
+    drop((release, ready));
+    let (mut heard, mut said) = (Vec::new(), Vec::new());
+    std::io::Read::read_to_end(&mut &go, &mut heard).unwrap();
+    std::io::Read::read_to_end(&mut &word, &mut said).unwrap();
+    assert_eq!((heard.as_slice(), said.as_slice()), (&b"g"[..], &b""[..]));
+}
+
 #[test]
 fn a_hugepage_share_of_another_form_is_refused_by_its_name() {
     let scratch = Scratch::new();

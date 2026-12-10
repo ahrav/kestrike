@@ -1576,8 +1576,50 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     })
 }
 
-/// `stepping` checks that `go` is an open read-only pipe end, that `ready` is an open write-only pipe end, that neither is an `O_PATH` descriptor, and that the two are ends of different pipes.
-pub(crate) fn stepping((go, ready): (i32, i32)) -> Result<(), String> {
+/// The `ioctl` request that sets a notification pipe's filter, `_IO('W', 0x61)`.
+const SET_FILTER: libc::c_ulong = 0x5761;
+
+/// The header of a notification filter that names no type.
+#[repr(C)]
+struct NoFilter {
+    nr_filters: u32,
+    reserved: u32,
+}
+
+/// `filtered` asks the kernel to set a filter of no type on the pipe of `fd`, which the kernel refuses on every pipe: with `ENODEV` on an ordinary pipe, with `EINVAL` on a notification pipe, and with `ENOTTY` where it is built without notification pipes. The request takes no pipe lock, writes no byte and changes no filter.
+pub(crate) fn filtered(fd: i32) -> io::Result<()> {
+    let none = NoFilter {
+        nr_filters: 0,
+        reserved: 0,
+    };
+    // SAFETY: the request reads one filter header through its pointer, and `none` is such a header that lives across the call.
+    match unsafe { libc::ioctl(fd, SET_FILTER, &raw const none) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// `ordinary` admits a pipe end by the kernel's `answer` to [`filtered`]: an ordinary pipe's `ENODEV`, or the `ENOTTY` of a kernel without notification pipes. It refuses a notification pipe, which takes no write from a process and so no word of the gate, and every other answer as a pipe whose kind is unread.
+pub(crate) fn ordinary(answer: io::Result<()>) -> Result<(), String> {
+    let unread = "KESTRIKE_CELL_STEP: a pipe whose kind is unread";
+    match answer.map_err(|error| error.raw_os_error()) {
+        Err(Some(libc::ENODEV | libc::ENOTTY)) => Ok(()),
+        Err(Some(libc::EINVAL)) => Err("KESTRIKE_CELL_STEP: a notification pipe".to_owned()),
+        Err(Some(code)) => Err(format!("{unread}: errno {code}")),
+        Ok(()) | Err(None) => Err(unread.to_owned()),
+    }
+}
+
+/// `stepping` is [`stepping_by`] with the kernel's answers.
+fn stepping(ends: (i32, i32)) -> Result<(), String> {
+    stepping_by(ends, &filtered)
+}
+
+/// `stepping_by` checks that `go` is an open read-only pipe end, that `ready` is an open write-only pipe end, that neither is an `O_PATH` descriptor, that the two are ends of different pipes, and that [`ordinary`] admits each by its answer from `kind`.
+pub(crate) fn stepping_by(
+    (go, ready): (i32, i32),
+    kind: &dyn Fn(i32) -> io::Result<()>,
+) -> Result<(), String> {
     let piped = |fd: i32, mode: libc::c_int| {
         let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
         // SAFETY: `found` is writable for one `stat` record.
@@ -1594,12 +1636,15 @@ pub(crate) fn stepping((go, ready): (i32, i32)) -> Result<(), String> {
         end.then_some((found.st_dev, found.st_ino))
     };
     match (piped(go, libc::O_RDONLY), piped(ready, libc::O_WRONLY)) {
-        (Some(go), Some(ready)) if go != ready => Ok(()),
+        (Some(go), Some(ready)) if go != ready => {}
         (Some(_), Some(_)) => {
-            Err("KESTRIKE_CELL_STEP: go and ready are ends of one pipe".to_owned())
+            return Err("KESTRIKE_CELL_STEP: go and ready are ends of one pipe".to_owned());
         }
-        _ => Err(SIDE.to_owned()),
+        _ => return Err(SIDE.to_owned()),
     }
+    [go, ready]
+        .into_iter()
+        .try_for_each(|end| ordinary(kind(end)))
 }
 
 const SIDE: &str = "KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side";

@@ -133,8 +133,10 @@ Optional: KESTRIKE_CELL_STEP, the gate of a unit. A unit is one measure command 
 device, a state directory and a CPU set of its own, stepped by one starter. The value is <go>,<ready>: two
 distinct descriptor numbers of 3 or above that the starter left open, go the read end of a pipe and ready the
 write end of another pipe. Another form, a descriptor that is not open or not such a pipe end (one opened with
-O_PATH among them), or the two ends of one pipe is refused at the input check, ahead of the state directory's
-creation. The command marks both close-on-exec and works through close-on-exec copies of them, which it sets
+O_PATH among them), the two ends of one pipe, an end of a notification pipe, or an end whose kind the kernel's
+answer leaves unread is refused at the input check, ahead of the state directory's creation and with no byte
+written to ready or read from go. The kind is read from the kernel's refusal of a notification filter of no
+type: ENODEV on an ordinary pipe, EINVAL on a notification pipe, ENOTTY from a kernel built without them. The command marks both close-on-exec and works through close-on-exec copies of them, which it sets
 non-blocking; the two numbers stay open until the process ends. A thread of the command's own makes every
 write to ready and every read of go, so a peer that stalls inside the kernel's copy of a pipe write or read
 holds that thread and not the owner's. At each of five
