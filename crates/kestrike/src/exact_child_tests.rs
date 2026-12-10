@@ -419,7 +419,7 @@ fn answered(calls: &[libc::c_long], verdict: u32) {
 fn failed_spawn() -> (std::io::ErrorKind, String, u64) {
     let (spawned, signals) = attempts(|| ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]));
     let Some(error) = spawned.expect("a spawn returns").err() else {
-        panic!("a spawn whose open or first wait fails returns a supervisor");
+        panic!("a spawn whose creation or wait fails returns a supervisor");
     };
     (error.kind(), error.to_string(), signals)
 }
@@ -437,28 +437,29 @@ fn zombie(pid: u32) -> bool {
 fn signals_under_filters() {
     // The worker thread isolates the spawn-failure filters from the signal
     // legs.
-    let (first_wait, open) = std::thread::spawn(|| {
-        answered(&[libc::SYS_wait4], failing(libc::ECHILD));
-        let first_wait = failed_spawn();
-        answered(&[libc::SYS_pidfd_open], failing(libc::ESRCH));
-        (first_wait, failed_spawn())
+    let (wait, creation) = std::thread::spawn(|| {
+        answered(&[libc::SYS_waitid], failing(libc::ECHILD));
+        let wait = failed_spawn();
+        answered(&[libc::SYS_clone3], failing(libc::EAGAIN));
+        (wait, failed_spawn())
     })
     .join()
     .expect("both spawns fail");
     let echild = std::io::Error::from_raw_os_error(libc::ECHILD);
+    let eagain = std::io::Error::from_raw_os_error(libc::EAGAIN);
     let esrch = std::io::Error::from_raw_os_error(libc::ESRCH);
     let eperm = std::io::Error::from_raw_os_error(libc::EPERM);
     assert!(
-        first_wait.0 == echild.kind()
-            && first_wait.1.starts_with("make the first wait for child ")
-            && first_wait.1.ends_with(&format!(": {echild}")),
-        "{first_wait:?}"
+        wait.0 == echild.kind()
+            && wait.1.starts_with("the creation of child ")
+            && wait.1.ends_with(&format!(
+                ", through which no wait finds the child: {echild}"
+            )),
+        "{wait:?}"
     );
-    assert!(
-        open.0 == esrch.kind()
-            && open.1.starts_with("open a process descriptor for child ")
-            && open.1.ends_with(&format!(": {esrch}")),
-        "{open:?}"
+    assert_eq!(
+        (creation.0, creation.1.as_str()),
+        (eagain.kind(), eagain.to_string().as_str())
     );
 
     let until = Instant::now() + DEADLINE;
@@ -525,8 +526,8 @@ fn signals_under_filters() {
     );
 
     exact_child::report(&format!(
-        "signals behind a spawn failed at its first wait and at its open {} {}",
-        first_wait.2, open.2
+        "signals behind a spawn failed at its wait and at its creation {} {}",
+        wait.2, creation.2
     ));
     exact_child::report(&format!(
         "signals of a kill, a deadline and a drop through the descriptor {kill} {deadline} {drop_running}"
@@ -583,7 +584,7 @@ fn each_kill_counts_one_signal_and_a_returned_status_ends_them() {
         *reports,
         [
             entered(CONTROL),
-            "signals behind a spawn failed at its first wait and at its open 0 0".into(),
+            "signals behind a spawn failed at its wait and at its creation 0 0".into(),
             "signals of a kill, a deadline and a drop through the descriptor 1 1 1".into(),
             "signals of a drop and a kill refused with EPERM 1 2".into(),
             "signals of a drop and a kill refused with ESRCH 1 1".into(),
