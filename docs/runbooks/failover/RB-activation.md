@@ -580,8 +580,7 @@ and approvals.
   either direction, fail the entry. The controller's evidence that a restart of the wave starts the target,
   and the read of the executable a restarted owner runs at its new tenure, are
   `TBD - BLOCKS EXECUTION`.
-  If a rollout relies on a planned rollback, prepare that rollback's format comparison record before
-  starting the rollout: RB-wave steps 1 and 2 check it ahead of each `Start` the rollback would undo.
+  If a rollout relies on a planned rollback, prepare that rollback's format comparison record before starting the rollout, with a verified set for the forward release's target digest: RB-wave steps 1 and 2 check it, and the two targets' compatibility in both directions, ahead of each `Start` the rollback would undo.
   Confirm the actual outgoing
   descriptor and current deployment at each send. **Last deployment check:** the current deployment check
   that counts for a send is the last one, made for the command about to be queued, behind the sending step's

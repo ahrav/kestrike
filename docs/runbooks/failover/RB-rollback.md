@@ -461,9 +461,7 @@ generations only rise across it.
   restart for a host of that color (`Gate::advance`, `Gate::candidates`): record the host and the shard it
   gained and escalate to `{escalation_owner}`. A `Rollback` for a later color of the release waits for that
   escalation's answer. A restart in place moves that shard's owner to the earlier artifact only through a
-  `Rollback` of another release id under step 2. Where the shard's record names an enrolled standby, a
-  handoff of the shard by [RB-handoff](RB-handoff.md), under that runbook's own checks, is the escalation
-  owner's other path.
+  `Rollback` of another release id under step 2. Where the shard's record names an enrolled standby whose host runs the earlier artifact or belongs to a color whose wave of the release is still to run, a handoff of the shard by [RB-handoff](RB-handoff.md), under that runbook's own checks, is the escalation owner's other path, and a send for a later color waits until that transfer has settled.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.
 - **Timeout:** as that runbook.
 - **Deviation:** as that runbook.

@@ -418,9 +418,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   restart for a host of that color (`Gate::advance`, `Gate::candidates`): record the host and the shard it
   gained and escalate to `{escalation_owner}`. A `Start` for a later color of the release waits for that
   escalation's answer. A restart in place moves that shard's owner to the target only through a `Start` of
-  another release id under step 2. Where the shard's record names an enrolled standby, a handoff of the
-  shard by [RB-handoff](RB-handoff.md), under that runbook's own checks, is the escalation owner's other
-  path.
+  another release id under step 2. Where the shard's record names an enrolled standby whose host runs the target or belongs to a color whose wave of the release is still to run, a handoff of the shard by [RB-handoff](RB-handoff.md), under that runbook's own checks, is the escalation owner's other path, and a send for a later color waits until that transfer has settled.
 - **Expected invariant:** each admitted restart is a same-host restart that loads warm; an owner and its standby
   are never in flight together.
 - **Timeout:** `{wave_progress_us}` from its admission, per unreleased action that has not resumed in place; a
