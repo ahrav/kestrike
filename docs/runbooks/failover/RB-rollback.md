@@ -243,7 +243,7 @@ generations only rise across it.
   below corrects.
 - **Action:** before any send, apply step 1's format comparison record check to the release this send carries.
   Confirm that the current deployment revision, listed hosts, reported digests, process builds, the build
-  each supervisor would start , the build of this zone's reconciler service and each reconciler executable its deployment can start match the deployment evidence of RB-activation step 11: `TBD - BLOCKS EXECUTION`. The
+  each supervisor would start, the build of this zone's reconciler service and each reconciler executable its deployment can start match the deployment evidence of RB-activation step 11: `TBD - BLOCKS EXECUTION`. The
   process builds are those of every process that evidence binds on a listed host: the report-sealing process,
   each owner process and each other process that reads or writes a format family, with no such process running
   beyond those it binds. Where they differ from that evidence,

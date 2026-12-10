@@ -504,8 +504,7 @@ and approvals.
   revision, the reconciler service's build and the change's code that this step read, and it lists how each
   listed host's processes are bound to their builds: the build each process that reads or writes a format
   family runs and each build its supervisor would start there. A change of the release id, its target
-  digest, the format list, a directory version, a reported digest, the deployment revision, the reconciler
-  service's build, the change's code or a process binding before step 13 is signed takes this step again,
+  digest, the format list, a directory version, a reported digest, the deployment revision, the reconciler service's build and each reconciler executable its deployment can start, the change's code or a process binding before step 13 is signed takes this step again,
   and step 13 decides on the new records;
   an entry whose digest and set are unchanged keeps
   its comparison with its artifact, and a digest a zone host may still report keeps its comparison with the
@@ -521,7 +520,7 @@ and approvals.
   ([RB-wave](RB-wave.md) step 2) or a `Rollback` ([RB-rollback](RB-rollback.md) step 2), after the decision as
   before it, and no other release. The proof that the release id, target digest and format list each such send
   carries, and the deployment revision, the listed hosts, their reported digests, their processes' builds,
-  the build each supervisor would start and the reconciler service's build at that send, are the ones this step read: `TBD - BLOCKS EXECUTION` (the
+  the build each supervisor would start, the reconciler service's build and each reconciler executable its deployment can start at that send, are the ones this step read: `TBD - BLOCKS EXECUTION` (the
   authorization names the target digest alone,
   `Authorization` in `failover/rollout/gate.rs`, and a gate binds a release id to its whole descriptor only while
   that release is installed). A release whose every entry matches lifts no other step's block.
@@ -538,8 +537,7 @@ and approvals.
   A new release id, target digest or whole format list needs
   its own format comparison record. Reuse an entry's artifact comparison only when both the digest and listed
   set are unchanged.
-  When the deployment revision, listed hosts, reported digests, process builds, the build a supervisor would
-  start or the reconciler service's build change, repeat the deployment and compatibility checks, the
+  When the deployment revision, listed hosts, reported digests, process builds, the build a supervisor would start, the reconciler service's build or a reconciler executable its deployment can start change, repeat the deployment and compatibility checks, the
   reconciler's comparison among them, before the send, the `Resume` or the move.
   Part-way through a wave a host can run the
   target in one process and an earlier build in another. A send of the descriptor that the controller's
@@ -581,8 +579,7 @@ and approvals.
   that counts for a send is the last one, made for the command about to be queued, behind the sending step's
   reads of its two history lists and behind any return to its step 1.
   It counts only with the controller's evidence that the deployment revision, listed hosts, reported
-  digests, process builds, the build each supervisor would start and the reconciler service's build, as it
-  checked them, hold through the tick that decides the queued command, apart from a process's move to the
+  digests, process builds, the build each supervisor would start, the reconciler service's build and each reconciler executable its deployment can start, as it checked them, hold through the tick that decides the queued command, apart from a process's move to the
   release's target that the deployment evidence admits: `TBD - BLOCKS EXECUTION`.
   Where that evidence cannot be
   shown, withhold the send. A move of a host outside the gate is no command: its last deployment check is

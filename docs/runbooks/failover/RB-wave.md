@@ -250,7 +250,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Action:** before any send, apply step 1's format comparison record check to the release this send carries
   and, where the rollout relies on a planned rollback, to that rollback's release against its own record, with step 1's comparison of the rollback's target with each build the `Start` leaves in service, made again with the last deployment check below on the deployment as then read.
   Confirm that the current deployment revision, listed hosts, reported digests, process builds, the build
-  each supervisor would start , the build of this zone's reconciler service and each reconciler executable its deployment can start match the deployment evidence of RB-activation step 11: `TBD - BLOCKS EXECUTION`. The
+  each supervisor would start, the build of this zone's reconciler service and each reconciler executable its deployment can start match the deployment evidence of RB-activation step 11: `TBD - BLOCKS EXECUTION`. The
   process builds are those of every process that evidence binds on a listed host: the report-sealing process,
   each owner process and each other process that reads or writes a format family, with no such process running
   beyond those it binds. Where they differ from that evidence,
@@ -542,7 +542,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   list, and while the wave stood halted a build that declares writes of volume format 4 can have run against the
   store, or one that declares writes of recovery block version `0x8005` attached a device of the zone. That
   read takes in every stored shard record, listed and read again as step 1 states, with step 1's stop on retained shard format 4
-  applied to the installed release's target and to the reconciler read ranges RB-activation step 11 names, or RB-rollback step 1's applied to the earlier artifact and to those ranges: a record
+  applied to the installed release's target, or RB-rollback step 1's applied to the earlier artifact, and in either case to the reconciler read ranges RB-activation step 11 names: a record
   or a format that cannot be read counts as a list that cannot be read, and that stop as a stop on a list.
   The stop below applies in two cases and in no other: that read could not read a list or met a stop, or an
   abandoned restart of the installed wave holds none of the proofs of [RB-emergency-stop](RB-emergency-stop.md)
