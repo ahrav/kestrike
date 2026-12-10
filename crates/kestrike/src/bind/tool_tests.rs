@@ -393,7 +393,7 @@ fn thread_filters() -> u64 {
 /// The `pidfd_open`, `pidfd_send_signal` and `getdents64` rows use
 /// `MATCHED` as the errno for an exact [`answer_words`] match. The `kcmp`
 /// row uses 0.
-const MATCHED: libc::c_int = libc::EDOM;
+pub(crate) const MATCHED: libc::c_int = libc::EDOM;
 
 /// The error number an [`answer_words`] filter gives a call of its number
 /// with any word that differs.
@@ -406,7 +406,7 @@ const UNMATCHED: libc::c_int = libc::ERANGE;
 /// words it reports errno [`UNMATCHED`]. The filter returns
 /// `SECCOMP_RET_ALLOW` for other system call numbers. The install raises
 /// this thread's count of filters by one, or the row fails.
-fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: libc::c_int) {
+pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: libc::c_int) {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt: 0,
@@ -477,7 +477,9 @@ unsafe fn assert_unmatched(call: libc::c_long, mut words: [tool::Word; 6]) {
     assert_eq!(error.raw_os_error(), Some(UNMATCHED), "{error}");
 }
 
-fn on_own_thread(name: &str, row: fn()) {
+/// Runs `row` on a new thread named `name` and resumes its panic on the
+/// caller. A filter `row` installs ends with that thread.
+pub(crate) fn on_own_thread(name: &str, row: fn()) {
     thread::Builder::new()
         .name(name.to_owned())
         .spawn(row)
