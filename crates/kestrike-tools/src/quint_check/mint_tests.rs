@@ -1,4 +1,5 @@
-//! `mint_recorded.json` records the expected cases, texts and commands from the mint family's Python module.
+//! `mint_recorded.json` records the mint family's cases from its Python module and, for each case, its
+//! argv and each input text's file name and SHA-256 digest.
 //! Each `strays` row stores a mutant row outside its form and the refusal it gets.
 
 use std::ffi::OsStr;
@@ -37,6 +38,11 @@ fn generated() -> Vec<Case> {
     cases
 }
 
+fn named(name: &str) -> Case {
+    let found = generated().into_iter().find(|c| c.fields().name == name);
+    found.unwrap_or_else(|| panic!("the mint family lists {name}"))
+}
+
 fn mint_dispatch() -> Dispatch {
     let entry = DISPATCH.0.iter().find(|(name, _)| *name == "mint").unwrap();
     Dispatch(std::slice::from_ref(entry))
@@ -51,11 +57,6 @@ fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_an
 #[test]
 fn each_argv_takes_the_given_executable_directory_and_port() {
     probe_unbound_argv(DOCUMENT, "mint");
-}
-
-#[test]
-fn an_ordinary_replay_reads_the_model() {
-    probe_unbound_replay("mint");
 }
 
 #[test]
@@ -195,15 +196,16 @@ fn a_mutant_row_outside_its_form_refuses_by_name() {
         },
     ] {
         let cases = with_stray(stray("InDomain", BINDS, search)).unwrap();
-        assert_eq!(cases.len(), 42);
-        assert_eq!(cases[41].fields().name, "mint-mutant-stray");
+        assert_eq!(cases.len(), generated().len() + 1);
+        assert_eq!(cases.last().unwrap().fields().name, "mint-mutant-stray");
     }
 }
 
 #[test]
 fn the_model_copy_takes_each_mutation_target_once_and_reads_strict_utf8() {
     let root = Scratch::new("mint-inputs");
-    let mut f = generated()[40].fields().clone();
+    let last = MUTANTS.last().unwrap().name;
+    let mut f = named(last).fields().clone();
     f.mutations = vec![("X".into(), "Y".into())];
     let case = Case::try_from(f).unwrap();
     let missing = DISPATCH.inputs(&case, &root.0).unwrap_err().to_string();
@@ -253,7 +255,7 @@ fn the_model_copy_takes_each_mutation_target_once_and_reads_strict_utf8() {
 
 #[test]
 fn a_verify_argv_requires_the_cases_invariant() {
-    let mut f = generated()[1].fields().clone();
+    let mut f = named("mint-safety").fields().clone();
     f.command = Command::Simulate;
     let quint = OsStr::new("quint");
     let dir = Path::new("/evidence");
@@ -311,12 +313,5 @@ fn the_witnesses_are_the_model_lines_of_the_pattern_in_file_order() {
 
 #[test]
 fn a_replay_of_a_mint_case_takes_the_input_texts_of_its_tlc_twin() {
-    let tlc = generated()[1].clone();
-    let mut f = tlc.fields().clone();
-    f.command = Command::Replay;
-    let replay = Case::try_from(f).unwrap();
-    assert_eq!(
-        DISPATCH.inputs(&replay, &source()).unwrap(),
-        DISPATCH.inputs(&tlc, &source()).unwrap()
-    );
+    probe_unbound_replay("mint");
 }

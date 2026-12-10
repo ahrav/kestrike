@@ -1,13 +1,14 @@
-//! `read_recorded.json` defines the expected case order, input texts and argv for the `read` family.
+//! `read_recorded.json` holds the `read` family's cases in order and, for each case, its argv and each
+//! input text's file name and SHA-256 digest.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
-use super::super::case_tests::{array, object, text};
+use super::super::case_tests::{object, pairs, text};
 use super::super::forms_tests::{probe_unbound_argv, probe_unbound_replay};
 use super::super::recorded_tests::{self, control};
-use super::super::{CaseFields, Command, DISPATCH, InputTexts};
+use super::super::{CaseFields, Command, DISPATCH};
 use super::*;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
@@ -17,18 +18,6 @@ const DOCUMENT: &str = include_str!("read_recorded.json");
 
 fn rows(member: &str) -> Vec<Value> {
     recorded_tests::rows(DOCUMENT, member).unwrap()
-}
-
-fn pairs(value: &Value) -> InputTexts {
-    array(value)
-        .iter()
-        .map(|pair| {
-            let [name, text_] = array(pair) else {
-                panic!("an input is a name and a text: {pair:?}")
-            };
-            (text(name).to_owned(), text(text_).to_owned())
-        })
-        .collect()
 }
 
 fn family_case(name: &str) -> Case {

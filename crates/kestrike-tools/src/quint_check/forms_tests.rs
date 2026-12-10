@@ -502,14 +502,14 @@ pub(super) fn probe_unbound_argv(document: &str, name: &str) {
         .unwrap();
     let inputs = recorded_tests::rows(document, "inputs").unwrap();
     let loaded = super::DISPATCH.load_cases(&checkout_quint()).unwrap();
-    let cases: Vec<_> = loaded
-        .cases()
+    let cases: Vec<Case> = recorded_tests::rows(document, "cases")
+        .unwrap()
         .iter()
-        .filter(|c| c.fields().family == name)
+        .map(|row| Case::try_from(super::case_tests::fields(row)).unwrap())
         .collect();
     assert_eq!(cases.len(), inputs.len(), "{name}");
     let (program, directory) = (OsStr::new("/opt/q"), Path::new("/run/x"));
-    for (case, row) in cases.into_iter().zip(&inputs) {
+    for (case, row) in cases.iter().zip(&inputs) {
         let n = &case.fields().name;
         assert_eq!(text(object(row).get("name").unwrap()), n, "{name}");
         let recorded = array(object(row).get("argv").unwrap());
