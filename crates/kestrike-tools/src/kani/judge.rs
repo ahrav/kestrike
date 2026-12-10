@@ -381,7 +381,7 @@ fn report(outcome: &Outcome, profile: Option<&str>) -> Value {
     Value::Object(report)
 }
 
-/// `receipt` builds the receipt `scripts/verify-receipts.py credit --receipt` reads for the
+/// `receipt` builds the receipt the tool `verify-receipts credit --receipt` reads for the
 /// outcome, with the profile as its module.
 ///
 /// # Errors

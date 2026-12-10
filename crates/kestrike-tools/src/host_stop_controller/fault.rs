@@ -119,27 +119,7 @@ impl Fault {
     }
 }
 
-/// The class name Python 3 gives an `OSError` of the error number `code`: the subclass its fixed
-/// table maps the number to, else `OSError`.
-pub(crate) fn os_error_class(code: i32) -> &'static str {
-    match code {
-        libc::EAGAIN | libc::EALREADY | libc::EINPROGRESS => "BlockingIOError",
-        libc::ECHILD => "ChildProcessError",
-        libc::EPIPE | libc::ESHUTDOWN => "BrokenPipeError",
-        libc::ECONNABORTED => "ConnectionAbortedError",
-        libc::ECONNREFUSED => "ConnectionRefusedError",
-        libc::ECONNRESET => "ConnectionResetError",
-        libc::EEXIST => "FileExistsError",
-        libc::ENOENT => "FileNotFoundError",
-        libc::EISDIR => "IsADirectoryError",
-        libc::ENOTDIR => "NotADirectoryError",
-        libc::EINTR => "InterruptedError",
-        libc::EACCES | libc::EPERM => "PermissionError",
-        libc::ESRCH => "ProcessLookupError",
-        libc::ETIMEDOUT => "TimeoutError",
-        _ => "OSError",
-    }
-}
+pub(crate) use crate::python::os_error_class;
 
 /// How a step ends early: a refusal, with whether `injection/` may stand after it; a cause of the
 /// abort path; a signal the record raised; a failed call; or an unforeseen failure.

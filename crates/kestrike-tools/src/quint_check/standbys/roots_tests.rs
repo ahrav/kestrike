@@ -7,7 +7,6 @@ use crate::quint_check::case_tests::{
 };
 use crate::quint_check::recorded_tests::{blobs, rows};
 use crate::quint_check::{Case, Depth, Mutant, Projection, Settings, projection_cases};
-use crate::red_green::tree::blob_id;
 
 const RECORDED: &str = include_str!("roots_recorded.json");
 
@@ -235,8 +234,8 @@ fn builders(name: &str) -> Vec<Object> {
 }
 
 #[test]
-fn the_recording_names_the_trees_family_module_by_its_blob() {
-    let family = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py"));
+fn the_roots_recording_names_the_writers_family_blob() {
+    let family = super::recorded_family_blob();
     assert_eq!(
         blobs(RECORDED).unwrap(),
         [("quint/standbys_check.py".to_owned(), family)]

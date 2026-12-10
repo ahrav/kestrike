@@ -18,9 +18,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 use crate::verus::command::command;
-use crate::verus::command::tests::{
-    CUT, at, bytes, committed_blob, count, items, members, script_blob, utf8,
-};
+use crate::verus::command::tests::{at, bytes, committed_blob, count, items, members, utf8};
 use crate::verus::declaration::source_names;
 
 /// The commit whose scripts the recorder ran to write the rows.
@@ -593,25 +591,14 @@ fn the_document_names_its_recording_and_each_stated_difference() {
     );
 }
 
-/// Each recorded blob is the blob of its path at the commit the head names. While
-/// `scripts/judge-verus.py` stands, `scripts/judge-rc11.py` stands too, with the blob the document's
-/// head names.
+/// Each recorded blob is the blob of its path at the commit the head names.
 #[test]
-fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
+fn each_recorded_script_is_the_recorded_commit_s_script() {
     let scripts = members(at(head(), "scripts"));
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert!(top.join("scripts").is_dir());
-    let mut present = Vec::new();
     for script in SCRIPTS {
         let committed = committed_blob(utf8(at(head(), "commit")), script);
         assert_eq!(committed, utf8(at(scripts, script)), "{script}");
-        let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
-        if let Some(blob) = blob.as_ref().filter(|_| script != CUT) {
-            assert_eq!(blob, utf8(at(scripts, script)), "{script}");
-        }
-        present.push(blob.is_some());
     }
-    assert!(!present[0] || present[1], "{SCRIPTS:?}: {present:?}");
 }
 
 /// `digested` takes the declaration's digest from the bytes its `Document` holds, and `trusted` and

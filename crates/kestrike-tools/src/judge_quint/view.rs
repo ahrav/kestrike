@@ -1,106 +1,73 @@
-//! [`ServedView`] is the judge's [`RunnerView`] over the runner's child process of
-//! [`Served`]: each answer about a case comes from `quint/check.py`, loaded once by that child.
+//! `NativeView` adapts case declarations and verdicts to receipt judgment.
 
-use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::result::RunnerView;
-use crate::environ::Environ;
 use crate::genmc::refusal::Error;
 use crate::json::{Integer, Object, Value};
-use crate::quint_check::Case;
-use crate::quint_check::served::Served;
+use crate::quint_check::{
+    Case, DISPATCH, LoadedCases, REPLAY_TRACES, Refusal, Refused, SessionModel, judge, read_model,
+    session, session_argv,
+};
 use crate::text::Text;
 
-pub struct ServedView {
-    served: RefCell<Served>,
-    /// The last answer of the child's `case` word, under its case's name, which `constants` and
-    /// `replays` both read.
-    last: RefCell<Option<(String, Object)>>,
+pub(super) struct NativeView {
+    source: PathBuf,
+    loaded: Result<LoadedCases<'static>, Refusal>,
+    session: SessionModel,
     constants: Value,
-    replay_traces: u64,
-    replay_actions: Vec<String>,
-    samples: String,
-    witnesses: Vec<String>,
 }
 
-fn shaped(what: &str) -> Error {
-    Error::Type(format!("the runner's {what} has another form"))
-}
-
-fn strings(value: Option<&Value>, what: &str) -> Result<Vec<String>, Error> {
-    let Some(Value::Array(items)) = value else {
-        return Err(shaped(what));
-    };
-    items
-        .iter()
-        .map(|item| match item {
-            Value::String(text) => text.to_str().map(str::to_owned).ok_or_else(|| shaped(what)),
-            _ => Err(shaped(what)),
-        })
-        .collect()
-}
-
-impl ServedView {
-    /// `start` starts the runner's child for the checkout at `top` with `environ` and reads the
-    /// runner's constants from it.
-    ///
-    /// # Errors
-    ///
-    /// `start` returns the errors of [`Served::start`] and of the child's answer, and
-    /// [`Error::Type`] for constants of another form than the judge reads: `CONSTANTS` of any
-    /// value, `REPLAY_TRACES` an integer that fits `u64`, `SAMPLES` a text, and `REPLAY_ACTIONS`
-    /// and `WITNESSES` arrays of texts.
-    pub fn start(top: &Path, environ: &Environ) -> Result<Self, Error> {
-        let mut served = Served::start(top, environ)?;
-        let Value::Object(mut answer) = served.constants()? else {
-            return Err(shaped("constants"));
+impl NativeView {
+    pub(super) fn load(top: &Path) -> Result<Self, Error> {
+        let source = top.join("quint");
+        let value = |refusal: crate::quint_check::Refusal| Error::Value(refusal.to_string());
+        let loaded = DISPATCH.load_cases(&source);
+        let session = match &loaded {
+            Ok(loaded) => {
+                let model = loaded
+                    .model("session")
+                    .ok_or_else(|| Error::Value("the load holds no session model".into()))?;
+                SessionModel::new(model).map_err(value)?
+            }
+            Err(_) => {
+                let model = read_model(&source.join("session.qnt")).map_err(value)?;
+                SessionModel::new(&model).map_err(value)?
+            }
         };
-        let replay_traces = match answer.get("REPLAY_TRACES") {
-            Some(Value::Integer(count)) => count
-                .to_string()
-                .parse()
-                .map_err(|_| shaped("REPLAY_TRACES"))?,
-            _ => return Err(shaped("REPLAY_TRACES")),
-        };
-        let samples = match answer.get("SAMPLES") {
-            Some(Value::String(text)) => text.to_string(),
-            _ => return Err(shaped("SAMPLES")),
-        };
+        let constants = Value::Object(object(session::CONSTANTS.iter().copied()));
         Ok(Self {
-            replay_traces,
-            replay_actions: strings(answer.get("REPLAY_ACTIONS"), "REPLAY_ACTIONS")?,
-            samples,
-            witnesses: strings(answer.get("WITNESSES"), "WITNESSES")?,
-            constants: answer
-                .remove("CONSTANTS")
-                .ok_or_else(|| shaped("CONSTANTS"))?,
-            served: RefCell::new(served),
-            last: RefCell::new(None),
+            source,
+            loaded,
+            session,
+            constants,
         })
     }
 
-    /// The runner's `CONSTANTS`, which a receipt's bounds hold.
-    pub fn runner_constants(&self) -> &Value {
+    pub(super) fn cases(&self) -> Result<&[Case], Error> {
+        Ok(self.listed()?.cases())
+    }
+
+    fn listed(&self) -> Result<&LoadedCases<'static>, Error> {
+        self.loaded
+            .as_ref()
+            .map_err(|refusal| Error::Value(refusal.to_string()))
+    }
+
+    pub(super) fn runner_constants(&self) -> &Value {
         &self.constants
     }
-
-    fn case(&self, case: &Case) -> Result<Object, Error> {
-        let name = case.fields().name.as_str();
-        if let Some((held, answer)) = &*self.last.borrow()
-            && held == name
-        {
-            return Ok(answer.clone());
-        }
-        let Value::Object(answer) = self.served.borrow_mut().case(name)? else {
-            return Err(shaped("answer for a case"));
-        };
-        *self.last.borrow_mut() = Some((name.to_owned(), answer.clone()));
-        Ok(answer)
-    }
 }
 
-impl RunnerView for ServedView {
+fn object<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Object {
+    let mut result = Object::new();
+    for (key, value) in pairs {
+        result.insert(key, Value::String(value.into()));
+    }
+    result
+}
+
+impl RunnerView for NativeView {
     fn command(
         &self,
         case: &Case,
@@ -108,76 +75,59 @@ impl RunnerView for ServedView {
         directory: &Path,
         port: Option<u16>,
     ) -> Result<Vec<Text>, Error> {
-        let answer = self.served.borrow_mut().command(
-            &case.fields().name,
-            &Text::from_os(quint.as_os_str()),
-            &Text::from_os(directory.as_os_str()),
-            port,
-        )?;
-        let Value::Array(words) = answer else {
-            return Err(shaped("command"));
-        };
-        words
-            .into_iter()
-            .map(|word| match word {
-                Value::String(word) => Ok(word),
-                _ => Err(shaped("command")),
-            })
-            .collect()
+        let words = self
+            .listed()?
+            .command(case, quint.as_os_str(), directory, port)
+            .map_err(|refusal| Error::Value(refusal.to_string()))?;
+        Ok(words.iter().map(|word| Text::from_os(word)).collect())
     }
 
     fn inputs(&self, case: &Case) -> Result<Vec<(String, String)>, Error> {
-        let answer = self.served.borrow_mut().inputs(&case.fields().name)?;
-        let Value::Array(pairs) = answer else {
-            return Err(shaped("inputs"));
-        };
-        pairs
-            .iter()
-            .map(|pair| match strings(Some(pair), "inputs")?.as_slice() {
-                [name, text] => Ok((name.clone(), text.clone())),
-                _ => Err(shaped("inputs")),
-            })
-            .collect()
+        DISPATCH
+            .inputs(case, &self.source)
+            .map_err(|refusal| Error::Value(refusal.to_string()))
     }
 
     fn judge(&self, case: &Case, log: &str, returncode: &Integer) -> Result<Object, Error> {
-        match self
-            .served
-            .borrow_mut()
-            .judge(&case.fields().name, log, returncode)?
-        {
-            Value::Object(facts) => Ok(facts),
-            _ => Err(shaped("facts")),
-        }
+        let status = Value::Integer(returncode.clone());
+        judge(&DISPATCH, case, log, &status, &self.session).map_err(|error| match error {
+            Refused::Mismatch(text) | Refused::Incomplete(text) => Error::Runtime(text),
+            Refused::Value(text) => Error::Value(text),
+            Refused::Key(text) => Error::Key(text),
+        })
     }
 
     fn constants(&self, case: &Case) -> Result<Object, Error> {
-        match self.case(case)?.remove("constants") {
-            Some(Value::Object(constants)) => Ok(constants),
-            _ => Err(shaped("constants of a case")),
-        }
+        let settings = DISPATCH
+            .constants(case)
+            .map_err(|refusal| Error::Value(refusal.to_string()))?;
+        Ok(object(
+            settings
+                .entries()
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        ))
     }
-
     fn replays(&self, case: &Case) -> Result<bool, Error> {
-        match self.case(case)?.get("replays") {
-            Some(Value::Bool(replays)) => Ok(*replays),
-            _ => Err(shaped("answer for a case")),
-        }
+        DISPATCH
+            .replay_steps(case)
+            .map(|steps| steps.is_some())
+            .map_err(|refusal| Error::Value(refusal.to_string()))
     }
 
     fn replay_traces(&self) -> u64 {
-        self.replay_traces
+        REPLAY_TRACES
     }
 
     fn replay_actions(&self) -> Vec<String> {
-        self.replay_actions.clone()
+        self.session.actions().to_vec()
     }
 
     fn samples(&self) -> String {
-        self.samples.clone()
+        session_argv::SAMPLES.into()
     }
 
     fn witnesses(&self) -> Vec<String> {
-        self.witnesses.clone()
+        self.session.witnesses().to_vec()
     }
 }
