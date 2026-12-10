@@ -3675,10 +3675,10 @@ fn a_book_one_byte_short_of_a_row_s_room_sends_no_request_in_fill_and_in_check()
     let first = pattern.acts()[0];
     let len = MAX_LEDGER - row(first.key, first.version, COUNTED);
     let mut counted = Counted(0);
-    let mut short = Book::unlocked(file(), KEYS, len + 1);
+    let mut short = Book::unlocked(file(), &path, KEYS, len + 1);
     let sent = super::exercise::filled(&mut counted, &mut short, COUNTED, &pattern);
     assert_eq!((sent, counted.0), (size.clone(), 0));
-    let mut exact = Book::unlocked(file(), KEYS, len);
+    let mut exact = Book::unlocked(file(), &path, KEYS, len);
     let sent = super::exercise::filled(&mut counted, &mut exact, COUNTED, &pattern);
     assert_eq!(
         (sent, counted.0),
@@ -3705,7 +3705,7 @@ fn a_book_one_byte_short_of_a_row_s_room_sends_no_request_in_fill_and_in_check()
             .unwrap();
         let version = filled(&ledger, key).unwrap();
         let len = MAX_LEDGER - row(key, version, noted.session.unwrap()) + 1;
-        let mut short = Book::unlocked(file(), KEYS, len);
+        let mut short = Book::unlocked(file(), &path, KEYS, len);
         let scene = Scene {
             pattern: &pattern,
             open: &noted,

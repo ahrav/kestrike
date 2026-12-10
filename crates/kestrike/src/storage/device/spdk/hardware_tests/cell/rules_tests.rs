@@ -974,7 +974,7 @@ fn the_ledger_has_one_writer_and_refuses_what_its_reader_refuses() {
         .write(true)
         .open("/dev/full")
         .unwrap();
-    let mut book = Book::unlocked(full, 12, 0);
+    let mut book = Book::unlocked(full, std::path::Path::new("/dev/full"), 12, 0);
     let first = book.append(Op::Fill, 3, 1, 4294967298).unwrap_err();
     let second = book.append(Op::Fill, 3, 1, 4294967297).unwrap_err();
     assert!(!first.contains("earlier"), "{first}");

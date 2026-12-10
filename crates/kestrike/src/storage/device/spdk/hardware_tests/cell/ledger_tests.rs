@@ -5,8 +5,8 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use super::binding::{RecordStep, SCRIPT, Script, Scripted, spawn_quiet};
 use super::ledger::{
     BOUNDS, Book, Bounds, CHANGED, FAILED_SYNCS, FAULT, Fault, Header, LEDGER, LEFT, LINKED,
-    Ledger, MAX_LEDGER, MEMORY, MOVED, REPAIR_SYNCS, SCANNED, TAKEN, Unread, WRITTEN, lock_refusal,
-    refusal, streamed,
+    Ledger, MAX_LEDGER, MEMORY, MOVED, RENAMED, REPAIR_SYNCS, SCANNED, TAKEN, Unread, WRITTEN,
+    lock_refusal, refusal, streamed,
 };
 use super::ops::Op;
 use super::owner_tests::{Scratch, scripted};
@@ -203,11 +203,11 @@ fn an_append_past_the_size_cap_is_refused_ahead_of_any_write() {
             .open(&path)
             .unwrap()
     };
-    let mut book = Book::unlocked(file(), 12, MAX_LEDGER - 10);
+    let mut book = Book::unlocked(file(), &path, 12, MAX_LEDGER - 10);
     let refused = book.append(Op::Fill, 3, 1, SESSION).unwrap_err();
     assert!(refused.contains("past its size"), "{refused}");
     assert_eq!(std::fs::read(&path).unwrap(), b"");
-    let mut book = Book::unlocked(file(), 12, MAX_LEDGER - 100);
+    let mut book = Book::unlocked(file(), &path, 12, MAX_LEDGER - 100);
     assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
     assert!(
         book.append(Op::Fill, 3, 1, SESSION)
@@ -315,7 +315,7 @@ fn an_append_that_fits_the_cap_exactly_lands_and_one_byte_over_is_refused() {
         session: SESSION,
     };
     let row = serde_json::to_string(&line).unwrap().len() as u64 + 1;
-    let mut over = Book::unlocked(file(), 12, MAX_LEDGER - row + 1);
+    let mut over = Book::unlocked(file(), &path, 12, MAX_LEDGER - row + 1);
     assert!(over.append(Op::Fill, 3, 1, SESSION).is_err());
     assert_eq!(
         std::fs::read(&path).unwrap(),
@@ -328,7 +328,7 @@ fn an_append_that_fits_the_cap_exactly_lands_and_one_byte_over_is_refused() {
             .ok(),
         None
     );
-    let mut exact = Book::unlocked(file(), 12, MAX_LEDGER - row);
+    let mut exact = Book::unlocked(file(), &path, 12, MAX_LEDGER - row);
     assert_eq!(exact.append(Op::Fill, 3, 1, SESSION).unwrap(), line);
     assert_eq!(std::fs::read(&path).unwrap().len() as u64, row);
 }
@@ -354,9 +354,9 @@ fn a_books_room_for_a_row_is_read_with_the_ledgers_bytes_unchanged() {
     };
     let row = serde_json::to_string(&line).unwrap().len() as u64 + 1;
     let size = "the line would take the ledger past its size";
-    let short = Book::unlocked(file(), 12, MAX_LEDGER - row + 1);
+    let short = Book::unlocked(file(), &path, 12, MAX_LEDGER - row + 1);
     assert_eq!(short.room(Op::Fill, 3, 1, SESSION), Err(size.to_owned()));
-    let mut exact = Book::unlocked(file(), 12, MAX_LEDGER - row);
+    let mut exact = Book::unlocked(file(), &path, 12, MAX_LEDGER - row);
     assert_eq!(exact.room(Op::Fill, 3, 1, SESSION), Ok(()));
     assert_eq!(
         std::fs::read(&path).unwrap(),
@@ -371,7 +371,7 @@ fn a_books_room_for_a_row_is_read_with_the_ledgers_bytes_unchanged() {
     assert_eq!(exact.room(Op::Fill, 3, 1, SESSION), Err(size.to_owned()));
     assert_eq!(std::fs::read(&path).unwrap().len() as u64, row);
 
-    let mut roomy = Book::unlocked(file(), 12, row);
+    let mut roomy = Book::unlocked(file(), &path, 12, row);
     assert_eq!(roomy.append(Op::Fill, 4, 1, SESSION + 2).unwrap().seq, 0);
     assert_eq!(roomy.room(Op::Fill, 5, 1, SESSION + 2), Ok(()));
     let lower = roomy.room(Op::Fill, 5, 1, SESSION).unwrap_err();
@@ -823,6 +823,63 @@ fn an_alias_linked_under_a_held_book_refuses_room_and_append_until_its_removal()
         ledger.lines.is_empty(),
         "the replacement is a ledger of its own"
     );
+}
+
+#[test]
+fn a_held_book_refuses_room_and_append_while_the_ledgers_name_holds_another_entry_or_none() {
+    let _quiet = spawn_quiet();
+    for takes in [
+        "another file",
+        "a symbolic link to the held file",
+        "no entry",
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(LEDGER);
+        let mut book = Book::create(&dir, &header()).unwrap();
+        assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+        let standing = std::fs::read(&path).unwrap();
+        let moved = linked_beside(&scratch);
+        std::fs::rename(&path, &moved).unwrap();
+        let replacement = format!("{}\n", serde_json::to_string(&header()).unwrap());
+        match takes {
+            "another file" => std::fs::write(&path, &replacement).unwrap(),
+            "no entry" => {}
+            _ => std::os::unix::fs::symlink(&moved, &path).unwrap(),
+        }
+        let held = std::fs::metadata(&moved).unwrap();
+        assert_eq!(held.nlink(), 1, "{takes}: the held file keeps one name");
+        assert_eq!(
+            book.room(Op::Fill, 4, 1, SESSION),
+            Err(RENAMED.to_owned()),
+            "{takes}"
+        );
+        assert_eq!(
+            book.append(Op::Fill, 4, 1, SESSION),
+            Err(RENAMED.to_owned()),
+            "{takes}"
+        );
+        assert_eq!(
+            std::fs::read(&moved).unwrap(),
+            standing,
+            "{takes}: the refusal writes nothing through the held descriptor"
+        );
+        match takes {
+            "another file" => assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement),
+            "no entry" => assert!(listed(&dir).is_empty(), "no name is made"),
+            _ => assert_eq!(std::fs::read_link(&path).unwrap(), moved),
+        }
+        std::fs::rename(&moved, &path).unwrap();
+        assert_eq!(book.room(Op::Fill, 4, 1, SESSION), Ok(()), "{takes}");
+        assert_eq!(
+            book.append(Op::Fill, 4, 1, SESSION).unwrap().seq,
+            1,
+            "{takes}: the refusal leaves the book usable once its file holds the name again"
+        );
+        let appended = std::fs::read(&path).unwrap();
+        assert!(appended.starts_with(&standing) && appended.len() > standing.len());
+    }
 }
 
 #[test]
@@ -1323,6 +1380,47 @@ fn an_open_counts_the_links_of_the_file_it_holds_where_another_file_takes_the_le
         assert_eq!(std::fs::read(name).unwrap(), torn, "the tail stands");
     }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement);
+}
+
+#[test]
+fn an_open_refuses_a_ledger_moved_from_its_name_behind_its_read_and_leaves_its_torn_tail() {
+    let _quiet = spawn_quiet();
+    for takes in ["another file", "no entry"] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(LEDGER);
+        let (_, torn) = torn_behind_one_row(&dir);
+        let (names, fresh, replacement) = two_names_and_a_file_for_the_ledgers_name(&scratch);
+        let (from, moved, other) = (path.clone(), names[0].clone(), fresh.clone());
+        let hook: Box<dyn FnOnce()> = Box::new(move || {
+            std::fs::rename(&from, &moved).unwrap();
+            if takes == "another file" {
+                std::fs::rename(&other, &from).unwrap();
+            }
+        });
+        SCANNED.set(Some(hook));
+        REPAIR_SYNCS.set(0);
+        let (opened, steps) = steps_of(vec![], || Book::open(&dir, &header()).map(drop));
+        assert!(
+            SCANNED.take().is_none(),
+            "{takes}: the open ran the exchange"
+        );
+        let held = std::fs::metadata(&names[0]).unwrap();
+        assert_eq!(held.nlink(), 1, "{takes}: the held file keeps one name");
+        assert_eq!(opened, Err(RENAMED.to_owned()), "{takes}");
+        assert_eq!(
+            std::fs::read(&names[0]).unwrap(),
+            torn,
+            "{takes}: the tail stands"
+        );
+        assert_eq!(REPAIR_SYNCS.get(), 0, "{takes}: no file sync");
+        assert!(steps.is_empty(), "{takes}: no directory sync: {steps:?}");
+        match takes {
+            "another file" => assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement),
+            _ => assert!(listed(&dir).is_empty(), "no name is made"),
+        }
+    }
 }
 
 #[test]
