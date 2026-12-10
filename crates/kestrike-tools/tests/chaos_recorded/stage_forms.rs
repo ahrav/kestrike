@@ -8,7 +8,7 @@ use kestrike_tools::json::{self, Object, Value};
 
 use super::super::judges::now;
 use super::super::limits::{AddressSpace, compare, eligible, environment};
-use super::super::support::{Document, document, object, text_of};
+use super::super::support::{COMMIT, Document, PYTHON, document, object, text_of};
 use super::{CASES, NAME, TEMPLATE, listed, row};
 
 const PREFIX: &str = "cluster-stale-read.ks-cluster-link-faults.0001-sound.";
@@ -102,7 +102,17 @@ fn the_built_validity_judge_files_the_recorded_retry_receipt_under_the_script_li
     .unwrap() else {
         panic!("the recording is an object")
     };
+    assert_eq!(text_of(&oracle, "commit"), COMMIT);
+    assert_eq!(text_of(&oracle, "python"), PYTHON);
     assert_eq!(oracle.get("script"), row.get("tool"));
+    assert_eq!(
+        oracle.get("limit_bytes"),
+        Some(&super::integer(409_600_000))
+    );
+    assert_eq!(
+        super::member(&row, &["start", "address_space"]),
+        &super::integer(400_000)
+    );
     let Some(Value::Array(edits)) = row.get_mut("edits") else {
         panic!("the row holds edits")
     };
