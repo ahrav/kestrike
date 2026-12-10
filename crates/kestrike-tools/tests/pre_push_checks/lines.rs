@@ -5,11 +5,12 @@ use std::ffi::OsString;
 
 use kestrike_tools::hook::{Check, Failure, Plan};
 
+use super::push::{ADMISSION, ARGUMENTS};
 use super::repository::{Repository, STUB, ZERO, child, id};
+use super::sent::tracks_an_unrelated_root;
 
-/// `fixture` is the self-test's base: the selection, admission and reconciliation scripts as stubs, a
-/// Verus inventory that names `crates/v.rs`, a plain Rust file and the test inventory, with
-/// `origin/main` at that commit.
+/// `fixture` is the self-test's base: the receipt verifier's argument rules, a Verus inventory that
+/// names `crates/v.rs`, a plain Rust file and the test inventory, with `origin/main` at that commit.
 pub fn fixture(name: &str) -> (Repository, String) {
     based(Repository::new(name))
 }
@@ -17,8 +18,7 @@ pub fn fixture(name: &str) -> (Repository, String) {
 /// `based` commits the self-test's base in `repository` and puts `origin/main` at it.
 fn based(repository: Repository) -> (Repository, String) {
     let base = repository.commit(&[
-        ("scripts/test-select-tests.py", STUB),
-        ("scripts/verify-receipts.py", STUB),
+        (ADMISSION, ARGUMENTS),
         ("scripts/judge-verus.py", STUB),
         (
             "verification/verus/inventory.json",
@@ -202,6 +202,7 @@ fn a_ref_without_a_comparison_base_prints_the_skipped_scan_and_runs_every_check(
     }
     let (repository, _) = fixture("no-base");
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     let head = repository.commit(&[(
         "crates/plain.rs",
         "#[test]\n#[ignore = \"slow\"]\nfn churn() {}\n",
@@ -649,10 +650,15 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
     let traced = std::fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = traced
         .lines()
-        .filter(|line| line.contains("cat-file") && line.contains(" -e "))
+        .filter(|line| line.contains("trace: built-in: git "))
         .collect();
+    let named = |verb: &str, name: &str| {
+        lookups
+            .iter()
+            .any(|line| line.contains(verb) && line.contains(name))
+    };
     assert!(
-        lookups.iter().any(|line| line.contains("^{commit}")),
+        named("cat-file -e", "^{commit}") && named("ls-tree", "verification/models/links.json"),
         "{traced}"
     );
     assert!(
@@ -695,6 +701,7 @@ fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts(
         let head = repository.commit(&[(edited, "edited\n")]);
         if !based {
             repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| repository.git(args));
         }
         let trace = repository.top.join("../trace");
         repository.in_child_with(
@@ -713,11 +720,11 @@ fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts(
         let traced = std::fs::read_to_string(&trace).expect("the trace reads");
         let lookups: Vec<&str> = traced
             .lines()
-            .filter(|line| line.contains("trace: built-in: git cat-file -e"))
+            .filter(|line| line.contains("trace: built-in: git "))
             .collect();
         assert!(
             !lookups.is_empty(),
-            "{name}: the trace records the plan's presence reads: {traced}"
+            "{name}: the trace records the plan's reads: {traced}"
         );
         assert_eq!(
             lookups
@@ -946,7 +953,7 @@ fn probed_plan(lines: &[OsString], failing: usize) -> Option<Failure> {
 /// A probe that reports `Err` once any read of a plan returns ends the plan as [`Failure::Cancelled`]
 /// with its code and starts no later Git read, for the reads this fixture's plan makes: a line with no
 /// comparison base, a line whose remote commit the clone lacks so the merge base is read, a changed Rust
-/// file whose ignore spans are read in a batch, each line's batch read of the admission's script, and the
+/// file whose ignore spans are read in a batch, and the
 /// guard's batch read of a chaos record the pushed tip holds. In the plan with no failing call, each probe
 /// call finds one more Git command in the trace than the call before it, but for the call that follows the
 /// skipped-scan note, which finds the same count, and no Git command follows the last call. A Git read of
@@ -973,8 +980,8 @@ fn a_probe_that_reports_err_at_any_read_ends_the_plan_and_starts_no_later_read()
                 .filter(|line| line.contains("trace: built-in: git cat-file --batch"))
                 .count();
         assert_eq!(
-            batches, 4,
-            "the ignore spans, each line's admission script and the guard each read a batch"
+            batches, 2,
+            "the ignore spans and the guard each read a batch"
         );
         assert_eq!(NOTES.load(Ordering::SeqCst), 1, "the unbased line is noted");
         assert_eq!(
@@ -996,14 +1003,14 @@ fn a_probe_that_reports_err_at_any_read_ends_the_plan_and_starts_no_later_read()
         }
         return;
     }
-    let (repository, _) = fixture("probed");
+    let (repository, base) = fixture("probed");
     let head = repository.commit(&[
         ("crates/plain.rs", "#[test]\n#[ignore]\nfn t() {}\n"),
         ("chaos/runs/r/run.json", "{\"run\": 1}"),
     ]);
     let unbased = repository.git(&[
         "commit-tree",
-        "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        &format!("{base}^{{tree}}"),
         "-m",
         "an unrelated root",
     ]);

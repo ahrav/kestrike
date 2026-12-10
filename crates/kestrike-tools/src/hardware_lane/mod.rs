@@ -1,7 +1,8 @@
-//! The rules a hardware run's controller applies to its inputs: the check of a hardware manifest and its
-//! platform rows, an episode name, a seconds value, and the constants of the hardware lane, which is the
-//! program `scripts/hardware-lane.py` that the controller starts. [`judge_profile`] judges whether a
-//! profile's receipts earn credit.
+//! The rules a hardware run's controller applies to its inputs and the rules that judge a decoded record
+//! of a run: the check of a hardware manifest and its platform rows, an episode name, a seconds value, the
+//! constants of the hardware lane that the controller
+//! starts, and the judgment of a decoded receipt, platform row or profile. [`judge_profile`] judges
+//! whether a profile's receipts earn credit.
 //!
 //! A failed manifest, episode-name or seconds check returns an [`Error`]: the read's system error, text
 //! that is no number, or a refusal with its sentence. A rule that reads a decoded receipt, platform row
@@ -38,6 +39,9 @@ mod manifest;
 mod order;
 mod profile;
 mod record;
+#[cfg(test)]
+#[path = "recorded_tests.rs"]
+pub(crate) mod recorded;
 mod shape;
 
 pub use arguments::{PLATFORM_NAMED_BY, episode_name, finite_seconds, platform_refusal};
@@ -52,6 +56,8 @@ pub use defects::{passing_summary, recorded_defects};
 pub use error::Error;
 pub use judge::{LaunchError, judge, judge_launch};
 pub use manifest::{check_manifest, read_manifest};
+#[cfg(target_os = "linux")]
+pub(crate) use manifest::{predecessors, read_checked};
 pub use order::{judge_order, unmatched_acknowledgements};
 #[cfg(target_os = "linux")]
 pub(crate) use profile::profile_lane;

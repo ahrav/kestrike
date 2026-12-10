@@ -537,37 +537,44 @@ fn with_recovery(set: FormatSet, versions: Versions) -> FormatSet {
 }
 
 #[test]
-fn a_rollback_from_a_writer_of_sealed_roots_to_this_build_is_refused_before_any_action() {
+fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_of_both() {
     let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let writer = with_recovery(current, Versions::both(atomic, sealed));
     let peer = with_recovery(current, Versions::one(atomic));
-    let refused = Decision::Refused(Reason::Incompatible);
-    for (what, present, expected) in [
-        ("a writer of sealed roots", writer, refused),
-        ("an atomic-only peer", peer, Decision::Accepted),
+    let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
+    for (what, back, present, target, expected) in [
+        ("onto a writer", false, current, writer, ok),
+        ("back from a writer", true, writer, current, ok),
+        ("onto a writer over a peer", false, peer, writer, no),
+        ("back from a writer to a peer", true, writer, peer, no),
+        ("back from an atomic peer", true, peer, current, ok),
     ] {
         let mut world = solo();
         let mut gate = gate();
         let mut release = release(2, NEW);
-        release.formats = vec![(OLD, present), (NEW, current)];
-        let command = Command::Rollback {
-            authorization: Authorization {
-                wave: Wave {
-                    zone: ZONE,
-                    color: A,
+        release.formats = vec![(OLD, present), (NEW, target)];
+        let command = if !back {
+            start(A, release)
+        } else {
+            Command::Rollback {
+                authorization: Authorization {
+                    wave: Wave {
+                        zone: ZONE,
+                        color: A,
+                    },
+                    target: NEW,
+                    until_us: u64::MAX,
                 },
-                target: NEW,
-                until_us: u64::MAX,
-            },
-            release,
+                release,
+            }
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);
         assert_eq!(outcome.decisions, [expected], "{what}");
         assert_eq!(
             outcome.admitted.is_empty(),
-            expected == refused,
+            expected == no,
             "{what}: {:?}",
             outcome.admitted
         );
@@ -575,51 +582,37 @@ fn a_rollback_from_a_writer_of_sealed_roots_to_this_build_is_refused_before_any_
 }
 
 #[test]
-fn a_writer_of_the_sealed_root_version_is_refused_beside_this_build_in_both_directions() {
+fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_peer() {
     let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let unread = Family::RecoveryBlock;
     let with_recovery = |versions: Versions| with_recovery(current, versions);
-    let reader = with_recovery(Versions {
-        reads: (atomic, sealed),
-        writes: (atomic, atomic),
-    });
     let writer = with_recovery(Versions::both(atomic, sealed));
     let peer = with_recovery(Versions::one(atomic));
     for (what, present, target, expected) in [
+        ("the writer as the target", current, writer, Ok(())),
+        ("the writer rolled back", writer, current, Ok(())),
+        ("an atomic-only peer as the target", current, peer, Ok(())),
+        ("an atomic-only peer rolled back", peer, current, Ok(())),
         (
-            "the writer as the target",
-            current,
+            "the writer over an atomic-only peer",
+            peer,
             writer,
             Err(FormatRefusal::PresentReads(unread)),
         ),
         (
-            "the writer rolled back",
+            "the writer rolled back to an atomic-only peer",
             writer,
-            current,
+            peer,
             Err(FormatRefusal::TargetReads(unread)),
-        ),
-        ("an atomic-only peer as the target", current, peer, Ok(())),
-        ("an atomic-only peer rolled back", peer, current, Ok(())),
-        ("a reader of both as the target", current, reader, Ok(())),
-        ("a reader of both rolled back", reader, current, Ok(())),
-        ("the writer over a reader of both", reader, writer, Ok(())),
-        (
-            "the writer rolled back to a reader of both",
-            writer,
-            reader,
-            Ok(()),
         ),
     ] {
         assert_eq!(compatible(&present, &target), expected, "{what}");
     }
-    assert_eq!(current.versions(unread), Versions::one(atomic));
+    assert_eq!(current.versions(unread).reads, (atomic, sealed));
 }
 
-/// Each family's read range and write range are its codec's versions, the volume record's from format 2 to the
-/// format that names a shard. The shard record's read range alone runs past its write range, to the single-reach
-/// format.
 #[test]
 fn each_row_of_the_format_table_holds_its_codec_s_version() {
     use crate::failover::{detect, planned, records, report};
@@ -688,6 +681,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let versions = current.versions(family);
         let reads = match family {
             Family::ShardRecord => (range.0, u32::from(records::SINGLE_REACH_VERSION)),
+            Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             _ => range,
         };
         assert_eq!(

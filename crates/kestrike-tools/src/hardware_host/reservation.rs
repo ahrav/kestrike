@@ -110,10 +110,9 @@ impl Reservation {
     /// acts on whatever stands on the reservation's number once they have returned: a vacant
     /// number fails the start with `EBADF`, and another file on that number gets its
     /// close-on-exec flag cleared in place of the reservation's. The child starts with `SIGXFSZ`
-    /// ignored where the caller ignores it. On every C library but musl, the child then calls
+    /// ignored where the caller ignores it. The child then calls
     /// `execve` on each candidate of the program along the child's `PATH`, so a file the kernel
-    /// refuses with `ENOEXEC` fails the start with that error and starts no shell; under musl the
-    /// standard library starts the program by musl's `execvp`, which starts no shell either. `environment` tells whether `command`'s
+    /// refuses with `ENOEXEC` fails the start with that error and starts no shell. `environment` tells whether `command`'s
     /// environment was cleared, and `command` holds its program, arguments and environment with
     /// its `arg0` unset; a command that differs in either is refused before the spawn.
     ///

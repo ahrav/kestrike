@@ -47,7 +47,7 @@ fn text(value: impl Into<Text>) -> Value {
     Value::String(value.into())
 }
 
-pub(super) fn member<'a>(object: &'a Object, key: &str, path: &str) -> Result<&'a Value, Refusal> {
+pub(crate) fn member<'a>(object: &'a Object, key: &str, path: &str) -> Result<&'a Value, Refusal> {
     object
         .get(key)
         .ok_or_else(|| fault(format!("{path}.{key} is missing")))
@@ -67,14 +67,17 @@ pub(super) fn section<'a>(
     }
 }
 
+pub(super) fn whole(value: &Value) -> Option<u64> {
+    match value {
+        Value::Integer(integer) => integer.to_string().parse().ok(),
+        _ => None,
+    }
+}
+
 /// `count` reads `path.key` as a whole number from 0 to 2^64 - 1.
 fn count(object: &Object, key: &str, path: &str) -> Result<u64, Refusal> {
     let value = member(object, key, path)?;
-    match value {
-        Value::Integer(integer) => integer.to_string().parse::<u64>().ok(),
-        _ => None,
-    }
-    .ok_or_else(|| {
+    whole(value).ok_or_else(|| {
         fault(format!(
             "{path}.{key} is no integer from 0 to {}: {}",
             u64::MAX,
@@ -351,8 +354,11 @@ fn comparisons(runs: &[Run], protocol: &Object) -> Result<Vec<Comparison>, Refus
 /// `compare` reads the counts as declared and does not check them again: with no candidate block
 /// declared and none run, the rules over the candidate contrasts hold of none, and the comparison
 /// passes where no block is missing, the null contrasts are `null_blocks` and their band is within
-/// the tolerance. `runs` are runs the admission passed; admission enforces the per-cell limit of
-/// [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES) samples.
+/// the tolerance. [`judge`](super::judge) judges a cell only on runs that are exactly the cell's
+/// declared schedule. The admission holds each of those runs to the protocol's `requests` samples, and
+/// [`check`](super::check) bounds the declared runs times `requests` at
+/// [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES), so the runs of a cell on that path hold at most that
+/// many samples. A direct caller establishes the sample bound itself.
 ///
 /// # Errors
 ///
@@ -467,8 +473,11 @@ fn ceilings(inputs: &Inputs, hits: &[u64], reasons: &mut Vec<String>) -> Result<
 /// `judge_cell` is one gated cell's `arms`, `comparison`, `reasons` and `verdict` from its admitted
 /// `runs`, judged under the qualification `q` for `workload`. The runs of the null blocks count for the
 /// generator limit and not for the arms. `q` is a qualification that the gate's check passed with
-/// every protocol value declared, and `runs` are runs the admission passed; admission enforces the
-/// per-cell limit of [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES) samples.
+/// every protocol value declared. [`judge`](super::judge) judges a cell only on runs that are exactly
+/// the cell's declared schedule. The admission holds each of those runs to the protocol's `requests`
+/// samples, and [`check`](super::check) bounds the declared runs times `requests` at
+/// [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES), so the runs of a cell on that path hold at most that
+/// many samples. A direct caller establishes the sample bound itself.
 ///
 /// The verdict takes the first rule that holds: a generator-limited run makes the cell inconclusive; a
 /// candidate arm past `max_non_hits` or a breached candidate ceiling fails it; an arm short of

@@ -119,17 +119,20 @@ pub fn listed<'a>(response: &'a Value, collection: &str, objects: &[&str]) -> Op
     let Value::Array(entries) = object(response)?.get(collection)? else {
         return None;
     };
-    entries
-        .iter()
-        .all(|entry| {
-            object(entry).is_some_and(|found| {
-                matches!(found.get("id"), Some(Value::String(_)))
-                    && objects
-                        .iter()
-                        .all(|field| matches!(found.get(field), None | Some(Value::Object(_))))
-            })
+    admitted(entries, objects).then_some(entries.as_slice())
+}
+
+/// Whether each of `entries` is an object with a string `id` whose members that `objects` names
+/// are objects where present.
+pub(super) fn admitted(entries: &[Value], objects: &[&str]) -> bool {
+    entries.iter().all(|entry| {
+        object(entry).is_some_and(|found| {
+            matches!(found.get("id"), Some(Value::String(_)))
+                && objects
+                    .iter()
+                    .all(|field| matches!(found.get(field), None | Some(Value::Object(_))))
         })
-        .then_some(entries.as_slice())
+    })
 }
 
 /// Python's `value.get(key, {})`: the member, `empty` where absent, and none where `value` is no

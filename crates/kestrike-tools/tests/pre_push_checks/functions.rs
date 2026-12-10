@@ -143,6 +143,7 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/src/restart/guard.rs",
         "crates/kestrike-tools/tests/restart",
         "crates/kestrike-tools/tests/restart/token.rs",
+        "crates/kestrike/src/restart/token.rs",
         "crates/kestrike-tools/src/host_stop/files.rs",
         "crates/kestrike-tools/src/tools/gameday_judge.rs",
         "crates/kestrike-tools/tests/gameday_judge.rs",
@@ -202,9 +203,9 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
 
 /// The suite tool's row runs its cases by a `cargo test` filter, built into the launcher's target
 /// directory. A change at or under the tool's directory or the cases' directory runs them at any tip. The
-/// cases run the tool over the committed selection judge, so the judge and each file it loads runs them at
-/// a tip that holds them; the judge's own self-test, the lane script, a guide and a record the judge does
-/// not load never do.
+/// cases run the tool over the committed inventory, registry and catalog, so a change of one of the
+/// three runs them at a tip that holds them; the lane script, a guide and a record outside the three
+/// leave the row unselected.
 #[test]
 fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
     assert_eq!(
@@ -234,32 +235,10 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/tests/suite_with_selection",
         "crates/kestrike-tools/tests/suite_with_selection/mod.rs",
     ];
-    let judge = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py"),
-    )
-    .expect("the selection judge reads");
-    let loaded = [
-        ("INVENTORY", "scripts/test-inventory.json"),
-        ("REGISTRY", "scripts/test-registry.json"),
-        ("CATALOG", "verification/obligations.json"),
-    ];
-    for (name, path) in loaded {
-        let assigned: Vec<&str> = judge
-            .lines()
-            .filter_map(|line| line.strip_prefix(&format!("{name} = ")))
-            .collect();
-        assert_eq!(assigned.len(), 1, "{name}");
-        let file = Path::new(path)
-            .file_name()
-            .and_then(|file| file.to_str())
-            .expect("the path ends in a name");
-        assert!(assigned[0].contains(&format!("\"{file}\")")), "{name}");
-    }
     let inputs = [
-        "scripts/select-tests.py",
-        loaded[0].1,
-        loaded[1].1,
-        loaded[2].1,
+        "scripts/test-inventory.json",
+        "scripts/test-registry.json",
+        "verification/obligations.json",
     ];
     for path in own.into_iter().chain(inputs) {
         assert!(
@@ -284,7 +263,6 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
         assert_eq!(selected(path, unheld), expected, "{path}");
     }
     for path in [
-        "scripts/test-select-tests.py",
         "scripts/rust-lane.sh",
         "docs/agents/ci.md",
         "verification/control-less.json",
@@ -293,6 +271,162 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
     ] {
         assert!(
             !selected(path, Held::default()).contains(&Check::Suite),
+            "{path}"
+        );
+    }
+}
+
+/// `Check::TlaCheck` runs the unit cases of `tla_check` and `judge_tlc` by two `cargo test` filters,
+/// built into the launcher's target directory, and stands last in the run order. A change at or under
+/// either module's directory selects the check at any tip. A change to a file the cases read from the
+/// tree selects it where the tip holds `crates/kestrike-tools/src/tla_check/mod.rs`: the runner script
+/// and the inputs that the runner module's recorded documents name, the base configuration of each
+/// declared case, and the checker's declaration. The case reads the runner documents' `inputs` and adds
+/// the declaration and the bases itself. It pins those files as a literal list as well, so a runner
+/// document or a case that names a new file fails here until both that list and the row's list hold it.
+#[test]
+fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
+    assert_eq!(
+        argv(Check::TlaCheck),
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--test",
+            "tools",
+            "--",
+            "tla_check::",
+            "judge_tlc::",
+            "verify_tlc::",
+        ]
+    );
+    let order = &kestrike_tools::hook::ORDER;
+    assert_eq!(Check::TlaCheck as usize, order.len() - 1);
+    let row = &order[Check::TlaCheck as usize];
+    assert_eq!(row.check, Check::TlaCheck);
+    assert!(row.tools_target);
+    assert!(!row.image);
+    assert_eq!(row.held, Some("crates/kestrike-tools/src/tla_check/mod.rs"));
+    let own = [
+        "crates/kestrike-tools/src/tla_check",
+        "crates/kestrike-tools/src/tla_check/mod.rs",
+        "crates/kestrike-tools/src/tla_check/log.rs",
+        "crates/kestrike-tools/src/tla_check/log_tests.rs",
+        "crates/kestrike-tools/src/tla_check/case_recorded.json",
+        "crates/kestrike-tools/src/tla_check/configuration_recorded.json",
+        "crates/kestrike-tools/src/tla_check/log_recorded.json",
+        "crates/kestrike-tools/src/judge_tlc",
+        "crates/kestrike-tools/src/judge_tlc/mod.rs",
+        "crates/kestrike-tools/src/judge_tlc/registry_tests.rs",
+        "crates/kestrike-tools/src/judge_tlc/registry_recorded.json",
+    ];
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut inputs: Vec<_> = fs::read_dir(top.join("tla"))
+        .expect("the models list")
+        .map(|entry| {
+            let name = entry
+                .expect("a model entry")
+                .file_name()
+                .into_string()
+                .expect("a model name");
+            format!("tla/{name}")
+        })
+        .filter(|name| name.ends_with(".tla") || name.ends_with(".cfg"))
+        .collect();
+    inputs.push("verification/tlc/expected.json".to_owned());
+    inputs.sort_unstable();
+    assert_eq!(
+        inputs,
+        [
+            "tla/Device.cfg",
+            "tla/Device.tla",
+            "tla/DeviceMC.tla",
+            "tla/Identity.cfg",
+            "tla/Identity.tla",
+            "tla/IdentityMC.tla",
+            "tla/Lifecycle.cfg",
+            "tla/Lifecycle.tla",
+            "tla/LifecycleMC.tla",
+            "tla/Recovery.cfg",
+            "tla/Recovery.tla",
+            "tla/RecoveryMC.tla",
+            "verification/tlc/expected.json",
+        ]
+    );
+    for path in own.into_iter().chain(inputs.iter().map(String::as_str)) {
+        assert!(
+            selected(path, Held::default()).contains(&Check::TlaCheck),
+            "{path}"
+        );
+    }
+    let unheld = Held {
+        tla_check: false,
+        ..Held::default()
+    };
+    for path in &inputs {
+        assert!(!selected(path, unheld).contains(&Check::TlaCheck), "{path}");
+    }
+    // A source of the tools crate also selects the links check, which reads the crate's library, and
+    // a source of the TLC runner's library the test selection and the receipt admission, which
+    // reads that library's cases.
+    for path in own {
+        assert_eq!(
+            selected(path, unheld),
+            if path.starts_with("crates/kestrike-tools/src/tla_check") {
+                vec![
+                    Check::SelectTests,
+                    Check::Admit,
+                    Check::Links,
+                    Check::TlaCheck,
+                ]
+            } else {
+                vec![Check::Links, Check::TlaCheck]
+            },
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/src/tools/tla_check.rs",
+        "crates/kestrike-tools/tests/tla_check.rs",
+        "crates/kestrike-tools/src/tools/judge_tlc.rs",
+        "crates/kestrike-tools/tests/judge_tlc",
+        "crates/kestrike-tools/tests/judge_tlc/mod.rs",
+        "crates/kestrike-tools/tests/restart/bounded.rs",
+        "crates/kestrike-tools/tests/verify_tlc",
+        "crates/kestrike-tools/tests/verify_tlc/mod.rs",
+    ] {
+        assert!(selected(path, unheld).contains(&Check::TlaCheck), "{path}");
+    }
+    assert!(selected("verification/obligations.json", Held::default()).contains(&Check::TlaCheck));
+    assert!(!selected("verification/obligations.json", unheld).contains(&Check::TlaCheck));
+    for path in [
+        "tla/Lifecycle.tla.orig",
+        "tla/OtherMC.tla",
+        "tla/README.md",
+        "tla/check.py",
+        "tla/check.py.orig",
+        "tla/Lifecycle.cfg.orig",
+        "quint/session.qnt",
+        "verification/quint/expected.json",
+        "verification/tlc",
+        "scripts/rust-lane.sh",
+        "docs/agents/ci.md",
+        "crates/kestrike-tools/src/json.rs",
+        "crates/kestrike-tools/src/python.rs",
+        "crates/kestrike-tools/src/tla_check.rs",
+        "crates/kestrike-tools/src/tla_check_other/mod.rs",
+        "crates/kestrike-tools/src/tools/tla_check/mod.rs",
+        "crates/kestrike-tools/tests/tla_check/mod.rs",
+        "crates/kestrike-tools/src/judge_tlc.rs",
+        "crates/kestrike-tools/src/tools/judge_tlc/mod.rs",
+        "crates/kestrike-tools/tests/judge_tlc.rs",
+        "crates/kestrike-tools/tests/verify_tlc_other/mod.rs",
+    ] {
+        assert!(
+            !selected(path, Held::default()).contains(&Check::TlaCheck),
             "{path}"
         );
     }
@@ -327,16 +461,11 @@ fn fleet_bound_paths() -> Vec<String> {
     paths
 }
 
-/// `owning_paths` returns `scripts/<name>` for each name of `OWNING.scripts`, then `scripts/<key>.py`
-/// for each key of `OWNING.judges` whose file exists and whose path is new to the list.
+/// `owning_paths` returns `scripts/<key>.py` for each key of `OWNING.judges` whose file exists.
 #[cfg(target_os = "linux")]
 fn owning_paths() -> Vec<String> {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut owning: Vec<String> = OWNING
-        .scripts
-        .iter()
-        .map(|name| format!("scripts/{name}"))
-        .collect();
+    let mut owning: Vec<String> = Vec::new();
     for (key, _) in OWNING.judges {
         let path = format!("scripts/{key}.py");
         let held = match fs::metadata(top.join(&path)) {
@@ -344,12 +473,12 @@ fn owning_paths() -> Vec<String> {
             Err(error) if error.kind() == ErrorKind::NotFound => false,
             other => panic!("{path} is a file or absent, not {other:?}"),
         };
-        if held && !owning.contains(&path) {
+        if held {
             owning.push(path);
         }
     }
     // An absent script adds no path, so the exact count is what fails when a held script drops out.
-    assert_eq!(owning.len(), 5, "{owning:?}");
+    assert_eq!(owning.len(), 1, "{owning:?}");
     owning
 }
 
@@ -395,7 +524,11 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
             .all(|other| other.tools_target
                 == matches!(
                     other.check,
-                    Check::HostStop | Check::Gameday | Check::Suite | Check::LinksSelfTest
+                    Check::HostStop
+                        | Check::Gameday
+                        | Check::Suite
+                        | Check::LinksSelfTest
+                        | Check::TlaCheck
                 ))
     );
     let own = [
@@ -436,9 +569,9 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     for path in own {
         let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
             &[Check::Links, Check::HostStop]
-        } else if path.starts_with("crates/kestrike-tools/tests/restart/")
-            || path.starts_with("crates/kestrike-tools/tests/process_support/")
-        {
+        } else if path.starts_with("crates/kestrike-tools/tests/restart/") {
+            &[Check::LinksSelfTest, Check::HostStop, Check::TlaCheck]
+        } else if path.starts_with("crates/kestrike-tools/tests/process_support/") {
             &[Check::LinksSelfTest, Check::HostStop]
         } else {
             &[Check::HostStop]
@@ -454,7 +587,6 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/src/tools/gameday_judge.rs",
         "scripts/hardware-lane.py",
         "scripts/reproduce-test.py",
-        "scripts/select-tests.py",
         "scripts/hit-gate.py",
         "scripts/verify-receipts.py",
         "scripts/fis-profiles.json",
@@ -807,4 +939,49 @@ fn the_ignore_spans_reuse_a_search_that_still_holds() {
     let spans = ignored_tests(&text);
     assert_eq!(spans.len(), 3000);
     assert!(spans.iter().all(|span| span.ends_with("fn f")));
+}
+
+/// A path at or under the Quint runner's library directory selects the test selection and the receipt
+/// admission beside the links check, as the runner script selects the first two; a file whose name only
+/// starts like that directory selects the links check alone.
+#[test]
+fn the_quint_runner_s_library_and_models_select_the_admission() {
+    let admission = [Check::SelectTests, Check::Admit, Check::Links];
+    for path in [
+        "crates/kestrike-tools/src/quint_check",
+        "crates/kestrike-tools/src/quint_check/command.rs",
+        "crates/kestrike-tools/src/quint_check/names_recorded.json",
+    ] {
+        assert_eq!(selected(path, Held::default()), admission, "{path}");
+    }
+    assert_eq!(
+        selected("crates/kestrike-tools/src/quint_check.rs", Held::default()),
+        [Check::Links]
+    );
+    assert_eq!(
+        selected("quint/session.qnt", Held::default()),
+        [Check::SelectTests, Check::Admit]
+    );
+}
+
+/// A path at or under the Quint judge's library directory selects the test selection and the receipt
+/// admission beside the links check; a file whose name only starts like that directory selects the
+/// links check alone.
+#[test]
+fn the_quint_judge_s_library_selects_the_admission() {
+    for path in [
+        "crates/kestrike-tools/src/judge_quint",
+        "crates/kestrike-tools/src/judge_quint/command.rs",
+        "crates/kestrike-tools/src/judge_quint/registry_recorded.json",
+    ] {
+        assert_eq!(
+            selected(path, Held::default()),
+            [Check::SelectTests, Check::Admit, Check::Links],
+            "{path}"
+        );
+    }
+    assert_eq!(
+        selected("crates/kestrike-tools/src/judge_quint.rs", Held::default()),
+        [Check::Links]
+    );
 }

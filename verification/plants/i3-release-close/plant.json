@@ -1,0 +1,18 @@
+{
+  "id": "i3-release-close",
+  "row": 18,
+  "fix": {
+    "pull_request": 1553,
+    "commit": "734a6c9803050a206f82703b1aea298ace92215d"
+  },
+  "files": [
+    "crates/kestrike/src/storage/volume/attach.rs"
+  ],
+  "restores": "`Volume::release_driver` quiesces the command table in place of the volume's close, so a release leaves the volume's admission open and the storage's readiness as it stood; the patch restores no fixed defect and removes that condition for the score.",
+  "proof": "storage::device::spdk::reach_tests::a_released_single_reach_volume_admits_no_read_and_its_detach_frees_the_device_lock_for_the_next_execution",
+  "expected": [],
+  "miss_cause": {
+    "cause": "workload",
+    "evidence": "A scratch trace that panicked at the planted line fired in none of 34,179,815 runs of 20 of the 21 live profiles, all but cluster-long, and the three recovery profiles at the default counts, with their 41 controls and 118 histories (4,016,650 history runs), nor in any of 5,870,937 runs of recovery-16k, recovery-512 and recovery-torn with restarts=20, at commit 9c2722d14; the profiles run the planted file, crates/kestrike/src/storage/volume/attach.rs, and no step of them calls Volume::release_driver: a graceful close action calls Owner::close, which closes the volume and leaves the owner in place, and a recovery crash extracts the owner with its volume open, disposes of the dead bundle through a drain of its device queue or Volume::close, and drops it; a step that ended an owner as the host's teardown does (host/serve.rs), through Owner::shutdown, would execute the planted line and show nothing, since Owner::shutdown calls Volume::release_driver only once Owner::close has closed the volume and its quiesce is proven, where the planted quiesce and the close it replaces report the same; the workload that tells the two builds apart is a release of a volume that is still open, as the relock case of this record's proof makes."
+  }
+}

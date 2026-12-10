@@ -1,21 +1,42 @@
-//! Kani proof of the sealed sector's stamp predicate (SECTOR-IDENTITY in
-//! `sector`). For a slice `b` of at most 4,608 bytes, `stamped(b, id)` holds
+//! Kani proofs of the sealed unit in `sector`: the stamp predicate
+//! (SECTOR-IDENTITY) and the layout that `spread`, `gather` and `room` share.
+//!
+//! For a slice `b` of at most 4,608 bytes, `stamped(b, id)` holds
 //! exactly when `b` is 4,096 bytes long and each of its sectors 1 to 7 begins
 //! with `id`'s session word and then its sequence word, both little-endian.
 //!
 //! Take two units stamped with distinct identities, a mask that picks each of
 //! the eight sectors from one of them, and the identity of sector 0's donor.
 //! `stamped` accepts exactly the two pure landings among the 256 masks.
+//!
+//! A unit carries 3,984 logical bytes of header and payload around the seven
+//! 16-byte tag ranges at `512 * s` for `s` in 1 to 7. `spread` puts logical
+//! byte `q` at `q` where `q` is below 512 and at
+//! `q + 16 * ((q - 512) / 496 + 1)` from there on, and every such destination
+//! lies outside the tag ranges. With any bytes in the tag ranges, `gather`
+//! restores bytes 0 to 3,983 and zeroes bytes 3,984 to 4,095. `room(h)` is
+//! `3984 - h` for every header length `h` below 512.
+//!
+//! Bounds of the layout proof: one unit of 4,096 symbolic bytes, read at a
+//! symbolic logical index after `spread` and at a symbolic unit index after
+//! `gather`. Between the two calls the harness writes 16 symbolic bytes over
+//! each tag range, the bytes `stamp` owns. The unwinding bound of 8 stands
+//! above the seven iterations of each loop over sectors 1 to 7.
 
 #[cfg(kani)]
 mod verification {
-    use super::super::sector::{WriteId, stamp, stamped};
+    use super::super::sector::{WriteId, gather, room, spread, stamp, stamped};
 
     const UNIT: usize = 4096;
     const SECTOR: usize = 512;
     const SECTORS: usize = UNIT / SECTOR;
     /// One sector past a unit, so the characterization reaches a longer slice.
     const LONGEST: usize = UNIT + SECTOR;
+    const TAG: usize = 16;
+    /// The tags of sectors 1 to 7 together.
+    const TAGS: usize = 112;
+    /// The header and payload bytes a unit carries.
+    const LOGICAL: usize = UNIT - TAGS;
 
     fn word(bytes: &[u8], at: usize) -> u64 {
         let mut raw = [0; 8];
@@ -202,5 +223,72 @@ mod verification {
         kani::cover!(plant == 1 && admitted && !expected && landing.foreign() == 0x80);
         kani::cover!(plant == 2 && admitted && !expected && !landing.session_differs());
         kani::cover!(plant == 3 && admitted && !expected && !landing.sequence_differs());
+    }
+
+    /// Where the unit's layout puts logical byte `q`: sector 0 holds bytes 0
+    /// to 511, and each later sector holds the next 496 after its tag.
+    fn destination(q: usize) -> usize {
+        if q < SECTOR {
+            q
+        } else {
+            q + TAG * ((q - SECTOR) / (SECTOR - TAG) + 1)
+        }
+    }
+
+    fn in_tag(at: usize) -> bool {
+        (1..SECTORS).any(|sector| (sector * SECTOR..sector * SECTOR + TAG).contains(&at))
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail()
+    {
+        let logical: [u8; UNIT] = kani::any();
+        let mut unit = logical;
+        spread(&mut unit);
+        let q: usize = kani::any();
+        kani::assume(q < LOGICAL);
+        let to = destination(q);
+        assert!(!in_tag(to), "no logical byte's destination lies in a tag");
+        assert!(
+            unit[to] == logical[q],
+            "spread puts each logical byte at its destination"
+        );
+        let tags: [u8; TAGS] = kani::any();
+        for sector in 1..SECTORS {
+            unit[sector * SECTOR..sector * SECTOR + TAG]
+                .copy_from_slice(&tags[(sector - 1) * TAG..sector * TAG]);
+        }
+        let i: usize = kani::any();
+        kani::assume(i < UNIT);
+        let held = unit[i];
+        let tagged = in_tag(i);
+        assert!(
+            tagged == (SECTOR <= i && i % SECTOR < TAG),
+            "the tag ranges are the first 16 bytes of sectors 1 to 7"
+        );
+        assert!(
+            !tagged || held == tags[(i / SECTOR - 1) * TAG + i % SECTOR],
+            "the harness writes every byte of each tag range"
+        );
+        gather(&mut unit);
+        let want = if i < LOGICAL { logical[i] } else { 0 };
+        let header: usize = kani::any();
+        kani::assume(header < SECTOR);
+        kani::cover!(q < SECTOR && to == q);
+        kani::cover!(q == SECTOR && to == SECTOR + TAG);
+        kani::cover!(q == LOGICAL - 1 && to == UNIT - 1);
+        kani::cover!(tagged && held != logical[i]);
+        kani::cover!(i >= LOGICAL && held != 0);
+        kani::cover!(header == 0);
+        kani::cover!(header == SECTOR - 1);
+        assert!(
+            unit[i] == want,
+            "gather restores each logical byte and zeroes the tail"
+        );
+        assert!(
+            room(header) == LOGICAL - header,
+            "room is the logical bytes after the header"
+        );
     }
 }

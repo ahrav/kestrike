@@ -5,9 +5,10 @@ client peers: HELLO, CHALLENGE, CONFIRM, READY, data frames under the active
 session, client reboots with fresh boot nonces, a client reopening beside its
 active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
-environment sets `stable`. [check.py](check.py) runs every case and refuses
-any outcome other than the one the case declares; the scheduled and manual
-`quint` lane runs it, and `scripts/judge-quint.py` credits the run.
+environment sets `stable`. The tool `quint-check` runs every case and refuses
+any outcome other than the one the case declares. The scheduled and manual
+`quint` lane runs all 45 families through the Rust runner. The `judge-quint`
+tool evaluates the evidence against those same declarations.
 
 ## Handlers and the client rule
 
@@ -79,7 +80,7 @@ this instance.
 ## Replay against `Sessions`
 
 [replay.qnt](replay.qnt) is the instance at the lane's constants with two
-history flags; `quint/check.py` refuses the replay when its `import`
+history flags; `quint-check` refuses the replay when its `import`
 bindings differ from the runner's constants, and records `replay.qnt` as the
 case's instance. `crates/kestrike/src/net/q1_replay_tests.rs` drives the
 implementation through every action a trace records and compares the
@@ -130,10 +131,16 @@ Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 0.62.1 under `QUINT_HOME/apalache-dist-0.62.1`:
 
 ```sh
-python3 quint/check.py --quint "$(command -v quint)" --workers 8
+bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
-The lane, `bash scripts/rust-lane.sh quint`, installs the pinned tools itself.
+The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
+pinned Rust toolchain. `quint-check cases` lists the 2,607 cases from all 45
+families in declaration order. A run records each completed case in
+`results.json` and retains the inputs and log under that case's directory.
+`bash scripts/rust-lane.sh quint` installs the pinned tools and starts the
+runner through the same command. See [the tools guide](../docs/agents/tools.md)
+for the runner and judge contracts.
 
 ### Registry, counts and the recipe step
 
@@ -153,12 +160,15 @@ integer; a registry without a `cases` map is drift as well. A name the runner
 declares twice, or the `tests` list names twice, is drift. A name repeated in
 one JSON object of the registry, `identity.json` or `results.json`, the JSON
 files the judge parses, and a JSON root other than an object are a tool
-failure. The judge's self-tests keep the entries in name order, one
-line each, as `pins` prints them, and
-apply these checks to the committed tree on every pull request, and require
-the entry of each control an obligation record cites to equal the text
-`control_text` of `scripts/verify-receipts.py` gives for that control, which
-`verify-receipts.py admit` requires the control's violation text to equal.
+failure. `pins` prints the entries in name order, one line each. The
+cases of `crates/kestrike-tools/src/judge_quint/registry_tests.rs` hold the
+checks of the runner's names, of the `tests` list, of the `cases` map and of
+the `blocked` map, over parsed values, to rows recorded from the judge, and
+require the committed entry of each control an obligation record of the Quint
+job cites to equal the text that `control_text` of the receipt verifier gave
+for that control when the rows were recorded. `verify-receipts admit`
+requires the control's violation text to equal its `control_text` at the
+time it runs.
 
 A count is exact and belongs to the tool pins: a tool bump or a model edit
 updates the counts in the same change. The judge compares the count the
@@ -172,7 +182,7 @@ the pin changes, with the pinned tools and worker count and an output
 directory that does not exist yet:
 
 ```sh
-python3 quint/check.py --quint BIN --workers 8 --case NAME --output DIR
+bash scripts/tool.sh quint-check --quint BIN --workers 8 --case NAME --output DIR
 ```
 
 The case's distinct count is the second element of its `states` in
@@ -183,13 +193,14 @@ no count, because an eight-worker search that stops at a violation reports the
 count it had reached. After a run, print the entries of its cases with
 
 ```sh
-python3 scripts/judge-quint.py pins --evidence evidence
+bash scripts/tool.sh judge-quint pins --evidence evidence
 ```
 
 `pins` applies every check of `judge` except the comparisons with the `cases`
-map, the reads of the receipt's inputs included, and prints each entry, with
-each count read from the case's log, only for a run those checks credit. It
-writes no report or receipt. For any other run it prints nothing on stdout,
+map, including the receipt's inputs and the build inputs of the replay writers
+`binder_fixtures`, `detect_route_fixtures` and `detect_witness_fixtures`. It prints
+each entry and its count from the case's log only for a run those checks credit.
+It writes no report or receipt. For any other run it prints nothing on stdout,
 writes the refusal to stderr and exits with the refusal's code. That is the
 code `judge` gives the same evidence when the `cases` map is current and each
 pinned count equals its log. A `cases` map that names other cases or outcomes
@@ -198,13 +209,13 @@ reports before it reads the run's cases; a well-formed pin that differs from
 its case's log is an outcome mismatch at that case. `pins` reads lane
 evidence: the directory a `bash scripts/rust-lane.sh quint` run wrote, at the
 path its `quint.argv` records, from a checkout at the run's revision. The
-output directory of `quint/check.py` alone lacks `identity.json`, `quint.argv`
+output directory of `quint-check` alone lacks `identity.json`, `quint.argv`
 and `quint.exit`, and evidence moved to another path fails the command check,
 so `pins` refuses both.
 
 The scheduled lane runs the cases in two shard jobs, and its `quint` job
 judges both raw artifacts into one receipt, the join. To re-derive a join
-outside its workflow attempt, as `scripts/verify-receipts.py credit --receipt
+outside its workflow attempt, as `verify-receipts credit --receipt
 --read-only`, `bash scripts/tool.sh acceptance judge` and `bash scripts/tool.sh readiness judge`
 do, use a checkout at the run's revision and:
 
@@ -218,7 +229,7 @@ do, use a checkout at the run's revision and:
    workflow run, whose own values the judge would otherwise read:
 
 ```sh
-GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT python3 scripts/verify-receipts.py credit \
+GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT bash scripts/tool.sh verify-receipts credit \
   --job quint --receipt DIR/receipt.json --evidence DIR --read-only
 ```
 
@@ -230,23 +241,30 @@ are also kept 90 days as `quint-refused-RUN-ATTEMPT`, so a join is
 re-derivable while those artifacts or a saved copy of them exist.
 
 Outside GitHub the two shards and their join run under a host run, which
-names itself. `python3 scripts/judge-quint.py host-run` mints the name,
+names itself. `bash scripts/tool.sh judge-quint host-run` mints the name,
 `host-YYYYMMDDTHHMMSSZ-XXXXXXXX`: the word `host`, the UTC second of the
 minting and eight hexadecimal digits from the system's random source. Mint
 one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
 shard and on the host that joins, with `GITHUB_RUN_ID` and
 `GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
-modified tracked file. The lane script reads the pinned toolchain's name from
+modified tracked file, and with no untracked or ignored file under the trace
+writer's sources (`crates/kestrike-tools`, `crates/kept-threads`,
+`crates/unit-test-attribute` and `scripts/tool.sh`): the lane ends at any
+such entry. The lane script reads the pinned toolchain's name from
 `STABLE` for every lane, and only the workflow sets it, so each shell that runs
-the script exports it first, and each host installs that toolchain. Install the
-tools next, then mint the name and start both shards together, as the two CI
-jobs start on one VM:
+the script exports it first, and each host installs that toolchain. The replay
+cases build `kestrike`'s library tests, which link the pinned SPDK install, so
+each shard host also holds the install that "Prerequisite install" in
+`crates/spdk-sys/src/lib.rs` describes, and each shard's shell sets
+`SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig` where it stands outside
+`/usr/local`. Install the tools next, then mint the name and start both shards
+together, as the two CI jobs start on one VM:
 
 ```sh
 export STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
 rustup toolchain install "${STABLE:?}" --profile minimal
 EVIDENCE=TOOLS bash scripts/rust-lane.sh quinttools
-name=$(python3 scripts/judge-quint.py host-run)
+name=$(bash scripts/tool.sh judge-quint host-run)
 QUINT_HOST_RUN=$name EVIDENCE=DIR0 bash scripts/rust-lane.sh quint 0 &
 QUINT_HOST_RUN=$name EVIDENCE=DIR1 bash scripts/rust-lane.sh quint 1 &
 wait
@@ -268,7 +286,7 @@ that exports `STABLE` as above:
 
 ```sh
 QUINT_HOST_RUN=$name EVIDENCE=JOIN bash scripts/rust-lane.sh quint join
-QUINT_HOST_RUN=$name python3 scripts/verify-receipts.py credit \
+QUINT_HOST_RUN=$name bash scripts/tool.sh verify-receipts credit \
   --job quint --receipt JOIN/receipt.json --evidence JOIN
 ```
 
@@ -320,8 +338,8 @@ relates the models to the implementation. A count measures reachable states:
 a change that removes transitions between states that stay reachable keeps the
 count, and a model whose `safety` conjunction loses a conjunct keeps its
 outcome text and its count. A change that edits a model and the registry
-together passes, and the registry diff shows it to the reviewer. Pull requests
-run the self-tests. The lane runs on the daily schedule and on a manual
+together passes, and the registry diff shows it to the reviewer. The lane
+runs on the daily schedule and on a manual
 dispatch, so the next scheduled run, or a lane the author dispatches on the
 branch, finds a changed count. The registry gains one line per case, and a
 change that adds a case edits the `cases` map beside the `tests` list, so two
@@ -448,9 +466,10 @@ actions against the Rust route core; `net::client::route::tests` and
 `net::owner::tests` cover the withdrawal rule in `ShardRoutes::reply` and the
 client's session table.
 
-[detect_route_check.py](detect_route_check.py) declares legal reachability and
-control recipes and generates the four committed ITF fixtures. For each family,
-run `python3 quint/detect_route_check.py --quint /path/to/quint --family detect --output /path/to/new-directory`
+[The detect and route family](../crates/kestrike-tools/src/quint_check/detect_route.rs) declares legal reachability and
+control recipes, and the tool `detect_route_fixtures` writes the four committed
+ITF fixtures. For each family, run
+`bash scripts/tool.sh detect_route_fixtures --quint /path/to/quint --family detect --output /path/to/new-directory`
 with `detect` or `route`. Rust replay checks the committed model digest, that
 each recorded action and its arguments are the declared recipe action, and each
 decision's projected state. The lane's replay cases regenerate the traces with
@@ -634,7 +653,7 @@ runs from an active attempt whose FB is recorded. The write history includes
 | `ArmFbConfirmed` | Every FB a restart reached through the lineage arm follows its host's preempt, with admitted key evidence, of the key its Report #1 captured, and the attempt's own confirming Report #2, whose `fb` grant records its attach live. Each of the attempt's two shard reads is its own recorded observation: the reread before its preempt named the tenure its bump activated with its attach live (`rc.rereads`), and Report #2 showed the attempt's own key holding and its shard read named that tenure with the attach live (`rc.report2s`, which records the holder Report #2 showed and its shard read apart from its verdict). The preempt is matched by host and key, so an earlier attempt's preempt of the same key by the same host also satisfies it. `armServesWithoutPreempt`, whose failed preempt serves with neither a recorded preempt nor a Report #2, `armServesWithoutReport2`, whose failed Report #2 serves, `armServesWithoutCapturedKeyPreempt`, whose preempt is recorded under its issuer's own key and whose FB, confirmed by Report #2, breaks the preempt clause alone, `armPausedPreemptRefusesAtReport2-skips-tenure-check`, whose Report #2 grants the FB while the record names another tenure, `armPausedAcrossTakeoverRefusesWrongHolder-skips-holder-check`, whose Report #2 grants the FB while another host's key holds, and `armServesWithoutReport2Read`, whose Report #2 records no observation, break it. Checked from the arm root under the takeover schedules (`tenure-takeover-ArmFbConfirmed`), where an arm FB is reachable; the takeover search at `BOUND = 12` ends at the arm's bump. |
 | `DetectedLossWithdraws` | No attempt that observed a loss takes a command action at a later turn. The model checks the withdrawal rule only; the Rust tests check the owner's close effects. |
 
-[tenure_check.py](tenure_check.py) declares the cases: each property and
+[The tenure family](../crates/kestrike-tools/src/quint_check/tenure/) declares the cases: each property and
 their conjunction at `BOUND = 9` steps, with at most four requests, three
 hosts, four volumes and one foreign attachment; thirty-two reachability witnesses,
 each checked as the inverted invariant `not(witness)`, `witnessRestartDevice`,
@@ -1073,8 +1092,10 @@ produce it, each holding a field or a kind format 2 lacks:
 `Reconciler::record_standby` writes an attach entry that binds its host's
 instance (A3), `Reconciler::end_attach` marks a live entry ended and
 `Reconciler::release_attach` marks an ended entry gone. The zone loop calls
-all three (`zone_loop::actuate` and `zone_loop::reclaim`), and each takes a
-`StandbyGate`, which only test builds construct. Every later write of a record
+the first and the third, and ends an entry through
+`Reconciler::end_attach_bound`, which runs `end_attach`'s step for an entry
+that binds its instance (`zone_loop::actuate` and `zone_loop::reclaim`). Each
+takes a `StandbyGate`, which only test builds construct. Every later write of a record
 that holds a bound, ended or gone entry or a removed sequence number,
 `enroll_standby`'s included, encodes format 3 as well (`VolumeRecord::encode`).
 Each attach has a reservation
@@ -1332,7 +1353,7 @@ Two search premises, each with a control that drops it:
   that leaves the record while its key is still registered is outside the
   model.
 
-[tenure_check.py](tenure_check.py) declares the reclaim cases with the model's
+[The tenure family](../crates/kestrike-tools/src/quint_check/tenure/) declares the reclaim cases with the model's
 constants replaced per case: three hosts; four for the roots' four-host
 searches, the searches of `witnessFourthEntry`, `reclaim-no-end` and
 `witnessFourthAttach`, and each recipe that attaches `h4`; five for the bound witness `witnessClosedAtEvents`, its mutant
@@ -1855,7 +1876,7 @@ coverage pages. The generator admits no recipe in which one of those writes
 changes what a later model step reads: its recipes run one first
 acquisition alone.
 
-[tenure_fixtures.py](tenure_fixtures.py) declares the 22 traces committed
+[The Rust trace declaration](../crates/kestrike-tools/src/quint_check/tenure/replay.rs) declares the 22 traces committed
 under `crates/kestrike/src/failover/tenure_replay_fixtures`, 226 steps in
 all, each the recipe of one of its `RECIPES` from the root the entry names:
 three from `init` (the first acquisition, its bump's reply lost after the
@@ -1982,7 +2003,7 @@ of `storage::checkpoint`.
 | `NamedIsPossible` | The store names a slot in the tenure's possibly-named set. |
 | `NoStaleLoad` | A warm recovery loads the named capture's own units. |
 
-[prefix_check.py](prefix_check.py) declares the cases: the first four
+[The prefix family](../crates/kestrike-tools/src/quint_check/prefix.rs) declares the cases: the first four
 properties and their conjunction at `BOUND = 8` steps, with `SLOTS = 3`,
 `NMAX = 2` and at most `CAPTURES = 4` captures; four reachability witnesses,
 each checked as the inverted invariant `not(witness)`; runs, each a recipe
@@ -2059,7 +2080,7 @@ hulls lie outside the model and are covered by the implementation's tests.
 | `FenceOrder` | Every adoption rests on a committed fence or confirm of the tenure's own on that page. |
 | `NoAdoptionFromUnknown` | Every adoption rests on a write whose success the host learned from its reply. |
 
-[coverage_check.py](coverage_check.py) declares the cases at `BOUND = 9` steps
+[The coverage family](../crates/kestrike-tools/src/quint_check/coverage.rs) declares the cases at `BOUND = 9` steps
 with two tenures. Runs start with every page unfenced; the other cases start
 with tenure 1's pages fenced, and `coverage-safety-unfenced` repeats the
 safety check unfenced, as the `fence-unconditional` and
@@ -2097,7 +2118,9 @@ capture.
 | `SideBounded` | The side list holds at most `CAP` entries. |
 | `LoadRetains` | In the state a load produces, the bound entries it installed are exactly the completed checkpoint; a load that installs any other set, an empty one or one with another incarnation included, fails even when it raises no alarm. `loadTurn` marks that state, since later binds, publishes and removals change `bound`. |
 
-[capture_check.py](capture_check.py) checks `safety` with the free scheduler
+The capture cases, which [the capture family](../crates/kestrike-tools/src/quint_check/capture.rs) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/capture.rs`, check
+`safety` with the free scheduler
 at `BOUND = 10`, where it reaches a nonempty load and an abandonment, each
 checked as the inverted invariant `not(witness)`. Three directed runs
 (`cxT1`, `capture-bind-start-publish-scan` and `capture-overflow`) are
@@ -2363,7 +2386,7 @@ stopped. It is not a registered case, and the native
 
 ### Cases and bounds
 
-[preserve_check.py](preserve_check.py) declares 82 cases. `preserve-safety`
+[The preserve family](../crates/kestrike-tools/src/quint_check/preserve.rs) declares 82 cases. `preserve-safety`
 checks `safety` under the free scheduler at `BOUND = 9` steps: 2,565,426
 distinct states, 5,317,568 generated, depth 10, 46 seconds at eight workers.
 `preserve-safety-damage` steps under `damageStep`, which adds `corrupt` to the
@@ -2764,7 +2787,7 @@ blocks it read whole.
 | `TransferAtCertifiedHead` | The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block (#255 FP-HAND-06). `transfer-at-durable-head`, whose transfer needs only the durable end at the head, breaks it at the transfer while X's durable REMOVE is uncertified, a state whose recovery still replays the REMOVE, and `transfer-with-open-block` breaks it at the transfer with X's REMOVE in the open block. |
 | `TransferFollowsPublish` | At the planned transfer the exit has published its checkpoint after fills stopped (the ghost `drainPublished`), and every block on the medium from the cut on holds REMOVE records alone: the drain's checkpoint holds every entry the recovery loads, and the suffix past it only removes (#255 FP-HAND-06). `transfer-before-publish`, whose mutations stop before the drain's publish, and `fill-after-stop`, whose fill is admitted after that publish, each leave X's INSERT above the cut and break it at the transfer. `transfer-on-earlier-publish`, whose mutations stop before the drain's publish under a checkpoint published before fills stopped, leaves X's REMOVE alone above that cut and breaks it at the transfer. |
 
-[suffix_check.py](suffix_check.py) declares 98 cases. `UNCERTIFIED` is 4,
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 98 cases. `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `suffix-safety` checks
@@ -2960,7 +2983,7 @@ checks it against the prefix model's Publishes and Confirms at finite bounds.
 
 ### Cases
 
-[saturation_check.py](saturation_check.py) declares 26 cases.
+[The saturation family](../crates/kestrike-tools/src/quint_check/saturation.rs) declares 26 cases.
 `saturation-safety` checks `safety` from the initial state at `BOUND = 8`:
 38,984 distinct states. Twelve reachability witnesses are each checked as the
 inverted invariant: the chain, queue, reserved-end and slot refusals, a
@@ -3003,10 +3026,10 @@ single-model cases stay authoritative for their own models. Each join's
 `safety` keeps both source models' `safety` under the joint scheduler, and
 its own invariants state only the interface between them; none restates a
 stand-alone invariant under another name, and no join mutant carries the
-mutation list of a registered mutant
-([test-quint-check.py](../scripts/test-quint-check.py) checks the mutation
-lists, and checks the prefix-saturation floor rule against the prefix
-model's text).
+mutation list of a registered mutant. No case compares the mutation lists,
+and none holds the prefix-saturation floor rule to the prefix model's text:
+an editor of a join mutant reads the registered mutants' lists, and an editor
+of the floor rule or of the prefix model's shrink condition reads the other.
 
 A projection module imports two source models as instances (`import
 capture(BOUND = BOUND) as C from "./capture"`). Each joint step is one
@@ -3020,9 +3043,9 @@ violation of the composed system; a pass covers every joint schedule from
 the projection's prefix root up to its bound and says nothing about
 schedules the joint scheduler leaves out.
 
-[join_check.py](join_check.py) declares each projection's source models,
+[The join family](../crates/kestrike-tools/src/quint_check/join.rs) declares each projection's source models,
 reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
-[check.py](check.py) expands each into cases:
+[The projection builder](../crates/kestrike-tools/src/quint_check/projection.rs) expands each into cases:
 
 - `join-<name>-safety` checks `safety` in every state of every joint
   schedule from the prefix up to `BOUND` and passes only at depth
@@ -3223,7 +3246,7 @@ against `Storage` and fed to that oracle as rows.
 | `RemovalLegal` | An expiry removes only an unleased resident at or past its deadline, and an eviction only an unleased resident while no undeparted attempt is current. | `storage::expire` and `storage::evict` module documentation; the oracle's rules for an expiry before the deadline and an eviction while a fill is current. |
 | `ClosedAdmitsNothing` | After close no grant, reservation, receive, publication, hit or invalidation is acknowledged. | The `storage` module documentation of close; the oracle's rules for each operation after the cache closed. |
 
-[keyops_check.py](keyops_check.py) declares 72 cases. Every trace issues at
+[The keyops family](../crates/kestrike-tools/src/quint_check/keyops.rs) declares 72 cases. Every trace issues at
 most `SERIALS = 4` attempts and advances the clock at most `MAXT = 2`
 seconds. `keyops-safety` checks `safety`, the conjunction of the fourteen
 properties, under the free scheduler at `BOUND = 16` over `UNITS = 3`, and
@@ -3292,8 +3315,8 @@ from its recipe's, and an altered result, slot, ledger, fill table or cutoff
 fails at the action it changes. The same traces become history rows, which
 the history oracle must pass with its History obligation activated; four
 altered traces fail it by the key model's rule. The `keyops-replay` case
-regenerates the traces, requires their states to equal the fixtures' and
-replays them. The replay shows agreement on these eight schedules; it is no
+regenerates the traces with `keyops_fixtures`, compares their states with
+the committed fixtures and replays them. The replay shows agreement on these eight schedules; it is no
 refinement proof.
 
 The model holds one key, one shard and one write per fill, and its slots
@@ -3375,7 +3398,7 @@ both binders consult each other.
 | `OneLiveRecordPerVfioDevice` | A device on `vfio-pci` is named by exactly one present record. |
 | `ReleaseRestoresOwnRecordOnly` | Every restore write of a release names a device that the release's own raw record decodes to. |
 
-[binder_check.py](binder_check.py) declares 67 cases. `binder-safety` checks
+[The binder family](../crates/kestrike-tools/src/quint_check/binder.rs) declares 67 cases. `binder-safety` checks
 `safety`, the conjunction of the three properties, under the free
 scheduler: every action of either binder over every input, with no bound on
 the number of steps. The search is exhaustive for this instance: 152,323
@@ -3532,7 +3555,7 @@ Abstractions:
 | `DepartsAfterOwnerEnded` | A departed record's owner has ended. |
 | `WellFormed` | An occupied record carries an issued serial, and a Free record no flag. |
 
-[fill_check.py](fill_check.py) checks `safety`, the conjunction of the six,
+[The fill family](../crates/kestrike-tools/src/quint_check/fill.rs) checks `safety`, the conjunction of the six,
 with the free scheduler at `BOUND = 8` steps. Twelve reachability witnesses,
 each checked as the inverted invariant `not(witness)`, reach every outcome of
 every action: a grant, `InProgress` in any state and with every owner
@@ -3562,15 +3585,18 @@ refinement mapping to the implementation is claimed.
 
 ### Replay against the fill table
 
-`python3 quint/fill_check.py --quint QUINT --output DIR` writes nine traces
+`bash scripts/tool.sh fill_fixtures --quint QUINT --output DIR` writes nine traces
 with `quint run --mbt`: five directed recipes (`replacement`, `exhausted`,
 `full`, `in_progress`, `second_record`) and four traces of eight steps of the
 model's own `step` under pinned seeds. They are committed under
 `crates/kestrike/src/storage/fill_replay_fixtures`, each naming the
-model's sha256, its recipe, its seed and its step count, and
-`scripts/test-judge-quint.py` requires the committed traces to carry the
-names and the metadata `fill_check.fixtures()` declares and one state for
-`init` and one for each step. `storage::fill_replay_tests` replays them
+model's sha256, its recipe, its seed and its step count. The case
+`a_directory_binds_or_is_refused_at_its_first_fault` of
+`crates/kestrike-tools/src/quint_check/traces_tests.rs` requires those
+committed traces to carry the fill declaration's names and metadata and a
+`states` value one longer than the declared steps. Its expected results are
+in `crates/kestrike-tools/src/quint_check/traces_recorded.json`.
+`storage::fill_replay_tests` replays them
 against `Storage::begin_fill`, `Storage::invalidate`, `FillAttempt::abort`
 and `Storage::service_fills` on the heap-backed test platform, on one
 thread. The replay refuses a directed trace whose state records another
@@ -3661,7 +3687,7 @@ actions send are the inputs of `begin`, `prepare`, `data` and `cancel`.
 | `WriteCustody` | An ended upload has no write outstanding. |
 | `SuccessorIsolated` | A successor publishes only after its own write's terminal. |
 
-[put_check.py](put_check.py) checks `safety`, the conjunction of the five,
+[The put family](../crates/kestrike-tools/src/quint_check/put.rs) checks `safety`, the conjunction of the five,
 with the free scheduler at `BOUND = 10` steps. Sixteen reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach a
 publication, an out-of-order first fragment, a repeated fragment answered
@@ -3763,7 +3789,7 @@ Abstractions:
 | `Capacity` | Live records stay within the table and each peer's within its share. |
 | `ExactRelease` | A release frees only the record admitted under the table generation it names. |
 
-[identity_check.py](identity_check.py) checks `safety`, the conjunction of
+[The identity family](../crates/kestrike-tools/src/quint_check/identity.rs) checks `safety`, the conjunction of
 the five, with the free scheduler at `BOUND = 6` steps. Twenty-one
 reachability witnesses, each checked as the inverted invariant
 `not(witness)` at five steps, reach every outcome of every action: an
@@ -3853,7 +3879,9 @@ Abstractions:
 |---|---|
 | `OrphanConservation` | The board's orphans equal the leases of closed requests the application still holds. |
 
-[board_check.py](board_check.py) checks `safety`, which is
+The board cases, which [the board family](../crates/kestrike-tools/src/quint_check/board.rs) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/board.rs`, check
+`safety`, which is
 `OrphanConservation`, with the free scheduler at `BOUND = 12` steps. Twelve
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action: an admission and its
@@ -3935,7 +3963,7 @@ verification are the terminal's `ok` flag.
 | `ChunksVerified` | Every handed-off command's terminal arrived as read. |
 | `HeldBound` | At most `1 + AHEAD` commands are issued and not handed off, and at most that many are outstanding. |
 
-[read_check.py](read_check.py) checks `safety`, the conjunction of the three,
+[The read family](../crates/kestrike-tools/src/quint_check/read.rs) checks `safety`, the conjunction of the three,
 on the base instance with the free scheduler at `BOUND = 10` steps. Twelve reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach a
 complete read, a step that hands off commands 1 and 2 together because the
@@ -4029,7 +4057,9 @@ Abstractions:
 | `UncertainPoisons` | No send is admitted while a chain is quarantined. |
 | `UnprovenStopKeepsHeld` | A stop that is not proven leaves the held buffers, the device's chains and the quarantine as they were, and a recovery's unproven first stop loses the link. |
 
-[burst_check.py](burst_check.py) checks `safety`, the conjunction of the
+The burst cases, which [the burst family](../crates/kestrike-tools/src/quint_check/burst.rs) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/burst.rs`, check
+`safety`, the conjunction of the
 three, with the free scheduler at `BOUND = 6` steps. Twenty-four
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action: a send that the device
@@ -4150,7 +4180,7 @@ Abstractions:
 | `TokenNamesLiveIncarnation` | Every armed token names its own buffer's live incarnation, and each buffer's device references are exactly the armed tokens naming it. |
 | `FreesOnlyWhenBothReleased` | A buffer is free exactly when its handle ended and no device reference remains. |
 
-[mempool_check.py](mempool_check.py) checks `safety`, the conjunction of the
+[The mempool family](../crates/kestrike-tools/src/quint_check/mempool.rs) checks `safety`, the conjunction of the
 four, with the free scheduler at `BOUND = 8` steps. Twelve reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach every
 outcome of every action: an acquire, an acquire of a buffer in a later
@@ -4227,7 +4257,7 @@ Abstractions:
 | `FailedRestartReturnsEvery` | After a failed restart whose stops were proven, the device holds no chain and none of the chains it held stays off the free stack. |
 | `UnprovenStopKeepsHeld` | An unproven first stop loses the link, and an unproven stop, in recovery or at the hand-back, leaves the device's chains and the pool as they were. |
 
-[custody_check.py](custody_check.py) checks `safety`, the conjunction of the
+[The custody family](../crates/kestrike-tools/src/quint_check/custody.rs) checks `safety`, the conjunction of the
 four, with the free scheduler at `BOUND = 5` steps: 214,106 distinct
 states. Twenty-three reachability witnesses, each checked as the inverted
 invariant `not(witness)`, reach every outcome of every action:
@@ -4308,7 +4338,9 @@ Abstractions:
 | `RefusedOnlyWhileBound` | A refused generation is recorded only while a request holds the binding, and lies above the watermark. |
 | `WatermarkCoversAnswered` | Every identity the session answered lies at or below the watermark or the recorded refusal. |
 
-[settle_check.py](settle_check.py) checks `safety`, the conjunction of the
+The settle cases, which [the settle family](../crates/kestrike-tools/src/quint_check/settle.rs) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/settle.rs`, check
+`safety`, the conjunction of the
 three, with the free scheduler at `BOUND = 8` steps. Twenty-two reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every outcome of every action: an admission and each refusal, a stale
@@ -4424,7 +4456,9 @@ Abstractions:
 | `ExpiredRefusesRearm` | No arm is honored after the expiry. |
 | `WorkerOutlivesDisarm` | The worker ends only by expiring, so a disarmed worker serves the next arm. |
 
-[watchdog_check.py](watchdog_check.py) checks `safety`, the conjunction of
+The watchdog cases, which [the watchdog family](../crates/kestrike-tools/src/quint_check/watchdog.rs) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/watchdog.rs`, check
+`safety`, the conjunction of
 the five, with the free scheduler at `BOUND = 8` steps. Thirteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action (an honored and a
@@ -4527,7 +4561,7 @@ Abstractions:
 | `ExpiryKeepsQuarantine` | An episode that expires in its first stop settles no quarantine, and `into_port` after an expiry changes nothing. |
 | `FaultFreeDisarms` | An episode that leaves the link up began every stage, records no expiry and asked for no containment. |
 
-[episode_check.py](episode_check.py) checks `safety`, the conjunction of the
+[The episode family](../crates/kestrike-tools/src/quint_check/episode.rs) checks `safety`, the conjunction of the
 five, with the free scheduler at `BOUND = 5` steps, once with a watchdog
 that can arm and once with one that cannot. Thirty reachability witnesses,
 each checked as the inverted invariant `not(witness)`, reach every outcome
@@ -4609,7 +4643,9 @@ Abstractions:
 | `ClaimsReturnOnce` | `p` equals the places records hold and `c` the credits fills and leases hold: each claim is spent or refunded once. |
 | `RefusalKeepsIncumbent` | A refused reservation or publication leaves every key's visible object as it was. |
 
-[claims_check.py](claims_check.py) checks `safety`, the conjunction of the
+The claims cases, which [the claims family](../crates/kestrike-tools/src/quint_check/claims.rs) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/claims.rs`, check
+`safety`, the conjunction of the
 four, with the free scheduler at `BOUND = 8` steps. Twenty-one reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach every
 outcome the unmutated model can produce: a reservation and its three refusals, with
@@ -4688,7 +4724,7 @@ Abstractions:
 | `Partition` | The free stack holds each `Free` buffer once and no other, the retired count equals the `Retired` buffers, and only an `App` or `Nic` buffer carries references. | `census-and-free-stack-match-an-independent-per-buffer-oracle`: each pool's census and free stack equal a per-buffer count |
 | `IncarnationIssuedOnce` | No buffer leaves the free stack twice at one incarnation. | `terminal-identities-issue-last-and-never-repeat`: "no identity repeats", for the buffer incarnation |
 
-[pool_check.py](pool_check.py) checks `safety`, the conjunction of the five,
+[The pool family](../crates/kestrike-tools/src/quint_check/pool.rs) checks `safety`, the conjunction of the five,
 with the free scheduler at `BOUND = 11` steps. Twenty-five reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach every
 action and outcome: an acquire and a posting, each also on an empty stack, a
@@ -4772,7 +4808,9 @@ Abstractions:
 | `RefusalEndsWithNoMedium` | A refused gate has no medium command and no admission, and fill admission is withdrawn. |
 | `LoadingOnlyAfterTheGate` | The readiness word loads only when the gate passed. |
 
-[gate_check.py](gate_check.py) checks `safety`, the conjunction of the five,
+The gate cases, which [the gate family](../crates/kestrike-tools/src/quint_check/gate.rs) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/gate.rs`, check
+`safety`, the conjunction of the five,
 with the free scheduler at `BOUND = 8` steps. Twenty-four reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach a
 submitted command, a busy submit, a lost device, an idle poll before and
@@ -4856,7 +4894,9 @@ Abstractions:
 |---|---|
 | `Protected` | No reader holds a copy it observed under its current pin once the anchor is released or the slot reused. |
 
-[grace_check.py](grace_check.py) checks `safety`, which is `Protected`,
+The grace cases, which [the grace family](../crates/kestrike-tools/src/quint_check/grace.rs) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/grace.rs`, check
+`safety`, which is `Protected`,
 with the free scheduler at `BOUND = 10` steps. Twenty-two reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every action and every outcome: a pin that succeeds, one after a bump, one
@@ -4909,7 +4949,7 @@ exactly the schedules these traces record.
 `FetchCore` in `crates/kestrike/src/net/fetch.rs` keeps it: the manifest
 START binds, the fragments held in the window, handed to the application
 and released, the grant, and the request's one outcome. Its family in
-[check.py](check.py) is `window`. It restates five sentences of that
+[the case dispatch](../crates/kestrike-tools/src/quint_check/dispatch.rs) is `window`. It restates five sentences of that
 module's documentation, each of which the code checks with a refusal, and
 claims nothing stronger: a fragment is accepted only at or above the receipt
 base and below the grant; DATA before START is held without exposure, and a
@@ -4962,7 +5002,7 @@ Abstractions:
 | `CompleteNeedsAll` | `Complete` follows START, a base at the fragment count and an accepted COMPLETE. |
 | `ExposedIsIncomplete` | A miss, a pressure refusal or a failure is the outcome only when no fragment was handed out, and `Incomplete` only when one was. |
 
-[window_check.py](window_check.py) checks `safety`, the conjunction of the
+[The window family](../crates/kestrike-tools/src/quint_check/window.rs) checks `safety`, the conjunction of the
 five, with the free scheduler at `BOUND = 14` steps. Forty-two reachability
 witnesses, each checked as the inverted invariant `not(witness)` at
 `BOUND = 14`, reach every action and every result an action records, among
@@ -5030,7 +5070,7 @@ Abstractions:
 | `SlotUntilLastExtent` | The retired object keeps its slot exactly while it holds an extent. |
 | `ChargeFollowsExtents` | The retired charge equals the extents the retired object holds. |
 
-[visit_check.py](visit_check.py) checks `safety`, the conjunction of the
+[The visit family](../crates/kestrike-tools/src/quint_check/visit.rs) checks `safety`, the conjunction of the
 four, with the free scheduler at `BOUND = 8` steps. Fifteen reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach every
 outcome the unmutated model can produce: a publication with its lease
@@ -5054,7 +5094,7 @@ refinement mapping to the implementation is claimed.
 
 ### Replay of the visit model
 
-`python3 quint/visit_check.py --quint QUINT --output DIR` writes eight
+`bash scripts/tool.sh visit_fixtures --quint QUINT --output DIR` writes eight
 traces with `quint run --mbt`, with `BOUND` set to each trace's length: four
 directed recipes (`three_extents`, `right_held`, `beside`, `direct`) and four
 traces of sixteen steps of the model's own `step` under pinned seeds. They
@@ -5127,7 +5167,9 @@ Abstractions:
 | `ReturnsOnce` | "the slot returns once per incarnation" | An incarnation's slot returns at most once. |
 | `ReusedAsNext` | "and is reused as incarnation two" | The object published into a returned slot carries the next incarnation. |
 
-[reclaim_check.py](reclaim_check.py) checks `safety`, the conjunction of
+The reclaim cases, which [the reclaim family](../crates/kestrike-tools/src/quint_check/reclaim.rs) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/reclaim.rs`, check
+`safety`, the conjunction of
 the three, with the free scheduler at `BOUND = 11` steps. Eighteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every action and every outcome: an entry, and one
@@ -5231,7 +5273,7 @@ Abstractions:
 | `PlacementFollowsFit` | No reservation passed over a smaller indexed run that held it, or, without one, over a lower free run that held it. | the same record: "a reservation takes the best indexed fit by length then start, else first fit, else NoFit" |
 | `HeldDisjoint` | Held extents lie inside the volume and share no unit, and the free units are exactly the units no held extent covers. | `owned-extents-disjoint-ledger-matches-census`: "owned slots hold disjoint in-volume locators" and "a return frees only its own record's extent" |
 
-[extent_check.py](extent_check.py) checks `safety`, the conjunction of the
+[The extent family](../crates/kestrike-tools/src/quint_check/extent.rs) checks `safety`, the conjunction of the
 five, with the free scheduler at `BOUND = 15` steps. Fourteen reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach every
 outcome of both actions: an indexed fit, one that takes its whole run and
@@ -5311,7 +5353,7 @@ Abstractions:
 | `WithdrawnIsSilent` | No call reaches the store while the client is withdrawn. |
 | `MarkIsDurable` | While the client is not withdrawn, the mark it checks results against equals the one its log holds. |
 
-[watermark_check.py](watermark_check.py) checks `safety`, the conjunction of
+[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) checks `safety`, the conjunction of
 the four, and each invariant alone, with the free scheduler at `BOUND = 9`
 steps. Twenty-five reachability witnesses, each checked as the inverted
 invariant `not(witness)`, reach every step choice and every outcome of the
@@ -5633,7 +5675,7 @@ it constrains and mutations that must violate it by name:
 | | `namedActiveNotRetired` | No volume that a shard record names active is retired. | `witnessRetireNamed`, `witnessRetireForeignUnnamed`, `witnessAbandonNamedActive` | `retire-ignores-shard` |
 | `NameUnderNamedShard` | | A volume that a shard record names spare has a record that names that shard. | `witnessSpareNamed`, `witnessSpareForeign`, `witnessSpareUnnamed` | `spare-ignores-shard`, `spare-admits-unnamed` |
 
-[loss_check.py](loss_check.py) checks `safety`, the conjunction of the
+[The loss family](../crates/kestrike-tools/src/quint_check/loss.rs) checks `safety`, the conjunction of the
 thirteen, from fifteen roots. A root is a fixed prefix of actions followed by an
 exhaustive search of every free action up to `BOUND`: `init` searches 13
 actions from the initial state, and every other root searches 9 actions
@@ -5854,9 +5896,9 @@ layout; the token's text beyond its equality with the production
 also uses; and the real provider, since `Provisioner` keeps each token's
 outcome by construction.
 
-[loss_fixtures.py](loss_fixtures.py) declares the 118 traces committed under
+[The Rust trace declaration](../crates/kestrike-tools/src/quint_check/loss.rs) declares the 118 traces committed under
 `crates/kestrike/src/failover/loss_replay_fixtures`: the recipe of each of
-the nine directed runs of [loss_check.py](loss_check.py), 49 recipes of its
+the nine directed runs of [the loss family](../crates/kestrike-tools/src/quint_check/loss.rs), 49 recipes of its
 own (`REPLAY_RECIPES`), and 60 seeded traces, four for each of the fifteen
 roots of `loss_check.py`, each the root's prefix followed by 20 free steps of
 the model's `step` under its seed. From the `issued`, `released` and `failed`
@@ -6260,7 +6302,9 @@ Abstractions:
 | `HitOnVisible` | "a hit is ... witnessed on a visible mapping" | Every lease a lookup returned named the object visible under its key at that step, with admission open and the clock before the deadline. |
 | `HitRetained` | "a hit is retained under protection" | An object with a lease out has not returned. |
 
-[lookup_check.py](lookup_check.py) checks `safety`, the conjunction of the
+The lookup cases, which [the lookup family](../crates/kestrike-tools/src/quint_check/lookup.rs) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/lookup.rs`, check
+`safety`, the conjunction of the
 two, with the free scheduler at `BOUND = 8` steps. Twenty-one reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every action and every outcome: a publication, a replacement, a removal and
@@ -6388,7 +6432,7 @@ Abstractions:
 | `RefundOnce` | A cancel or a drop takes exactly the builder's remaining charge out of the escrow. |
 | `CompleteAtLast` | A builder's remaining charge is zero exactly when every extent is placed, and a placement reports completion only at the last extent. |
 
-[escrow_check.py](escrow_check.py) checks `safety`, the conjunction of the
+[The escrow family](../crates/kestrike-tools/src/quint_check/escrow.rs) checks `safety`, the conjunction of the
 eight, with the free scheduler at `BOUND = 12` steps at both volumes.
 Twenty-three reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action: promises of 2 and 3
@@ -6466,7 +6510,9 @@ Abstractions:
 | `RefusalChangesNothing` | A refused claim leaves the visible objects, the retired objects and the charge as they were. |
 | `ChargeCountsRetired` | The charge equals the retired objects' units, from retirement to return, anchored or not. |
 
-[allowance_check.py](allowance_check.py) checks `safety`, the conjunction of
+The allowance cases, which [the allowance family](../crates/kestrike-tools/src/quint_check/allowance.rs) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/allowance.rs`, check
+`safety`, the conjunction of
 the three, with the free scheduler at `BOUND = 8` steps. Thirteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome the unmutated model can produce: a
@@ -6572,7 +6618,7 @@ Abstractions:
 | `DataLeavesShare` | The free slots number at least the idle reserve entries. | the same record: "data and metadata saturation leaves the reservation share" |
 | `TickAdvances` | Accepted ordinals strictly increase. | the same record's transition: "tick quota" |
 
-[report_check.py](report_check.py) checks `safety`, the conjunction of the
+[The report family](../crates/kestrike-tools/src/quint_check/report.rs) checks `safety`, the conjunction of the
 five, with the free scheduler at `BOUND = 7` steps. Twenty-nine reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach every
 action and these outcomes: each Report submit outcome, a data submit accepted and
@@ -6664,7 +6710,7 @@ Abstractions:
 | `CreationReturnsItsOwnRecord` | A shard creation returns a record only when the stored shard record records its creation. |
 | `PagesBeforeTheShard` | The shard record exists only with both pages. |
 
-[creation_check.py](creation_check.py) checks `safety`, the conjunction of
+[The creation family](../crates/kestrike-tools/src/quint_check/creation.rs) checks `safety`, the conjunction of
 the four, with the free scheduler at `BOUND = 14` steps. Twenty-one
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every result each operation's reads and writes give,
@@ -6724,15 +6770,20 @@ witness of the volume and its host. The `creation-replay` case regenerates
 the traces with Quint, requires their states to equal the committed
 fixtures and replays them.
 
-[creation_fixtures.py](creation_fixtures.py) and
-[detect_witness_fixtures.py](detect_witness_fixtures.py) declare the traces
+[The creation declaration](../crates/kestrike-tools/src/quint_check/creation.rs) and
+[the detect-witness declaration](../crates/kestrike-tools/src/quint_check/detect_route.rs) declare the traces
 committed under `crates/kestrike/src/failover/creation_replay_fixtures`
 and `crates/kestrike/src/failover/detect_witness_fixtures`.
-`scripts/test-judge-quint.py` binds each directory to its declaration: the
-trace names, each trace's model digest, its recipe, its seed and step count
-where the declaration names them, and one state more than its steps. The
-`creation-replay` and `detect-witness-replay` cases check the same binding,
-regenerate each declared trace with Quint and require its states to equal
+The case `a_directory_binds_or_is_refused_at_its_first_fault` of
+`crates/kestrike-tools/src/quint_check/traces_tests.rs` binds each of these
+two directories to its declaration: the trace names, each trace's model
+digest, its recipe, its seed and step count where the declaration names them,
+and a `states` value one longer than its steps. The expected results are
+in `crates/kestrike-tools/src/quint_check/traces_recorded.json`.
+The `creation-replay` and
+`detect-witness-replay` cases of `quint-check` bind their directories in
+the same way, regenerate each declared trace with Quint and require its
+states to equal
 the committed fixture before the replay; the detect witness traces replay
 against the detector and arbiter cores.
 
@@ -6917,8 +6968,13 @@ still recorded, where Rust's format-2 `Attach::of` still counts the pair and
 the event (slot reuse in Rust waits for U31 and U37).
 
 The attach end, which the ticket calls `endAttach`, is
-`Reconciler::end_attach`, `detachable` and `release_attach` in Rust, which
-the zone loop's reclaim calls. The model takes it in
+`Reconciler::end_attach`, `detachable` and `release_attach` in Rust. The
+zone loop's reclaim calls the last two and reaches the first through
+`Reconciler::end_attach_bound`, which is `end_attach`'s step for an entry
+that binds its instance. For an entry that binds none it binds the instance
+the zone loop's directory lists for the host in the write that ends the
+entry (END-BINDS in `failover/reconcile.rs`); the model holds no instance
+and no step for that write. The model takes the end in
 two steps. `endRead(s, h)` decides the end of a live attach whose host the
 shard record names neither owner nor standby at `E > 0`. The decision reads
 no census, as `Reconciler::end_attach` of #264 reads none, so a census entry
@@ -7300,7 +7356,7 @@ these premises of the environment:
 | `HostAttachmentsWithinLimit` | For every live host, its attachments plus the census entries that still owe it an attach stay within `ATTACH`, under the premises above. |
 | `StandbyRolesWithinHostLimit` | For every live host, the shards it owns plus the census entries that name it on other shards stay within `ROLES`, given that loss evidence names only lost hosts (D9) and that no flip runs where the limits bind. A takeover turns the new owner's entry for the shard it took over into its owner role, so that entry counts once. |
 
-[standbys_check.py](standbys_check.py) checks `safety`, the conjunction of
+[The standbys family](../crates/kestrike-tools/src/quint_check/standbys/family.rs) checks `safety`, the conjunction of
 the fourteen. `standbys-safety` searches every history of `BOUND = 7` steps
 of S2 from the initial state, which reaches at most one reservation and
 part of a designation. The other searches start from prefix roots, each a
@@ -7676,9 +7732,11 @@ operation runs on its own thread over a proxy store that parks every request
 until the trace's step answers it. The evidence is sampled: it covers the
 schedules of the committed traces alone.
 
-[standbys_fixtures.py](standbys_fixtures.py) declares the 97 traces
-committed under `crates/kestrike/src/failover/standbys_replay_fixtures`:
-the recipe of every run and recipe case of [standbys_check.py](standbys_check.py)
+The Rust standbys writer, `bash scripts/tool.sh standbys_fixtures --quint QUINT --output DIR`,
+uses the [Rust declaration](../crates/kestrike-tools/src/quint_check/standbys/fixtures.rs).
+It declares 97 traces, committed under
+`crates/kestrike/src/failover/standbys_replay_fixtures`:
+the recipe of every run and recipe case of [the standbys family](../crates/kestrike-tools/src/quint_check/standbys/family.rs)
 in that case's instance but `renewedEntryKeptWhileRecording` (47), eighteen
 recipes of its own (`REPLAY_RECIPES`) that reach the designation's `stale`,
 `asis` and `unenrolled` results, a designation stale by the attempt alone
@@ -7704,9 +7762,9 @@ trace's. Three seeds are passed over for that reason: `5b03`, `5b33` and
 `5b34` draw the traces of `5b00`, `5b30` and `5b31`, so S2 and S3 take the
 next seeds past their ranges. A model change moves every seeded run; a
 regenerated seeded trace that fails the replay at one of the differences
-listed below is left out with that difference named beside its seed in
-[standbys_fixtures.py](standbys_fixtures.py), as `LEFT_OUT` names a run, and
-the next seed takes its place. The `standbys-replay` case regenerates every trace with Quint,
+listed below is left out with that difference named beside its seed. A seed
+change updates the declaration, the committed fixtures, the replay's
+fixture list and the writer recording. The `standbys-replay` case regenerates every trace with Quint,
 up to eight runs at a time, requires it equal to the committed fixture, states and
 metadata, and replays it. `renewedEntryKeptWhileRecording` is left out: its
 release keeps an entry under the loop's stuck bound, which
@@ -7904,6 +7962,16 @@ traces do not reach or that the driver's fixed inputs make vacuous:
   foreign key) and its return over an ended entry: the model's `endRead`
   holds them as guards, and the driver passes the active volume and the
   host's latest entry number;
+- `end_attach_bound`'s branch that binds an instance to an entry that binds
+  none and ends it in one write, which the zone loop's end takes for such an
+  entry where `end_attach` refuses it, and `end_binds`, which admits it: the
+  driver calls `end_attach` and passes no unbound entry, so no model step and
+  no trace holds that write. Its tests are
+  `reconcile_tests::end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it`
+  and
+  `reconcile_tests::end_binds_admits_an_unbound_attach_for_a_free_instance_and_refuses_where_end_ready_refuses`,
+  and the zone loop's tests of the binding end
+  (`failover/zone_loop_tests/reclaim.rs`);
 - `release_attach`'s return over an entry already gone, its listing rule
   (`omits`) and its settle timing: the driver passes two empty listings one
   time unit apart, right after `detachable`;
@@ -7942,13 +8010,81 @@ above (a reservation or release whose shard read precedes a flip and whose
 volume read follows it, 11; a designation whose census read follows a flip
 and a fresh acquisition, 3).
 
+## Binding end model
+
+No lane of this repository checks [endbind.qnt](endbind.qnt) until the
+family is enrolled in the Rust runner. The case
+`the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts`
+in `crates/kestrike-tools/src/quint_check/endbind_tests.rs` holds the 27
+committed traces under `crates/kestrike/src/failover/endbind_replay_fixtures`
+to the model's digest and to their declaration in
+`crates/kestrike-tools/src/quint_check/endbind.rs`. The replay in
+`crates/kestrike/src/failover/endbind_replay_tests.rs` reads those traces
+against the reconciler and not against the model: it compares the digest
+each trace records with the model file's bytes, reads the actions of the
+model's `step` from its text, and runs no state of the model. The model's
+runner cases stand in `crates/kestrike-tools/src/quint_check/endbind.rs`,
+where no lane runs them, and the generator that makes a trace stands in no
+file here, so `safety` below is the model's statement and no checked result
+of this tree.
+
+The file models the end of a live attach, the detach judge and the gone mark
+over one volume record whose entries bind instances:
+`Reconciler::end_attach_bound` and `end_attach`, `detachable` and
+`release_attach` in `crates/kestrike/src/failover/reconcile.rs`, and the
+instance clause of the volume record's successor rule,
+`VolumeRecord::succeeds` in `failover/records.rs`, one store request per
+step. It restates END-BINDS as that module's documentation states it: every
+entry an end leaves ended names the instance its detach witness and its gone
+mark are judged against.
+
+The record is a list of entries, each a host, a kind (`attach`, `detach`,
+`ended` or `gone`) and the instance it binds, 0 for none; an entry's number
+is its place. Two processes each run one operation at a time, an end or a
+gone mark, one store request a step. A write commits only at the version its
+operation read; a write's reply may be lost with or without its commit.
+`bind` is any other writer: it proposes an instance for an entry, and the
+write commits where the successor rule's instance clause admits it: the
+instance stays, or the entry binds none, is its host's live attach and takes
+an instance that no attach or ended entry binds. The constant `ROOT` chooses
+the record a search starts on, one of four.
+
+The model leaves out, and so the replay of its traces does not show:
+
+- a recorded pair: no entry of the model holds one;
+- a shard record that moves: it is fixed, host 1 owns the shard at `E = 1`
+  and no host stands by;
+- a new entry: no action adds one, so a host's latest entry never moves;
+- the listings of a gone mark: the mark reads the volume record twice and
+  writes, and sees no listing;
+- a second held write: at most one write is held at a time;
+- a write that changes two entries or appends one: each write of the model
+  changes one entry;
+- a root that holds two entries on one instance: none of the four does.
+
+`safety` is the conjunction of eleven invariants:
+
+| Invariant | Statement |
+|---|---|
+| `EndBinds` | Every ended entry that the root did not hold ended names an instance (END-BINDS). |
+| `BindsInTheEndingWrite` | A write of an end changes an entry's instance only as it moves the entry from attach to ended. |
+| `EndBindsAFreeInstance` | The instance a write of an end gives an entry is bound by no other attach or ended entry of the record it lands on. |
+| `NoRowRefuses` | The volume read of an end of a live attach that binds none, with no row for its host, ends the operation there with the record as it was. |
+| `TakenRefuses` | The same where an attach or ended entry binds the listed instance. |
+| `EndedTakesNone` | An ended or gone entry keeps the instance it holds, none included. |
+| `NoLiveAttachTakesNone` | An attach that is not its host's live attach keeps the instance it holds. |
+| `BoundTakesNoSecond` | An entry that binds an instance keeps it. |
+| `GoneNamesItsInstance` | Every gone entry that the root did not hold gone names an instance. |
+| `OneEntryBindsAnInstance` | No two attach or ended entries bind one instance, in every state reached from a root whose record held no such two. |
+| `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
+
 ## Parked table model
 
 [parked.qnt](parked.qnt) models the owner's table of parked GETs, as
 `Parked` in `crates/kestrike/src/net/parked.rs` keeps it: which entries
 are owed a visit, the wake pass with its cursor and its allowance, the fills
 the table tracks with their followers, and the checks of fills whose
-departure the owner does not see. Its family in [check.py](check.py) is
+departure the owner does not see. Its family in [the case dispatch](../crates/kestrike-tools/src/quint_check/dispatch.rs) is
 `parked`. It restates the wake-allowance clause of the obligation record
 `mixed-get-and-put-progress-holds-every-bound`, the detach clause of
 `parked-gets-follow-under-their-own-caps-and-deadlines` and the sentences of
@@ -7995,7 +8131,7 @@ Abstractions:
 | `DepartureOwesFollowers` | After a departure every entry that follows the departed fill is owed a visit, and every entry while some entry is untracked. | "a fill's departure owes visits to its followers"; "An entry whose fill is untracked makes ... each departure owe every entry a visit". |
 | `OnlyOwedVisited` | A visit returns only an entry owed a visit. | "The wake and detach pass visits only entries owed a visit". |
 
-[parked_check.py](parked_check.py) checks `safety`, the conjunction of the
+[The parked family](../crates/kestrike-tools/src/quint_check/parked.rs) checks `safety`, the conjunction of the
 five, with the free scheduler at `BOUND = 12` steps. Twenty-six reachability
 witnesses, each checked as the inverted invariant `not(witness)` at
 `BOUND = 12`, reach every action and every result an action records, among
@@ -8069,7 +8205,9 @@ Abstractions:
 | `RefusedEntryKeepsNoNewPin` | `PinError`: "On return the record holds no new pin; `Leaked` leaves the earlier pin intact" | An entry refused `Closed` leaves the record inactive, and one refused `Leaked` leaves the pin it found. |
 | `LeakedPinStays` | "a leaked guard keeps its pin ... Only dropping the registration clears that pin" | A record whose guard was leaked holds its pin until the registration drops. |
 
-[register_check.py](register_check.py) checks `safety`, the conjunction
+The register cases, which [the register family](../crates/kestrike-tools/src/quint_check/register.rs) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/register.rs`, check
+`safety`, the conjunction
 of the three, with the free scheduler at `BOUND = 8` steps. Sixteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every action and every outcome: a registration, one
@@ -8172,7 +8310,7 @@ Abstractions:
 | `LoadsBeforeOrAfter` | After a crash the file loads each mark as it was before the interrupted write or as that write made it. |
 | `ReturnedMarksAreDurable` | The file holds every mark at or above the watermark of the last call that returned, and the client's watermark is the file's. |
 
-[marklog_check.py](marklog_check.py) checks `safety`, the conjunction of the
+[The marklog family](../crates/kestrike-tools/src/quint_check/marklog.rs) checks `safety`, the conjunction of the
 four, and each invariant alone, with the free scheduler at `BOUND = 6`
 steps. Fourteen reachability witnesses, each checked as the inverted
 invariant `not(witness)`, reach every step choice and every outcome of the
@@ -8220,3 +8358,472 @@ model's abstraction allows; the replay writes no torn slot. Together the
 traces reach `init` and every choice of `step` with each way the log
 records. The replay covers these traces; it is evidence for them and for no
 other schedule.
+
+## Former-owner overlap model
+
+[overlap.qnt](overlap.qnt) models a former single-reach owner and the next
+execution on its host; its family in [the case dispatch](../crates/kestrike-tools/src/quint_check/dispatch.rs) is `overlap`. Its
+searches check an admission deadline for the model's machine of a former
+owner, and claim nothing stronger. The contract restated is the decision of
+2026-12-01 on the single-reach window in `docs/DECISIONS.md` and
+`#686 c-record-window-bounds-admission` in the obligation record
+`single-reach-window-renews-on-the-record-read`. The Rust tests of that record
+check the implementation, and the overlap family's record does not check
+correspondence.
+The obligation record `overlap-former-owner-window-bounds-admission-model`
+states the model's property and names its cases. The model describes the code as
+it stands at revision `9b0ef14ed2`, with no intended guard written in: one
+shard record; F, the former owner at `E = n` on a single-reach device (`nvme`
+or `hdd`), with a record-basis serving machine; and N, the next execution on
+the same host, whose restart connects to the device ahead of its bump
+(`failover::single_reach`). No checkpoint, hold, label or coverage fence. Each
+step is one act of F, of N, of the store or of the shared tick counter:
+
+- `advance`: one tick, also while F stalls and while its reads fail.
+- `fSend`: the view of F's host duties (`host::duties`) sends one read of the
+  shard record a period, sampling `sent_at`, while F's machine serves.
+- `answer`: the store replies with the record as it stood at one point between
+  the send and this step, or with no value. A running F steps its machine at
+  the read's `sent_at` (RECORD-WINDOW of `failover::serving`): a naming reply
+  renews by the later start and the later end unless sent at or before the last
+  close; another record withdraws (`Cause::Flipped`, from
+  `OwnerView::observe` in `net/owner_view.rs`); a failed read sent after the window's start closes
+  it at its send. No step closes a lapsed window: its end alone stops
+  admission. A stalled F holds the reply until it resumes (`deliver`); after
+  F's end the reply lands and steps nothing, and a reply F held goes with its
+  process. The oracle records the store's answer apart from its delivery.
+- `fHit`: one admission by `admit`, which gates `Get`, `Read`, `Fill` and
+  `Reply` on one token-and-window check, so the hit stands for any of the four.
+  Its guard is `canAdmit`, which H3's oracle also reads, beside the stall: F's
+  process runs, its machine is `Serving`, the clock lies in `[start, end)`, and
+  in `L` its driver is attached. A withdrawal or an end drops the window, so
+  an open window means able to admit.
+- `fStall`, `fResume`: F stalls once with a read in flight and resumes.
+- `fDetach`, `fRelease`, `fEnd`: the detach of F's stopped driver, the release
+  of the device lock the detach makes, and the end of F's process, which frees
+  a lock F still held, as separate states. A detached F in `D` keeps renewing;
+  in `L` its machine reads as gone.
+- `nConnect`: N's connect and, in the same step, the store's commit of N's
+  bump; a held lock refuses the connect in `L` and `D`.
+- `nCross`, `nRead`, `nReady`, `nAck`: N's acknowledged bump, apart from the
+  commit, crossing into `Recovering`; two bring-up reads (`host::renewal`),
+  each sent and answered at its tick; readiness to `Serving` once a naming read
+  opened N's window, since the bring-up issues no medium command before it
+  (record `single-reach-window-renews-on-the-record-read`); and N's
+  acknowledgment of an invalidation while it serves (`Owner::cover_open`,
+  `cover_end`).
+
+State: `m` is F's `Machine` (`Gone` for `Withdrawn` and after F's end); `out`
+holds F's reads whose replies have not stepped it; `recE` is the record's `E`;
+`lock` is held, released by the detach or freed by the end; `driver` is F's
+driver, attached or detached; `ended` is F's process end and `stalled` a live
+F's stall; `clock` is the shared tick counter, which stands for the send
+sample, the admission reading and the duties' turn clock (`host::serve`'s
+`now()`); `lastSend` is the tick of the view's last send, and its guard
+`lastSend < clock` lets F send at most once a tick, the model's form of the
+duties' gate `now >= view_at` for the period of 1; `nPhase` and `nm` are N's
+restart and machine; `sent`,
+`stalls` and `nReads` count F's reads, the seeded one included, its stall and
+N's reads, and `turn` counts the steps; `g` is ghost.
+
+The model widens the code, read at the revision, where no widening can remove a
+reach: F's two reads after the seed stand at once, replies in any order, where
+the view keeps one in flight; the view's `view_at`, which adoption also raises
+to at least one microsecond past its reading (`viewed` in `host/duties.rs`), delays no send; F lives on after a
+withdrawal; N's two reads may share a
+tick; N's connect and commit are one step, a free lock staying free; a reply to
+a running F steps it at the reply, which holds every later hand-over; F's send
+stands for the view's `sent_at` sample, and the store call it starts runs at or
+after that sample, so a reply may hold the record from any tick from the send on. It
+leaves out inputs that only lower an end or raise a last close: duplicated
+replies, a clock fault or suspend (`Event::Expire`), and the read errors other
+than an unavailable store (`Event::Expire` at the send, and `Regression`, which
+withdraws as another record does).
+
+The oracle takes its deadlines from ghost fields, the send of F's last read
+whose reply named F's tenure and the tick of N's commit, which no renewal under
+test writes; a guard reads a ghost field only to skip a step that would change
+nothing else. The oracle searches four targets. The negations of H1 in every
+configuration and of H2 in `D` and `U` are the family's property; the reaches
+of H3 and H4 in `D` and `U` delimit it and lie outside it:
+
+| Target | The oracle reaches it when |
+|---|---|
+| H1 | F admits a hit at or after its last genuine naming send plus `DELTA`. |
+| H2 | F admits a hit at or after N's commit plus `DELTA`; a hit after the commit alone does not reach it. |
+| H3 | N acknowledges an invalidation while `canAdmit` holds for F. |
+| H4 | F admits a hit after N's acknowledgment in event order. |
+
+None is the return of a hit admitted earlier. The span between a hit's
+admission and its reply is omitted: an admitted device read runs to
+completion, and a bound on that span goes to the maintainers as a candidate
+statement.
+
+### Premises, configurations and bounds
+
+The premises stand apart from every verdict: one tick counter shared by F and
+N, the same-instance premise, which says nothing of two hosts' clocks and
+never steps back; a read returns the record as it stood at one point between
+its send and its reply (`storage::store::contract`); and in `L` the two
+premises below. The configurations are the constant `CONFIG`:
+
+- `L`: F's lock is free only after a successful detach of its driver or the
+  end of its process, and F admits no hit once its driver is detached.
+- `D`: `L` with the second premise dropped: F's machine keeps the window it
+  had after the detach.
+- `U`: the lock left unchecked; N connects whatever F holds.
+
+In configuration D, which drops the premise that a former owner admits no hit
+once its driver is detached, the bounded search reaches H4. The premise is
+read, not checked, at revision `9b0ef14ed2` for the
+explicit detach and device-lock release paths in the tree (`connect::stop` and
+the configure-rollback detach). It does not cover device removal inside
+SPDK/DPDK, or controller-loss events that keep the lock held.
+
+`DELTA` is 3 ticks and the period 1, on a horizon of 7 ticks
+(`P + 2 * DELTA`); F makes three reads, the seeded naming read of tick 0 and
+two sends after it, and N two, F stalls at most once in a history, and `BOUND` is 32 steps.
+A naming send at tick 1 ends its window at tick 4, so tick 5 is the first past
+a renewed end; one send after the seed can straddle the commit. F starts
+`Serving` with the window `[0, 3)` of a naming
+read sent at tick 0, its next read due at tick 1.
+
+### Cases
+
+[The overlap family](../crates/kestrike-tools/src/quint_check/overlap.rs) declares 61 cases, and the family's
+obligation record names each of them: the nine cases of the renewal's mutants
+and `overlap-U-lock` as controls, and every other case as a test, the reach
+cases among them. Among its
+tests, `overlap-D-H3`, `overlap-D-H4`, `overlap-U-H3` and `overlap-U-H4` are
+expected reaches that delimit the claim and no passing safety result, and the
+four `lapsed` and `unrenewed` cases test the H3 oracle of those witnesses:
+they say nothing of the unmutated model's H3 or H4 and do not check the H4
+oracle. Each target and
+reach case sets `WATCH` to the one target or witness it searches; each
+`end` case, the mutant ones included, sets it to `H1`, whose oracle records
+the genuine naming sends `endBounded` reads; each `lock` case to `none`. A
+target case checks the target's
+negation as an invariant (`noH1` to `noH4`): a completed check reads "not
+reached", a violation "reached", whose trace must hold more states than the
+shortest trace less one, and at most `BOUND + 1`. A reach
+case must reach its witness: in every configuration a hit at or past `DELTA`
+(`witnessHitInWindow`), an open window closed by a failed read, the store's
+answer after N's commit to a read sent before it, its answer to a read after
+F's end, a reply a stall held handed late to a serving F, and a live F past
+its last naming send after tick 0, or past N's commit, plus `DELTA` (reached;
+no admission is claimed); in `L`
+and `D` N's acknowledgment after F's release and the held lock refusing N
+while a live F stalls with a read in flight; in `D` and `U` a naming reply
+sent before N's commit that, after it, raises a serving F's window end past
+both its old end and the clock, the history the H2
+searches turn on; in `U` N's acknowledgment and the live stall.
+
+Each configuration's `lock` case checks that N commits only while F holds no
+lock (`lockExcludes`), which holds in `L` and `D` and `U` breaks. Its `end`
+case checks that a serving F's window that ends past the clock ends at or
+below its last genuine naming
+send plus `DELTA` (`endBounded`): an end rises only by a naming reply, to its
+send plus `DELTA`. A naming reply needs a send before N's commit (the `pre`
+guard of `answer`), and the two facts hold H1 and H2 unreached. The controls
+of `endBounded` run in `L` and `D`; the `end` case of `U` checks the same
+definition and rests on those two.
+
+Three mutants weaken the renewal: `anyRecord` renews from a reply naming any
+record, `answerTime` from the tick at which F adopts the reply, which for a
+running F is the store's answer tick, and `lateEnd` ends a renewed
+window one tick late. `answerTime` reaches H1 in each
+configuration and breaks `endBounded` in `L`; `anyRecord` reaches H2 in `D`
+and `U` and breaks `endBounded` in `D`. In `L`
+`answerTime` renews an attached, serving F before its detach, so it reaches
+H1 there. `lateEnd` reaches H1
+in `L` and H2 in `D` only by a hit at the deadline tick itself, so those two
+cases hold the boundary of both oracles. A fourth mutant, `lapsed`, starts F
+serving with a lapsed window and its reads spent: N's acknowledgment finds a
+live, serving F that cannot admit, and H3 stays unreached in `D` (776 states)
+and `U` (380); those two cases fail an H3 oracle that takes a live, serving F
+with any window. A fifth, `unrenewed`, starts F with that window and its reads
+left and refuses F's naming replies, while N's reads stand: H3 stays unreached in `D` (197,787
+states) and `U` (175,153), and those two cases also fail an oracle that reads
+F's remaining reads in place of its window, which the `lapsed` cases pass. A
+reach that a reach case or a mutant case expects is no defect.
+
+Each `bound` case searches with `BOUND` 33 for a state past 32 steps under
+`WATCH` `every`, which allows the one hit and the one refusal a case takes at
+most wherever their guards hold, and N's crossing, so every unmutated history of
+a case is a history of `every` with as many steps. A mutant changes the value a
+renewal takes, or for `lapsed` and `unrenewed` F's start, and for `unrenewed` the guard of `answer`, which then
+refuses F's naming replies; each keeps every action's cap, a counter or a one-shot field, so the same
+caps bound its histories; no bound case runs a mutant. Each bound search finds none, so no history is cut, and every completed search is
+exhaustive within the instance. Each bound case also declares its search's depth, 27 states in `L` and `D` and 24
+in `U`: every step raises `turn`, so the depth is the steps of the longest history, 26 in `L` and `D` and 23 in
+`U`, and the initial state. The model leaves out of a case what no step
+of it reads: unwatched ghost fields, hits and refusals that record nothing,
+N's steps after its commit where no acknowledgment is watched, and in `U` the
+detach and the release; a field no later step reads takes one value.
+
+### Verdicts
+
+The verdicts at revision `9b0ef14ed2`; pull request #1527, which added the
+family, names the files read there with their blob ids. The search behind
+each "not reached" of `L` and `D` covers F's held lock,
+a detached driver, a released lock and an ended process, a stall with a read
+in flight, a reply a stall held and handed over late, and one that lands after
+F's end; that of `U` covers the same states but the detach and the release.
+`L` registers a target case for H1 alone.
+The search behind a "reached" stops at its first violation, so that cell rests
+on its trace alone. Each cell of `D` for H3 and H4 names its case, the witness
+of the reach, and the length of its shortest trace. Both targets need a live F
+at or behind N's acknowledgment, and in `D` N commits only behind a free lock,
+so each of the two reaches passes F's held lock, a detach and a release with F
+alive, and covers no ended process and no reply after F's end. A verdict
+is named by its target, configuration, revision and the blob ids of the files
+read, which #1527 lists at that revision, and is not carried to
+another revision.
+
+| Target | Configuration | Verdict |
+|---|---|---|
+| H1 | L | not reached, 22,417 states |
+| H1 | D | not reached, 29,629 states |
+| H1 | U | not reached, 17,283 states |
+| H2 | D | not reached, 45,080 states |
+| H2 | U | not reached, 35,420 states |
+| H3 | D | reached, a reach under a dropped premise (`overlap-D-H3`, 8 states) |
+| H3 | U | reached (`overlap-U-H3`, 6 states) |
+| H4 | D | reached, a reach under a dropped premise (`overlap-D-H4`, 9 states) |
+| H4 | U | reached (`overlap-U-H4`, 7 states) |
+
+The traces of `U`, from a one-worker search, all at tick 0 with F's lock held:
+`overlap-U-H3` is `nConnect`, `nCross`, `nRead` naming N (N's window
+`[0, 3)`), `nReady`, then `nAck` while F serves attached in `[0, 3)`, so
+`canAdmit` holds; `overlap-U-H4` is the same five steps, then `fHit` after
+`acked`.
+
+Each "not reached" is a completed search, exhaustive within the instance, with
+its distinct states; each "reached" names its case and the length of its
+shortest trace, the floor its case holds. The
+trace found in configuration D, by the maintainers' ruling of 5 December: it is
+a reach of the model under a dropped premise and names no defect of the code;
+each reached cell of `D` is kept with its witness, the reach case itself. No
+replay of the trace against the code has run.
+
+The five completed searches of the targets are the property of the obligation
+record `overlap-former-owner-window-bounds-admission-model`: `noH1` in `L`,
+`D` and `U` and `noH2` in `D` and `U`, for the model at the constants above,
+under the shared tick counter and the same-instance premise. The record
+names, as the contract restated, the decision of 2026-12-01 on the
+single-reach window in `docs/DECISIONS.md` and
+`#686 c-record-window-bounds-admission` in the obligation record
+`single-reach-window-renews-on-the-record-read`: the model checks the
+admission deadline implied by that decision, which runs from the naming read's
+send and not from its delivery, and the five checks are no proof of the whole
+decision or record. They are model admission checks, not bounds on when an
+already admitted hit returns. The record's cases test the
+model, and the Rust tests of `single-reach-window-renews-on-the-record-read`
+check the implementation. The reaches of H3 and H4 in `D` and `U` delimit the
+claim and lie outside it. The family claims no wait, no liveness
+property and no conformance of the model to the code. The cases pin a model
+at the revision this section read, `9b0ef14ed2`; a passing lane says nothing
+of the code behind it; a maintainer reads the mapping again when a source this
+section names changes.
+
+## Single-reach tenure model
+
+[mint.qnt](mint.qnt) models the tenure of one shard on a device that one
+host alone reaches, the reach the `nvme` and `hdd` device kinds take: the
+bound bump of the shard record, the mint of the fencing value and the
+crossing of the fencing boundary. It restates two clauses of the module
+documentation of `crates/kestrike/src/failover/single_reach.rs` as its two
+properties. The obligation record `b-mint-after-acknowledged-bump` holds
+the Rust tests of the mint's order and `b-fresh-crash-table-no-retention`
+those of the fresh and restart choice, one sequence at a time; this model
+adds a bounded search over overlapping incarnations. Its steps stand for
+the restart and fresh sequences of that module and the store client's
+bound bump. The model is a design model and claims no mapping to them.
+
+| Property | Source clause | Guarantee |
+|---|---|---|
+| `NoEpochReuse` | "the next start runs the fresh sequence at `E = 0` and the restart sequence at `E > 0`, which mints the next session's fencing value after its own bump is acknowledged" | No two incarnations cross the fencing boundary under one session. |
+| `MintAfterBump` | "each sequence mints its fencing value from the driver's live statement after its own bump is acknowledged" | Each fencing value is minted behind the same incarnation's acknowledged bound bump. |
+
+### The instance
+
+The instance has one shard, one generation, one record of `E`, version
+and binding, and three incarnation slots, 1 to 3, that may overlap. An
+incarnation is its shard, generation and slot; a session is its
+generation and activated epoch, so with one generation a session is its
+epoch. The search starts from two records:
+
+| Initial record | Runs | Pre-bump `n` | Committed `n + 1` | Session `2n + 2` | Version | Binding |
+|---|---|---|---|---|---|---|
+| `E = 0` | the first bump is a fresh run's, the later ones are restarts' | 0, 1, 2 | 1, 2, 3 | 2, 4, 6 | 0 to 4 | no incarnation, then the slot, 1 to 3, of the last committed bump |
+| `E = 1`, already bumped | three restarts | 1, 2, 3 | 2, 3, 4 | 4, 6, 8 | 0 to 4 | an earlier holder, then the slot, 1 to 3, of the last committed bump |
+
+The version starts at 0 and rises by one at each committed bump and at
+the one outside write. The record of `E = 1` carries the three-run case of
+`single_reach_tests.rs`, translated: that case starts at `n = 3` and
+crosses at pre-bump 4, epoch 10; its `n` is the model's 1 and its
+crossing the model's pre-bump 2, epoch 6.
+
+An incarnation passes the phases idle, read, issued, acknowledged, minted,
+crossed and ended. It reads once and issues one bound bump. One that reads
+`E = 0` runs the fresh order, in which the ready follows the acknowledged
+bump; one that reads a higher `E` runs the restart order, in which the
+ready precedes the bump. Each action is one step:
+
+- `read`: the slot reads the record as it stands, also behind a late
+  commit, and keeps its `E` and version.
+- `ready`: the device's ready flag for the slot. It stands for the
+  driver's single-reach statement, which the model trusts.
+- `issue`: the slot's one bump leaves it: `E + 1` and the slot's binding
+  at the version it read.
+- `decide`: the store decides the bump once, also after its sender
+  stopped. It commits where the record holds the version the sender read
+  and refuses the condition otherwise. A bump the store never decides is a
+  lost request, and a duplicated request is one decision.
+- `deliver`: one delivery of a decided bump's reply to any slot. A reply
+  is delivered at most twice; one never delivered is a lost reply. The
+  sender accepts a reply's first delivery alone, where it reaches the
+  sender while its bump is in flight: a commit acknowledges the bump and
+  a refusal ends the run. Every other delivery, also a second behind a
+  first that reached another slot, changes the delivery count alone.
+- `mint`, `crossing`: the acknowledged and ready slot mints the fencing
+  value of epoch `2n + 2` and crosses the fencing boundary under it. The
+  model orders no two crossings: a slot that minted an older session may
+  cross behind a newer one, and `NoEpochReuse` reads session equality
+  alone. Refusing a session below a page's fence is outside this model.
+- `stop`: the slot ends between any two steps; its pending bump and
+  reply stay. A slot stopped with its bump in flight ends with the
+  outcome unknown and mints nothing, also where the write committed.
+- `write`: the one outside write moves the record's version and keeps
+  its value.
+
+The model has no clock: order is the interleaving of steps. Five ghost
+sets record the store's commits, the slot that each accepted commit's
+first delivery reached while its sender's bump was in flight, the mints,
+the crossings and the slots whose run ended ahead of its mint. No guard
+reads them, and the two properties read the first four alone. Three
+further invariants stand beside them in `safety`: `EndedMintsNothing`
+says that a slot whose run ended ahead of its mint, by a stop, an
+unknown outcome or a refusal, mints nothing, also where a reply lands
+behind the end; `CrossBehindMint` says that a slot crosses under the
+session it minted; `InDomain` holds the initial record and each minted
+or crossed session to the table above, `E` to the initial value plus
+the number of commits, the version to the number of commits and outside
+writes, and the binding to the initial one while `E` is the initial
+value and otherwise to the slot whose bump committed the record's `E`.
+No invariant reads the ready flag, and the phases alone keep a slot to
+one mint.
+
+### The step bound
+
+`BOUND` is 28 steps, and every action above counts one step. A slot's
+longest life is nine steps (read, ready, issue, decide, two deliveries,
+mint, crossing, stop), so three whole lives and the outside write take
+28, the longest history of the instance. The named histories take:
+
+| History | Steps |
+|---|---|
+| Both crossings from `E = 0`: a fresh run (read, issue, decide, deliver, ready, mint, crossing) and a restart (read, ready, issue, decide, deliver, mint, crossing) | 14 |
+| The same with a stop of each slot and the outside write | 17 |
+| A stale refusal: two reads of one version, one commit, the other bump refused and its refusal delivered | 7 |
+| A delayed commit: a restart issues and stops, a second restart reads, the store commits the first bump | 6 |
+| The three-run history: a lost bump, its commit behind the rerun's read, the rerun refused, and the final restart's crossing | 17 |
+| The three-run history with a stop of the third run and the outside write | 19 |
+| The three-run history from `E = 0`, whose first two runs are fresh | 15 |
+| Three crossings from either record: seven actions of each slot | 21 |
+
+The case `mint-bound` tests the premise that 28 steps cut no history: it
+runs the instance with `BOUND` at 29 and the invariant
+`BoundCutsNoHistory`, which says that no history takes step 29. It
+passes on a completed search of the model's own `step` at depth 29,
+the 29 states of a history of 28 steps. The premise holds, so the
+label is "exhaustive within the instance".
+
+### The cases
+
+[The mint family](../crates/kestrike-tools/src/quint_check/mint.rs) declares forty-one cases. `mint-typecheck`
+runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
+
+- `mint-safety` checks `safety`, the conjunction of the two properties
+  and the three further invariants, from both records under the free
+  scheduler, and must reach depth 29. Five `mint-holds-` cases complete
+  the same search on each of the five by name. The registry pins the
+  count of distinct states of each completed search.
+- `mint-bound` decides the label, as above.
+- `mint-run-three-runs` steps the three-run history from `E = 1` as a
+  directed run of 17 actions and requires its last state: the record at
+  `E = 3`, version 2, bound to slot 3, slot 1 ended unknown with its
+  reply undelivered, slot 2 refused, both in `quit`, and one mint and one
+  crossing, slot 3's under epoch 6.
+  `mint-run-three-runs-reached` shows that the run reaches that state.
+  `mint-run-three-runs-fresh` and its `-reached` case step the same
+  history from `E = 0` in 15 actions: the first two runs are fresh, and
+  the third, a restart, crosses under pre-bump 1, epoch 4.
+  `mint-run-stray-then-second-delivery` and its `-reached` case step 12
+  actions from `E = 1`: two restarts read one version, the store commits
+  the first bump and refuses the second, and the first copy of each reply
+  reaches another slot and the second copy its sender. The run requires
+  the end state of every slot, the record and the ghost sets: both
+  senders in flight, slot 3 as it started, and no acknowledgment, end or
+  mint. Each `-reached` case requires a trace that holds the whole
+  recipe.
+
+Nine witnesses are each checked as the inverted invariant `not(witness)`:
+
+| Witness | History it reaches |
+|---|---|
+| `witnessFreshThenRestart` | from `E = 0` a fresh crossing under epoch 2 beside a restart's under epoch 4, the two genuine crossings of issue #1393 |
+| `witnessThreeCrossingsFresh` | from `E = 0` three crossings whose sessions are the record's three, in any order; it implies the first |
+| `witnessThreeCrossingsRestarts` | the same from `E = 1` |
+| `witnessWriteRefuses` | from `E = 0` a fresh run's bump, read at a version below the record's, that the outside write alone refuses |
+| `witnessWriteRefusesRestart` | the same for a restart's bump from `E = 1` |
+| `witnessDeliveriesSpent` | both deliveries of a committed reply spent with its sender's bump still in flight |
+| `witnessStopOutsideIssue` | two slots in `quit`: one stopped ahead of its issue beside one stopped behind its accepted reply, both of whose deliveries are spent |
+| `witnessStaleRefused` | the losing race: a stale-version bump refused with no mint |
+| `witnessLostCommit` | a lost bump, its reply undelivered, that commits behind a restart's read and mints nothing; the place of the sender's stop is left open, and the two three-run cases fix it |
+
+Eighteen mutations each change one line of the model's copy, and each
+case must end in the violation of its one invariant. The last column
+names the other invariants the mutant violates, each run once on the
+case's scheduler and recipe; every other invariant held on a completed
+search of that run. A directed row's run steps its recipe. Of the
+fourteen free-scheduler rows, the runs of the two late-reply rows,
+`stopped-slot-mints` and `crossing-under-the-record` were made at
+`BOUND` 22 and at 28, and those of the other ten at `BOUND` 22 alone.
+For those ten, a violation within 22 steps is a history at 28 too, and
+a "none" or an unnamed invariant is a completed search at 22, which
+states nothing for 28.
+
+| Case | Change | Violation | Also violated |
+|---|---|---|---|
+| `mint-mutant-mint-from-the-read-phase` | `mint` from the read phase, the model's form of the plant `MintWithoutBump` | `MintAfterBump` | `NoEpochReuse` |
+| `mint-mutant-lost-reply-adopts-the-record` | a slot whose reply is lost adopts the record's higher `E` at its stop, in a directed run of 14 actions: two slots read one `E`, the first commits and crosses, the second's refusal is never delivered, and it adopts and crosses under the same session | `NoEpochReuse` | `MintAfterBump`, `EndedMintsNothing` |
+| `mint-mutant-late-reply-acknowledges` | a slot stopped with its outcome unknown accepts its reply | `EndedMintsNothing` | `MintAfterBump` |
+| `mint-mutant-late-reply-acknowledges-outside-the-flight` | the same change | `MintAfterBump`: `acks` counts a reply accepted in flight | `EndedMintsNothing` |
+| `mint-mutant-stopped-slot-mints` | a slot stopped behind its accepted acknowledgment mints | `EndedMintsNothing` | none: the commit and the acknowledgment are present |
+| `mint-mutant-reply-to-another-slot-acknowledges` | a reply that reached another slot acknowledges its sender | `MintAfterBump`, the commit present | none |
+| `mint-mutant-second-copy-acknowledges` | the sender accepts a second copy behind a first that reached another slot | `MintAfterBump`: `acks` counts first deliveries | none |
+| `mint-mutant-refusal-acknowledges` | an accepted refusal acknowledges, in a directed run of 10 actions: two slots read one `E`, the store commits the first bump and refuses the second, and the second slot mints behind its accepted refusal | `MintAfterBump`: the acknowledgment is the slot's own and the commit of that value another slot's | none |
+| `mint-mutant-store-ignores-the-version` | the store commits every bump | `NoEpochReuse` | `InDomain` |
+| `mint-mutant-commit-keeps-the-binding` | a commit keeps the record's binding | `InDomain` | none |
+| `mint-mutant-commit-keeps-the-first-binding` | the first commit binds its slot and later commits keep it, which an oracle accepting any committed slot passes | `InDomain` | none |
+| `mint-mutant-commit-keeps-the-value` | a commit moves the version and keeps `E` and the binding | `InDomain` | `NoEpochReuse` |
+| `mint-mutant-write-skips-a-version` | the outside write moves the version by two | `InDomain` | none |
+| `mint-mutant-write-moves-the-binding` | the outside write binds slot 1, in a directed run of that one action from `E = 1` | `InDomain`: the binding at the initial `E`, an earlier holder | none |
+| `mint-mutant-write-moves-the-fresh-binding` | the same change, in a directed run of that one action from `E = 0` | `InDomain`: the binding at the initial `E`, no incarnation | none |
+| `mint-mutant-epoch-off-the-rule` | mints under `2n + 3` | `InDomain` | `MintAfterBump` |
+| `mint-mutant-crossing-ahead-of-the-mint` | the crossing from the acknowledged phase | `CrossBehindMint` | none |
+| `mint-mutant-crossing-under-the-record` | a minted slot crosses under the session of the record's last commit | `CrossBehindMint`: the slot minted another session | `NoEpochReuse` |
+
+### Trusted base
+
+The check holds for the model alone. It rests on: the store as a
+linearizable whole record with exact-version writes and truthful
+acknowledgments; the driver's truthful single-reach statement, abstracted
+as the ready flag; Quint 0.33.0, Apalache 0.62.1 with the TLC it bundles,
+JDK Temurin 21.0.12.1+1 and Node v24.22.3, from the archives
+`verification/quint/expected.json` pins; `quint-check`, which gives a case
+1,100 seconds when its declaration sets no deadline; and `judge-quint`. The model holds no
+kernel lock, since the incarnations overlap. Conformance to the code, a
+replay against the sequences and a run on a real device are outside this
+check.

@@ -1,7 +1,9 @@
 //! Each recorded row of `recorded_binding.json` gives the gate's receipt, which a stand-in judgment
-//! returns, the admitted hosts, the edits of the manifest's qualification or a whole manifest, and
-//! the reference, with the result and bound runs, the refusal's sentence or the class of the
-//! exception the recorder met. The cases that build their inputs here hold them equal to the row's.
+//! returns, the admitted hosts, the manifest qualification edits, the optional manifest, the
+//! optional commit, and the reference. Each row records the result and bound runs, the refusal
+//! message, or the exception class. When present, `stated.refused` holds the refusal the binding
+//! returns where the row records another outcome. The cases that build their own inputs ensure they
+//! match the recorded inputs.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -11,13 +13,13 @@ use std::sync::LazyLock;
 use super::*;
 use crate::hit_gate::Kind;
 use crate::hit_gate::run_support::{
-    Arranged, IDS, JUDGE, campaign_with, counts, episode, positions, stand_in,
+    Arranged, IDS, JUDGE, campaign_with, client_named, counts, episode, positions, stand_in,
 };
-use crate::hit_gate::test_support::{CAMPAIGN, CANDIDATE, DIGEST, filled};
+use crate::hit_gate::test_support::{CAMPAIGN, CANDIDATE, DIGEST, MAIN, filled};
 use crate::json;
 use crate::measurement_frame::admit_hosts;
 use crate::measurement_frame::edits_support::{apply, string};
-use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::test_support::{Opens, counts as opened, items, members};
 use crate::paths::tests::Scratch;
 
 pub(crate) const CELL: &str = "request-weighted/idle/0";
@@ -94,8 +96,12 @@ fn plan() -> Vec<Position> {
 }
 
 fn plan_of(phase: &str) -> Vec<Position> {
+    plan_for("request-weighted", phase)
+}
+
+fn plan_for(workload: &str, phase: &str) -> Vec<Position> {
     let document = filled();
-    let cell = ["request-weighted", phase, "0"].map(Text::from);
+    let cell = [workload, phase, "0"].map(Text::from);
     let q = members(
         members(&document)
             .get("qualification")
@@ -165,24 +171,28 @@ pub(crate) fn judged(verdict: &str, client: &str, handoff: bool, cells: Option<O
     Value::Object(receipt)
 }
 
-/// A recorded edit `[path, value]` sets `value` at `path` inside the qualification, and a `value`
-/// that is an object holding the key `$drop` drops the member at `path`.
-fn document_of(edits: &Value) -> Value {
-    let mut document = filled();
-    let edits = items(edits)
+/// A recorded edit `[path, value]` sets `value` at `path` inside the qualification of the row's
+/// `document`, or of the filled manifest where the row holds none, and the value `{"$drop": true}`
+/// drops the member at `path`.
+fn document_of(row: &Object) -> Value {
+    let mut document = row.get("document").cloned().unwrap_or_else(filled);
+    let mut dropped = Object::new();
+    dropped.insert("$drop", Value::Bool(true));
+    let dropped = Value::Object(dropped);
+    let edits = items(at(row, "edits"))
         .iter()
         .map(|edit| {
             let [path, value] = items(edit) else {
                 panic!("an edit of a path and a value, not {edit:?}");
             };
+            assert!(!items(path).is_empty(), "an edit names a member");
             let mut within = vec![word("qualification")];
             within.extend(items(path).iter().cloned());
             let within = Value::Array(within);
-            match value {
-                Value::Object(drop) if drop.get("$drop").is_some() => {
-                    Value::Array(vec![word("drop"), within])
-                }
-                _ => Value::Array(vec![word("set"), within, value.clone()]),
+            if *value == dropped {
+                Value::Array(vec![word("drop"), within])
+            } else {
+                Value::Array(vec![word("set"), within, value.clone()])
             }
         })
         .collect();
@@ -212,19 +222,24 @@ fn reference_of(row: &Object, dir: &Path) -> Option<Value> {
     }
 }
 
-/// `found` writes the scratch directory in `result` as `{scratch}`, the text the recorder wrote
-/// in place of its own scratch directory.
 fn found(row: &Object) -> Result<(Value, Object), Refusal> {
     let scratch = Scratch::new("binding");
-    let reference = reference_of(row, &scratch.0);
-    let document = match row.get("document") {
-        Some(document) => document.clone(),
-        None => document_of(at(row, "edits")),
-    };
+    found_under(row, &scratch.0)
+}
+
+/// `found_under` writes a file into `dir` for the `file`, `not json`, `wrong digest` and
+/// `wrong digest, unassigned name` references. It judges the row under its `commit`, or under
+/// [`COMMIT`] where it holds none. In each reason of the result it replaces the reference's path,
+/// as [`Text::repr`] writes it, with the same rendering of that path under `{scratch}`, the
+/// recorder's scratch-directory marker.
+fn found_under(row: &Object, dir: &Path) -> Result<(Value, Object), Refusal> {
+    let reference = reference_of(row, dir);
+    let document = document_of(row);
     let receipt = at(row, "receipt");
+    let commit = row.get("commit").cloned().unwrap_or_else(|| word(COMMIT));
     let (result, bound) = hit_gate_by(
         reference.as_ref(),
-        &word(COMMIT),
+        &commit,
         members(at(row, "hosts")),
         &document,
         &Text::from(DIGEST),
@@ -233,32 +248,51 @@ fn found(row: &Object) -> Result<(Value, Object), Refusal> {
         &Text::from(JUDGE),
         &|_, _, _, _, _, _, _| Ok(receipt.clone()),
     )?;
-    let dir = scratch.0.to_str().expect("a UTF-8 scratch directory");
-    let result = json::line(&result).replace(dir, "{scratch}");
-    let result = json::parse(&result).expect("the result is JSON");
-    Ok((result, bound))
+    let path = match &reference {
+        Some(Value::Object(named)) => named.get("path"),
+        _ => None,
+    };
+    let Some(Value::String(path)) = path else {
+        return Ok((result, bound));
+    };
+    let marked = path.replace(&Text::from_os(dir.as_os_str()), &Text::from("{scratch}"));
+    let (written, marked) = (Text::from(path.repr()), Text::from(marked.repr()));
+    let mut result = members(&result).clone();
+    let reasons = items(at(&result, "reasons"))
+        .iter()
+        .map(|reason| Value::String(string(reason).replace(&written, &marked)))
+        .collect();
+    result.insert("reasons", Value::Array(reasons));
+    Ok((Value::Object(result), bound))
 }
 
 const NOT_JSON: &str = "hit-gate campaign is not JSON: ";
 
 const UNREADABLE: &str = " is unreadable: ";
 
-/// A reason that names an unreadable file ends in the system's words, which differ between the
-/// recorder and the library, so `up_to_the_system` keeps each reason through [`UNREADABLE`].
+/// The row whose reason names a file that cannot be opened.
+const MISSING: &str = "missing file";
+
+/// The reason of [`MISSING`] ends in the system's words, which differ between the recorder and
+/// the library, so `up_to_the_system` keeps that reason through [`UNREADABLE`].
 fn up_to_the_system(result: &Value) -> Value {
     let mut result = members(result).clone();
-    let reasons = items(at(&result, "reasons"))
-        .iter()
-        .map(|reason| {
-            let reason = string(reason).to_string();
-            match reason.find(UNREADABLE) {
-                Some(at) => word(&reason[..at + UNREADABLE.len()]),
-                None => word(&reason),
-            }
-        })
-        .collect();
-    result.insert("reasons", Value::Array(reasons));
+    let [reason] = items(at(&result, "reasons")) else {
+        panic!("one reason, not {result:?}");
+    };
+    let reason = string(reason).to_string();
+    let at = reason.find(UNREADABLE).expect("a reason of a failed read");
+    let kept = word(&reason[..at + UNREADABLE.len()]);
+    result.insert("reasons", Value::Array(vec![kept]));
     Value::Object(result)
+}
+
+fn compared(label: &Text, result: &Value) -> Value {
+    if *label == MISSING {
+        up_to_the_system(result)
+    } else {
+        result.clone()
+    }
 }
 
 fn holds_recorded(row: &Object, found: &Result<(Value, Object), Refusal>) {
@@ -268,8 +302,8 @@ fn holds_recorded(row: &Object, found: &Result<(Value, Object), Refusal>) {
         let bound = members(at(outcome, "bound")).clone();
         let found = found
             .as_ref()
-            .map(|(result, bound)| (up_to_the_system(result), bound.clone()));
-        assert_eq!(found, Ok((up_to_the_system(result), bound)), "{label}");
+            .map(|(result, bound)| (compared(label, result), bound.clone()));
+        assert_eq!(found, Ok((compared(label, result), bound)), "{label}");
         return;
     }
     let refusal = found
@@ -288,7 +322,13 @@ fn holds_recorded(row: &Object, found: &Result<(Value, Object), Refusal>) {
                 assert_eq!(refusal.to_string(), sentence, "{label}");
             }
         }
-        None => assert_eq!(refusal.kind(), Kind::Fault, "{label}: {refusal}"),
+        None => {
+            assert!(
+                matches!(outcome.get("raises"), Some(Value::String(_))),
+                "{label}: an outcome of a result, a refusal or an exception's class, not {outcome:?}"
+            );
+            assert_eq!(refusal.kind(), Kind::Fault, "{label}: {refusal}");
+        }
     }
 }
 
@@ -342,6 +382,23 @@ const STATED: [&str; 11] = [
     "boolean count",
     "no repeats, zero blocks",
 ];
+
+/// The rows whose interface names a role `toolchain` or `dependencies`: the binding refuses the
+/// name and the recorder met a result.
+const REFUSED_BY_NAME: [&str; 2] = [
+    "client role named toolchain",
+    "client role named dependencies",
+];
+
+fn holds_stated_refusal(row: &Object, found: &Result<(Value, Object), Refusal>) {
+    let label = string(at(row, "label"));
+    let stated = string(at(members(at(row, "stated")), "refused"));
+    let refusal = found
+        .as_ref()
+        .expect_err(&format!("{label}: the call is refused"));
+    assert_eq!(refusal.kind(), Kind::Refused, "{label}: {refusal}");
+    assert_eq!(refusal.sentence(), stated, "{label}");
+}
 
 fn built(label: &str, receipt: &Value, hosts: &Object) {
     let row = row(label);
@@ -681,9 +738,11 @@ fn verdict_and_reasons(result: &Value) -> (String, Vec<String>) {
     (verdict(result), reasons(result))
 }
 
-#[test]
-fn the_real_judges_receipt_binds_exactly_its_candidate_arm_runs() {
-    let arranged = Arranged::new();
+fn gate_campaign() -> (Arranged, Value, Value, Object) {
+    gate_campaign_of(Arranged::new())
+}
+
+fn gate_campaign_of(arranged: Arranged) -> (Arranged, Value, Value, Object) {
     let campaign = campaign_with(&arranged, 800, None, None);
     let data = json::line(&campaign);
     let reference = file(arranged.dir(), "campaign.json", data.as_bytes());
@@ -691,6 +750,13 @@ fn the_real_judges_receipt_binds_exactly_its_candidate_arm_runs() {
     let owner = host(&scratch.0, "owner", true);
     let client = host(&scratch.0, "client", false);
     let hosts = admitted(&[owner, client]);
+    (arranged, campaign, reference, hosts)
+}
+
+#[test]
+fn the_real_judges_receipt_binds_exactly_its_candidate_arm_runs() {
+    let (arranged, campaign, reference, hosts) = gate_campaign();
+    let mut opens = Opens::own(arranged.dir());
     let (result, bound) = hit_gate(
         Some(&reference),
         &word(CANDIDATE),
@@ -702,6 +768,7 @@ fn the_real_judges_receipt_binds_exactly_its_candidate_arm_runs() {
         &Text::from(JUDGE),
     )
     .unwrap_or_else(|refusal| panic!("the binding takes the receipt: {refusal}"));
+    assert_eq!(opens.counted().get("campaign.json"), Some(&1));
     let positions = positions(&arranged);
     let runs = items(at(members(&campaign), "runs"));
     assert_eq!(positions.len(), runs.len());
@@ -747,20 +814,55 @@ fn the_real_judges_receipt_binds_exactly_its_candidate_arm_runs() {
         2 * counts.blocks as usize * counts.repeats as usize
     );
     assert_eq!(clients(&bound), BTreeSet::from(["i-client".to_string()]));
-    assert_eq!(reasons(&result), Vec::<String>::new());
+    assert_eq!(verdict_and_reasons(&result), ("fail".into(), vec![]));
 }
 
-#[test]
-fn each_recorded_row_gives_its_recorded_outcome() {
+fn each_row_holds(found: impl Fn(&Object) -> Result<(Value, Object), Refusal>) {
     let mut held = 0;
     for row in section("cases").iter().map(members) {
         let label = string(at(row, "label")).to_string();
-        if !STATED.contains(&label.as_str()) && label != QUOTED {
+        if label == QUOTED {
+            holds_unescaped(row, &found(row));
+            held += 1;
+        } else if REFUSED_BY_NAME.contains(&label.as_str()) {
+            holds_stated_refusal(row, &found(row));
+            held += 1;
+        } else if !STATED.contains(&label.as_str()) {
             holds_recorded(row, &found(row));
             held += 1;
         }
     }
-    assert_eq!(held + STATED.len() + 1, section("cases").len());
+    assert_eq!(held + STATED.len(), section("cases").len());
+}
+
+#[test]
+fn each_recorded_row_gives_its_recorded_outcome() {
+    each_row_holds(found);
+}
+
+/// A JSON line writes `\u{e9}` as an escape and a reason's path holds it as itself, so the
+/// directory's text stands in the reason and not in the result's JSON line.
+#[test]
+fn each_recorded_row_gives_its_recorded_outcome_under_a_directory_named_outside_ascii() {
+    let scratch = Scratch::new("r\u{e9}plique");
+    let named = Text::from_os(scratch.0.as_os_str());
+    let line = Text::from(json::line(&Value::String(named.clone())));
+    assert!(!line.contains(&named), "{line}");
+    each_row_holds(|row| found_under(row, &scratch.0));
+}
+
+/// [`Text::repr`] writes the backslash of the first directory twice, and writes a path under the
+/// second directory between double quotes.
+#[test]
+fn each_recorded_row_gives_its_recorded_outcome_under_a_directory_a_reason_escapes_or_requotes() {
+    let slashed = Scratch::new("back\\slash");
+    let named = Text::from_os(slashed.0.as_os_str());
+    assert!(!Text::from(named.repr()).contains(&named), "{named}");
+    each_row_holds(|row| found_under(row, &slashed.0));
+    let quoted = Scratch::new("it's");
+    let named = Text::from_os(quoted.0.as_os_str());
+    assert!(named.repr().starts_with('"'), "{named}");
+    each_row_holds(|row| found_under(row, &quoted.0));
 }
 
 #[test]
@@ -873,7 +975,7 @@ fn each_refusal_of_the_binding_fires_alone_beside_a_taken_row() {
     }
 }
 
-const FAULTS: [(&str, &str); 54] = [
+const FAULTS: [(&str, &str); 56] = [
     (
         "unreadable reference",
         "hit-gate campaign '/proc/self/mem' cannot be read: ",
@@ -1041,6 +1143,14 @@ const FAULTS: [(&str, &str); 54] = [
     (
         "qualification not object",
         "the qualification is not an object",
+    ),
+    (
+        "decided no runs, later cell no reasons",
+        "hit-gate cell request-weighted/publish/0 holds no reasons",
+    ),
+    (
+        "protocol holds $drop false",
+        "the qualification's protocol holds no null_blocks",
     ),
 ];
 
@@ -1236,6 +1346,9 @@ fn the_first_role_whose_cases_hold_the_cell_is_the_client() {
     let (result, bound) = outcome("owner holds the cell");
     assert_eq!(verdict_and_reasons(&result), ("fail".into(), vec![]));
     assert_eq!(clients(&bound), BTreeSet::from(["i-ref".to_string()]));
+    let (result, bound) = outcome("owner holds the cell behind another case");
+    assert_eq!(verdict_and_reasons(&result), ("fail".into(), vec![]));
+    assert_eq!(clients(&bound), BTreeSet::from(["i-ref".to_string()]));
     assert_eq!(
         clients(&outcome("2057 fail").1),
         BTreeSet::from(["i-h1".to_string()])
@@ -1282,6 +1395,24 @@ fn a_shared_digest_of_an_unadmitted_cell_unbinds_another_cells_run() {
     assert_eq!((bound.len(), admitted_bound.len()), (3, 6));
 }
 
+fn filled_by(
+    reference: &Value,
+    hosts: &Object,
+    judge: &Judge<'_>,
+) -> Result<(Value, Object), Refusal> {
+    hit_gate_by(
+        Some(reference),
+        &word(COMMIT),
+        hosts,
+        &filled(),
+        &Text::from(DIGEST),
+        &IDS,
+        &stand_in,
+        &Text::from(JUDGE),
+        judge,
+    )
+}
+
 #[test]
 fn a_refusal_or_fault_of_the_judgment_is_passed_on() {
     let scratch = Scratch::new("binding-hosts");
@@ -1291,24 +1422,9 @@ fn a_refusal_or_fault_of_the_judgment_is_passed_on() {
         Refusal::refused(Text::from("a gate refusal")),
         Refusal::fault(Text::from("a gate fault")),
     ] {
-        let judge = |_: &Value,
-                     _: &Text,
-                     _: &ObligationIds,
-                     _: &Value,
-                     _: &Lane<'_>,
-                     _: Option<&Text>,
-                     _: &Text| Err(refused.clone());
-        let found = hit_gate_by(
-            Some(&reference),
-            &word(COMMIT),
-            &hosts,
-            &filled(),
-            &Text::from(DIGEST),
-            &IDS,
-            &stand_in,
-            &Text::from(JUDGE),
-            &judge,
-        );
+        let found = filled_by(&reference, &hosts, &|_, _, _, _, _, _, _| {
+            Err(refused.clone())
+        });
         assert_eq!(found, Err(refused.clone()));
     }
 }
@@ -1338,39 +1454,43 @@ fn a_campaign_file_of_another_digest_or_none_reads_inconclusive_ahead_of_the_jud
         (taken, 1),
     ] {
         let calls = std::cell::Cell::new(0);
-        let found = hit_gate_by(
-            Some(&reference),
-            &word(COMMIT),
-            &hosts,
-            &filled(),
-            &Text::from(DIGEST),
-            &IDS,
-            &stand_in,
-            &Text::from(JUDGE),
-            &|_, _, _, _, _, _, _| {
-                calls.set(calls.get() + 1);
-                Ok(receipt.clone())
-            },
-        );
+        let found = filled_by(&reference, &hosts, &|_, _, _, _, _, _, _| {
+            calls.set(calls.get() + 1);
+            Ok(receipt.clone())
+        });
         assert!(found.is_ok(), "{reference:?}: {found:?}");
         assert_eq!(calls.get(), expected, "{reference:?}");
     }
 }
 
 /// The recorder escapes a code point that Unicode leaves unassigned in a reason's path, and the
-/// library writes that code point as itself.
-#[test]
-fn a_reasons_path_holds_an_unassigned_code_point_as_itself() {
-    let row = row(QUOTED);
-    let recorded = members(at(members(at(row, "outcome")), "result"));
-    let [reason] = items(at(recorded, "reasons")) else {
+/// library writes that code point as itself: `holds_unescaped` holds `found` to the recorded
+/// outcome with that one escape written as its code point.
+fn holds_unescaped(row: &Object, found: &Result<(Value, Object), Refusal>) {
+    let outcome = members(at(row, "outcome"));
+    let mut recorded = members(at(outcome, "result")).clone();
+    let [reason] = items(at(&recorded, "reasons")) else {
         panic!("one reason, not {recorded:?}");
     };
     let reason = string(reason).to_string();
     assert!(reason.contains("wrong-\\u0378.json"), "{reason}");
-    let (result, bound) = found(row).expect("a result");
+    let reason = word(&reason.replace("\\u0378", "\u{378}"));
+    recorded.insert("reasons", Value::Array(vec![reason]));
+    let bound = members(at(outcome, "bound")).clone();
+    assert_eq!(found, &Ok((Value::Object(recorded), bound)));
+}
+
+#[test]
+fn a_reasons_path_holds_an_unassigned_code_point_as_itself() {
+    let row = row(QUOTED);
+    let found = found(row);
+    holds_unescaped(row, &found);
+    let (result, bound) = found.expect("a result");
     assert!(bound.is_empty(), "{bound:?}");
-    assert_eq!(reasons(&result), [reason.replace("\\u0378", "\u{378}")]);
+    let [reason] = &reasons(&result)[..] else {
+        panic!("one reason, not {result:?}");
+    };
+    assert!(reason.contains("/wrong-\u{378}.json'"), "{reason}");
 }
 
 fn bound_runs(label: &str) -> BTreeSet<String> {
@@ -1384,16 +1504,8 @@ fn bound_runs(label: &str) -> BTreeSet<String> {
 /// The two rows differ in the share alone, under one null block, two blocks and two repeats.
 #[test]
 fn a_cell_binds_by_its_schedule_under_other_counts_and_a_share_other_than_0() {
-    let labels: Vec<&str> = section("cases")
-        .iter()
-        .map(|row| string(at(members(row), "label")).to_str().expect("UTF-8"))
-        .filter(|label| label.starts_with("wide counts share "))
-        .collect();
-    let [zero, other] = labels[..] else {
-        panic!("two rows, not {labels:?}");
-    };
-    assert_eq!(zero, "wide counts share 0");
-    let (at_zero, at_other) = (bound_runs(zero), bound_runs(other));
+    let at_zero = bound_runs("wide counts share 0");
+    let at_other = bound_runs("wide counts share 3");
     assert_eq!((at_zero.len(), at_other.len()), (8, 8));
     assert_ne!(at_zero, at_other);
 }
@@ -1515,22 +1627,25 @@ fn a_hosts_admission_is_read_by_its_truth() {
     assert!(outcome("admitted false").1.is_empty());
 }
 
-/// The stand-in lane credits this campaign in the real judgment's receipt; `refusing` returns
-/// `the lane's own reason` for each run.
+/// The stand-in lane credits this campaign in the real judgment's receipt. `refusing` credits a
+/// run of main's revision as the stand-in lane does and returns `the lane's own reason` for a run
+/// of the candidate's.
 #[test]
 fn the_binding_judges_the_campaign_under_the_callers_lane() {
-    let arranged = Arranged::new();
-    let campaign = campaign_with(&arranged, 800, None, None);
-    let data = json::line(&campaign);
-    let reference = file(arranged.dir(), "campaign.json", data.as_bytes());
-    let scratch = Scratch::new("binding-hosts");
-    let owner = host(&scratch.0, "owner", true);
-    let client = host(&scratch.0, "client", false);
-    let hosts = admitted(&[owner, client]);
-    let calls = std::cell::Cell::new(0);
-    let refusing = |_: &Value, _: &Text, _: &Value, _: &[Value], _: &Text, _: &Text| {
-        calls.set(calls.get() + 1);
-        Ok(vec![Text::from("the lane's own reason")])
+    let (arranged, _, reference, hosts) = gate_campaign();
+    let seen = std::cell::RefCell::new(BTreeSet::new());
+    let refusing = |platforms: &Value,
+                    name: &Text,
+                    profile: &Value,
+                    receipts: &[Value],
+                    digest: &Text,
+                    revision: &Text| {
+        seen.borrow_mut().insert(revision.to_string());
+        if *revision == CANDIDATE {
+            Ok(vec![Text::from("the lane's own reason")])
+        } else {
+            stand_in(platforms, name, profile, receipts, digest, revision)
+        }
     };
     let (result, bound) = hit_gate(
         Some(&reference),
@@ -1543,8 +1658,13 @@ fn the_binding_judges_the_campaign_under_the_callers_lane() {
         &Text::from(JUDGE),
     )
     .unwrap_or_else(|refusal| panic!("the binding takes the receipt: {refusal}"));
-    assert!(calls.get() > 0);
+    let revisions = [MAIN, CANDIDATE].map(String::from);
+    assert_eq!(seen.into_inner(), BTreeSet::from(revisions));
     assert!(bound.is_empty(), "{bound:?}");
+    assert_eq!(
+        verdict_and_reasons(&result),
+        ("inconclusive".into(), vec![])
+    );
     let cells = members(at(members(at(members(&result), "gate")), "cells"));
     assert_eq!(verdict(at(cells, CELL)), "inconclusive");
     let cell_reasons = items(at(members(at(cells, CELL)), "reasons"));
@@ -1554,4 +1674,377 @@ fn the_binding_judges_the_campaign_under_the_callers_lane() {
             .any(|reason| string(reason).to_string().contains("the lane's own reason")),
         "{cell_reasons:?}"
     );
+}
+
+/// The second cell holds no `reasons`, which the result's summary reads for every cell ahead of
+/// the first cell's runs.
+#[test]
+fn a_cell_without_reasons_is_a_fault_ahead_of_the_refusal_of_an_earlier_cell_without_runs() {
+    let fault = refusal("decided no runs, later cell no reasons");
+    assert_eq!(
+        (fault.kind(), fault.to_string()),
+        (
+            Kind::Fault,
+            format!("hit-gate cell {OTHER} holds no reasons")
+        )
+    );
+    assert_eq!(refusal("2153 bare fail").kind(), Kind::Refused);
+}
+
+const SLASHED: &str = "request-weighted/x/idle/0";
+
+/// The second receipt's campaign holds one run more, of the workload `request-weighted` in the
+/// phase `x/idle`, whose cell is outside the manifest and joins to the declared cell's key.
+#[test]
+fn an_outside_cell_under_a_declared_cells_key_binds_none_of_that_cells_runs() {
+    let cell = |result: &Value| {
+        let cells = members(at(members(at(members(result), "gate")), "cells"));
+        verdict_and_reasons(at(cells, SLASHED))
+    };
+    let (result, bound) = outcome("declared cell with a slash");
+    assert_eq!(verdict_and_reasons(&result), ("fail".into(), vec![]));
+    assert_eq!(cell(&result).0, "fail");
+    assert_eq!(bound.len(), 4);
+    for (digest, entry) in bound.iter() {
+        let entry = members(entry);
+        let placed = ["workload", "phase", "client"].map(|key| string(at(entry, key)).to_string());
+        assert_eq!(
+            placed,
+            ["request-weighted/x", "idle", "i-client"],
+            "{digest}"
+        );
+    }
+    let (result, bound) = outcome("outside cell under a declared cell's key");
+    assert_eq!(verdict_and_reasons(&result), ("fail".into(), vec![]));
+    assert_eq!(
+        cell(&result),
+        (
+            "inconclusive".into(),
+            vec!["the cell is outside the manifest".into()]
+        )
+    );
+    assert!(bound.is_empty(), "{bound:?}");
+}
+
+/// Each row names its client role `client`, `toolchain` or `dependencies`, holds that role's
+/// instance `i-stranger`, and differs from the other two in that name alone. No host names
+/// `i-stranger`. The recorder bound four runs in each row the binding refuses.
+#[test]
+fn a_client_role_named_toolchain_or_dependencies_is_refused_and_another_name_is_held_to_its_host() {
+    for name in ["toolchain", "dependencies"] {
+        let row = row(&format!("client role named {name}"));
+        let found = found(row);
+        holds_stated_refusal(row, &found);
+        assert_eq!(
+            found.expect_err(name).to_string(),
+            format!(
+                "the interface's role {name} has the name of the gate's own record in a cell's \
+                 identity"
+            )
+        );
+        let recorded = members(at(row, "outcome"));
+        assert_eq!(
+            verdict_and_reasons(at(recorded, "result")),
+            ("fail".into(), vec![]),
+            "{name}"
+        );
+        let bound = members(at(recorded, "bound"));
+        assert_eq!(bound.len(), 4, "{name}");
+        assert_eq!(
+            clients(bound),
+            BTreeSet::from(["i-stranger".to_string()]),
+            "{name}"
+        );
+    }
+    let (result, bound) = outcome("client role named client");
+    assert_eq!(
+        reasons(&result),
+        [admission_reason(CELL, "client", "i-stranger")]
+    );
+    assert!(bound.is_empty(), "{bound:?}");
+}
+
+/// `with_role` returns the outcome of the row `2057 fail` under an interface that holds one more
+/// role, `name`, with no case: ahead of the manifest's roles where `first` holds, behind them
+/// otherwise.
+fn with_role(name: &str, first: bool) -> Result<(Value, Object), Refusal> {
+    let filled = filled();
+    let interface = members(at(
+        members(at(members(&filled), "qualification")),
+        "interface",
+    ));
+    let mut roles = Object::new();
+    if first {
+        roles.insert(name, Value::Array(Vec::new()));
+    }
+    for (role, cases) in members(at(interface, "roles")).iter() {
+        roles.insert(role.clone(), cases.clone());
+    }
+    if !first {
+        roles.insert(name, Value::Array(Vec::new()));
+    }
+    let path = ["interface", "roles"].map(word).to_vec();
+    let edit = vec![Value::Array(path), Value::Object(roles)];
+    let mut row = row("2057 fail").clone();
+    row.insert("edits", Value::Array(vec![Value::Array(edit)]));
+    found(&row)
+}
+
+fn refused_role(found: Result<(Value, Object), Refusal>, name: &str) {
+    let refusal = found.expect_err(name);
+    assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "the interface's role {name} has the name of the gate's own record in a cell's identity"
+        )
+    );
+}
+
+#[test]
+fn a_role_of_either_name_ahead_of_or_behind_the_client_is_refused_and_another_name_binds() {
+    for first in [true, false] {
+        for name in ["toolchain", "dependencies"] {
+            refused_role(with_role(name, first), name);
+        }
+        let (result, bound) = with_role("reader", first).expect("a role named reader");
+        assert_eq!((result, bound.clone()), outcome("2057 fail"), "{first}");
+        assert_eq!(bound.len(), 4);
+    }
+}
+
+/// Each row is `2057 fail` with one more member of its cell's identity, a record's name over the
+/// instance `i-stranger`, which no host names.
+#[test]
+fn each_of_the_gates_records_is_passed_over_in_an_identity_and_refused_as_a_role() {
+    assert_eq!(hit_gate::RECORDS, ["toolchain", "dependencies"]);
+    for record in hit_gate::RECORDS {
+        let mut row = row("2057 fail").clone();
+        let Some(Value::Object(receipt)) = row.get_mut("receipt") else {
+            panic!("the row holds a receipt");
+        };
+        let Some(Value::Object(cells)) = receipt.get_mut("cells") else {
+            panic!("the receipt holds cells");
+        };
+        let Some(Value::Object(identity)) = cell_mut(cells, CELL).get_mut("identity") else {
+            panic!("the cell holds an identity");
+        };
+        let mut stranger = Object::new();
+        stranger.insert("instance", word("i-stranger"));
+        identity.insert(record, Value::Object(stranger));
+        let (result, bound) = found(&row).expect(record);
+        assert_eq!(verdict_and_reasons(&result), ("fail".into(), vec![]));
+        assert_eq!(bound.len(), 4, "{record}");
+        refused_role(with_role(record, false), record);
+    }
+}
+
+#[test]
+fn a_receipt_of_another_candidate_gives_its_reason_ahead_of_a_roles_name() {
+    let mut row = row("client role named toolchain").clone();
+    row.insert("commit", word(&"e".repeat(40)));
+    let (result, bound) = found(&row).expect("the candidate's comparison comes first");
+    assert_eq!(
+        verdict_and_reasons(&result),
+        (
+            "inconclusive".into(),
+            vec!["the hit gate judged another candidate than the commit".into()]
+        )
+    );
+    assert!(bound.is_empty(), "{bound:?}");
+}
+
+/// Each manifest names its client role `toolchain`, `dependencies` or `driver`, and the role runs
+/// on the instance `i-<name>`, which no host names.
+#[test]
+fn the_real_judgment_refuses_a_client_role_of_either_name_and_holds_another_name_to_its_host() {
+    let bind = |name: &str| {
+        let mut arranged = Arranged::new();
+        client_named(&mut arranged.document, name);
+        let (arranged, _, reference, hosts) = gate_campaign_of(arranged);
+        hit_gate(
+            Some(&reference),
+            &word(CANDIDATE),
+            &hosts,
+            &arranged.document,
+            &Text::from(DIGEST),
+            &IDS,
+            &stand_in,
+            &Text::from(JUDGE),
+        )
+    };
+    for name in ["toolchain", "dependencies"] {
+        let refusal = bind(name).expect_err(name);
+        assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "malformed qualification: role {name} has the name of the gate's own record in a \
+                 cell's identity"
+            )
+        );
+    }
+    let (result, bound) = bind("driver").expect("a role named driver");
+    assert_eq!(
+        verdict_and_reasons(&result),
+        (
+            "inconclusive".into(),
+            vec![admission_reason(CELL, "driver", "i-driver")]
+        )
+    );
+    assert!(bound.is_empty(), "{bound:?}");
+}
+
+/// The row `2078 untrusted` differs in the owner's instance alone.
+#[test]
+fn a_role_on_an_unadmitted_host_unbinds_a_cell_whose_client_clock_is_untrusted() {
+    let clock = format!("hit-gate cell {CELL}'s client host h1 has an untrusted clock");
+    let (result, bound) = outcome("owner stranger, client untrusted");
+    assert_eq!(
+        verdict_and_reasons(&result),
+        (
+            "inconclusive".into(),
+            vec![admission_reason(CELL, "owner", "i-stranger"), clock.clone()]
+        )
+    );
+    assert!(bound.is_empty(), "{bound:?}");
+    let (result, bound) = outcome("2078 untrusted");
+    assert_eq!(reasons(&result), [clock]);
+    assert_eq!(bound.len(), 4);
+}
+
+const LARGE: &str = "large-object/idle/0";
+
+/// The two cells' schedules place their candidate arm at other runs, so a cell bound by the
+/// other's schedule or workload would hold other entries.
+#[test]
+fn each_cell_binds_its_runs_under_its_own_workload_and_schedule() {
+    let (result, bound) = outcome("two workloads");
+    assert_eq!(verdict_and_reasons(&result), ("fail".into(), vec![]));
+    let cells = members(at(members(at(row("two workloads"), "receipt")), "cells"));
+    let plans = [
+        (CELL, "request-weighted", plan()),
+        (LARGE, "large-object", plan_for("large-object", "idle")),
+    ];
+    assert_ne!(candidate_arm(&plans[0].2), candidate_arm(&plans[1].2));
+    let mut expected = Object::new();
+    for (key, workload, plan) in plans {
+        let runs = items(at(members(at(cells, key)), "runs"));
+        for i in candidate_arm(&plan) {
+            let mut entry = Object::new();
+            entry.insert("run", at(members(&runs[i]), "id").clone());
+            entry.insert("workload", word(workload));
+            entry.insert("phase", word("idle"));
+            entry.insert("client", word("i-h1"));
+            expected.insert(digest_of(&runs[i]), Value::Object(entry));
+        }
+    }
+    assert_eq!(bound, expected);
+    assert_eq!(bound.len(), 8);
+}
+
+#[test]
+fn the_replay_drops_a_member_for_the_recorders_value_alone_and_edits_a_rows_own_manifest() {
+    let protocol = |row: &Object| {
+        let document = document_of(row);
+        members(at(members(&document), "qualification"))
+            .get("protocol")
+            .cloned()
+    };
+    let edit = |label: &str| items(&items(at(row(label), "edits"))[0])[1].clone();
+    for label in [
+        "protocol holds $drop beside its counts",
+        "protocol holds $drop false",
+    ] {
+        assert_eq!(protocol(row(label)), Some(edit(label)), "{label}");
+    }
+    let mut marker = Object::new();
+    marker.insert("$drop", Value::Integer(1_u64.into()));
+    let marker = Value::Object(marker);
+    let path = Value::Array(vec![word("protocol")]);
+    let edits = vec![Value::Array(vec![path, marker.clone()])];
+    let mut numeric = Object::new();
+    numeric.insert("edits", Value::Array(edits));
+    assert_eq!(protocol(&numeric), Some(marker));
+    assert_eq!(outcome("protocol holds $drop beside its counts").1.len(), 4);
+    assert_eq!(protocol(row("no protocol")), None);
+    let whole = row("whole manifest with an edit");
+    let mut manifest = members(at(whole, "document")).clone();
+    let mut q = members(at(&manifest, "qualification")).clone();
+    let mut counts = members(at(&q, "protocol")).clone();
+    assert_eq!(counts.get("repeats"), None);
+    counts.insert("repeats", Value::Integer(1_u64.into()));
+    q.insert("protocol", Value::Object(counts));
+    manifest.insert("qualification", Value::Object(q));
+    assert_eq!(document_of(whole), Value::Object(manifest));
+    assert_eq!(outcome("whole manifest with an edit").1.len(), 4);
+}
+
+#[test]
+#[should_panic(expected = "an edit names a member")]
+fn the_replay_refuses_an_edit_whose_path_is_empty() {
+    let edit = Value::Array(vec![Value::Array(Vec::new()), word("a value")]);
+    let mut row = Object::new();
+    row.insert("edits", Value::Array(vec![edit]));
+    document_of(&row);
+}
+
+#[test]
+#[should_panic(expected = "an outcome of a result, a refusal or an exception's class")]
+fn the_replay_refuses_a_row_whose_outcome_names_no_result_refusal_or_exception() {
+    let mut row = Object::new();
+    row.insert("label", word("an outcome of no member"));
+    row.insert("outcome", Value::Object(Object::new()));
+    holds_recorded(&row, &Err(Refusal::fault(Text::from("a fault"))));
+}
+
+#[test]
+fn the_systems_words_are_left_out_of_the_comparison_for_the_missing_files_row_alone() {
+    let result = |words: &str| {
+        let mut result = Object::new();
+        result.insert("verdict", word("inconclusive"));
+        let reason = word(&format!("a file{UNREADABLE}{words}"));
+        result.insert("reasons", Value::Array(vec![reason]));
+        Value::Object(result)
+    };
+    let (one, other) = (result("one system's words"), result("another's"));
+    let missing = Text::from(MISSING);
+    assert_eq!(compared(&missing, &one), compared(&missing, &other));
+    let wrong = Text::from("wrong digest");
+    assert_eq!(compared(&wrong, &one), one);
+    assert_ne!(compared(&wrong, &one), compared(&wrong, &other));
+}
+
+/// The row `null seed` holds the same receipt with the verdict `fail`.
+#[test]
+fn the_seed_is_read_for_a_decided_cell_alone() {
+    let (result, bound) = outcome("undecided cell, null seed");
+    assert_eq!(
+        verdict_and_reasons(&result),
+        ("inconclusive".into(), vec![])
+    );
+    assert!(bound.is_empty(), "{bound:?}");
+    let fault = found(row("null seed")).expect_err("a fault");
+    assert_eq!(
+        fault.to_string(),
+        "the hit gate's receipt holds a seed that is no integer"
+    );
+}
+
+#[test]
+fn the_binding_opens_the_campaign_file_once() {
+    let scratch = Scratch::new("binding-hosts");
+    let hosts = admitted(&hosts(&scratch.0));
+    let receipt = judged("fail", "i-h1", false, None);
+    let taken = file(&scratch.0, "hit-gate.json", b"{}");
+    let other = wrong_digest(&scratch.0, "wrong-digest.json");
+    let mut opens = Opens::own(&scratch.0);
+    for (reference, name, bound) in [(taken, "hit-gate.json", 4), (other, "wrong-digest.json", 0)] {
+        let found = filled_by(&reference, &hosts, &|_, _, _, _, _, _, _| {
+            Ok(receipt.clone())
+        });
+        let (_, found) = found.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        assert_eq!(found.len(), bound, "{name}");
+        assert_eq!(opens.counted(), opened(&[(name, 1)]), "{name}");
+    }
 }

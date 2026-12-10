@@ -191,6 +191,7 @@ pub(crate) fn catalog() -> Vec<Entry> {
         Entry::new("past-target", Config::past_target(1)),
         Entry::new("quorum-loss", Config::quorum_loss(1)),
         Entry::new("enroll-outage", Config::enroll_outage(1)),
+        Entry::new("standby-across-flip", Config::standby_across_flip(1)),
     ];
     let crash = CrashCell::all().into_iter();
     entries.extend(crash.map(|cell| Entry::new(cell.name(), Config::crash(1, cell))));

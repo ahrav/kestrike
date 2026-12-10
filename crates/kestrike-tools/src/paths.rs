@@ -25,17 +25,28 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
-use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use crate::text::Text;
 
 /// The deepest chain of links whose targets `resolve` and `realpath` follow, one link inside the target of
 /// the next.
 pub const DEPTH: usize = 993;
+
+pub(crate) fn executable(path: &Path) -> bool {
+    let Ok(status) = fs::metadata(path) else {
+        return false;
+    };
+    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: access reads the NUL-terminated name for this call and keeps no pointer.
+    (unsafe { libc::access(name.as_ptr(), libc::X_OK) }) == 0 && !status.is_dir()
+}
 
 /// `resolve` walks a path as `Path.resolve()` of Python 3.9.23 and of each later release of Python
 /// 3.9 walks it: with the steps of `os.path.realpath` and one lookup of the result. Up to Python
@@ -105,13 +116,25 @@ fn parsed(raw: &[u8]) -> Vec<u8> {
     parsed
 }
 
+/// The error of a path lookup that meets a link loop, which a caller tells from the other errors of
+/// kind `Other` by its type.
+#[derive(Debug)]
+pub(crate) struct Loop(String);
+
+impl fmt::Display for Loop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Loop {}
+
 /// `unlooped` returns `path` unless its metadata lookup reports `ELOOP`. The error names `path` as
 /// `text` writes it.
 fn unlooped(path: PathBuf, text: impl FnOnce(&Path) -> Text) -> io::Result<PathBuf> {
     match std::fs::metadata(&path) {
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(io::Error::other(format!(
-            "symlink loop from {}",
-            text(&path)
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(io::Error::other(Loop(
+            format!("symlink loop from {}", text(&path)),
         ))),
         _ => Ok(path),
     }
@@ -683,18 +706,11 @@ pub(crate) fn pure_os(path: &[u8]) -> Vec<u8> {
 }
 
 pub(crate) fn parts_os(path: &[u8]) -> (&'static [u8], Vec<&[u8]>) {
-    let root: &[u8] = if path.starts_with(b"//") && !path.starts_with(b"///") {
-        b"//"
-    } else if path.starts_with(b"/") {
-        b"/"
-    } else {
-        b""
-    };
     let names = path
         .split(|&byte| byte == b'/')
         .filter(|name| !name.is_empty() && *name != b".")
         .collect();
-    (root, names)
+    (root(path).as_bytes(), names)
 }
 
 fn assembled_os(root: &[u8], names: &[&[u8]]) -> Vec<u8> {

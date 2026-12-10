@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::{Evidence, load_evidence, read_evidence};
 use crate::gameday::constants::FILE_LIMIT;
-use crate::gameday::order::ends_observation;
+use crate::gameday::order::{ends_observation, must_be_sealed};
 use crate::gameday::package::FleetBounds;
 use crate::gameday::read::ReadError;
 use crate::gameday::test_support::{held, object, patched, tree, value};
@@ -714,6 +714,36 @@ fn ends_observation_is_false_before_the_run_and_at_its_end_plus_the_error() {
         crate::gameday::later(&value("0.4"), &value("0.3"), &error),
         None
     );
+}
+
+/// `must_be_sealed` holds for each time whose value less the clock error is below the run window's
+/// end of 400, times before the run window's start of 100 included, and `ends_observation` holds for
+/// the times among those that are at or after the start.
+#[test]
+fn a_restoration_must_be_sealed_below_the_run_windows_end_plus_the_clock_error() {
+    let package = held("package.json");
+    let start = crate::gameday::exact(&value("100")).expect("a number");
+    let rows: [(&str, &str, bool, bool); 10] = [
+        ("0", "-5", true, false),
+        ("0", "99", true, false),
+        ("0", "100", true, true),
+        ("0", "399.5", true, true),
+        ("0", "400", false, false),
+        ("1", "99.5", true, false),
+        ("1", "400", true, true),
+        ("1", "400.5", true, true),
+        ("1", "401", false, false),
+        ("1", "1e3", false, false),
+    ];
+    for (error, time, sealed, ends) in rows {
+        let p = object(&patched(&package, &[("clock_error_seconds", Some(error))])).clone();
+        let time = value(time);
+        let row = format!("a clock error of {error} and the time {time:?}");
+        assert_eq!(must_be_sealed(&p, &time), sealed, "{row}");
+        assert_eq!(ends_observation(&p, Some(&time)), ends, "{row}");
+        let started = crate::gameday::exact(&time).expect("a number") >= start;
+        assert_eq!(ends, started && sealed, "{row}");
+    }
 }
 
 #[test]

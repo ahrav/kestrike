@@ -18,6 +18,7 @@ use super::{staged, write_receipt};
 use crate::fixtures::fits;
 use crate::hit_gate::Refusal;
 use crate::hit_gate::run_support::as_object as object;
+use crate::hit_gate::test_support::plain;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::{Scratch, names_in};
 use crate::plants::umask;
@@ -28,6 +29,7 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
 });
 
 fn row(name: &str) -> &'static Object {
+    crate::hit_gate::test_support::replay_support::used("write", name);
     let rows = object(&RECORDED).get("rows").expect("the file holds rows");
     object(
         object(rows)
@@ -216,10 +218,7 @@ struct Called {
 /// `printable` returns `top` as a text once each of its bytes is printable ASCII other than a quote
 /// and a backslash, so the text between quotes is its `repr`.
 fn printable(top: &Path) -> &str {
-    let found = top.to_str().filter(|top| {
-        top.bytes()
-            .all(|byte| (b' '..=b'~').contains(&byte) && !b"'\"\\".contains(&byte))
-    });
+    let found = top.to_str().filter(|top| plain(top));
     found.unwrap_or_else(|| {
         panic!(
             "the scratch root {} writes as itself between quotes",
@@ -804,4 +803,24 @@ fn a_failed_removal_joins_the_sentence() {
     assert_eq!(refused, Err(fault(expected)));
     assert_eq!(names_in(&scratch.0), ["report.json"]);
     assert_eq!(fs::read(&path).expect("reads"), b"earlier\n");
+}
+
+/// `SCRIPT` identifies the `scripts/hit-gate.py` blob that supplied the expected behavior of the read
+/// and write rows.
+const SCRIPT: &str = "073e238128145665bdb8525794311a68aa962d65";
+
+/// The checkout's `scripts/hit-gate.py` reads and its blob ID equals [`SCRIPT`]; a read that finds no
+/// file passes.
+#[test]
+fn the_checkouts_script_is_the_blob_the_rows_were_recorded_against() {
+    let path = crate::hit_gate::test_support::top().join("scripts/hit-gate.py");
+    let script = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
+    assert_eq!(
+        crate::red_green::tree::blob_id::<sha1::Sha1>(&script),
+        SCRIPT
+    );
 }

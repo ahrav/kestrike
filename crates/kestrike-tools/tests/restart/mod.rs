@@ -12,12 +12,14 @@ mod bounded;
 #[cfg(target_os = "linux")]
 mod limits;
 #[cfg(target_os = "linux")]
+#[path = "../../../kestrike/src/restart/own.rs"]
 mod own;
 #[cfg(target_os = "linux")]
 mod ran;
 #[cfg(target_os = "linux")]
 mod run;
 mod sigchld;
+#[path = "../../../kestrike/src/restart/token.rs"]
 mod token;
 #[cfg(target_os = "linux")]
 mod traced;
@@ -27,7 +29,7 @@ use std::fs;
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
-pub(crate) use bounded::bounded;
+pub(crate) use bounded::{bounded, bounded_started, nonblocking, read_once};
 #[cfg(target_os = "linux")]
 pub(crate) use run::{
     Start, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,
@@ -36,7 +38,7 @@ pub(crate) use run::{
 #[cfg(target_os = "linux")]
 pub(crate) use sigchld::waitable;
 #[cfg(target_os = "linux")]
-pub(crate) use token::{TOKEN, bound_the_chain, claimed, claimed_by};
+pub(crate) use token::{TOKEN, claimed, claimed_by};
 pub(crate) use token::{expect_child, started_again, unclaimed};
 #[cfg(target_os = "linux")]
 pub(crate) use traced::try_trace_me;

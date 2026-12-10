@@ -51,7 +51,7 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
 /// byte outside a well-formed sequence as its escape surrogate, and the list holds each name once, in
 /// [`Text`]'s order.
 ///
-/// [`git::command`], finished by [`git::ready`], starts each child as `git --no-optional-locks -C <root> <args>`, with `root` spelled as
+/// [`git::spawned`] starts each child as `git --no-optional-locks -C <root> <args>`, with `root` spelled as
 /// [`checkout_commit`] spells `top`, the variables of `environ`, the caller's standard input and working
 /// directory, and a pipe for each output; the second starts once the first exits 0. A `GIT_DIR` in
 /// `environ` selects the repository and its index, and a `GIT_WORK_TREE` selects the working tree `git`
@@ -141,15 +141,16 @@ fn printed(
 ) -> Result<Vec<u8>, Refusal> {
     let unreadable =
         |reason: Text| Refusal::refused(text!("the checkout's state cannot be read: ", reason));
-    let mut git = git::command(environ, "git");
-    git.arg("--no-optional-locks")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let spawned = git::ready(&mut git).and_then(|git| git.spawn());
+    let spawned = git::spawned(environ, "git", |git| {
+        git.arg("--no-optional-locks")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    });
     let mut child = spawned.map_err(|error| {
         if error.kind() == io::ErrorKind::InvalidInput && error.raw_os_error().is_none() {
             Refusal::fault(text!(error.to_string()))

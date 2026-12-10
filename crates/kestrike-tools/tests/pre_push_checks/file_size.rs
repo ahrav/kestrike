@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use kestrike_tools::hook::Check;
 
 use super::push::{BINARY, Fixture, Run, STUB, Tool, finished, spawn_with_input};
+use super::sent::PROJECT;
 
 const LIMIT: u64 = 1024;
 const TOO_LARGE: &str = "scan-weakened-tests: step summary: File too large (os error 27)\n";
@@ -67,6 +68,24 @@ fn full() -> Vec<u8> {
     vec![b'x'; usize::try_from(LIMIT).expect("the limit fits usize")]
 }
 
+/// `soft_file_size_at_least` panics unless the test process's soft file size limit is unlimited or at
+/// least `bytes`, naming both figures, so a case that grows a file to `bytes` fails on the limit
+/// before it writes.
+pub(crate) fn soft_file_size_at_least(bytes: u64) {
+    let mut bounds = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
+    assert_eq!(read, 0, "getrlimit: {}", io::Error::last_os_error());
+    assert!(
+        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= bytes,
+        "the soft file size limit of {} bytes is below the {bytes} bytes the case writes",
+        bounds.rlim_cur
+    );
+}
+
 fn at_limit(path: &Path) {
     fs::write(path, full()).expect("the file is written");
 }
@@ -95,6 +114,13 @@ fn announced(base: &str, head: &str) -> String {
     )
 }
 
+fn swept(head: &str) -> String {
+    format!(
+        "pre-push: {}: tool.sh scan-research-artifacts\n",
+        &head[..12]
+    )
+}
+
 fn block(base: &str, head: &str) -> String {
     format!(
         "Weakened-test scan of {}..{}:\n\n```text\n{REPORT}```\n",
@@ -103,7 +129,7 @@ fn block(base: &str, head: &str) -> String {
     )
 }
 
-fn appending(mut command: Command, input: &str, errors: &Path) -> Run {
+pub(crate) fn appending(mut command: Command, input: &str, errors: &Path) -> Run {
     let file = OpenOptions::new()
         .append(true)
         .open(errors)
@@ -164,7 +190,7 @@ fn a_push_whose_standard_error_stands_at_the_file_size_limit_exits_120() {
         let run = appending(command, &Fixture::input(&[(&head, &base)]), &errors);
         let (code, added) = match soft {
             Some(_) => (120, String::new()),
-            None => (0, announced(&base, &head) + REPORT),
+            None => (0, announced(&base, &head) + REPORT + &swept(&head)),
         };
         assert_eq!(run.code, Some(code), "{soft:?}");
         assert_eq!(grown(&errors), added, "{soft:?}");
@@ -187,16 +213,17 @@ fn a_push_whose_step_summary_stands_at_the_file_size_limit_fails_with_the_scan()
             Fixture::input(&[(&head, &base)]),
         ));
         let lines = announced(&base, &head) + REPORT;
+        let swept = swept(&head);
         let (code, stderr, added) = match soft {
             Some(_) => (
                 1,
                 format!(
-                    "{lines}{TOO_LARGE}pre-push: failed: scripts/tool.sh scan-weakened-tests --base \
+                    "{lines}{TOO_LARGE}{swept}pre-push: failed: scripts/tool.sh scan-weakened-tests --base \
                      {base} --head {head}\n"
                 ),
                 String::new(),
             ),
-            None => (0, lines, block(&base, &head)),
+            None => (0, lines + &swept, block(&base, &head)),
         };
         assert_eq!((run.code, run.stderr), (Some(code), stderr), "{soft:?}");
         assert_eq!(grown(&summary), added, "{soft:?}");
@@ -325,7 +352,7 @@ fn a_scan_whose_two_streams_stand_at_the_file_size_limit_exits_120() {
 }
 
 /// In the `Some(ROOM)` cases, `git worktree add` and each check run with a 1 MiB soft file size limit.
-const ROOM: u64 = 1 << 20;
+pub(crate) const ROOM: u64 = 1 << 20;
 
 /// `behind` returns the bytes of `path` that follow `kept` leading bytes `x`.
 ///
@@ -333,7 +360,7 @@ const ROOM: u64 = 1 << 20;
 ///
 /// The file's first `kept` bytes differ, or more than 4,096 bytes follow them; the message holds the
 /// value of `kept` and either the file length (prefix check) or the suffix length (4,096-byte check).
-fn behind(path: &Path, kept: usize) -> String {
+pub(crate) fn behind(path: &Path, kept: usize) -> String {
     let bytes = fs::read(path).expect("the file reads");
     assert!(
         bytes.len() >= kept && bytes[..kept].iter().all(|byte| *byte == b'x'),
@@ -349,10 +376,13 @@ fn behind(path: &Path, kept: usize) -> String {
     String::from_utf8(added.to_vec()).expect("the added bytes are UTF-8")
 }
 
-/// With `Some(ROOM)`, the scan announcement consumes the remaining space in `errors`, so the scan's
-/// report write fails first. The recorded tip also changes a chaos record, which selects two checks.
+/// With `Some(ROOM)`, the scan announcement consumes the remaining space in `errors`, so the weakened-test
+/// scan's report write fails first. The recorded tip also changes a chaos record, which selects two checks.
 /// When `emptied` is true, the `git` wrapper truncates `errors` before running `git diff-tree`, which
-/// the guard invokes after the scans return, and the stand-in's log holds each check's start.
+/// the guard invokes after the scans return, and the stand-in's log holds each check's start. The row
+/// `(Some(ROOM), recorded, true)` pushes to `fork` with `origin/main` at the tip from a clone whose
+/// `origin` has the project's URL, so it sends no commit to the research-artifact scan, and the row
+/// `(None, recorded, true)` pushes to `origin` with `origin/main` at the fixture's base.
 #[test]
 fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
     let mut fx = Fixture::new();
@@ -399,12 +429,25 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
             "pre-push: failed: scripts/tool.sh scan-weakened-tests --base {base} --head {head}\n"
         );
         fs::write(&errors, "x".repeat(limit - announced.len())).expect("the file is written");
-        let mut command = fx.tool();
+        let unsent = soft.is_some() && emptied;
+        let mut command = if emptied {
+            let main = if unsent { head } else { &fx.base };
+            fx.git(&["update-ref", "refs/remotes/origin/main", main]);
+            fx.git(&["config", "remote.origin.url", PROJECT]);
+            let mut command = fx.command(BINARY);
+            let destination = if unsent { "fork" } else { "origin" };
+            command
+                .arg(&fx.top)
+                .args(["pre-push-checks", destination, "url"]);
+            command
+        } else {
+            fx.tool()
+        };
         started(&mut command, libc::SIG_DFL, soft);
         let run = appending(command, &Fixture::input(&[(head, &base)]), &errors);
         let (code, written, ran) = match (soft, emptied) {
             (Some(_), false) => (120, announced, Vec::new()),
-            (None, false) => (0, format!("{announced}{REPORT}"), Vec::new()),
+            (None, false) => (0, format!("{announced}{REPORT}{}", swept(head)), Vec::new()),
             (Some(_), true) => (
                 1,
                 format!("{announcements}{failed}"),
@@ -491,11 +534,10 @@ fn alone(
 #[cfg(target_os = "linux")]
 #[test]
 fn a_check_starts_with_the_file_size_signal_at_its_default_action() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     super::push::executable(&fx.bin.join("python3"), SIGNALS);
-    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
-    let checks = ["scripts/test-select-tests.py", "scripts/verify-receipts.py"]
-        .map(|script| (script.to_owned(), false, false, false));
+    let head = fx.commit(&super::push::SELECTED);
+    let checks = ["-I", "-I"].map(|first| (first.to_owned(), false, false, false));
     for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
         let mut command = fx.tool();
         started(&mut command, disposition, None);

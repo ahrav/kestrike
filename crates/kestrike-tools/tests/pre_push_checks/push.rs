@@ -2,9 +2,7 @@
 //! `python3` first on `PATH`, and a push that starts the built binary as `pre-push-checks origin url` with
 //! one ref line per pair of commits on standard input.
 //!
-//! The stand-in, a POSIX `sh` program, reads its arguments as `python3 [-I] SCRIPT ARGUMENT...`. Started as
-//! `python3 -I -B -c ...`, the form the links check starts its child in, it runs `bin/links-child` in its
-//! place. A script
+//! The stand-in is a POSIX `sh` program named `python3`. A script
 //! missing in the working directory exits 2, as the interpreter does. A script that holds a line
 //! `sys.exit(N)` exits `N` and logs nothing. Any other script appends `NAME ARGUMENT...` to the file
 //! `STUB_LOG` names, `NAME` being the script's file name, appends the same line to `STUB_LOG.isolated`
@@ -37,6 +35,10 @@
 //! arguments to `STUB_LOG.unguarded` and exits 126. Unless the thread is already panicking,
 //! [`Fixture::drop`] panics if it finds an entry at that name.
 //!
+//! The hook starts its own image for the receipt admission at a tip that holds [`ADMISSION`], and the
+//! hook's output records the admission. [`Run::admitted`] checks the hook's announcement, the crash
+//! document the image writes for the fixture's tree and the hook's failure line.
+//!
 //! [`records`] and [`cases`] supply the record and test file contents for `tests/agent_hooks.rs`.
 //! [`hunks`] returns the worktree and staged text of both files.
 //! [`split_hunks`] sets up those [`Hunks`] in a repository, adds an untracked file, and sets
@@ -56,27 +58,60 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::chaos_checks::{CONTROLS, JUDGES_TEST};
+
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 pub const ZERO: &str = "0000000000000000000000000000000000000000";
 
 /// The stub every check script of the fixtures holds: the interpreter would run it as the stand-in does.
 pub const STUB: &str = "import os, sys\nname = os.path.basename(sys.argv[0])\nwith open(os.environ[\"STUB_LOG\"], \"a\") as log:\n    log.write(\" \".join([name, *sys.argv[1:]]) + \"\\n\")\nsys.exit(int(os.environ.get(\"STUB_\" + name.replace(\"-\", \"_\").replace(\".py\", \"\").upper(), \"0\")))\n";
 
+/// The file of the receipt verifier's argument rules. A tip that holds it runs the receipt admission,
+/// and the admission of a tip whose file holds `--base` between double quotes takes a base.
+pub const ADMISSION: &str = "crates/kestrike-tools/src/tools/verify_receipts.rs";
+
+/// [`Fixture::admitting`] commits this text at [`ADMISSION`]. The hook announces the admission of a
+/// tip that holds it as [`ADMIT`] alone.
+pub const ARGUMENTS: &str = "// The receipt verifier's argument rules.\n";
+
+/// The receipt admission's command, as the hook announces it and lists it among a push's failures.
+pub const ADMIT: &str = "bash scripts/tool.sh verify-receipts admit";
+
+/// The contract check's script. A tip that holds it as [`STUB`] logs the check's line, and any change
+/// under `chaos/` selects the check.
+pub const VALIDATOR: &str = "chaos/tools/validate_contract.py";
+
+/// The changed files that start both stand-ins at a tip that holds [`VALIDATOR`] and [`JUDGES_TEST`]:
+/// the first selects the contract check and the second the judges' test.
+pub const SELECTED: [(&str, &str); 2] = [("chaos/notes.md", "n\n"), (CONTROLS, "edited\n")];
+
+/// The Verus source that [`VERUS_DECLARATION`] declares and [`verus_inventory`] digests.
+pub const VERUS_SOURCE: &str = "crates/v.rs";
+pub const VERUS_INVENTORY: &str = "verification/verus/inventory.json";
+
+/// The package root of the fixture's Verus tree. [`verus_inventory`] hashes only [`VERUS_SOURCE`], so a
+/// commit that rewrites the root as a comment line changes one path under `verification/verus/` and
+/// keeps every digest the inventory holds.
+pub const VERUS_PACKAGE: &str = "verification/verus/src/lib.rs";
+
+/// The smallest declaration the Verus reconciliation accepts, naming [`VERUS_SOURCE`] as its one
+/// production source.
+pub const VERUS_DECLARATION: &str = r#"{"verus": {"install": "i", "version": "v", "commit": "c", "toolchain": "t", "platform": "p", "z3": "z"}, "command": ["verus", "--no-cheating", "src/lib.rs"], "verified": 1, "sources": ["crates/v.rs"], "tests": {}}"#;
+
+pub fn verus_inventory(source: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(source)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!(
+        r#"{{"sources": {{"{VERUS_SOURCE}": "{digest}"}}, "rows": [{{"item": "v", "class": "excluded", "source": "{VERUS_SOURCE}"}}]}}"#
+    )
+}
+
 /// A links registry the check accepts: it enrolls `tla/Lifecycle.tla`, whose one action `A` has a row
 /// with one anchor in `crates/cited.rs`.
 pub const LINKS_REGISTRY: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "crates/cited.rs", "quote": "fn a("}]}]}"#;
-
-/// The answers that pass [`LINKS_REGISTRY`] over a model `Next == A` and a cited file `fn a() {}`: the
-/// load, the model's definitions, the identifiers of its one disjunct and of its body, its cases, and the
-/// cited file's two texts.
-#[cfg(target_os = "linux")]
-pub const LINKS_ANSWERS: &str = concat!(
-    "{\"n\": 0, \"ok\": null}\n",
-    "{\"n\": 1, \"ok\": {\"names\": [\"A\", \"Next\"], \"next\": \" A\"}}\n",
-    "{\"n\": 2, \"ok\": [[\"A\"], [\"A\"]]}\n",
-    "{\"n\": 3, \"ok\": [[\"A\"]]}\n",
-    "{\"n\": 4, \"ok\": {\"code\": \"fn a() {}\\n\", \"masked\": \"fn a() {}\\n\"}}\n",
-);
 
 /// The longest wait for a file a stand-in writes and for a stopped process group to end.
 pub const LIMIT: Duration = Duration::from_secs(10);
@@ -109,31 +144,7 @@ const LOCK: &str = "# the checkout's lock\nversion = 4\n";
 /// no `python3` it can start. It appends its arguments to `STUB_LOG.unguarded` and exits 126.
 const GUARD: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG.unguarded\"\nexit 126\n";
 
-/// The child the links check starts as `python3 -I -B -c <question> <root> <answers>`, a `bash` script in
-/// posix mode since the answers' descriptor can have two digits. It logs `links child`, moves the answers'
-/// descriptor to its descriptor 1, writes its own record of `/proc` to `STUB_LOG.links-stat` and then its
-/// process id to `STUB_LOG.links`, and answers the load and each request with the next line of
-/// `STUB_LOG.answers`. When `STUB_LINKS_HOLD` is nonempty, the child replaces itself with `sleep 60`
-/// before the load's answer.
-const LINKS_CHILD: &str = r#"#!/bin/bash --posix
-printf 'links child\n' >> "$STUB_LOG"
-for a; do :; done
-eval "exec 1>&$a $a>&-" || exit 107
-/bin/cat "/proc/$$/stat" > "$STUB_LOG.links-stat" || exit 101
-printf '%s\n' "$$" > "$STUB_LOG.links.tmp" && /bin/mv "$STUB_LOG.links.tmp" "$STUB_LOG.links" || exit 101
-if [ -n "${STUB_LINKS_HOLD-}" ]; then exec /bin/sleep 60; fi
-exec 3< "$STUB_LOG.answers" || exit 102
-IFS= read -r answer <&3 || exit 103
-printf '%s\n' "$answer"
-while IFS= read -r request; do
-    IFS= read -r answer <&3 || exit 105
-    printf '%s\n' "$answer"
-done
-exit 0
-"#;
-
-const PYTHON: &str = r#"if [ "${1-}" = -I ] && [ "${2-}" = -B ] && [ "${3-}" = -c ]; then exec /bin/bash --posix "${0%/*}/links-child" "$@"; fi
-isolated=no
+const PYTHON: &str = r#"isolated=no
 if [ "$1" = -I ]; then isolated=yes; shift; fi
 script=$1
 shift
@@ -287,6 +298,18 @@ pub fn fresh(parent: &Path, prefix: &str) -> PathBuf {
 
 pub use crate::restart::executable;
 
+/// `unpacked` turns Git's automatic maintenance off in the repository at `top`, ahead of its first
+/// commit, so each object a commit writes stays a loose file that a case can move away and back.
+pub fn unpacked(top: &Path) {
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(top.join(".git/config"))
+        .expect("the repository's configuration opens");
+    config
+        .write_all(b"[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n")
+        .expect("the configuration is written");
+}
+
 /// The process umask masks `mode` at creation, so `set_permissions` applies `mode` itself to each
 /// directory `directory` made.
 pub fn directory(path: &Path, mode: u32) {
@@ -329,10 +352,10 @@ pub fn probe_to(root: &Path, remote: &str) -> Run {
     ran
 }
 
-/// `scratch_root()` probes once whether the built tool accepts a `TMPDIR` under `CARGO_TARGET_TMPDIR`.
+/// `probed_root()` probes once whether the built tool accepts a `TMPDIR` under `CARGO_TARGET_TMPDIR`.
 /// The probe identifies a refusal by the `pre-push: the scratch directory ` prefix in stderr and panics
 /// with a message that includes the matching line.
-pub fn scratch_root() -> &'static Path {
+pub fn probed_root() -> &'static Path {
     static CHECKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let root = crate::scratch_support::scratch_root();
     CHECKED.get_or_init(|| {
@@ -375,6 +398,95 @@ pub struct Run {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+}
+
+/// The head of the document the tool's image writes to standard output for an `admit` that exits 2.
+pub const CRASHED: &str = r#"{"command": "admit", "code": 2, "#;
+
+pub const RECONCILE_FAILED: &str = "failed: bash scripts/tool.sh judge-verus reconcile";
+
+pub fn reconcile_line(tip: &str) -> String {
+    format!(
+        "pre-push: {}: bash scripts/tool.sh judge-verus reconcile\n",
+        &tip[..12]
+    )
+}
+
+pub const RECONCILE_PASSED: &str = "judge-verus: the trust inventory matches its sources\n";
+
+pub fn links_line(tip: &str) -> String {
+    format!(
+        "pre-push: {}: bash scripts/tool.sh model-links check\n",
+        &tip[..12]
+    )
+}
+
+impl Run {
+    /// `admissions` lists the receipt admission's commands the hook announced, in order. Each is the
+    /// text behind `pre-push: TIP: ` of a line of standard error whose `TIP` is twelve hexadecimal
+    /// digits and whose command equals [`ADMIT`] or starts with [`ADMIT`] followed by a space.
+    pub fn admissions(&self) -> Vec<&str> {
+        self.stderr
+            .lines()
+            .filter_map(|line| {
+                let (tip, command) = line.strip_prefix("pre-push: ")?.split_once(": ")?;
+                let named = tip.len() == 12 && tip.bytes().all(|byte| byte.is_ascii_hexdigit());
+                let admits = command
+                    .strip_prefix(ADMIT)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
+                (named && admits).then_some(command)
+            })
+            .collect()
+    }
+
+    pub fn failures(&self) -> Vec<&str> {
+        self.stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("pre-push: failed: "))
+            .collect()
+    }
+
+    /// `answers` counts the lines of standard output that start with [`CRASHED`], the head of the
+    /// document the tool's image writes when its `admit` ends in a crash, as it does at a tree whose
+    /// test inventory it cannot read.
+    pub fn answers(&self) -> usize {
+        self.stdout
+            .lines()
+            .filter(|line| line.starts_with(CRASHED))
+            .count()
+    }
+
+    /// `admitted` asserts that the hook announced the receipt admissions `commands`, in order, that
+    /// [`Run::answers`] equals their count, and that `commands` are the failure lines that name the
+    /// admission. A case asserts the exit code and the other failures itself.
+    #[track_caller]
+    pub fn admitted(&self, commands: &[&str]) {
+        assert_eq!(self.admissions(), commands, "{}", self.stderr);
+        assert_eq!(self.answers(), commands.len(), "{}", self.stdout);
+        let mut failed = self.failures();
+        failed.retain(|command| command.starts_with(ADMIT));
+        assert_eq!(failed, commands, "{}", self.stderr);
+    }
+
+    pub fn linked(&self, tip: &str) -> bool {
+        self.stderr.contains(&links_line(tip))
+    }
+
+    pub fn reconciled(&self, tip: &str) -> bool {
+        let announced = self.stderr.contains(&reconcile_line(tip));
+        if !announced || !cfg!(target_os = "linux") {
+            return announced;
+        }
+        let both = format!("{}{}", self.stdout, self.stderr);
+        let starts = self
+            .stderr
+            .lines()
+            .filter(|line| line.ends_with(": bash scripts/tool.sh judge-verus reconcile"))
+            .filter(|line| !line.contains(RECONCILE_FAILED))
+            .count();
+        let passed = both.matches(RECONCILE_PASSED).count();
+        passed == starts || (passed + 1 == starts && both.contains(RECONCILE_FAILED))
+    }
 }
 
 /// The scratch directory, removed on drop, with the repository `repo`, the stand-in's `bin`, the tool's
@@ -420,18 +532,39 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    /// `new` builds the self-test's repository: the selection, admission and reconciliation scripts as
-    /// stubs, a Verus inventory that names `crates/v.rs`, a plain Rust file and the test inventory, with
-    /// `origin/main` at that commit.
+    /// `new` builds the self-test's repository: `scripts/judge-verus.py` as a stub, a Verus declaration
+    /// and an inventory whose digest matches `crates/v.rs`, and a plain Rust file, with `origin/main`
+    /// at that commit. This tree holds no script of a check that starts `python3`. The tool's own
+    /// image runs the Verus reconciliation on this tree, the test selection's check only at a tip to
+    /// which a case commits a test inventory, and the receipt admission only at a tip that holds
+    /// [`ADMISSION`].
     pub fn new() -> Self {
         Self::with(&[])
+    }
+
+    /// `admitting` is [`Fixture::new`] with [`ADMISSION`] in the base commit, holding [`ARGUMENTS`], so
+    /// each tip a case commits above the base holds the receipt admission's row.
+    pub fn admitting() -> Self {
+        Self::based(&[], &[(ADMISSION, ARGUMENTS)])
+    }
+
+    /// `checking` is [`Fixture::new`] with [`VALIDATOR`] and [`JUDGES_TEST`] in the base commit, each
+    /// holding [`STUB`]. At a tip above the base a change of `chaos/notes.md` starts the stand-in for
+    /// the contract check, and a change of [`CONTROLS`] starts it for the judges' test.
+    pub fn checking() -> Self {
+        Self::based(&[], &[(VALIDATOR, STUB), (JUDGES_TEST, STUB)])
     }
 
     /// `with` is [`Fixture::new`] with `extra` added to the caller's environment before the fixture drops
     /// its `GIT_` and `GITHUB_` variables.
     pub fn with(extra: &[(&str, &str)]) -> Self {
+        Self::based(extra, &[])
+    }
+
+    /// `based` is [`Fixture::with`] with each file of `held` added to the base commit.
+    fn based(extra: &[(&str, &str)], held: &[(&str, &str)]) -> Self {
         subreaper();
-        let temp = fresh(scratch_root(), "pre-push-tool-");
+        let temp = fresh(probed_root(), "pre-push-tool-");
         assert!(
             !temp.as_os_str().as_bytes().contains(&b':'),
             "{} holds a colon, so its directories are no single PATH entries",
@@ -451,7 +584,6 @@ impl Fixture {
             &bin.join("python3"),
             &format!("#!/bin/sh\n{HOLDS_LOCK}{PYTHON}"),
         );
-        executable(&bin.join("links-child"), LINKS_CHILD);
         executable(
             &bin.join("cargo"),
             &format!("#!/bin/sh\n{HOLDS_LOCK}{CARGO}"),
@@ -512,19 +644,19 @@ impl Fixture {
             umask: 0o022,
         };
         fixture.git(&["init", "-q", "-b", "main", "--template="]);
-        fixture.base = fixture.commit(&[
-            ("scripts/test-select-tests.py", STUB),
-            ("scripts/verify-receipts.py", STUB),
+        unpacked(&fixture.repo);
+        let inventory = verus_inventory(b"v\n");
+        let mut files = vec![
             ("scripts/judge-verus.py", STUB),
-            (
-                "verification/verus/inventory.json",
-                r#"{"sources": {"crates/v.rs": "d"}}"#,
-            ),
+            ("verification/verus/expected.json", VERUS_DECLARATION),
+            (VERUS_INVENTORY, inventory.as_str()),
+            (VERUS_PACKAGE, ""),
             ("crates/v.rs", "v\n"),
             ("crates/plain.rs", "p\n"),
-            ("scripts/test-inventory.json", "{}"),
             ("Cargo.toml", "[workspace]\n"),
-        ]);
+        ];
+        files.extend_from_slice(held);
+        fixture.base = fixture.commit(&files);
         let base = fixture.base.clone();
         fixture.git(&["update-ref", "refs/remotes/origin/main", &base]);
         fixture
@@ -561,6 +693,18 @@ impl Fixture {
     /// `commit` writes and stages each file, commits, and returns the commit.
     pub fn commit(&self, files: &[(&str, &str)]) -> String {
         self.commit_with(files, "change")
+    }
+
+    /// `checks` commits the contract check's script holding `first` and the judges' test holding
+    /// `second`, each a marker line before the stub, then the files of [`SELECTED`]. It returns the
+    /// two commits: the remote side and the tip of a push whose changed files select both checks,
+    /// the contract check first.
+    pub fn checks(&self, first: &str, second: &str) -> (String, String) {
+        let held = self.commit(&[
+            (VALIDATOR, &format!("{first}\n{STUB}")),
+            (JUDGES_TEST, &format!("{second}\n{STUB}")),
+        ]);
+        (held, self.commit(&SELECTED))
     }
 
     /// `commit_with` is [`Fixture::commit`] with `message` as the commit message.
@@ -611,9 +755,6 @@ impl Fixture {
             ".leader",
             ".leaders",
             ".lingering",
-            ".links",
-            ".links-stat",
-            ".links.tmp",
             ".git",
             ".env",
             ".where",
@@ -961,7 +1102,7 @@ pub fn which(program: &str) -> PathBuf {
 fn a_search_passes_a_file_this_process_may_not_execute() {
     use crate::scratch_support::executable_on;
 
-    let scratch = fresh(scratch_root(), "pre-push-along-");
+    let scratch = fresh(probed_root(), "pre-push-along-");
     let (plain, runs) = (scratch.join("plain"), scratch.join("runs"));
     for dir in [&plain, &runs] {
         DirBuilder::new()
@@ -1143,8 +1284,15 @@ pub fn overflow_id(bytes: &[u8]) -> Option<u32> {
         .filter(|id| *id != u32::MAX)
 }
 
-/// `signal` sends `signal` to `pid`.
+/// `signal` sends `signal` to the one process `pid`. `kill` reads id 0 as the caller's process
+/// group.
+///
+/// # Panics
+///
+/// `signal` panics before calling `kill` if `pid` is zero or exceeds `libc::pid_t::MAX`. It also
+/// panics if `kill` returns an error.
 pub fn signal(pid: u32, signal: i32) {
+    assert_ne!(pid, 0, "id 0 names the caller's process group");
     let pid = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     // SAFETY: `kill` takes two integers and touches no memory of the caller.
     assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "the signal is sent");

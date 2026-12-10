@@ -20,19 +20,154 @@ use crate::python::hex;
 use crate::text::Text;
 use sha2::{Digest, Sha256};
 
-/// `FileId` holds the device and inode numbers that `fstat` and `fstatat` report for one file.
-pub type FileId = (libc::dev_t, libc::ino_t);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileId {
+    device: libc::dev_t,
+    inode: libc::ino_t,
+}
 
-/// `Standing` classifies the entry at a record's name after `link_name` returns an error.
+impl FileId {
+    /// The numbers `fstat` reports for the file open on `file`.
+    ///
+    /// # Errors
+    ///
+    /// `of` returns the error of the read.
+    pub fn of(file: &File) -> io::Result<Self> {
+        file_id(file, c"", libc::AT_EMPTY_PATH)
+    }
+
+    /// `standing` reads the entry at `to` once and compares its numbers with `self`, which the
+    /// caller read from the open descriptor of the file it wrote. `directory` anchors a relative
+    /// `to`. The lookup follows symbolic links in intermediate components and reads the final entry
+    /// itself, so a caller passes one normal component. The numbers identify the created file on a
+    /// local file system while a name or a descriptor holds it.
+    ///
+    /// # Errors
+    ///
+    /// `standing` returns an error if `to` contains a NUL byte or if the read fails with an error
+    /// other than `ENOENT`. `ENOENT` yields `Standing::Absent`. A caller reads an error as an unknown
+    /// outcome of the link and reports that the file may stand at the name.
+    pub fn standing(self, directory: &File, to: &OsStr) -> io::Result<Standing> {
+        let name = CString::new(to.as_bytes())?;
+        match file_id(directory, &name, libc::AT_SYMLINK_NOFOLLOW) {
+            Ok(stands) if stands == self => Ok(Standing::Linked),
+            Ok(_) => Ok(Standing::Other),
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(Standing::Absent),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// `Standing` classifies the entry at a name after a link of a created file to that name returns an
+/// error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
-    /// The entry at the record's name has the device and inode numbers of the file this run
-    /// created.
+    /// The entry at the name has the device and inode numbers of the created file.
     Linked,
     Absent,
-    /// An entry with other numbers stands at the record's name, and `publish` leaves it in place.
-    /// A symbolic link there is read as itself, so one that resolves to the created file is `Other`.
+    /// The writer preserves the entry at the name when its device or inode number differs from the
+    /// created file's. A symbolic link there is read as itself, so one that resolves to the created
+    /// file is `Other`.
     Other,
+}
+
+/// `link_outcome` reads what a link of the file open on `held` to `name` in `directory` left,
+/// given that the link returned an error. It takes `created`, the caller's read of the file's
+/// identity through [`Files::file_id`], and looks once at `name`. `Ok(Standing::Linked)` means the
+/// name holds the file. Where the name reads absent or as another file, `link_outcome` removes
+/// `own`, the one other name the writer itself gave the file in `directory` (`None` for an unnamed
+/// file), and then reads the file's link count. `Ok(Standing::Absent)` and `Ok(Standing::Other)`
+/// mean the name reads so and the count is 0: no entry holds the file. The removal comes first so
+/// that the count holds no link for `own`. Linux refuses a new link to a file that had a name and
+/// whose count is 0; an unnamed file that no link has named can still take its first name.
+///
+/// # Errors
+///
+/// `link_outcome` returns the error of a failed identity read, look or count read. For an `own`
+/// that is not one plain component, for a removal of `own` that fails with an error other than
+/// `ENOENT`, and for a link count above 0 beside a name that reads absent or as another file, it
+/// returns an error whose text states the failed removal or both readings. A caller reports each
+/// error as a link of unknown outcome.
+pub fn link_outcome(
+    files: &impl Files,
+    directory: &File,
+    held: &File,
+    created: io::Result<FileId>,
+    name: &OsStr,
+    own: Option<&OsStr>,
+) -> io::Result<Standing> {
+    let created = created?;
+    let standing = files.standing(directory, created, name)?;
+    let reads = match standing {
+        Standing::Linked => return Ok(standing),
+        Standing::Absent => "absent",
+        Standing::Other => "another file",
+    };
+    if let Some(own) = own {
+        let removed = if crate::paths::single(own) {
+            files.unlink(directory, own)
+        } else {
+            Err(io::Error::other("it is not one path component"))
+        };
+        if let Err(kept) = removed
+            && kept.raw_os_error() != Some(libc::ENOENT)
+        {
+            return Err(io::Error::other(Undecided::Kept(reads, kept)));
+        }
+    }
+    let count = files.link_count(held)?;
+    if count > 0 {
+        return Err(io::Error::other(Undecided::Counted(reads, count)));
+    }
+    Ok(standing)
+}
+
+/// When `own` is not one plain component or its removal fails with an error other than `ENOENT`,
+/// [`link_outcome`] wraps how the name reads and the error in `Kept`. For a link count above 0,
+/// it wraps how the name reads and the count in `Counted`. The text of either is its clause in
+/// the sentence of a file that may stand.
+#[derive(Debug)]
+enum Undecided {
+    Kept(&'static str, io::Error),
+    Counted(&'static str, u64),
+}
+
+impl std::fmt::Display for Undecided {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Kept(reads, error) => write!(
+                formatter,
+                "its name reads as {reads} while the written file's temporary name cannot be \
+                 removed ({})",
+                strerror(error)
+            ),
+            Self::Counted(reads, count) => write!(
+                formatter,
+                "its name reads as {reads} while the written file's link count is {count}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Undecided {}
+
+/// `unknown_outcome` returns the clause for `look` in the sentence of a file that may stand.
+/// `look` is the error that leaves a link's outcome unknown: an error of [`link_outcome`], or of
+/// the step that keeps the written file open for it. A failed removal and a name beside a link
+/// count above 0 give their own words. Every other error gives `its name cannot be compared with
+/// the file <wrote> (<error>)`, where `wrote` is the relative clause that names the writer, such
+/// as `the judge wrote`.
+pub fn unknown_outcome(look: &io::Error, wrote: &str) -> String {
+    match look
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<Undecided>())
+    {
+        Some(undecided) => undecided.to_string(),
+        None => format!(
+            "its name cannot be compared with the file {wrote} ({})",
+            strerror(look)
+        ),
+    }
 }
 
 /// A test implements `RecordFiles` to fail or observe one step of a record's publication, and keeps
@@ -55,27 +190,6 @@ pub trait RecordFiles: Files {
     /// `link_name` preserves an existing entry at `to` and returns `EEXIST`.
     fn link_name(&self, directory: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
         std::fs::hard_link(entry(directory, from), entry(directory, to))
-    }
-
-    /// `standing` reads the entry at `to` once and compares its numbers with `created`, which the
-    /// caller read from the open descriptor of the file it wrote. `directory` anchors a relative
-    /// `to`. The lookup follows symbolic links in intermediate components and reads the final entry
-    /// itself, so a caller passes one normal component. The numbers identify the created file on a
-    /// local file system while a name or a descriptor holds it.
-    ///
-    /// # Errors
-    ///
-    /// `standing` returns an error if `to` contains a NUL byte or if the read fails with an error
-    /// other than `ENOENT`. `ENOENT` yields `Standing::Absent`. `publish` reads an error as an unknown
-    /// outcome of the link and reports that the record may stand.
-    fn standing(&self, directory: &File, created: FileId, to: &OsStr) -> io::Result<Standing> {
-        let name = CString::new(to.as_bytes())?;
-        match file_id(directory, &name, libc::AT_SYMLINK_NOFOLLOW) {
-            Ok(stands) if stands == created => Ok(Standing::Linked),
-            Ok(_) => Ok(Standing::Other),
-            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(Standing::Absent),
-            Err(error) => Err(error),
-        }
     }
 
     /// `hold` returns a second descriptor of `file`. While it is open, the file's inode number stays
@@ -113,7 +227,10 @@ fn file_id(at: &File, name: &CStr, flags: libc::c_int) -> io::Result<FileId> {
     }
     // SAFETY: `fstatat` returned 0, so it initialized `status`.
     let status = unsafe { status.assume_init() };
-    Ok((status.st_dev, status.st_ino))
+    Ok(FileId {
+        device: status.st_dev,
+        inode: status.st_ino,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -277,7 +394,7 @@ fn inside(root: &[u8], parent: &[u8]) -> Option<bool> {
 
 /// On an error, `Unrecorded::written` is true where this run's entry may remain at the target's name:
 /// after a directory sync error that leaves the durability of the entry's removal uncertain, and
-/// when `link_name` and the subsequent `standing` check both return errors.
+/// when `link_name` returns an error and either `hold` or [`link_outcome`] returns one.
 pub fn write_record(
     target: &Target,
     data: &[u8],
@@ -336,21 +453,27 @@ fn publish(
         Refusal::new(said!("the record cannot be written: ", strerror(&error))).into()
     };
     let written = write_all(files, &file, data).and_then(|()| files.fsync(&file));
-    let held = files
-        .hold(&file)
-        .and_then(|held| Ok((file_id(&held, c"", libc::AT_EMPTY_PATH)?, held)));
+    let held = files.hold(&file).map(|held| (files.file_id(&held), held));
     let closed = files.close(file);
     closed.map_err(unwritten)?;
     written.map_err(unwritten)?;
     let Err(error) = files.link_name(&target.directory, temporary, &target.name) else {
         return Ok(());
     };
-    // `link_name` can create the destination entry and still report an error. `standing` checks
-    // that entry against the `FileId` of the created file. `held` stays open through the check,
-    // so the file system keeps that inode number allocated to the created file.
+    // `link_name` can create the destination entry and still report an error, so `link_outcome`
+    // reads what the link left. `held` stays open through the check, so the file system keeps
+    // that inode number allocated to the created file.
     let exists = error.raw_os_error() == Some(libc::EEXIST);
-    let standing =
-        held.and_then(|(created, _held)| files.standing(&target.directory, created, &target.name));
+    let standing = held.and_then(|(created, held)| {
+        link_outcome(
+            files,
+            &target.directory,
+            &held,
+            created,
+            &target.name,
+            Some(temporary),
+        )
+    });
     let appeared = || {
         Refusal::new(said!(
             target.record,
@@ -367,9 +490,9 @@ fn publish(
             target.record,
             " may stand: the link to its name failed (",
             strerror(&error),
-            ") and its name cannot be compared with the file the judge wrote (",
-            strerror(&look),
-            "), so the link's outcome is not known and it is no judged record"
+            ") and ",
+            unknown_outcome(&look, "the judge wrote"),
+            ", so the link's outcome is not known and it is no judged record"
         ))),
     }
 }

@@ -861,11 +861,20 @@ fn a_child_another_wait_reaped_is_a_wait_fault_at_the_limit_and_gets_no_signal()
     });
     let origin = Instant::now();
     let mut readings = 0_u32;
-    let outcome = super::run(command, program, None, LONG, || {
+    let start = |streams: &dyn Fn(&mut Command)| {
+        streams(&mut command);
+        command.spawn()
+    };
+    let outcome = super::run(start, program, None, LONG, || {
         readings += 1;
         if readings == 1 { origin } else { origin + LONG }
     });
     drop(looking);
+    assert_eq!(
+        readings, 2,
+        "a count other than two shows that the drain of the child's streams did not read the \
+         clock exactly once, as it does where the start gave the child no pipe"
+    );
     let (leader, member) = joined.take().expect("the runner looked at its child");
     let member = member.expect("the member joins the leader's group and the leader is reaped");
     let refusal = outcome.expect_err("a child another wait reaped cannot be waited for");
@@ -1670,5 +1679,42 @@ fn the_isolated_role_runs_only_with_the_token_of_its_start() {
         ),
     ] {
         crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
+    }
+}
+
+/// A searched program whose first candidate is an executable text with no interpreter line fails
+/// its start with the kernel's `ENOEXEC`, and the text never runs. The control gives the same text
+/// an interpreter line: the start runs it and it writes its marker.
+#[test]
+fn a_searched_program_the_kernel_refuses_fails_its_start_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let scratch = Scratch::new("child-refused");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        script(
+            &scratch.0.join("tool"),
+            &format!("{line}echo ran > \"${{0%/*}}/ran\"\n"),
+        );
+        let environ: Environ = vec![("PATH".into(), scratch.0.clone().into_os_string())];
+        let ended = output_within(
+            OsStr::new("tool"),
+            &[] as &[&OsStr],
+            &scratch.0,
+            &environ,
+            None,
+            LONG,
+        )
+        .expect("the start returns an outcome");
+        let ran = scratch.0.join("ran").try_exists().expect("the entry reads");
+        assert_eq!(ran, interpreter, "{ended:?}");
+        match ended {
+            Ended::Unstarted(error) => {
+                assert!(!interpreter, "{error}");
+                assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC));
+            }
+            Ended::Exited(output) => {
+                assert!(interpreter && output.status.success(), "{output:?}");
+            }
+            Ended::Passed(status) => panic!("the start ran past its limit: {status}"),
+        }
     }
 }

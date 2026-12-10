@@ -3,6 +3,7 @@
 //! trace on standard output, and refuses a call whose arguments belong to another trace or that runs in a
 //! directory other than `<output>/<name>/`.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
 use std::io::{self, Write};
@@ -15,7 +16,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use kestrike_tools::fixtures::Style;
 use kestrike_tools::json::{self, Object, Value};
 
-const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+use crate::pre_push_checks::file_size::started;
+
+pub(super) const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 struct Writer {
     tool: &'static str,
@@ -23,17 +26,55 @@ struct Writer {
     model: &'static str,
     fixtures: &'static str,
     directed: (&'static str, &'static str),
-    seeded: (&'static str, &'static str),
+    seeded: Option<(&'static str, &'static str)>,
+    /// The seed of every trace of a writer whose record holds none.
+    seed: Option<&'static str>,
     count: usize,
     /// The directed traces in the order the writer runs them, then each seeded trace whose place the
     /// writer sets apart from its seed. The byte test orders the other seeded traces by seed. Every writer
     /// runs at least two directed traces first, and the cases that read `recipes[0]` and `recipes[1]` name
     /// those two.
     recipes: &'static [&'static str],
+    extra: Option<Extra>,
 }
 
-/// Each `case.qnt` text is the case module of one directed and one seeded trace of the model.
-const WRITERS: [Writer; 10] = [
+enum Extra {
+    Family(&'static [&'static str]),
+    Read { deep: bool },
+}
+
+impl Writer {
+    fn args(&self) -> &'static [&'static str] {
+        match self.extra {
+            Some(Extra::Family(args)) => args,
+            Some(Extra::Read { deep: true }) => &["--deep"],
+            Some(Extra::Read { deep: false }) | None => &[],
+        }
+    }
+
+    fn step(&self) -> &'static str {
+        match self.extra {
+            Some(Extra::Read { deep: true }) => "walk",
+            _ => "step",
+        }
+    }
+
+    fn usage(&self) -> String {
+        let (before, after) = match self.extra {
+            Some(Extra::Family(_)) => (" --family {detect,route}", ""),
+            Some(Extra::Read { .. }) => ("", " [--deep]"),
+            None => ("", ""),
+        };
+        format!(
+            "usage: {} [-h] --quint QUINT{before} --output OUTPUT{after}",
+            self.tool
+        )
+    }
+}
+
+/// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
+/// of the model.
+const WRITERS: [Writer; 23] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -57,10 +98,12 @@ const WRITERS: [Writer; 10] = [
              promise(1, 3) },\n    all { Set(6).contains(turn), place(1) },\n    all { Set(8).contains(turn), \
              promise(2, 2) },\n    all { Set(9, 10).contains(turn), place(2) },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_e56",
             "module escrowCase {\n  import escrow(BOUND = 12, VOLUME = 315).* from \"./escrow\"\n}\n",
-        ),
+        )),
+        seed: None,
+        extra: None,
     },
     Writer {
         tool: "gate_fixtures",
@@ -94,10 +137,12 @@ const WRITERS: [Writer; 10] = [
              2, 4, 6).contains(turn), tick(\"none\") },\n    all { Set(1).contains(turn), register(true) },\n    all { \
              Set(3).contains(turn), acquire(true) },\n    all { Set(5).contains(turn), report(\"sole\") },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_1221",
             "module gateCase {\n  import gate(BOUND = 12).* from \"./gate\"\n}\n",
-        ),
+        )),
+        seed: None,
+        extra: None,
     },
     Writer {
         tool: "marklog_fixtures",
@@ -121,10 +166,12 @@ const WRITERS: [Writer; 10] = [
              turn == 5, crash(Set(1, 2), Set(2)) },\n    all { turn == 6, read(Set(1, 2)) },\n    all { turn == 7, \
              read(Set(1, 2, 3)) },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_6b01",
             "module marklogCase {\n  import marklog(BOUND = 14).* from \"./marklog\"\n}\n",
-        ),
+        )),
+        seed: None,
+        extra: None,
     },
     Writer {
         tool: "grace_fixtures",
@@ -150,10 +197,12 @@ const WRITERS: [Writer; 10] = [
              13).contains(turn), complete },\n    all { Set(8, 14).contains(turn), release },\n    all { \
              Set(9).contains(turn), unpin(0) },\n    all { Set(15).contains(turn), reuse },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_c",
             "module graceCase {\n  import grace(BOUND = 16).* from \"./grace\"\n}\n",
-        ),
+        )),
+        seed: None,
+        extra: None,
     },
     Writer {
         tool: "lookup_fixtures",
@@ -176,10 +225,12 @@ const WRITERS: [Writer; 10] = [
              Set(7).contains(turn), remove(1) },\n    all { Set(10).contains(turn), drop(2) },\n    all { \
              Set(12).contains(turn), lookup(0) },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_c",
             "module lookupCase {\n  import lookup(BOUND = 16).* from \"./lookup\"\n}\n",
-        ),
+        )),
+        seed: None,
+        extra: None,
     },
     Writer {
         tool: "reclaim_fixtures",
@@ -201,10 +252,12 @@ const WRITERS: [Writer; 10] = [
              3, 8, 9).contains(turn), certify },\n    all { Set(4, 10).contains(turn), service },\n    all { Set(5, \
              11).contains(turn), republish },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_c",
             "module reclaimCase {\n  import reclaim(BOUND = 18).* from \"./reclaim\"\n}\n",
-        ),
+        )),
+        seed: None,
+        extra: None,
     },
     Writer {
         tool: "register_fixtures",
@@ -226,10 +279,12 @@ const WRITERS: [Writer; 10] = [
              all { Set(4).contains(turn), leak(0) },\n    all { Set(5).contains(turn), forget(0) },\n    all { \
              Set(6).contains(turn), close },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_c",
             "module registerCase {\n  import register(BOUND = 14).* from \"./register\"\n}\n",
-        ),
+        )),
+        seed: None,
+        extra: None,
     },
     Writer {
         tool: "burst_fixtures",
@@ -258,10 +313,12 @@ const WRITERS: [Writer; 10] = [
              reclaim(true, true, \"ok\", true) },\n    all { Set(4, 6).contains(turn), complete \
              },\n    all { Set(5).contains(turn), close(true) },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_c",
             "module burstCase {\n  import burst(BOUND = 10).* from \"./burst\"\n}\n",
-        ),
+        )),
+        seed: None,
+        extra: None,
     },
     Writer {
         tool: "settle_fixtures",
@@ -287,10 +344,12 @@ const WRITERS: [Writer; 10] = [
              turn == 4, admit(3, 1) },\n    all { turn == 5, settle(2, true) },\n    all { turn == \
              6, end },\n    all { turn == 7, release(1) },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_ddba11",
             "module settleCase {\n  import settle(BOUND = 24).* from \"./settle\"\n}\n",
-        ),
+        )),
+        seed: None,
+        extra: None,
     },
     Writer {
         tool: "watchdog_fixtures",
@@ -312,14 +371,448 @@ const WRITERS: [Writer; 10] = [
              { Set(3).contains(turn), pass(3) },\n    all { Set(7, 9).contains(turn), wake(3) \
              },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_c",
             "module watchdogCase {\n  import watchdog(BOUND = 10).* from \"./watchdog\"\n}\n",
+        )),
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "fill_fixtures",
+        style: Style::Record,
+        count: 9,
+        recipes: &[
+            "replacement",
+            "exhausted",
+            "full",
+            "in_progress",
+            "second_record",
+        ],
+        model: "fill",
+        fixtures: "crates/kestrike/src/storage/fill_replay_fixtures",
+        directed: (
+            "second_record",
+            "module fillCase {\n  import fill(BOUND = 5).* from \"./fill\"\n  action recipe = any \
+             {\n    all { Set(0).contains(turn), begin(0) },\n    all { Set(1, 2, 4).contains(turn), \
+             begin(1) },\n    all { Set(3).contains(turn), revoke(1) },\n  }\n}\n",
         ),
+        seeded: Some((
+            "step_d",
+            "module fillCase {\n  import fill(BOUND = 8).* from \"./fill\"\n}\n",
+        )),
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "put_fixtures",
+        style: Style::Record,
+        count: 17,
+        recipes: &[
+            "published",
+            "out_of_order",
+            "successor",
+            "failed_header",
+            "failed_payload",
+            "cancel_draining",
+            "cancel_authority",
+            "conflict_ended",
+            "conflict_draining",
+            "revoked_at_data",
+            "revoked_failed",
+            "revoked_at_completion",
+            "revoked_behind_base",
+            "revoked_behind_base_failed",
+        ],
+        model: "put",
+        fixtures: "crates/kestrike/src/net/put_replay_fixtures",
+        directed: (
+            "cancel_authority",
+            "module putCase {\n  import put(BOUND = 2).* from \"./put\"\n  action recipe = any {\n    \
+             all { Set(0).contains(turn), begin },\n    all { Set(1).contains(turn), cancel },\n  \
+             }\n}\n",
+        ),
+        seeded: Some((
+            "step_b",
+            "module putCase {\n  import put(BOUND = 10).* from \"./put\"\n}\n",
+        )),
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "read_fixtures",
+        style: Style::Record,
+        count: 16,
+        recipes: &[
+            "complete",
+            "ahead_first",
+            "kept_merged",
+            "cancel_two_out",
+            "cancel_after_chunk",
+            "failed_ahead",
+            "failed_ahead_kept",
+            "failed_current",
+            "failed_last",
+            "failed_ahead_last",
+            "newest_first_tail",
+            "one_at_a_time",
+            "failed_first",
+        ],
+        extra: Some(Extra::Read { deep: false }),
+        model: "read",
+        fixtures: "crates/kestrike/src/storage/volume/read_replay_fixtures",
+        directed: (
+            "kept_merged",
+            "module readCase {\n  import read(BOUND = 10, COMMANDS = 3, AHEAD = 1).* from \"./read\"\n  action \
+             recipe = any {\n    all { Set(0).contains(turn), admit },\n    all { Set(1, 2, 3, 6, \
+             8).contains(turn), grant },\n    all { Set(4).contains(turn), terminal(1, true) },\n    all { \
+             Set(5).contains(turn), terminal(2, true) },\n    all { Set(7).contains(turn), terminal(3, true) \
+             },\n    all { Set(9).contains(turn), cancel },\n  }\n}\n",
+        ),
+        seeded: Some((
+            "step_b",
+            "module readCase {\n  import read(BOUND = 10, COMMANDS = 3, AHEAD = 1).* from \"./read\"\n}\n",
+        )),
+        seed: None,
+    },
+    Writer {
+        tool: "read_fixtures",
+        style: Style::Record,
+        count: 13,
+        recipes: &[
+            "complete",
+            "handed_full",
+            "cancel_full",
+            "failed_ahead",
+            "failed_current",
+            "kept_merged",
+            "one_at_a_time",
+            "failed_last",
+            "kept_failed_ahead",
+            "walk_a",
+            "walk_b",
+            "walk_c",
+            "walk_d",
+        ],
+        extra: Some(Extra::Read { deep: true }),
+        model: "read",
+        fixtures: "crates/kestrike/src/storage/sequence_replay_fixtures",
+        directed: (
+            "kept_merged",
+            "module readCase {\n  import read(BOUND = 14, COMMANDS = 9, AHEAD = 7).* from \"./read\"\n  action \
+             recipe = any {\n    all { Set(0).contains(turn), admit },\n    all { Set(1, 2, 3, 4, 5, 6, 7, 8, 9, \
+             12).contains(turn), grant },\n    all { Set(10).contains(turn), terminal(2, true) },\n    all { \
+             Set(11).contains(turn), terminal(1, true) },\n    all { Set(13).contains(turn), cancel },\n  }\n}\n",
+        ),
+        seeded: Some((
+            "walk_c",
+            "module readCase {\n  import read(BOUND = 24, COMMANDS = 9, AHEAD = 7).* from \"./read\"\n  action \
+             walk = {\n    nondet k = 1.to(COMMANDS).oneOf()\n    nondet roll = 1.to(6).oneOf()\n    any {admit, \
+             grant, terminal(k, roll > 1), all {turn >= 18, cancel}}\n  }\n}\n",
+        )),
+        seed: None,
+    },
+    Writer {
+        tool: "binder_fixtures",
+        style: Style::Recipe,
+        count: 2,
+        recipes: &["campaign", "lock_gap_prefix"],
+        model: "binder",
+        fixtures: "crates/kestrike/src/bind/replay_fixtures",
+        directed: (
+            "lock_gap_prefix",
+            "module binderCase {\n  import binder(LOCK_GAP = false, COOPERATING = Set((0, 1), (1, 0))).* from \
+             \"./binder\"\n  action recipe = all {\n    turn' = turn + 1,\n    any {\n      all { \
+             Set(0).contains(turn), bindOwner(0, Set(0)) },\n      all { Set(1).contains(turn), bindPreflight(0, \
+             true) },\n      all { Set(2).contains(turn), bindDeviceLock(0, 0) },\n      all { \
+             Set(3).contains(turn), consultRecords(0) },\n      all { Set(4).contains(turn), bindOwner(1, Set(0)) \
+             },\n      all { Set(5).contains(turn), bindPreflight(1, true) },\n      all { \
+             Set(6).contains(turn), bindDeviceLock(1, 0) },\n    }\n  }\n}\n",
+        ),
+        seeded: None,
+        seed: Some("0x915"),
+        extra: None,
+    },
+    Writer {
+        tool: "keyops_fixtures",
+        style: Style::RecipeWithTraceCount,
+        count: 8,
+        recipes: &[
+            "expiry", "replace", "revoke", "refuse", "abandon", "evict", "close", "shut",
+        ],
+        model: "keyops",
+        fixtures: "crates/kestrike/src/storage/keyops_fixtures",
+        directed: (
+            "shut",
+            concat!(
+                "module keyopsCase {\n  import keyops(BOUND = 8, UNITS = 2).* from \"./keyops\"\n",
+                "  action recipe = any {\n    all { Set(0).contains(turn), begin },\n",
+                "    all { Set(1).contains(turn), reserve(1) },\n    all { Set(2).contains(turn), receive(1) },\n",
+                "    all { Set(3).contains(turn), writeDone(0, true) },\n    all { Set(4).contains(turn), lookup },\n",
+                "    all { Set(5).contains(turn), close },\n    all { Set(6).contains(turn), publish(1, 2) },\n",
+                "    all { Set(7).contains(turn), closeService },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: Some("0x1169"),
+        extra: None,
+    },
+    Writer {
+        tool: "detect_route_fixtures",
+        style: KEPT,
+        count: 2,
+        recipes: &["incident", "gray"],
+        model: "detect",
+        fixtures: "crates/kestrike/src/failover/detect_route_fixtures",
+        directed: (
+            "gray",
+            "module coreCase {\n  import detect(BOUND = 18).* from \"./detect\"\n  action recipe = any {\n    all \
+             { Set(0).contains(turn), beat(1, 1, true) },\n    all { Set(1, 3, 5, 7, 9, 12, 14, \
+             16).contains(turn), closeWindow(true, false) },\n    all { Set(2).contains(turn), beat(2, 1, \
+             true) },\n    all { Set(4).contains(turn), beat(3, 1, true) },\n    all { Set(6).contains(turn), \
+             beat(4, 1, true) },\n    all { Set(8, 11).contains(turn), beat(5, 1, true) },\n    all { \
+             Set(10).contains(turn), closeWindow(false, false) },\n    all { Set(13).contains(turn), beat(6, \
+             2, true) },\n    all { Set(15).contains(turn), beat(7, 3, true) },\n  }\n}\n",
+        ),
+        seeded: None,
+        seed: Some("0x1169"),
+        extra: Some(Extra::Family(&["--family", "detect"])),
+    },
+    Writer {
+        tool: "detect_route_fixtures",
+        style: KEPT,
+        count: 2,
+        recipes: &["conflict_ab", "conflict_ba"],
+        model: "route",
+        fixtures: "crates/kestrike/src/failover/detect_route_fixtures",
+        directed: (
+            "conflict_ba",
+            "module coreCase {\n  import route(BOUND = 18).* from \"./route\"\n  action recipe = any {\n    all \
+             { Set(0).contains(turn), receive({ g: 1, a: 2, x: 2, bound: true, dark: false }) },\n    all { \
+             Set(1).contains(turn), receive({ g: 1, a: 2, x: 1, bound: true, dark: false }) },\n    all { Set(2, \
+             5, 10, 12, 16).contains(turn), request },\n    all { Set(3).contains(turn), response({ g: 1, a: \
+             2, x: 2, bound: true, dark: false }) },\n    all { Set(4).contains(turn), receive({ g: 1, a: 3, \
+             x: 1, bound: false, dark: false }) },\n    all { Set(6).contains(turn), receive({ g: 1, a: 3, x: \
+             1, bound: true, dark: false }) },\n    all { Set(7).contains(turn), response({ g: 1, a: 3, x: \
+             1, bound: true, dark: false }) },\n    all { Set(8).contains(turn), receive({ g: 2, a: 1, x: 1, \
+             bound: true, dark: true }) },\n    all { Set(9).contains(turn), receive({ g: 2, a: 1, x: 1, \
+             bound: true, dark: false }) },\n    all { Set(11).contains(turn), receive({ g: 2, a: 3, x: 2, \
+             bound: true, dark: false }) },\n    all { Set(13).contains(turn), receive({ g: 3, a: 1, x: 2, \
+             bound: true, dark: true }) },\n    all { Set(14).contains(turn), receive({ g: 3, a: 2, x: 2, \
+             bound: true, dark: false }) },\n    all { Set(15).contains(turn), receive({ g: 2, a: 3, x: 1, \
+             bound: true, dark: false }) },\n  }\n}\n",
+        ),
+        seeded: None,
+        seed: Some("0x1169"),
+        extra: Some(Extra::Family(&["--family", "route"])),
+    },
+    Writer {
+        tool: "detect_witness_fixtures",
+        style: KEPT,
+        count: 32,
+        recipes: &[
+            "Heartbeat",
+            "Duplicate",
+            "Silent",
+            "Gray",
+            "UnknownWindow",
+            "AliveWindow",
+            "Gap",
+            "Probe",
+            "Nominate",
+            "Retracked",
+            "Declared",
+            "DeclaredAged",
+            "DeclaredDemoted",
+            "GrayPromoted",
+            "DeclaredNominate",
+            "GrayKindDeclaredVotes",
+            "DeclaredKindGrayVotes",
+            "SilentExitAcrossUnhealthy",
+            "Bounds",
+            "Dwell",
+            "StaleSuspicion",
+            "Time",
+            "ProbeBound",
+            "ObserverUnhealthy",
+            "HolderGrace",
+            "SelfSuspect",
+            "Alive",
+            "Unknown",
+            "Quorum",
+            "GrayNeedsSecondClass",
+            "ClockUntrusted",
+            "ExhaustedThenSilent",
+        ],
+        model: "detect",
+        fixtures: "crates/kestrike/src/failover/detect_witness_fixtures",
+        directed: (
+            "ExhaustedThenSilent",
+            "module coreCase {\n  import detect(BOUND = 5).* from \"./detect\"\n  action recipe = any {\n    all \
+             { Set(0, 1, 2).contains(turn), closeWindow(true, true) },\n    all { Set(3).contains(turn), \
+             closeWindow(true, false) },\n  }\n}\n",
+        ),
+        seeded: None,
+        seed: Some("0x1169"),
+        extra: None,
+    },
+    Writer {
+        tool: "extent_fixtures",
+        style: Style::Record,
+        count: 10,
+        recipes: &["bestFit", "fullIndexDrop", "fallback", "notHeld"],
+        model: "extent",
+        fixtures: "crates/kestrike/src/storage/extent/replay_fixtures",
+        directed: (
+            "fallback",
+            "module extentCase {\n  import extent(BOUND = 15).* from \"./extent\"\n  action recipe = any {\n    \
+             all { Set(0, 1, 2, 3, 4, 5, 10, 11, 12, 13).contains(turn), reserve(1) },\n    all { \
+             Set(6).contains(turn), release(0, 1) },\n    all { Set(7).contains(turn), release(1, 1) },\n    \
+             all { Set(8).contains(turn), release(3, 1) },\n    all { Set(9).contains(turn), release(4, 1) \
+             },\n    all { Set(14).contains(turn), reserve(2) },\n  }\n}\n",
+        ),
+        seeded: Some((
+            "step_c",
+            "module extentCase {\n  import extent(BOUND = 24).* from \"./extent\"\n}\n",
+        )),
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "pool_fixtures",
+        style: Style::Record,
+        count: 12,
+        recipes: &[
+            "heldThroughDrop",
+            "olderIncarnation",
+            "retire",
+            "quarantine",
+            "posting",
+            "exhausted",
+        ],
+        model: "pool",
+        fixtures: "crates/kestrike/src/storage/device/pool_replay_fixtures",
+        directed: (
+            "exhausted",
+            "module poolCase {\n  import pool(BOUND = 14).* from \"./pool\"\n  action recipe = any {\n    all { \
+             Set(0, 2).contains(turn), acquire },\n    all { Set(1, 3).contains(turn), post },\n    all { \
+             Set(4).contains(turn), handoff(0) },\n    all { Set(5).contains(turn), ret(2, 0) },\n    all { \
+             Set(6).contains(turn), ret(0, 1) },\n    all { Set(7, 8).contains(turn), ret(0, 0) },\n    all { \
+             Set(9).contains(turn), complete(1) },\n    all { Set(10).contains(turn), store(1) },\n    all { \
+             Set(11).contains(turn), restore(1) },\n    all { Set(12).contains(turn), view(1) },\n    all { \
+             Set(13).contains(turn), drop(1) },\n  }\n}\n",
+        ),
+        seeded: Some((
+            "step_c",
+            "module poolCase {\n  import pool(BOUND = 16).* from \"./pool\"\n}\n",
+        )),
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "visit_fixtures",
+        style: Style::Record,
+        count: 8,
+        recipes: &[
+            "three_extents",
+            "right_held",
+            "beside",
+            "direct",
+            "step_a",
+            "step_b",
+            "step_c",
+            "step_d",
+        ],
+        model: "visit",
+        fixtures: "crates/kestrike/src/storage/visit_replay_fixtures",
+        directed: (
+            "beside",
+            "module visitCase {\n  import visit(BOUND = 17).* from \"./visit\"\n  action recipe = any {\n    all { \
+             Set(0).contains(turn), publish(0, 3, true) },\n    all { Set(1).contains(turn), publish(1, 2, false) \
+             },\n    all { Set(2).contains(turn), invalidate(0) },\n    all { Set(3, 13).contains(turn), certify \
+             },\n    all { Set(4, 8, 9, 10, 12, 14, 15, 16).contains(turn), visit },\n    all { \
+             Set(5).contains(turn), read },\n    all { Set(6).contains(turn), publish(0, 1, false) },\n    all { \
+             Set(7).contains(turn), release },\n    all { Set(11).contains(turn), invalidate(1) },\n  }\n}\n",
+        ),
+        seeded: Some((
+            "step_c",
+            "module visitCase {\n  import visit(BOUND = 16).* from \"./visit\"\n}\n",
+        )),
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "creation_fixtures",
+        style: Style::Format,
+        model: "creation",
+        fixtures: "crates/kestrike/src/failover/creation_replay_fixtures",
+        count: 26,
+        recipes: &[
+            "create_then_replay",
+            "racing_creations",
+            "attach_once",
+            "racing_creations_of_one_record",
+            "fenced_page_under_a_retry",
+            "unknown_outcomes_and_retries",
+            "held_create_after_the_winner",
+            "volume_unknown_outcomes",
+            "racing_attaches",
+            "held_attach_lands",
+        ],
+        directed: (
+            "create_then_replay",
+            concat!(
+                "module creationCase {\n  import creation(BOUND = 9).* from \"./creation\"\n  action recipe = any {\n",
+                "    all { Set(0).contains(turn), begin(0, \"createShard\", 1) },\n",
+                "    all { Set(1, 2, 3, 4).contains(turn), request(0) },\n",
+                "    all { Set(5).contains(turn), begin(1, \"createShard\", 1) },\n",
+                "    all { Set(6, 8).contains(turn), request(1) },\n",
+                "    all { Set(7).contains(turn), begin(1, \"createShard\", 2) },\n  }\n}\n",
+            ),
+        ),
+        seeded: Some((
+            "step_2185",
+            "module creationCase {\n  import creation(BOUND = 24).* from \"./creation\"\n}\n",
+        )),
+        seed: None,
+        extra: None,
     },
 ];
 
-fn top() -> PathBuf {
+const KEY: &str = "cores";
+
+const KEPT: Style = Style::Kept {
+    key: KEY,
+    main: "coreCase",
+};
+
+fn record_key(writer: &Writer) -> &'static str {
+    match writer.style {
+        Style::Kept { key, .. } => key,
+        Style::Format
+        | Style::Record
+        | Style::FormatRecord
+        | Style::Recipe
+        | Style::RecipeWithTraceCount => writer.model,
+    }
+}
+
+fn main_module(writer: &Writer) -> String {
+    match writer.style {
+        Style::Kept { main, .. } => main.to_owned(),
+        Style::Format
+        | Style::Record
+        | Style::FormatRecord
+        | Style::Recipe
+        | Style::RecipeWithTraceCount => {
+            format!("{}Case", writer.model)
+        }
+    }
+}
+
+const SEEDED_BOUNDS: [(&str, &str); 1] = [("put_fixtures", "10")];
+
+pub(super) fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -329,16 +822,20 @@ fn top() -> PathBuf {
 /// `Scratch` is a directory the test process created itself, with mode 0700, and removes on drop. A name
 /// that already exists is left as it is and the next name is tried. The path is the resolved temporary
 /// directory and the new name, as the writers resolve `--output`.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
+        Self::beneath(&std::env::temp_dir())
+    }
+
+    pub(super) fn beneath(base: &Path) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let parent = base
+            .canonicalize()
+            .expect("the temporary directory resolves");
         loop {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
-            let parent = std::env::temp_dir()
-                .canonicalize()
-                .expect("the temporary directory resolves");
             let path = parent.join(format!("kestrike-tools-test-{}-{at}", std::process::id()));
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Self(path),
@@ -390,6 +887,9 @@ fn committed(writer: &Writer) -> Vec<Committed> {
         })
         .collect();
     traces.sort_by(|left, right| left.name.cmp(&right.name));
+    if matches!(writer.extra, Some(Extra::Family(_))) {
+        traces.retain(|trace| writer.recipes.contains(&trace.name.as_str()));
+    }
     traces
 }
 
@@ -411,7 +911,14 @@ fn text<'a>(value: Option<&'a Value>, what: &str) -> &'a str {
 /// `format`, and its reply carries Quint's `ITF`.
 fn reply(trace: &Committed) -> String {
     let mut data = trace.data.clone();
-    let format = object(data.get("#meta"), "#meta")
+    let kept = object(data.get("#meta"), "#meta");
+    if kept.get("timestamp").is_some() {
+        let mut meta = kept.clone();
+        meta.remove(KEY);
+        data.insert("#meta", Value::Object(meta));
+        return json::text(&Value::Object(data));
+    }
+    let format = kept
         .get("format")
         .cloned()
         .unwrap_or_else(|| Value::String("ITF".into()));
@@ -450,22 +957,35 @@ fn reply(trace: &Committed) -> String {
 /// The trace path is relative to the trace directory `<output>/<name>/`, where Quint runs.
 fn expected_call(writer: &Writer, trace: &Committed) -> String {
     let record = object(
-        object(trace.data.get("#meta"), "#meta").get(writer.model),
+        object(trace.data.get("#meta"), "#meta").get(record_key(writer)),
         "the writer's record",
     );
-    let steps = match record.get("steps") {
-        Some(Value::Integer(steps)) => steps.to_string(),
-        _ => panic!("the record holds an integer steps"),
+    let steps = match (record.get("steps"), record.get("recipe")) {
+        (Some(Value::Integer(steps)), _) => steps.to_string(),
+        (None, Some(Value::Array(recipe))) if matches!(writer.style, Style::Kept { .. }) => {
+            (recipe.len() + 1).to_string()
+        }
+        (None, Some(Value::Array(recipe))) => recipe.len().to_string(),
+        _ => panic!("the record holds an integer steps or a recipe"),
     };
     let mut call = vec!["run", "case.qnt", "--main"]
         .into_iter()
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    call.push(format!("{}Case", writer.model));
+    call.push(main_module(writer));
     let directed = matches!(record.get("recipe"), Some(Value::Array(recipe)) if !recipe.is_empty());
+    let steps = SEEDED_BOUNDS
+        .iter()
+        .find(|&&(tool, _)| tool == writer.tool && !directed)
+        .map_or(steps, |&(_, bound)| bound.to_owned());
     match (directed, writer.style) {
         (true, _) => call.extend(["--step".to_owned(), "recipe".to_owned()]),
-        (false, Style::Record) => call.extend(["--step".to_owned(), "step".to_owned()]),
+        (
+            false,
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. },
+        ) => {
+            call.extend(["--step".to_owned(), writer.step().to_owned()]);
+        }
         (false, Style::Format | Style::FormatRecord) => {}
     }
     for arg in [
@@ -478,17 +998,23 @@ fn expected_call(writer: &Writer, trace: &Committed) -> String {
     ] {
         call.push(arg.to_owned());
     }
-    call.push(text(record.get("seed"), "seed").to_owned());
+    let seed = writer
+        .seed
+        .unwrap_or_else(|| text(record.get("seed"), "seed"));
+    call.push(seed.to_owned());
     call.extend(["--max-samples", "1", "--max-steps"].map(str::to_owned));
     call.push(steps);
-    call.extend(["--n-traces", "1", "--out-itf"].map(str::to_owned));
+    if writer.style != Style::Recipe {
+        call.extend(["--n-traces", "1"].map(str::to_owned));
+    }
+    call.push("--out-itf".to_owned());
     call.push(format!("../{}.itf.json", trace.name));
     call.iter().map(|arg| format!("{arg}\0")).collect()
 }
 
 fn seed(writer: &Writer, trace: &Committed) -> u64 {
     let record = object(
-        object(trace.data.get("#meta"), "#meta").get(writer.model),
+        object(trace.data.get("#meta"), "#meta").get(record_key(writer)),
         "the writer's record",
     );
     let seed = text(record.get("seed"), "seed");
@@ -518,7 +1044,7 @@ cat "$replies/$name.reply" > "$out"
 /// for writing. `execve` refuses a file that any process holds open for writing with `ETXTBSY`, and a child
 /// that another test thread forks inherits every descriptor of this process until its own `execve`. No
 /// descriptor of the script is open here, so the script starts whatever the other threads fork.
-fn write_script(path: &Path, text: &str) {
+pub(super) fn write_script(path: &Path, text: &str) {
     let mut writer = Command::new("sh")
         .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
         .arg(path)
@@ -562,7 +1088,7 @@ fn stand_in(
     script
 }
 
-fn run(tool: &str, args: &[&OsStr]) -> Output {
+pub(super) fn run(tool: &str, args: &[&OsStr]) -> Output {
     Command::new(BINARY)
         .arg(top())
         .arg(tool)
@@ -572,15 +1098,14 @@ fn run(tool: &str, args: &[&OsStr]) -> Output {
 }
 
 fn write_traces(writer: &Writer, quint: &Path, output: &Path) -> Output {
-    run(
-        writer.tool,
-        &[
-            "--quint".as_ref(),
-            quint.as_os_str(),
-            "--output".as_ref(),
-            output.as_os_str(),
-        ],
-    )
+    let mut args: Vec<&OsStr> = vec![
+        "--quint".as_ref(),
+        quint.as_os_str(),
+        "--output".as_ref(),
+        output.as_os_str(),
+    ];
+    args.extend(writer.args().iter().map(OsStr::new));
+    run(writer.tool, &args)
 }
 
 fn stderr(output: &Output) -> &str {
@@ -593,6 +1118,35 @@ fn each_committed_trace_is_written_byte_for_byte() {
         let scratch = Scratch::new();
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, writer, &output, reply);
+        #[cfg(target_os = "linux")]
+        let result = {
+            let name = "quint-on-path";
+            write_script(
+                &quint.with_file_name(name),
+                r#"#!/bin/sh
+[ "$KESTRIKE_WRITER_PROBE" = 'trace replay' ] || exit 4
+exec "${0%/*}/quint" "$@"
+"#,
+            );
+            let inherited = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+            let path = std::env::join_paths(
+                [scratch.0.join("missing"), scratch.0.clone()]
+                    .into_iter()
+                    .chain(std::env::split_paths(&inherited)),
+            )
+            .expect("the search entries join as PATH");
+            Command::new(BINARY)
+                .arg(top())
+                .arg(writer.tool)
+                .args(["--quint", name, "--output"])
+                .arg(&output)
+                .args(writer.args())
+                .env("PATH", path)
+                .env("KESTRIKE_WRITER_PROBE", "trace replay")
+                .output()
+                .expect("the writer starts")
+        };
+        #[cfg(not(target_os = "linux"))]
         let result = write_traces(writer, &quint, &output);
         assert_eq!(
             result.status.code(),
@@ -631,7 +1185,7 @@ fn each_committed_trace_is_written_byte_for_byte() {
                 trace.name
             );
         }
-        for (name, expected) in [writer.directed, writer.seeded] {
+        for (name, expected) in [Some(writer.directed), writer.seeded].into_iter().flatten() {
             let case =
                 fs::read_to_string(output.join(name).join("case.qnt")).expect("case.qnt reads");
             assert_eq!(case, expected, "{}: case.qnt of {name}", writer.tool);
@@ -688,10 +1242,12 @@ fn each_committed_trace_is_written_byte_for_byte() {
         );
         let printed: String = match writer.style {
             Style::Format | Style::FormatRecord => String::new(),
-            Style::Record => order
-                .iter()
-                .map(|name| format!("stand-in: writing {name}\n"))
-                .collect(),
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. } => {
+                order
+                    .iter()
+                    .map(|name| format!("stand-in: writing {name}\n"))
+                    .collect()
+            }
         };
         assert_eq!(
             std::str::from_utf8(&result.stdout).expect("standard output is UTF-8"),
@@ -699,6 +1255,270 @@ fn each_committed_trace_is_written_byte_for_byte() {
             "{}: Quint's standard output",
             writer.tool
         );
+    }
+}
+
+const CREATION_RECORDING: &str = include_str!("../src/quint_check/creation_fixtures_recorded.json");
+
+fn creation_writer() -> &'static Writer {
+    WRITERS
+        .iter()
+        .find(|writer| writer.tool == "creation_fixtures")
+        .unwrap()
+}
+
+const CREATION_INPUTS: [&str; 2] = ["creation.qnt", "case.qnt"];
+
+/// On success, `recorded_traces_hold` returns trace names in row order. `model_same` enables the trace
+/// and model-copy digest checks.
+fn recorded_traces_hold(
+    rows: &[Value],
+    output: &Path,
+    model_same: bool,
+) -> Result<Vec<String>, String> {
+    let digest = |path: PathBuf| {
+        fs::read(&path)
+            .map(|bytes| kestrike_tools::python::hexdigest(&bytes))
+            .map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let mut names = Vec::new();
+    for value in rows {
+        let row = object(Some(value), "trace row");
+        let name = text(row.get("name"), "trace name");
+        let inputs = object(row.get("inputs"), "trace inputs");
+        if inputs.len() != CREATION_INPUTS.len() {
+            return Err(format!("{name}: the row names other inputs than the two"));
+        }
+        for file in CREATION_INPUTS {
+            let Some(Value::String(recorded)) = inputs.get(file) else {
+                return Err(format!("{name}: the row holds no digest of {file}"));
+            };
+            let model_bound = file == "creation.qnt";
+            if (model_same || !model_bound)
+                && digest(output.join(name).join(file))? != recorded.to_str().unwrap()
+            {
+                return Err(format!("{name}/{file} differs from its recorded digest"));
+            }
+        }
+        if model_same
+            && digest(output.join(format!("{name}.itf.json")))?
+                != text(row.get("output"), "trace digest")
+        {
+            return Err(format!(
+                "{name}: the trace differs from its recorded digest"
+            ));
+        }
+        names.push(name.to_owned());
+    }
+    Ok(names)
+}
+
+#[test]
+fn creation_fixture_writer_matches_the_recorded_files_and_calls() {
+    let recorded = parsed(CREATION_RECORDING);
+    let Some(Value::Array(rows)) = recorded.get("traces") else {
+        panic!("recorded trace rows must be an array");
+    };
+    let writer = creation_writer();
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let quint = stand_in(&scratch.0, writer, &output, reply);
+    let result = write_traces(writer, &quint, &output);
+    let success = object(recorded.get("success"), "success");
+    let Some(Value::Integer(code)) = success.get("exit") else {
+        panic!("the recorded success has an exit code");
+    };
+    assert_eq!(
+        result.status.code().unwrap().to_string(),
+        code.to_string(),
+        "{}",
+        stderr(&result)
+    );
+    assert_eq!(
+        result.stdout,
+        text(success.get("stdout"), "stdout").as_bytes()
+    );
+    assert_eq!(stderr(&result), text(success.get("stderr"), "stderr"));
+    assert_eq!(rows.len(), writer.count);
+    let blobs = object(
+        object(recorded.get("recorded"), "recorded").get("blobs"),
+        "blobs",
+    );
+    let model = fs::read(top().join("quint/creation.qnt")).unwrap();
+    let model_same = kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&model)
+        == text(blobs.get("quint/creation.qnt"), "model blob");
+    if !model_same {
+        eprintln!(
+            "creation: the model's blob differs; passed over the trace and model copy digests"
+        );
+    }
+    let names = recorded_traces_hold(rows, &output, model_same).unwrap();
+    let calls = fs::read_to_string(scratch.0.join("replies/calls")).unwrap();
+    assert_eq!(calls.lines().collect::<Vec<_>>(), names);
+
+    let altered = |change: &dyn Fn(&mut Object)| {
+        let mut rows = rows.clone();
+        let Value::Object(row) = &mut rows[25] else {
+            panic!("a trace row is an object");
+        };
+        change(row);
+        rows
+    };
+    let input = |file: &'static str| {
+        move |row: &mut Object| {
+            let Some(Value::Object(inputs)) = row.get_mut("inputs") else {
+                panic!("a trace row holds inputs");
+            };
+            inputs.insert(file, Value::String("0".repeat(64).into()));
+        }
+    };
+    let refusal = |rows: &[Value], same| recorded_traces_hold(rows, &output, same).unwrap_err();
+    let case = altered(&input("case.qnt"));
+    for same in [true, false] {
+        assert_eq!(
+            refusal(&case, same),
+            "step_2194/case.qnt differs from its recorded digest"
+        );
+    }
+    let copy = altered(&input("creation.qnt"));
+    let trace = altered(&|row| row.insert("output", Value::String("0".repeat(64).into())));
+    if model_same {
+        assert_eq!(
+            refusal(&copy, true),
+            "step_2194/creation.qnt differs from its recorded digest"
+        );
+        assert_eq!(
+            refusal(&trace, true),
+            "step_2194: the trace differs from its recorded digest"
+        );
+    }
+    assert_eq!(recorded_traces_hold(&copy, &output, false).unwrap(), names);
+    assert_eq!(recorded_traces_hold(&trace, &output, false).unwrap(), names);
+    let extra = altered(&input("other.qnt"));
+    let missing = altered(&|row| {
+        let Some(Value::Object(inputs)) = row.get_mut("inputs") else {
+            panic!("a trace row holds inputs");
+        };
+        inputs.remove("case.qnt").unwrap();
+        inputs.insert("other.qnt", Value::String("0".repeat(64).into()));
+    });
+    for same in [true, false] {
+        assert_eq!(
+            refusal(&extra, same),
+            "step_2194: the row names other inputs than the two"
+        );
+        assert_eq!(
+            refusal(&missing, same),
+            "step_2194: the row holds no digest of case.qnt"
+        );
+    }
+}
+
+#[test]
+fn creation_fixture_writer_matches_the_recorded_refusals() {
+    let recorded = parsed(CREATION_RECORDING);
+    let rows = object(recorded.get("refusals"), "refusals");
+    let writer = creation_writer();
+    let names = [
+        "missing",
+        "short",
+        "no_format",
+        "bad_json",
+        "missing_output",
+        "child_failed",
+    ];
+    assert_eq!(rows.len(), names.len());
+    for case in names {
+        let row = object(rows.get(case), case);
+        let scratch = Scratch::new();
+        let out = scratch.0.join("out");
+        let raw = row
+            .get("raw")
+            .filter(|value| **value != Value::Null)
+            .map(|value| text(Some(value), "raw trace"));
+        let actual = match (case, raw) {
+            ("missing", _) => run(writer.tool, &[]),
+            (_, Some(raw)) => {
+                let quint = stand_in(&scratch.0, writer, &out, |_| raw.into());
+                write_traces(writer, &quint, &out)
+            }
+            _ => {
+                let quint = scratch.0.join("quint");
+                let script = if case == "child_failed" {
+                    "#!/bin/sh\necho 'child refused' >&2\nexit 7\n"
+                } else {
+                    "#!/bin/sh\nexit 0\n"
+                };
+                write_script(&quint, script);
+                write_traces(writer, &quint, &out)
+            }
+        };
+        let Some(Value::Integer(code)) = row.get("exit") else {
+            panic!("exit code is an integer");
+        };
+        assert_eq!(
+            actual.status.code().unwrap().to_string(),
+            code.to_string(),
+            "{case}"
+        );
+        assert_eq!(
+            actual.stdout,
+            text(row.get("stdout"), "stdout").as_bytes(),
+            "{case}"
+        );
+        let reason = text(row.get("reason"), "reason");
+        let diagnostic = |reason: &str| {
+            match case {
+            "missing" => format!("usage: creation_fixtures [-h] --quint QUINT --output OUTPUT\ncreation_fixtures: {reason}\n"),
+            "short" => format!("creation_fixtures: {reason}\n"),
+            "no_format" if reason == "KeyError: 'format'" => "creation_fixtures: <output>/create_then_replay.itf.json: the trace has no '#meta' record with a 'format'\n".into(),
+            "bad_json" if reason.starts_with("json.decoder.JSONDecodeError: Expecting value:") => "creation_fixtures: <output>/create_then_replay.itf.json: expected a value at byte 0\n".into(),
+            "missing_output" if reason.starts_with("FileNotFoundError: [Errno 2] ") => format!("creation_fixtures: <output>/create_then_replay.itf.json: {}\n", io::Error::from_raw_os_error(libc::ENOENT)),
+            "child_failed" if reason.starts_with("subprocess.CalledProcessError: ") => {
+                let status = reason.split_once(" returned non-zero exit status ").unwrap().1.trim_end_matches('.');
+                format!("creation_fixtures: create_then_replay: Quint ended with exit status: {status}\n")
+            }
+            _ => panic!("{case}: unrecognized Python refusal {reason}"),
+        }
+        };
+        let expected = |reason| {
+            format!(
+                "{}{}",
+                text(row.get("child_stderr"), "child stderr"),
+                diagnostic(reason)
+            )
+        };
+        let observed = stderr(&actual).replace(out.to_str().unwrap(), "<output>");
+        assert_eq!(observed, expected(reason), "{case}");
+        if case == "short" {
+            assert_ne!(observed, expected("altered short-trace refusal"));
+        }
+        let Some(Value::Array(entries)) = row.get("entries") else {
+            panic!("entries must be an array");
+        };
+        if case == "missing" {
+            assert!(!out.exists());
+            assert!(entries.is_empty());
+            continue;
+        }
+        let mut actual: Vec<_> = fs::read_dir(&out)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        actual.sort();
+        assert_eq!(
+            actual,
+            entries
+                .iter()
+                .map(|value| text(Some(value), "entry"))
+                .collect::<Vec<_>>(),
+            "{case}"
+        );
+        let file = out.join("create_then_replay.itf.json");
+        match raw {
+            Some(raw) => assert_eq!(fs::read_to_string(file).unwrap(), raw, "{case}"),
+            None => assert!(!file.exists(), "{case}"),
+        }
     }
 }
 
@@ -716,6 +1536,7 @@ fn a_trace_generator_writes_its_traces_under_a_relative_output_directory() {
                 "--output".as_ref(),
                 "traces".as_ref(),
             ])
+            .args(writer.args())
             .current_dir(&scratch.0)
             .output()
             .expect("the binary starts");
@@ -775,7 +1596,7 @@ fn a_reply_without_meta_is_accepted_by_record_writers_and_refused_by_writers_tha
                     )
                 );
             }
-            Style::Record => {
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount => {
                 assert_eq!(
                     result.status.code(),
                     Some(0),
@@ -793,6 +1614,18 @@ fn a_reply_without_meta_is_accepted_by_record_writers_and_refused_by_writers_tha
                     "{}",
                     writer.tool
                 );
+            }
+            Style::Kept { .. } => {
+                assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+                assert_eq!(
+                    stderr(&result),
+                    format!(
+                        "{}: {}: the trace has no '#meta' object\n",
+                        writer.tool,
+                        file.display()
+                    )
+                );
+                assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
             }
         }
     }
@@ -933,7 +1766,9 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
         );
         let printed = match writer.style {
             Style::Format | Style::FormatRecord => "",
-            Style::Record => "quint: on standard output\n",
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. } => {
+                "quint: on standard output\n"
+            }
         };
         assert_eq!(result.stdout, printed.as_bytes(), "{}", writer.tool);
         assert!(!output.join(format!("{first}.itf.json")).exists());
@@ -956,7 +1791,9 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
         );
         let printed = match writer.style {
             Style::Format | Style::FormatRecord => String::new(),
-            Style::Record => format!("stand-in: writing {first}\nquint: on standard output\n"),
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. } => {
+                format!("stand-in: writing {first}\nquint: on standard output\n")
+            }
         };
         assert_eq!(result.stdout, printed.as_bytes(), "{}", writer.tool);
         assert_eq!(
@@ -971,9 +1808,6 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
 
 #[test]
 fn a_short_trace_exits_1_naming_the_trace_and_keeps_quints_bytes() {
-    let writer = &WRITERS[2];
-    let scratch = Scratch::new();
-    let output = scratch.0.join("out");
     let short = |trace: &Committed| {
         let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
             panic!("a reply parses as an object");
@@ -983,19 +1817,33 @@ fn a_short_trace_exits_1_naming_the_trace_and_keeps_quints_bytes() {
         }
         json::text(&Value::Object(data))
     };
-    let quint = stand_in(&scratch.0, writer, &output, short);
-    let result = write_traces(writer, &quint, &output);
-    assert_eq!(result.status.code(), Some(1));
-    assert_eq!(
-        stderr(&result),
-        "marklog_fixtures: partly_landed: the trace stopped before its final action\n"
-    );
-    let raw = fs::read(output.join("partly_landed.itf.json")).expect("Quint's trace stays");
-    assert_eq!(
-        raw,
-        fs::read(scratch.0.join("replies/partly_landed.reply")).expect("the reply reads")
-    );
-    assert!(!output.join("whole_replacement").exists());
+    for (tool, stopped) in [
+        ("marklog_fixtures", "the trace"),
+        ("binder_fixtures", "recipe"),
+    ] {
+        let writer = WRITERS
+            .iter()
+            .find(|writer| writer.tool == tool)
+            .expect("the writer has a row");
+        let [first, second] = [writer.recipes[0], writer.recipes[1]];
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, short);
+        let result = write_traces(writer, &quint, &output);
+        assert_eq!(result.status.code(), Some(1), "{tool}");
+        assert_eq!(
+            stderr(&result),
+            format!("{tool}: {first}: {stopped} stopped before its final action\n"),
+            "{tool}"
+        );
+        let raw = fs::read(output.join(format!("{first}.itf.json"))).expect("Quint's trace stays");
+        assert_eq!(
+            raw,
+            fs::read(scratch.0.join(format!("replies/{first}.reply"))).expect("the reply reads"),
+            "{tool}"
+        );
+        assert!(!output.join(second).exists(), "{tool}");
+    }
 }
 
 #[test]
@@ -1018,6 +1866,193 @@ fn a_long_trace_exits_1_naming_the_trace() {
         stderr(&result),
         "marklog_fixtures: partly_landed: the trace stopped before its final action\n"
     );
+}
+
+fn resized(trace: &Committed, count: usize) -> String {
+    let mut data = parsed(&reply(trace));
+    let Some(Value::Array(states)) = data.get_mut("states") else {
+        panic!("a reply holds states");
+    };
+    let last = states.last().cloned().expect("a trace has states");
+    states.resize(count, last);
+    json::text(&Value::Object(data))
+}
+
+/// The put writer stops at the first step-count mismatch, reports the actual and declared counts, and
+/// preserves Quint's reply bytes. For an eight-state `step_a` reply, the fill writer reports that the
+/// trace stopped before its final action.
+#[test]
+fn a_put_trace_of_another_count_than_its_declared_one_exits_1_with_both_counts() {
+    let put = &WRITERS[11];
+    for (name, count, held, declared, later) in [
+        ("published", 7, "6", 7, "out_of_order"),
+        ("step_a", 5, "4", 5, "step_b"),
+        ("step_a", 11, "10", 5, "step_b"),
+        ("step_a", 0, "-1", 5, "step_b"),
+    ] {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, put, &output, |trace| {
+            if trace.name == name {
+                resized(trace, count)
+            } else {
+                reply(trace)
+            }
+        });
+        let result = write_traces(put, &quint, &output);
+        assert_eq!(result.status.code(), Some(1), "{name} of {count} states");
+        assert_eq!(
+            stderr(&result),
+            format!(
+                "put_fixtures: {name}: the trace holds {held} steps, not the {declared} declared\n"
+            )
+        );
+        assert_eq!(
+            fs::read(output.join(format!("{name}.itf.json"))).expect("Quint's trace stays"),
+            fs::read(scratch.0.join(format!("replies/{name}.reply"))).expect("the reply reads")
+        );
+        assert!(!output.join(later).exists(), "{name} of {count} states");
+        if name == "step_a" {
+            assert_eq!(
+                fs::read(output.join("published.itf.json")).expect("an earlier trace stays"),
+                committed_trace(put, "published").bytes
+            );
+        }
+    }
+    let fill = &WRITERS[10];
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let quint = stand_in(&scratch.0, fill, &output, |trace| {
+        if trace.name == "step_a" {
+            resized(trace, 8)
+        } else {
+            reply(trace)
+        }
+    });
+    let result = write_traces(fill, &quint, &output);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        stderr(&result),
+        "fill_fixtures: step_a: the trace stopped before its final action\n"
+    );
+    assert_eq!(
+        fs::read(output.join("step_a.itf.json")).expect("Quint's trace stays"),
+        fs::read(scratch.0.join("replies/step_a.reply")).expect("the reply reads")
+    );
+    assert!(!output.join("step_b").exists());
+}
+
+/// On JSON or UTF-8 decoding failure, the put writer exits with status 1 and reports the trace name and
+/// the decoder's error message. The fill writer names the trace's file for the same reply.
+#[test]
+fn a_put_reply_that_the_reader_refuses_exits_1_naming_the_trace_and_the_readers_words() {
+    for (bytes, words) in [
+        (b"{".to_vec(), json::parse("{").unwrap_err().to_string()),
+        (
+            vec![0xff],
+            String::from_utf8(vec![0xff]).unwrap_err().to_string(),
+        ),
+    ] {
+        for writer in [&WRITERS[11], &WRITERS[10]] {
+            let scratch = Scratch::new();
+            let output = scratch.0.join("out");
+            let quint = stand_in(&scratch.0, writer, &output, reply);
+            let first = writer.recipes[0];
+            fs::write(scratch.0.join(format!("replies/{first}.reply")), &bytes)
+                .expect("the reply is written");
+            let result = write_traces(writer, &quint, &output);
+            assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+            let expected = if writer.tool == "put_fixtures" {
+                format!("put_fixtures: {first}: the trace quint wrote is not JSON: {words}\n")
+            } else {
+                let file = output.join(format!("{first}.itf.json"));
+                format!("{}: {}: {words}\n", writer.tool, file.display())
+            };
+            assert_eq!(stderr(&result), expected);
+            let left = fs::read(output.join(format!("{first}.itf.json"))).expect("the reply stays");
+            assert!(left == bytes, "{}: Quint's bytes stand", writer.tool);
+            assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+        }
+    }
+}
+
+/// When Quint writes `[]`, the put and the fill writer each exit 1 and name the trace's file.
+#[test]
+fn a_reply_of_an_array_exits_1_naming_the_traces_file() {
+    for writer in [&WRITERS[11], &WRITERS[10]] {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, reply);
+        let first = writer.recipes[0];
+        fs::write(scratch.0.join(format!("replies/{first}.reply")), "[]")
+            .expect("the reply is written");
+        let result = write_traces(writer, &quint, &output);
+        let file = output.join(format!("{first}.itf.json"));
+        assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+        assert_eq!(
+            stderr(&result),
+            format!(
+                "{}: {}: the trace is a JSON value other than an object\n",
+                writer.tool,
+                file.display()
+            )
+        );
+    }
+}
+
+/// The writer refuses to launch Quint when `SIGCHLD` is ignored because Linux automatically reaps children on exit.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ignored_sigchld_ends_the_run_at_the_first_trace() {
+    for writer in [&WRITERS[10], &WRITERS[11]] {
+        for disposition in [libc::SIG_IGN, libc::SIG_DFL] {
+            let scratch = Scratch::new();
+            let output = scratch.0.join("out");
+            let quint = stand_in(&scratch.0, writer, &output, reply);
+            let mut command = Command::new(BINARY);
+            command.arg(top()).arg(writer.tool).args([
+                "--quint".as_ref(),
+                quint.as_os_str(),
+                "--output".as_ref(),
+                output.as_os_str(),
+            ]);
+            // SAFETY: the `pre_exec` closure calls only the async-signal-safe `libc::signal` and captures
+            // `disposition` by value.
+            unsafe {
+                command.pre_exec(move || {
+                    libc::signal(libc::SIGCHLD, disposition);
+                    Ok(())
+                });
+            }
+            let result = command.output().expect("the binary starts");
+            let first = writer.recipes[0];
+            let trace = output.join(format!("{first}.itf.json"));
+            let second = output.join(writer.recipes[1]);
+            if disposition == libc::SIG_DFL {
+                assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+                assert_eq!(
+                    fs::read(&trace).unwrap(),
+                    committed_trace(writer, first).bytes
+                );
+                assert!(second.is_dir(), "{}", writer.tool);
+                continue;
+            }
+            assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+            assert_eq!(
+                stderr(&result),
+                format!(
+                    "{}: {first}: Quint did not start: SIGCHLD is ignored, so the child's exit cannot be read\n",
+                    writer.tool
+                )
+            );
+            for path in [trace, second] {
+                assert_eq!(
+                    fs::symlink_metadata(path).unwrap_err().kind(),
+                    io::ErrorKind::NotFound
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1075,12 +2110,13 @@ fn a_quint_value_of_two_dashes_names_a_program_that_fails_to_start() {
         let output = scratch.0.join("out");
         let result = Command::new(BINARY)
             .arg(top())
+            .arg(writer.tool)
             .args([
-                writer.tool.as_ref(),
                 "--quint=--".as_ref(),
                 "--output".as_ref(),
                 output.as_os_str(),
             ])
+            .args(writer.args())
             .env("PATH", &scratch.0)
             .output()
             .expect("the binary starts");
@@ -1130,9 +2166,9 @@ fn an_empty_value_attached_to_h_exits_2_and_leaves_the_output_as_it_was() {
                 assert_eq!(
                     stderr(&result),
                     format!(
-                        "usage: {0} [-h] --quint QUINT --output OUTPUT\n{0}: error: argument -h/--help: \
-                         ignored explicit argument ''\n",
-                        writer.tool
+                        "{1}\n{0}: error: argument -h/--help: ignored explicit argument ''\n",
+                        writer.tool,
+                        writer.usage()
                     )
                 );
             }
@@ -1187,7 +2223,6 @@ fn limited(
     limit: usize,
     disposition: libc::sighandler_t,
 ) -> Output {
-    let limit = libc::rlim_t::try_from(limit).expect("the limit fits rlim_t");
     let mut command = Command::new(BINARY);
     command.arg(top()).arg(writer.tool).args([
         "--quint".as_ref(),
@@ -1195,8 +2230,15 @@ fn limited(
         "--output".as_ref(),
         output.as_os_str(),
     ]);
-    // SAFETY: the closure makes two calls into libc, `setrlimit` and `signal`, each one system call that
-    // allocates nothing and takes no lock, and reads only the copied `limit` and `disposition`.
+    bounded(command, limit, disposition)
+}
+
+/// The executed binary inherits `limit` bytes as its soft and hard ceiling on file growth.
+fn bounded(mut command: Command, limit: usize, disposition: libc::sighandler_t) -> Output {
+    let limit = libc::rlim_t::try_from(limit).expect("the limit fits rlim_t");
+    started(&mut command, disposition, None);
+    // SAFETY: the closure calls `setrlimit`, one system call that allocates nothing and takes no lock on
+    // glibc, and reads the copied `limit`.
     unsafe {
         command.pre_exec(move || {
             let bound = libc::rlimit {
@@ -1206,11 +2248,86 @@ fn limited(
             if libc::setrlimit(libc::RLIMIT_FSIZE, &bound) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            libc::signal(libc::SIGXFSZ, disposition);
             Ok(())
         });
     }
     command.output().expect("the binary starts")
+}
+
+/// A hard `RLIMIT_CORE` of 0 suppresses file-based core dumps when the default `SIGXFSZ` action terminates
+/// a writer. Linux still sends the dump to a configured pipe handler.
+#[test]
+fn a_bounded_child_starts_with_a_core_limit_of_0() {
+    for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "ulimit -H -c"]);
+        let result = bounded(command, 1 << 20, disposition);
+        assert_eq!(
+            (
+                result.status.code(),
+                String::from_utf8_lossy(&result.stdout)
+            ),
+            (Some(0), "0\n".into()),
+            "{disposition}: {}",
+            stderr(&result)
+        );
+    }
+}
+
+/// With `SIGXFSZ` set to `SIG_DFL` and unblocked, a writer exits 120 when `RLIMIT_FSIZE` cuts off its output
+/// to a regular file: the help on standard output, a parser refusal and a failed run's diagnostic on
+/// standard error, each into an empty file and into a file already at the limit. Under a limit of 1 MiB the
+/// writer preserves the exit status for each invocation when its output fits.
+#[test]
+fn a_stream_that_the_file_size_limit_stops_exits_120() {
+    for writer in [&WRITERS[10], &WRITERS[11]] {
+        for (arg, stream, code) in [
+            ("-h", "stdout", 0),
+            ("--bogus", "stderr", 2),
+            ("--quint", "stderr", 1),
+        ] {
+            for (limit, filled, expected) in [(16, 0, 120), (16, 16, 120), (1 << 20, 0, code)] {
+                let scratch = Scratch::new();
+                let path = scratch.0.join(stream);
+                fs::write(&path, vec![b'.'; filled]).expect("the stream's file is made");
+                let file = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .expect("the stream's file opens");
+                let mut command = Command::new(BINARY);
+                command.arg(top()).arg(writer.tool).arg(arg);
+                if arg == "--quint" {
+                    command
+                        .arg("/nonexistent/quint")
+                        .arg("--output")
+                        .arg(scratch.0.join("out"));
+                }
+                if stream == "stdout" {
+                    command.stdout(file);
+                } else {
+                    command.stderr(file);
+                }
+                let result = bounded(command, limit, libc::SIG_DFL);
+                let what = format!(
+                    "{} {arg} at a limit of {limit} behind {filled} bytes",
+                    writer.tool
+                );
+                assert_eq!(
+                    result.status.code(),
+                    Some(expected),
+                    "{what}: {:?}",
+                    result.status
+                );
+                if stream == "stdout" && expected == 120 {
+                    assert!(
+                        stderr(&result).starts_with(&format!("{}: standard output: ", writer.tool)),
+                        "{what}: {}",
+                        stderr(&result)
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// A model copy one byte over the file size limit is refused before its write: the writer exits 1 with one
@@ -1312,7 +2429,7 @@ fn committed_trace(writer: &Writer, name: &str) -> Committed {
         .unwrap_or_else(|| panic!("{name} is committed"))
 }
 
-fn parsed(text: &str) -> Object {
+pub(super) fn parsed(text: &str) -> Object {
     match json::parse(text) {
         Ok(Value::Object(data)) => data,
         other => panic!("a reply parses as an object: {other:?}"),
@@ -1335,6 +2452,7 @@ fn an_output_value_of_two_dashes_names_a_directory_of_the_working_directory() {
                 quint.as_os_str(),
                 "--output=--".as_ref(),
             ])
+            .args(writer.args())
             .current_dir(&scratch.0)
             .output()
             .expect("the binary starts");
@@ -1345,11 +2463,7 @@ fn an_output_value_of_two_dashes_names_a_directory_of_the_working_directory() {
             writer.tool,
             stderr(&result)
         );
-        for trace in committed(writer) {
-            let written = fs::read(output.join(format!("{}.itf.json", trace.name)))
-                .expect("the trace is written");
-            assert!(written == trace.bytes, "{}: {}", writer.tool, trace.name);
-        }
+        assert_written(writer, &output);
     }
 }
 
@@ -1369,11 +2483,7 @@ fn an_output_path_with_a_sequence_template_holds_each_trace_byte_for_byte() {
             writer.tool,
             stderr(&result)
         );
-        for trace in committed(writer) {
-            let written = fs::read(output.join(format!("{}.itf.json", trace.name)))
-                .expect("the trace is written");
-            assert!(written == trace.bytes, "{}: {}", writer.tool, trace.name);
-        }
+        assert_written(writer, &output);
     }
 }
 
@@ -1567,6 +2677,12 @@ fn a_states_value_of_the_right_length_passes_the_count_whatever_its_type() {
             "an_exact_promise_succeeds_and_a_short_one_refuses",
         ),
         (&WRITERS[1], "passes"),
+        (kept_writer("detect_route_fixtures", "detect"), "incident"),
+        (kept_writer("detect_route_fixtures", "route"), "conflict_ab"),
+        (
+            kept_writer("detect_witness_fixtures", "detect"),
+            "Heartbeat",
+        ),
     ] {
         let scratch = Scratch::new();
         let output = scratch.0.join("out");
@@ -1705,4 +2821,791 @@ fn a_seeded_marklog_call_sorts_the_pages_of_each_set() {
         };
         assert_eq!(calls(&written), calls(&trace.data), "{}", trace.name);
     }
+}
+
+fn kept() -> impl Iterator<Item = &'static Writer> {
+    WRITERS
+        .iter()
+        .filter(|writer| matches!(writer.style, Style::Kept { .. }))
+}
+
+fn kept_writer(tool: &str, model: &str) -> &'static Writer {
+    kept()
+        .find(|writer| writer.tool == tool && writer.model == model)
+        .unwrap_or_else(|| panic!("{tool} has a Kept writer for {model}"))
+}
+
+#[test]
+fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
+    let usage =
+        "usage: detect_route_fixtures [-h] --quint QUINT --family {detect,route} --output OUTPUT";
+    for (args, message) in [
+        (
+            &["--quint", "q", "--output", "o"][..],
+            "the following arguments are required: --family",
+        ),
+        (
+            &["--family", "x", "--quint", "q"],
+            "argument --family: invalid choice: 'x' (choose from 'detect', 'route')",
+        ),
+        (
+            &[
+                "--family=Detect",
+                "--family",
+                "route",
+                "--quint",
+                "q",
+                "--output",
+                "o",
+            ],
+            "argument --family: invalid choice: 'Detect' (choose from 'detect', 'route')",
+        ),
+        (
+            &["--family", "--quint", "q", "--output", "o"],
+            "argument --family: expected one argument",
+        ),
+        (
+            &[],
+            "the following arguments are required: --quint, --family, --output",
+        ),
+    ] {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let result = run("detect_route_fixtures", &args);
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        assert!(result.stdout.is_empty(), "{args:?}");
+        assert_eq!(
+            stderr(&result),
+            format!("{usage}\ndetect_route_fixtures: error: {message}\n"),
+            "{args:?}"
+        );
+    }
+    let help = run("detect_route_fixtures", &["--help".as_ref()]);
+    assert_eq!(help.status.code(), Some(0));
+    let text = std::str::from_utf8(&help.stdout).expect("the help is UTF-8");
+    assert!(text.starts_with(&format!("{usage}\n\n")), "{text}");
+    assert!(
+        text.ends_with(
+            "\n  -h, --help            show this help message and exit\n  --quint QUINT\n  --family \
+             {detect,route}\n  --output OUTPUT\n"
+        ),
+        "{text}"
+    );
+    let route = kept_writer("detect_route_fixtures", "route");
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let quint = stand_in(&scratch.0, route, &output, reply);
+    let result = run(
+        route.tool,
+        &[
+            "--fam=detect".as_ref(),
+            "--family".as_ref(),
+            "route".as_ref(),
+            "--quint".as_ref(),
+            quint.as_os_str(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    for trace in committed(route) {
+        let written = fs::read(output.join(format!("{}.itf.json", trace.name)))
+            .expect("the route trace is written");
+        assert!(written == trace.bytes, "{}", trace.name);
+    }
+    assert!(!output.join("incident").exists());
+    let witness = run(
+        "detect_witness_fixtures",
+        &[
+            "--family".as_ref(),
+            "detect".as_ref(),
+            "--quint".as_ref(),
+            "q".as_ref(),
+            "--output".as_ref(),
+            "o".as_ref(),
+        ],
+    );
+    assert_eq!(witness.status.code(), Some(2));
+    assert_eq!(
+        stderr(&witness),
+        "usage: detect_witness_fixtures [-h] --quint QUINT --output OUTPUT\ndetect_witness_fixtures: error: \
+         unrecognized arguments: --family detect\n"
+    );
+}
+
+#[test]
+fn a_kept_trace_short_of_its_recipe_or_one_state_long_exits_1_and_keeps_quints_bytes() {
+    for (writer, long) in kept().flat_map(|writer| [(writer, false), (writer, true)]) {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let short = |trace: &Committed| {
+            let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
+                panic!("a reply parses as an object");
+            };
+            if let Some(Value::Array(states)) = data.get_mut("states") {
+                if long {
+                    let last = states.last().cloned().expect("a trace has states");
+                    states.push(last);
+                } else {
+                    states.pop();
+                }
+            }
+            json::text(&Value::Object(data))
+        };
+        let quint = stand_in(&scratch.0, writer, &output, short);
+        let result = write_traces(writer, &quint, &output);
+        let first = writer.recipes[0];
+        assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+        assert_eq!(
+            stderr(&result),
+            format!(
+                "{}: {first}: recipe stopped before its final action\n",
+                writer.tool
+            )
+        );
+        assert_eq!(
+            fs::read(output.join(format!("{first}.itf.json"))).expect("Quint's trace stays"),
+            fs::read(scratch.0.join(format!("replies/{first}.reply"))).expect("the reply reads"),
+            "{}",
+            writer.tool
+        );
+        assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+    }
+}
+
+#[test]
+fn a_kept_trace_that_is_no_json_exits_1_with_the_readers_words() {
+    for writer in kept() {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, |_| "not json".to_owned());
+        let result = write_traces(writer, &quint, &output);
+        let first = writer.recipes[0];
+        assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+        let shown = stderr(&result);
+        let prefix = format!("{}: {first}: Quint wrote no readable trace: ", writer.tool);
+        assert!(
+            shown.starts_with(&prefix) && shown.len() > prefix.len() + 1 && shown.ends_with('\n'),
+            "{shown}"
+        );
+        assert_eq!(shown.lines().count(), 1, "{shown}");
+        assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+    }
+}
+
+#[test]
+fn a_kept_meta_that_is_no_object_exits_1_and_one_quint_wrote_keeps_its_place() {
+    let writer = kept_writer("detect_route_fixtures", "detect");
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let listed = |trace: &Committed| {
+        let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
+            panic!("a reply parses as an object");
+        };
+        data.insert("#meta", Value::Array(Vec::new()));
+        json::text(&Value::Object(data))
+    };
+    let quint = stand_in(&scratch.0, writer, &output, listed);
+    let result = write_traces(writer, &quint, &output);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        stderr(&result),
+        format!(
+            "detect_route_fixtures: {}: the trace has no '#meta' object\n",
+            output.join("incident.itf.json").display()
+        )
+    );
+
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let early = |trace: &Committed| {
+        let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
+            panic!("a reply parses as an object");
+        };
+        let Some(Value::Object(quint)) = data.remove("#meta") else {
+            panic!("a reply holds #meta");
+        };
+        let mut meta = Object::new();
+        meta.insert(KEY, Value::Null);
+        for (key, value) in quint.iter() {
+            meta.insert(key.clone(), value.clone());
+        }
+        data.insert("#meta", Value::Object(meta));
+        json::text(&Value::Object(data))
+    };
+    let quint = stand_in(&scratch.0, writer, &output, early);
+    let result = write_traces(writer, &quint, &output);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    for trace in committed(writer) {
+        let written = parsed(
+            &fs::read_to_string(output.join(format!("{}.itf.json", trace.name)))
+                .expect("the trace reads"),
+        );
+        let meta = object(written.get("#meta"), "#meta");
+        let keys: Vec<&str> = meta
+            .iter()
+            .map(|(key, _)| key.to_str().expect("a key holds no surrogate"))
+            .collect();
+        assert_eq!(keys.first(), Some(&KEY), "{}", trace.name);
+        assert_eq!(
+            meta.get(KEY),
+            object(trace.data.get("#meta"), "#meta").get(KEY),
+            "{}",
+            trace.name
+        );
+    }
+}
+
+const BASE: &Writer = &WRITERS[12];
+const DEEP: &Writer = &WRITERS[13];
+
+fn assert_written(writer: &Writer, output: &Path) {
+    for trace in committed(writer) {
+        let written = fs::read(output.join(format!("{}.itf.json", trace.name)))
+            .unwrap_or_else(|error| panic!("{}: {}: {error}", writer.tool, trace.name));
+        assert!(
+            written == trace.bytes,
+            "{}: {} differs from its committed trace",
+            writer.tool,
+            trace.name
+        );
+    }
+}
+
+#[test]
+fn a_read_trace_that_is_no_json_or_absent_exits_1_as_unreadable() {
+    let words = json::parse("no json\n").expect_err("the text is no JSON");
+    for writer in [BASE, DEEP, &WRITERS[3]] {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, |_| "no json\n".into());
+        let result = write_traces(writer, &quint, &output);
+        assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+        let first = writer.recipes[0];
+        let line = if writer.model == "read" {
+            format!("read_fixtures: {first}: the trace is unreadable: {words}\n")
+        } else {
+            let file = output.join(format!("{first}.itf.json"));
+            format!("{}: {}: {words}\n", writer.tool, file.display())
+        };
+        assert_eq!(stderr(&result), line, "{}", writer.tool);
+        assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+    }
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let silent = scratch.0.join("silent");
+    write_script(&silent, "#!/bin/sh\nexit 0\n");
+    let result = write_traces(BASE, &silent, &output);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        stderr(&result),
+        "read_fixtures: complete: the trace is unreadable: No such file or directory (os error 2)\n"
+    );
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let bytes = scratch.0.join("bytes");
+    write_script(
+        &bytes,
+        "#!/bin/sh\nfor out in \"$@\"; do :; done\nprintf '\\377' > \"$out\"\n",
+    );
+    let words = String::from_utf8(vec![0xff]).expect_err("the byte is no UTF-8");
+    let result = write_traces(BASE, &bytes, &output);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        stderr(&result),
+        format!("read_fixtures: complete: the trace is unreadable: {words}\n")
+    );
+    assert_eq!(
+        fs::read(output.join("complete.itf.json")).expect("Quint's bytes stay"),
+        [0xff]
+    );
+}
+
+#[test]
+fn the_deep_flag_twice_or_by_a_prefix_writes_the_deep_traces_and_a_value_exits_2() {
+    for flags in [&["--deep", "--deep"][..], &["--de"], &["--d"]] {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, DEEP, &output, reply);
+        let mut args: Vec<&OsStr> = vec![
+            "--quint".as_ref(),
+            quint.as_os_str(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ];
+        args.extend(flags.iter().map(OsStr::new));
+        let result = run(DEEP.tool, &args);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{flags:?}: {}",
+            stderr(&result)
+        );
+        assert_written(DEEP, &output);
+    }
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let args: [&OsStr; 5] = [
+        "--quint".as_ref(),
+        "quint".as_ref(),
+        "--output".as_ref(),
+        output.as_os_str(),
+        "--deep=x".as_ref(),
+    ];
+    let result = run(DEEP.tool, &args);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert_eq!(
+        stderr(&result),
+        "usage: read_fixtures [-h] --quint QUINT --output OUTPUT [--deep]\n\
+         read_fixtures: error: argument --deep: ignored explicit argument 'x'\n"
+    );
+    assert!(!output.exists());
+}
+
+#[test]
+fn the_read_writers_help_names_the_deep_flag() {
+    let result = run("read_fixtures", &["--help".as_ref()]);
+    assert_eq!(result.status.code(), Some(0));
+    assert!(result.stderr.is_empty());
+    let stdout = std::str::from_utf8(&result.stdout).expect("the help is UTF-8");
+    let (usage, rest) = stdout.split_once('\n').expect("the help holds lines");
+    assert_eq!(
+        usage,
+        "usage: read_fixtures [-h] --quint QUINT --output OUTPUT [--deep]"
+    );
+    assert!(
+        rest.ends_with(
+            "\noptional arguments:\n  -h, --help       show this help message and exit\n  --quint QUINT\n  \
+             --output OUTPUT\n  --deep           write the deep instance's traces\n"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_deep_run_behind_a_base_run_exits_1_at_its_first_trace() {
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let base = stand_in(&scratch.0.join("base"), BASE, &output, reply);
+    let result = write_traces(BASE, &base, &output);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    let deep = stand_in(&scratch.0.join("deep"), DEEP, &output, reply);
+    let result = write_traces(DEEP, &deep, &output);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        stderr(&result),
+        format!(
+            "read_fixtures: {}: File exists (os error 17)\n",
+            output.join("complete").display()
+        )
+    );
+    assert_written(BASE, &output);
+    assert!(
+        !scratch.0.join("deep/replies/calls").exists(),
+        "the refused deep run starts no Quint"
+    );
+    for name in [
+        "handed_full",
+        "walk_a",
+        "handed_full.itf.json",
+        "walk_a.itf.json",
+    ] {
+        assert!(!output.join(name).exists(), "{name}");
+    }
+    let entries = fs::read_dir(&output).expect("the output lists").count();
+    assert_eq!(entries, 2 * BASE.count, "the base run's entries alone");
+}
+
+#[test]
+fn every_read_case_binds_its_records_steps_and_instance_and_holds_its_action() {
+    for writer in [BASE, DEEP] {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, reply);
+        let result = write_traces(writer, &quint, &output);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+        let mut bounds = Vec::new();
+        for trace in committed(writer) {
+            let record = object(object(trace.data.get("#meta"), "#meta").get("read"), "read");
+            let count = |key: &str| match record.get(key) {
+                Some(Value::Integer(count)) => count.to_string(),
+                other => panic!("{}: {key} is {other:?}", trace.name),
+            };
+            let directed = matches!(record.get("recipe"), Some(Value::Array(r)) if !r.is_empty());
+            let action = match (directed, writer.step()) {
+                (true, _) => "  action recipe = any {\n",
+                (false, "walk") => "  action walk = {\n",
+                (false, _) => "",
+            };
+            let head = format!(
+                "module readCase {{\n  import read(BOUND = {}, COMMANDS = {}, AHEAD = {}).* from \"./read\"\n{action}",
+                count("steps"),
+                count("commands"),
+                count("ahead")
+            );
+            let case = fs::read_to_string(output.join(&trace.name).join("case.qnt"))
+                .expect("case.qnt reads");
+            assert!(case.starts_with(&head), "{}: {case}", trace.name);
+            assert_eq!(
+                case.contains("action walk"),
+                action.contains("walk"),
+                "{}",
+                trace.name
+            );
+            assert_eq!(case.contains("action recipe"), directed, "{}", trace.name);
+            if directed {
+                let Some(Value::Array(recorded)) = record.get("recipe") else {
+                    panic!("{}: the record holds a recipe", trace.name)
+                };
+                let recorded: Vec<&str> = recorded
+                    .iter()
+                    .map(|action| text(Some(action), "an action"))
+                    .collect();
+                assert_eq!(turns(&case), recorded, "{}", trace.name);
+            }
+            bounds.push(count("steps"));
+        }
+        assert_eq!(bounds.len(), writer.count);
+        assert!(
+            bounds.iter().any(|bound| bound != "10"),
+            "a bound other than the default"
+        );
+    }
+}
+
+/// `turns` returns the action that `action recipe` of `case` assigns to each turn, in turn order. The block
+/// is the module's last item, and each of its lines is one branch that names its turns and its action. The
+/// turn numbers form a contiguous range starting at 0, and each number appears exactly once.
+fn turns(case: &str) -> Vec<String> {
+    let (_, block) = case
+        .split_once("  action recipe = any {\n")
+        .expect("the case holds action recipe");
+    let (branches, rest) = block.split_once("  }\n").expect("the recipe block closes");
+    assert_eq!(rest, "}\n", "the recipe block ends the module: {case}");
+    let mut actions = BTreeMap::new();
+    for branch in branches.lines() {
+        let (set, action) = branch
+            .strip_prefix("    all { Set(")
+            .and_then(|branch| branch.strip_suffix(" },"))
+            .and_then(|branch| branch.split_once(").contains(turn), "))
+            .unwrap_or_else(|| panic!("a branch names its turns and its action: {branch}"));
+        for turn in set.split(", ") {
+            let turn: usize = turn
+                .parse()
+                .unwrap_or_else(|_| panic!("a turn is a count: {branch}"));
+            let taken = actions.insert(turn, action.to_owned());
+            assert!(taken.is_none(), "turn {turn} takes one action: {case}");
+        }
+    }
+    assert!(
+        actions.keys().copied().eq(0..actions.len()),
+        "the turns are 0 to the last, each once: {case}"
+    );
+    actions.into_values().collect()
+}
+
+#[test]
+fn a_read_trace_one_state_short_or_long_exits_1_at_that_trace_and_keeps_the_reply() {
+    for writer in [BASE, DEEP] {
+        for long in [false, true] {
+            let scratch = Scratch::new();
+            let output = scratch.0.join("out");
+            let second = writer.recipes[1];
+            let quint = stand_in(&scratch.0, writer, &output, |trace| {
+                let mut data = parsed(&reply(trace));
+                if trace.name == second
+                    && let Some(Value::Array(states)) = data.get_mut("states")
+                {
+                    let last = states.pop().expect("a trace has states");
+                    if long {
+                        states.extend([last.clone(), last.clone()]);
+                    }
+                }
+                json::text(&Value::Object(data))
+            });
+            let result = write_traces(writer, &quint, &output);
+            assert_eq!(result.status.code(), Some(1), "{long}");
+            assert_eq!(
+                stderr(&result),
+                format!("read_fixtures: {second}: the trace stopped before its final action\n")
+            );
+            let first = committed_trace(writer, writer.recipes[0]);
+            let kept =
+                fs::read(output.join(format!("{}.itf.json", first.name))).expect("the first stays");
+            assert!(kept == first.bytes, "the first trace is complete");
+            assert_eq!(
+                fs::read(output.join(format!("{second}.itf.json"))).expect("the reply stays"),
+                fs::read(scratch.0.join(format!("replies/{second}.reply")))
+                    .expect("the reply reads")
+            );
+            assert!(!output.join(writer.recipes[2]).exists());
+        }
+    }
+}
+
+const KEYOPS_STAND_IN: &str = r#"#!/bin/sh
+set -eu
+name=${PWD##*/}
+for out do :; done
+printf '%s\0' "$@" > "$KEYOPS_CALLS/$name"
+echo "stand-in: writing $name"
+case $KEYOPS_MODE:$name in
+  short:replace) printf '{"states":[]}\n' > "$out" ;;
+  malformed:replace) printf 'broken JSON\n' > "$out" ;;
+  missing:replace) ;;
+  nonzero:replace) exit 7 ;;
+  deadline:replace) exec sleep 75 ;;
+  *) cat "$KEYOPS_TRACES/$name.itf.json" > "$out" ;;
+esac
+"#;
+
+fn keyops_writer_rows(record: &Value) -> Result<&[Value], &'static str> {
+    let doc = object(Some(record), "recording");
+    let header = object(doc.get("recorded"), "recording header");
+    for (field, expected) in [
+        ("commit", "7592e8ab22ec6810fe3fce64e2ad1d23224842c1"),
+        ("blob", "af881482c7dc6110d238c06469f39a79ceaf4c50"),
+        ("python", "3.9.25"),
+        (
+            "command",
+            "LC_ALL=C.UTF-8 python3 -I -B -c \"$WRITER_RECORDER\"",
+        ),
+    ] {
+        if header.get(field) != Some(&Value::String(expected.into())) {
+            return Err("writer recording provenance differs");
+        }
+    }
+    let Some(Value::Array(rows)) = doc.get("runs") else {
+        return Err("writer rows missing");
+    };
+    let names = rows
+        .iter()
+        .map(|row| text(object(Some(row), "run").get("mode"), "mode"));
+    if !names.eq([
+        "success",
+        "no-output-argument",
+        "short",
+        "malformed",
+        "missing",
+        "taken-directory",
+        "nonzero",
+        "deadline",
+    ]) {
+        return Err("writer modes differ from the recorded corpus");
+    }
+    Ok(rows)
+}
+
+fn keyops_exit(result: &Output, wanted: &Value) -> Result<(), &'static str> {
+    let code = json::parse(
+        &result
+            .status
+            .code()
+            .ok_or("writer ended on a signal")?
+            .to_string(),
+    )
+    .unwrap();
+    if &code != wanted {
+        return Err("writer exit differs");
+    }
+    Ok(())
+}
+
+fn keyops_written(output: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut result = std::collections::BTreeMap::new();
+    let dirs = match fs::read_dir(output) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return result,
+        Err(error) => panic!("{}: {error}", output.display()),
+    };
+    let mut record = |file: PathBuf| {
+        let path = file.strip_prefix(output).unwrap().to_str().unwrap();
+        let contents = fs::read(&file).unwrap();
+        result.insert(
+            path.to_owned(),
+            kestrike_tools::python::hexdigest(&contents),
+        );
+    };
+    for entry in dirs {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            for file in fs::read_dir(entry.path()).unwrap() {
+                record(file.unwrap().path());
+            }
+        } else {
+            record(entry.path());
+        }
+    }
+    result
+}
+
+fn keyops_refusal(mode: &str, recorded: &str) -> String {
+    let os = |number| io::Error::from_raw_os_error(number);
+    match mode {
+        "success" => recorded.into(),
+        "no-output-argument" => format!(
+            "usage: keyops_fixtures [-h] --quint QUINT --output OUTPUT\nkeyops_fixtures: error: {recorded}\n"
+        ),
+        "short" => format!("keyops_fixtures: {recorded}\n"),
+        "malformed" => format!(
+            "keyops_fixtures: {}: {}\n",
+            recorded.split_once(": Expecting value").unwrap().0,
+            json::parse("broken JSON\n").unwrap_err()
+        ),
+        "missing" => format!(
+            "keyops_fixtures: {}<output>/replace.itf.json: {}\n",
+            recorded.split_once("[Errno 2]").unwrap().0,
+            os(libc::ENOENT)
+        ),
+        "taken-directory" => format!("keyops_fixtures: <output>/replace: {}\n", os(libc::EEXIST)),
+        "nonzero" => {
+            assert!(recorded.ends_with("returned non-zero exit status 7."));
+            "keyops_fixtures: replace: Quint ended with exit status: 7\n".into()
+        }
+        "deadline" => {
+            let (_, seconds) = recorded.rsplit_once("timed out after ").unwrap();
+            let seconds: f64 = seconds.strip_suffix(" seconds").unwrap().parse().unwrap();
+            assert!((59.9..=60.0).contains(&seconds));
+            "keyops_fixtures: replace: Quint ran past 60 seconds and was sent SIGKILL\n".into()
+        }
+        _ => panic!("unknown mode {mode}"),
+    }
+}
+
+#[test]
+fn keyops_writer_replays_all_recorded_exits_calls_and_files() {
+    let doc = json::parse_unique(include_str!(
+        "../src/quint_check/keyops_writer_recorded.json"
+    ))
+    .unwrap();
+    let rows = keyops_writer_rows(&doc).unwrap();
+    let writer = WRITERS
+        .iter()
+        .find(|writer| writer.tool == "keyops_fixtures")
+        .unwrap();
+    let mut executed = 0;
+    for row in rows {
+        let row = object(Some(row), "run row");
+        let mode = text(row.get("mode"), "mode");
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let calls = scratch.0.join("calls");
+        fs::create_dir(&calls).unwrap();
+        if mode == "taken-directory" {
+            fs::create_dir_all(output.join("replace")).unwrap();
+        }
+        let quint = scratch.0.join("quint");
+        write_script(&quint, KEYOPS_STAND_IN);
+        let mut command = Command::new(BINARY);
+        command
+            .arg(top())
+            .arg(writer.tool)
+            .arg("--quint")
+            .arg(quint)
+            .env("KEYOPS_TRACES", top().join(writer.fixtures))
+            .env("KEYOPS_CALLS", &calls)
+            .env("KEYOPS_MODE", mode);
+        if mode != "no-output-argument" {
+            command.arg("--output").arg(&output);
+        }
+        let result = command.output().unwrap();
+        executed += 1;
+        let wanted_exit = row.get("exit").unwrap();
+        keyops_exit(&result, wanted_exit)
+            .unwrap_or_else(|error| panic!("{mode}: {error}: {}", stderr(&result)));
+        let plant = json::parse(if mode == "success" { "1" } else { "0" }).unwrap();
+        assert_eq!(
+            keyops_exit(&result, &plant),
+            Err("writer exit differs"),
+            "{mode}"
+        );
+        assert_eq!(
+            result.stdout,
+            text(row.get("stdout"), "stdout").as_bytes(),
+            "{mode}"
+        );
+        let wanted = keyops_refusal(mode, text(row.get("stderr_last"), "refusal"));
+        assert_eq!(
+            stderr(&result).replace(output.to_str().unwrap(), "<output>"),
+            wanted,
+            "{mode}"
+        );
+        let Some(Value::Array(wanted_calls)) = row.get("calls") else {
+            panic!("expected calls")
+        };
+        assert_eq!(
+            fs::read_dir(&calls).unwrap().count(),
+            wanted_calls.len(),
+            "{mode}"
+        );
+        for call in wanted_calls {
+            let Value::Array(pair) = call else {
+                panic!("expected call pair")
+            };
+            let [name, Value::Array(args)] = pair.as_slice() else {
+                panic!("expected name and argv")
+            };
+            let name = text(Some(name), "trace name");
+            let got = fs::read_to_string(calls.join(name)).unwrap();
+            let wanted: String = args
+                .iter()
+                .map(|arg| {
+                    format!(
+                        "{}\0",
+                        text(Some(arg), "argument").replace("<output>/", "../")
+                    )
+                })
+                .collect();
+            assert_eq!(got, wanted, "{mode}/{name}");
+        }
+        let files: std::collections::BTreeMap<_, _> = object(row.get("files"), "written files")
+            .iter()
+            .map(|(path, digest)| {
+                (
+                    path.to_str().unwrap().to_owned(),
+                    text(Some(digest), "digest").to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(keyops_written(&output), files, "{mode}");
+        if mode == "no-output-argument" {
+            assert!(!output.exists());
+        } else if mode == "taken-directory" {
+            assert!(output.join("replace").is_dir());
+        }
+    }
+    assert_eq!(executed, 8);
+}
+
+#[test]
+fn keyops_writer_replay_rejects_missing_rows_and_a_changed_source_blob() {
+    let recorded = include_str!("../src/quint_check/keyops_writer_recorded.json");
+    let wrong_blob = recorded.replacen(
+        "af881482c7dc6110d238c06469f39a79ceaf4c50",
+        "0f881482c7dc6110d238c06469f39a79ceaf4c50",
+        1,
+    );
+    let doc = json::parse_unique(&wrong_blob).unwrap();
+    assert_eq!(
+        keyops_writer_rows(&doc),
+        Err("writer recording provenance differs")
+    );
+    let Value::Object(mut doc) = json::parse_unique(recorded).unwrap() else {
+        panic!("expected record")
+    };
+    let Some(Value::Array(rows)) = doc.get_mut("runs") else {
+        panic!("expected runs")
+    };
+    let mut zero = rows.clone();
+    zero.clear();
+    rows.pop().unwrap();
+    assert_eq!(
+        keyops_writer_rows(&Value::Object(doc.clone())),
+        Err("writer modes differ from the recorded corpus")
+    );
+    doc.insert("runs", Value::Array(zero));
+    assert_eq!(
+        keyops_writer_rows(&Value::Object(doc)),
+        Err("writer modes differ from the recorded corpus")
+    );
 }

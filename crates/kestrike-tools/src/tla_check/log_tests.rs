@@ -7,7 +7,7 @@ use super::{
 };
 use crate::json::{self, Integer, Value};
 use crate::tla_check::recorded_support::{
-    self, Raised, Row, case_of, named, object_of, replay, text_of, value, values,
+    self, Raised, Row, case_of, named, object_of, replay, text_of, unescaped, value, values,
 };
 
 const NAME: &str = "log_recorded.json";
@@ -29,60 +29,17 @@ const LIMIT: &str = "a string of 4301 digits passes the limit of 4300 for intege
 /// each as an escape, and [`crate::text::Text::repr`] writes the code point itself.
 const UNASSIGNED: [char; 3] = ['\u{378}', '\u{1e4d0}', '\u{1e4f1}'];
 
-fn holds(value: &Value, code: char) -> bool {
-    match value {
-        Value::String(text) => text.to_str().is_some_and(|text| text.contains(code)),
-        Value::Array(items) => items.iter().any(|item| holds(item, code)),
-        Value::Object(members) => members.iter().any(|(_, member)| holds(member, code)),
-        _ => false,
-    }
-}
-
 /// A row of the interpreter's own `ValueError` at its digit limit holds no sentence, and the library
-/// returns [`LIMIT`] there. A sentence takes each code point of [`UNASSIGNED`] in place of its escape
-/// where the row's arguments hold that code point.
+/// returns [`LIMIT`] there. A sentence of a log reader is fixed words around the `repr` of a line, so the
+/// whole of it takes each code point of [`UNASSIGNED`] in place of its escape.
 fn as_written(row: &Row) -> Result<Value, Raised> {
     row.result.clone().map_err(|raised| Raised {
         sentence: Some(match raised.sentence {
             None => LIMIT.to_owned(),
-            Some(sentence) => UNASSIGNED
-                .iter()
-                .filter(|&&code| row.arguments.iter().any(|argument| holds(argument, code)))
-                .fold(sentence, |sentence, &code| unescaped(&sentence, code)),
+            Some(sentence) => unescaped(&sentence, &UNASSIGNED),
         }),
         ..raised
     })
-}
-
-/// The spelling Python's `repr` gives each code point of [`UNASSIGNED`].
-fn escape_of(code: char) -> String {
-    let point = u32::from(code);
-    if point < 0x10000 {
-        format!("\\u{point:04x}")
-    } else {
-        format!("\\U{point:08x}")
-    }
-}
-
-/// An escape behind an odd count of backslashes follows a backslash that `repr` doubled, so
-/// `unescaped` keeps it verbatim and writes `code` in place of every other escape of `code`.
-fn unescaped(sentence: &str, code: char) -> String {
-    let escape = escape_of(code);
-    let mut written = String::new();
-    let mut rest = sentence;
-    while let Some(at) = rest.find(&escape) {
-        let before = &rest[..at];
-        let slashes = before.len() - before.trim_end_matches('\\').len();
-        written.push_str(before);
-        if slashes.is_multiple_of(2) {
-            written.push(code);
-        } else {
-            written.push_str(&escape);
-        }
-        rest = &rest[at + escape.len()..];
-    }
-    written.push_str(rest);
-    written
 }
 
 #[test]
@@ -306,4 +263,69 @@ fn locations_order_by_module_then_by_each_number_s_value() {
     found.reverse();
     found.sort();
     assert_eq!(found, ordered);
+}
+
+/// For a CRLF log of 20,000 value lines, the block spans line 1 through the end of the log, and the
+/// reader strips each CRLF terminator while it asks for fewer bytes than three times the log's length.
+/// For 20,000 value lines with 2,000 `a` characters inside each quoted string, the reader requests
+/// fewer bytes than half the log's length, which a reader that copies each line exceeds.
+#[test]
+fn the_block_reader_holds_a_cr_lf_log_s_lines_once() {
+    let value = "/\\ media = <<[l |-> 1, g |-> 1], [l |-> 0, g |-> 0]>>\n";
+    let step = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n";
+    let crlf = |value: &str| {
+        format!(
+            "{}\nState 1: <Initial predicate>\n{step}{}",
+            super::TRACE_HEADINGS[0],
+            value.repeat(20_000)
+        )
+        .replace('\n', "\r\n")
+    };
+    let log = crlf(value);
+    let _ = super::counterexample(&crlf("/\\ x = 1\n"));
+    let ((lines, start, end), bytes) = crate::heap::asked(|| super::counterexample(&log));
+    assert_eq!(
+        (start, end, lines[1], lines[lines.len() - 2]),
+        (
+            1,
+            20_004,
+            "State 1: <Initial predicate>",
+            value.trim_end_matches('\n')
+        )
+    );
+    assert!(
+        bytes < 3 * log.len(),
+        "{bytes} bytes asked for a log of {}",
+        log.len()
+    );
+    let wide = crlf(&format!("/\\ x = \"{}\"\n", "a".repeat(2_000)));
+    let (_, bytes) = crate::heap::asked(|| super::counterexample(&wide));
+    assert!(
+        bytes < wide.len() / 2,
+        "{bytes} bytes asked for a log of {}",
+        wide.len()
+    );
+}
+
+/// `closed` differs from the first line only by the closing quote, so the refusal of that line rests on
+/// its open string.
+#[test]
+fn an_unterminated_string_of_escaped_quotes_refuses_its_step() {
+    let location = " line 1, col 1 to line 1, col 2 of module M>";
+    let escaped = "\\\"".repeat(16_000);
+    let trace = |line: &str| {
+        format!(
+            "{}\nState 1: <Initial predicate>\n{line}\n",
+            super::TRACE_HEADINGS[0]
+        )
+    };
+    for line in [
+        format!("State 2: <Exclude(\"{escaped}){location}"),
+        format!("/\\ x = \"{escaped}"),
+    ] {
+        assert!(!ends_with(&trace(&line), &["Exclude"]), "{}", &line[..20]);
+        assert!(!takes_step(&trace(&line), &["Exclude"]), "{}", &line[..20]);
+    }
+    let closed = format!("State 2: <Exclude(\"{escaped}\"){location}");
+    assert!(ends_with(&trace(&closed), &["Exclude"]));
 }

@@ -460,12 +460,16 @@ fn every_recorded_row_belongs_to_a_case_of_this_file() {
     assert_eq!(named, CASES);
 }
 
-const STATED: [(&str, &str); 43] = [
+const STATED: [(&str, &str); 44] = [
     (
         "a calibration term that is a text",
         "a frame member of another type than the frame's check admits (370)",
     ),
     ("a constant past 128 bits", "the constant's 128 bits (351)"),
+    (
+        "a constant that names a file the lister refuses",
+        "a file of the crate's scan that is a symbolic link: the script reads it",
+    ),
     (
         "a frame that is a list",
         "a frame member of another type than the frame's check admits (356)",

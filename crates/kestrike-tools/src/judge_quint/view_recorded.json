@@ -1,0 +1,888 @@
+{
+  "cases": [
+    {
+      "argv": [
+        "/q/quint",
+        "typecheck",
+        "session.qnt"
+      ],
+      "constants": {
+        "BOOTS": "2",
+        "CAP_TO_CLIENT": "1",
+        "CAP_TO_OWNER": "2",
+        "CLIENTS": "Set(\"c1\", \"c2\")",
+        "COPIES": "2",
+        "FAULTS": "2",
+        "REKEYS": "1",
+        "REPEATS": "2"
+      },
+      "inputs": [
+        [
+          "session.qnt",
+          "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+        ],
+        [
+          "case.qnt",
+          "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+        ]
+      ],
+      "name": "typecheck",
+      "port": null,
+      "replays": false,
+      "verdicts": [
+        {
+          "exit": 0,
+          "log": "ok\n",
+          "returned": {}
+        },
+        {
+          "exit": 0,
+          "log": "error\n",
+          "raised": {
+            "kind": "RuntimeError",
+            "sentence": "typecheck: the model does not typecheck"
+          }
+        }
+      ]
+    },
+    {
+      "argv": [
+        "/q/quint",
+        "verify",
+        "case.qnt",
+        "--main",
+        "q1case",
+        "--backend",
+        "tlc",
+        "--server-endpoint",
+        "127.0.0.1:7001",
+        "--tlc-config",
+        "/out/safety/tlc.json",
+        "--invariant",
+        "safety"
+      ],
+      "constants": {
+        "BOOTS": "2",
+        "CAP_TO_CLIENT": "1",
+        "CAP_TO_OWNER": "2",
+        "CLIENTS": "Set(\"c1\", \"c2\")",
+        "COPIES": "2",
+        "FAULTS": "3",
+        "REKEYS": "1",
+        "REPEATS": "2"
+      },
+      "inputs": [
+        [
+          "session.qnt",
+          "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+        ],
+        [
+          "case.qnt",
+          "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+        ]
+      ],
+      "name": "safety",
+      "port": 7001,
+      "replays": false,
+      "verdicts": [
+        {
+          "exit": 0,
+          "log": "[ok] No violation found\nModel checking completed. No error has been found.\n7 states generated, 4 distinct states found, 0 states left on queue\n",
+          "returned": {
+            "depth": null,
+            "states": [
+              7,
+              4,
+              0
+            ]
+          }
+        },
+        {
+          "exit": 0,
+          "log": "no outcome\n",
+          "raised": {
+            "kind": "RuntimeError",
+            "sentence": "safety: expected a completed check without violation (exit 0)"
+          }
+        },
+        {
+          "exit": 124,
+          "log": "",
+          "raised": {
+            "kind": "RuntimeError",
+            "sentence": "safety: interrupted exit 124"
+          }
+        }
+      ]
+    },
+    {
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "kestrike",
+        "--lib",
+        "--",
+        "--ignored",
+        "--exact",
+        "failover::detect_route_replay_tests::generated_detect_traces_replay",
+        "--nocapture"
+      ],
+      "constants": {
+        "BOUND": "7"
+      },
+      "inputs": [
+        [
+          "detect.qnt",
+          "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089"
+        ],
+        [
+          "case.qnt",
+          "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e"
+        ]
+      ],
+      "name": "detect-replay",
+      "port": null,
+      "replays": true,
+      "verdicts": [
+        {
+          "exit": 0,
+          "log": "no replay report\n",
+          "raised": {
+            "kind": "RuntimeError",
+            "sentence": "detect-replay: core replay failed or reported no agreement"
+          }
+        }
+      ]
+    },
+    {
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "kestrike",
+        "--lib",
+        "--",
+        "--ignored",
+        "--exact",
+        "failover::reconcile_tests::creation_replay::generated_creation_traces_replay",
+        "--nocapture"
+      ],
+      "constants": {
+        "BOUND": "14"
+      },
+      "inputs": [
+        [
+          "creation.qnt",
+          "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781"
+        ],
+        [
+          "case.qnt",
+          "a865e2a639c426c4294792733399e896866786c7cfbffb08c91d9bd5092eaef1"
+        ]
+      ],
+      "name": "creation-replay",
+      "port": null,
+      "replays": true,
+      "verdicts": [
+        {
+          "exit": 0,
+          "log": "no replay report\n",
+          "raised": {
+            "kind": "RuntimeError",
+            "sentence": "creation-replay: core replay failed or reported no agreement"
+          }
+        }
+      ]
+    },
+    {
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "kestrike",
+        "--lib",
+        "--",
+        "--ignored",
+        "--exact",
+        "failover::reconcile_tests::standbys_replay::generated_standbys_traces_replay",
+        "--nocapture"
+      ],
+      "constants": {
+        "ATTACH": "9",
+        "BOUND": "7",
+        "CAP": "1",
+        "GMAX": "2",
+        "HOSTS": "Set(1, 2, 3)",
+        "LOSSES": "1",
+        "LOST": "Set()",
+        "OCCUPY": "0",
+        "OWNER": "Map(1 -> 1, 2 -> 2)",
+        "PAIRED": "Map(1 -> Set(1, 2, 3), 2 -> Set(2, 3))",
+        "ROLES": "9",
+        "SHARDS": "Set(1, 2)",
+        "STANDBY": "Map(1 -> 0, 2 -> 0)",
+        "SUSPECTS": "1",
+        "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)"
+      },
+      "inputs": [
+        [
+          "standbys.qnt",
+          "c925481a4ac32dd755e50bf0aa6e7c6094a8871fe8fd0d24c9ec246025ac3935"
+        ],
+        [
+          "case.qnt",
+          "0b0631f8152c58da2ca17dc8ceb399b8f9ab33fcc76d6efe7c8af2c8796a1e8e"
+        ]
+      ],
+      "name": "standbys-replay",
+      "port": null,
+      "replays": true,
+      "verdicts": [
+        {
+          "exit": 0,
+          "log": "no replay report\n",
+          "raised": {
+            "kind": "RuntimeError",
+            "sentence": "standbys-replay: core replay failed or reported no agreement"
+          }
+        }
+      ]
+    },
+    {
+      "argv": [
+        "cargo",
+        "test",
+        "-p",
+        "kestrike",
+        "--lib",
+        "--",
+        "--ignored",
+        "--exact",
+        "failover::tenure_replay_tests::generated_tenure_traces_replay",
+        "--nocapture"
+      ],
+      "constants": {
+        "BOUND": "9"
+      },
+      "inputs": [
+        [
+          "tenure.qnt",
+          "80ae0d840dbad32a111b6222f3e99327140426974316dffda888f89e8f55e501"
+        ],
+        [
+          "case.qnt",
+          "80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219"
+        ]
+      ],
+      "name": "tenure-replay",
+      "port": null,
+      "replays": true,
+      "verdicts": [
+        {
+          "exit": 0,
+          "log": "no replay report\n",
+          "raised": {
+            "kind": "RuntimeError",
+            "sentence": "tenure-replay: core replay failed or reported no agreement"
+          }
+        }
+      ]
+    }
+  ],
+  "constants": {
+    "CONSTANTS": {
+      "BOOTS": "2",
+      "CAP_TO_CLIENT": "1",
+      "CAP_TO_OWNER": "2",
+      "CLIENTS": "Set(\"c1\", \"c2\")",
+      "COPIES": "2",
+      "FAULTS": "2",
+      "REKEYS": "1",
+      "REPEATS": "2"
+    },
+    "REPLAY_ACTIONS": [
+      "init",
+      "retry",
+      "deliverToOwner",
+      "deliverToClient",
+      "clientData",
+      "ownerData",
+      "reboot",
+      "reopen",
+      "lose",
+      "duplicate",
+      "rekey",
+      "stabilize"
+    ],
+    "REPLAY_TRACES": 60,
+    "SAMPLES": "400",
+    "WITNESSES": [
+      "witnessHello",
+      "witnessStaleHello",
+      "witnessChallenge",
+      "witnessChallengeMismatch",
+      "witnessChallengeStale",
+      "witnessOwnerActivation",
+      "witnessConfirmMismatch",
+      "witnessConfirmRepeat",
+      "witnessConfirmStale",
+      "witnessReadyRepeat",
+      "witnessReadyStale",
+      "witnessClientActivation",
+      "witnessReadyMismatch",
+      "witnessOwnerData",
+      "witnessClientData",
+      "witnessStaleData",
+      "witnessOwnerStaleData",
+      "witnessReplacement",
+      "witnessDisplacement",
+      "witnessPendingDisplaced",
+      "witnessRestart",
+      "witnessDisplacedRestart",
+      "witnessLose",
+      "witnessDuplicate",
+      "witnessReboot",
+      "witnessRekey",
+      "witnessReopen",
+      "witnessReopenWindow",
+      "witnessAllActive"
+    ]
+  },
+  "properties": {
+    "allowance.qnt": {
+      "properties": [
+        "ChargeCountsRetired",
+        "PressureGatesClaims",
+        "RefusalChangesNothing",
+        "safety"
+      ],
+      "sha256": "9cf36be2c7b22a4345be1c621ca899797ac190836eb586a69dc8208604f18fbd"
+    },
+    "binder.qnt": {
+      "properties": [
+        "OneLiveRecordPerVfioDevice",
+        "RecordBeforeDriverExit",
+        "ReleaseRestoresOwnRecordOnly",
+        "safety"
+      ],
+      "sha256": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73"
+    },
+    "board.qnt": {
+      "properties": [
+        "OrphanConservation",
+        "safety"
+      ],
+      "sha256": "0c5e8403a58b1782cba1aa8923a8967348e9dd15d08879ab8ed672b1a8e048d5"
+    },
+    "burst.qnt": {
+      "properties": [
+        "HeldUntilProvenStop",
+        "UncertainPoisons",
+        "UnprovenStopKeepsHeld",
+        "safety"
+      ],
+      "sha256": "f285f73051a7490878dd0b9f11f02675b1c33688fc228798ea6634d551ede3ef"
+    },
+    "capture.qnt": {
+      "properties": [
+        "CaptureConsistent",
+        "LedgerConserved",
+        "LoadGuardNeverFires",
+        "LoadRetains",
+        "SideBounded",
+        "UnitsExclusive",
+        "safety"
+      ],
+      "sha256": "91db52d70dcf22e94c1ca8e1ef9b46aa921760d7f4e73796591ecdcd3740837a"
+    },
+    "claims.qnt": {
+      "properties": [
+        "ClaimsReturnOnce",
+        "ReadyNeverRefusesFull",
+        "RefusalKeepsIncumbent",
+        "UploadHoldsClaims",
+        "safety"
+      ],
+      "sha256": "741002a59608a624a0a3998d7a4c5891a7f040349204da227eeff5e6dba08dd6"
+    },
+    "coverage.qnt": {
+      "properties": [
+        "CoverageNeverDecreases",
+        "FenceOrder",
+        "FencedCoverageComplete",
+        "NoAckBeforeAuthoritative",
+        "NoAdoptionFromUnknown",
+        "NoCoveredResidency",
+        "safety"
+      ],
+      "sha256": "9f9ffe410c9708a0d8512a088e9942718cfd6334be256fbbbc21bc0366bcda3e"
+    },
+    "creation.qnt": {
+      "properties": [
+        "CreationReturnsItsOwnRecord",
+        "OneAttachForLife",
+        "PagesBeforeTheShard",
+        "WitnessMeansRecorded",
+        "safety"
+      ],
+      "sha256": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781"
+    },
+    "custody.qnt": {
+      "properties": [
+        "DeviceHeldStaysCharged",
+        "ExitsOnlyByPortReturn",
+        "FailedRestartReturnsEvery",
+        "UnprovenStopKeepsHeld",
+        "safety"
+      ],
+      "sha256": "d573b3b16cdc15e6d532981ea44660edec19dcf28d81e029105dc7d4bb4fe7b0"
+    },
+    "detect.qnt": {
+      "properties": [
+        "DeclaredCountFollowsWindows",
+        "DeclaredNeedsOnsetCount",
+        "DeclaredReadingIsFresh",
+        "DuplicateChangesNothing",
+        "GapUnobserved",
+        "GrayExitNeedsProgress",
+        "GrayNominationHasSecondClass",
+        "GrayPreserved",
+        "HealthyWindowNeverDeclares",
+        "UnhealthyWindowKeepsSilentExit",
+        "declaredProgress",
+        "progress",
+        "safety"
+      ],
+      "sha256": "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089"
+    },
+    "endbind.qnt": {
+      "properties": [],
+      "sha256": "7515270e226d60cb60c9794b583b58dbe4be08a257bac097bb747ce8b00af1d3"
+    },
+    "episode.qnt": {
+      "properties": [
+        "ExpiryKeepsQuarantine",
+        "ExpiryLosesLinkAndContainsOnce",
+        "FaultFreeDisarms",
+        "NoStageAfterExpiry",
+        "RefusedBeforeAnyStage",
+        "safety"
+      ],
+      "sha256": "b26540fd87a8f9e9f1f7669fed5d4f12360abf23d97a19aa1183778a7b37c234"
+    },
+    "escrow.qnt": {
+      "properties": [
+        "ClaimSparesPromised",
+        "CompleteAtLast",
+        "Conservation",
+        "EscrowIsRemaining",
+        "EscrowWithinFree",
+        "PromiseNeedsAllocatable",
+        "RefundOnce",
+        "RefusalChangesNothing",
+        "safety"
+      ],
+      "sha256": "56cef3d39764b65b3fac544142284e79b33db38f52b21c2b447003a21f04636b"
+    },
+    "extent.qnt": {
+      "properties": [
+        "HeldDisjoint",
+        "IndexNamesMaximalRuns",
+        "IndexWithinCapacity",
+        "NoDropsMeansWholeFreeSet",
+        "PlacementFollowsFit",
+        "safety"
+      ],
+      "sha256": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249"
+    },
+    "fill.qnt": {
+      "properties": [
+        "DepartsAfterOwnerEnded",
+        "LiveOwnerKeepsRecord",
+        "OneCurrentPerKey",
+        "SerialIssuedOnce",
+        "SerialWithinMaximum",
+        "WellFormed",
+        "safety"
+      ],
+      "sha256": "e16529542527b483f51f1f3d9f8354dd94db284c1ae70cc54a35e17119a4e8a3"
+    },
+    "gate.qnt": {
+      "properties": [
+        "AdmitsExactlyOnce",
+        "LoadingOnlyAfterTheGate",
+        "NoMediumBeforeTheGate",
+        "PassNeedsTheSoleReport",
+        "RefusalEndsWithNoMedium",
+        "safety"
+      ],
+      "sha256": "c7cedb0d4ac71b80272894bb35d1deedc8b99dd9a98122cc36b722f4df36a211"
+    },
+    "grace.qnt": {
+      "properties": [
+        "Protected",
+        "safety"
+      ],
+      "sha256": "6e1689463760df3b238214abae213cec4f382049457088e2bb938f4cefedca36"
+    },
+    "identity.qnt": {
+      "properties": [
+        "Capacity",
+        "ExactBinding",
+        "ExactRelease",
+        "OneAdmission",
+        "OneBindingPerHandle",
+        "safety"
+      ],
+      "sha256": "ce3438912d66a758d0432ab9ad14eb0ddb88ee2f5ea08aca00c47f353abd0282"
+    },
+    "joins.qnt": {
+      "properties": [
+        "AcksAgree",
+        "ExclusionCovered",
+        "FloorBelowReachable",
+        "InvalidationNotReinstated",
+        "ReachableHistoryIntact",
+        "safety"
+      ],
+      "sha256": "acc43d901c0f7398444a9f118e6f00e76ff8ebdd63e849a5445c5d1ba4fb53c9"
+    },
+    "keyops.qnt": {
+      "properties": [
+        "ClosedAdmitsNothing",
+        "EvictNoReuse",
+        "ExpiredIsLapsed",
+        "HitIsLive",
+        "NoServeAtDeadline",
+        "OneAttempt",
+        "OneMapping",
+        "PublishComplete",
+        "RefusalKeepsIncumbent",
+        "RejectOwnsNothing",
+        "RemovalLegal",
+        "ReuseAtZero",
+        "RevokedNeverPublishes",
+        "UnitsConserved",
+        "safety"
+      ],
+      "sha256": "a41e65c380358d86048f81d76ddae15770ed9d547c39e57aaa279a5fa18dc59d"
+    },
+    "lookup.qnt": {
+      "properties": [
+        "HitOnVisible",
+        "HitRetained",
+        "safety"
+      ],
+      "sha256": "d3966137b2e1ba69d61af9ac2068c838590a8aba41928d02941f1dd1adb4db4e"
+    },
+    "loss.qnt": {
+      "properties": [
+        "ActivatesOnlyUnheld",
+        "AttemptAdvancesOnlyOnTerminal",
+        "CorrelatedHold",
+        "CreateAfterIssue",
+        "EveryVolumeRecorded",
+        "HeldReadCreatesNothing",
+        "HostLossCreatesNothing",
+        "NameUnderNamedShard",
+        "OneVolumePerToken",
+        "OnlyOperatorReleases",
+        "ReleaseIsFinal",
+        "RetireUnderNamedShard",
+        "ShardFromRecords",
+        "activatesOnce",
+        "activeNotRetired",
+        "advanceIsTerminal",
+        "callCarriesIssued",
+        "callFollowsIssue",
+        "callNeedsIsolation",
+        "callNeedsLoss",
+        "clearIsRelease",
+        "createdIsMade",
+        "displacedLeftActive",
+        "flipNamesShard",
+        "flipNeedsLoss",
+        "flipReadUnheld",
+        "holdNeedsImpairment",
+        "latchFollows",
+        "latchKeeps",
+        "madeIsRecorded",
+        "madeKeepsShard",
+        "markIsRelease",
+        "namedActiveNotRetired",
+        "opensHeld",
+        "receiptNeedsLoss",
+        "recordedHasRecord",
+        "releaseStays",
+        "releasedUnheld",
+        "retireNamesShard",
+        "retiredIsLost",
+        "safety",
+        "spareReadUnheld"
+      ],
+      "sha256": "17df4a6c3b0b07a61f49311684d2dee121a7b2df559d242be0ca7279f6acab8a"
+    },
+    "marklog.qnt": {
+      "properties": [
+        "LoadsBeforeOrAfter",
+        "MarksFillPrefix",
+        "OneSlotPerKey",
+        "ReturnedMarksAreDurable",
+        "safety"
+      ],
+      "sha256": "f7e69c114aa8b18c1fcec03c5a27204dd43e529df88bf54a7cbfa58aa47cc3b5"
+    },
+    "mempool.qnt": {
+      "properties": [
+        "FreesOnlyWhenBothReleased",
+        "NoStrayNoMismatch",
+        "OutOnceBackOnce",
+        "TokenNamesLiveIncarnation",
+        "safety"
+      ],
+      "sha256": "0bb44b81f2faa68da5a9a9bc691ca0b33b756d837a9f785bc8dd0d01ff9c636f"
+    },
+    "mint.qnt": {
+      "properties": [
+        "CrossBehindMint",
+        "EndedMintsNothing",
+        "InDomain",
+        "MintAfterBump",
+        "NoEpochReuse",
+        "safety"
+      ],
+      "sha256": "582ec3478b27329eb5048cf71932bfc3e12ef76ce2f87ff1f27217ce7420f4bf"
+    },
+    "overlap.qnt": {
+      "properties": [
+        "endBounded",
+        "lockExcludes",
+        "noH1",
+        "noH2",
+        "withinBound"
+      ],
+      "sha256": "ad2a8f7a5660ef4bccf60b04ad9bfe72a9ea3b9279cd54e98ca8a5d0aa73ce62"
+    },
+    "parked.qnt": {
+      "properties": [
+        "DepartureOwesFollowers",
+        "OncePerPass",
+        "OnlyOwedVisited",
+        "OwedIsParked",
+        "WithinWake",
+        "safety"
+      ],
+      "sha256": "4c9ebc2c04f6af0a031177bb1d65c4e35228498bea6b9284aec2f99ff78d9b80"
+    },
+    "pool.qnt": {
+      "properties": [
+        "HeldStaysOffStack",
+        "IncarnationIssuedOnce",
+        "NoMutableViewWhileHeld",
+        "Partition",
+        "ReferencesCounted",
+        "safety"
+      ],
+      "sha256": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6"
+    },
+    "prefix.qnt": {
+      "properties": [
+        "EntriesBounded",
+        "NamedIsPossible",
+        "NamedSlotHoldsItsCapture",
+        "NoStaleLoad",
+        "RefusalSubmitsNothing",
+        "safety"
+      ],
+      "sha256": "fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b"
+    },
+    "preserve.qnt": {
+      "properties": [
+        "AttemptsAgree",
+        "CutsOwned",
+        "FreeUnexposed",
+        "LossIsFaultLocal",
+        "NamedIsPossible",
+        "NoResurrection",
+        "OwnedIntact",
+        "Partition",
+        "Preserved",
+        "RecoveredInstalled",
+        "RefusalChangesNothing",
+        "Retained",
+        "Support",
+        "TenureUnique",
+        "safety"
+      ],
+      "sha256": "07c2d3d788d75ac899c35ef2689af0717e969c4c81c7d409c72f0e89f88cd233"
+    },
+    "put.qnt": {
+      "properties": [
+        "HeaderLast",
+        "PublishedClientBytes",
+        "PublishedComplete",
+        "SuccessorIsolated",
+        "WriteCustody",
+        "safety"
+      ],
+      "sha256": "5d8adebb1d89d4be443f2a8b74aec1663c4533b2c684603bb2d55d5a325f2002"
+    },
+    "read.qnt": {
+      "properties": [
+        "ChunksVerified",
+        "HeldBound",
+        "OneDone",
+        "safety"
+      ],
+      "sha256": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee"
+    },
+    "reclaim.qnt": {
+      "properties": [
+        "ReadersPrecedeReuse",
+        "ReturnsOnce",
+        "ReusedAsNext",
+        "safety"
+      ],
+      "sha256": "378441978644d7424f1a61a61bcc0f22464357f5540b83fbfa5cd0f6ffd2da3f"
+    },
+    "register.qnt": {
+      "properties": [
+        "AdmittedOnlyWhileOpen",
+        "LeakedPinStays",
+        "RefusedEntryKeepsNoNewPin",
+        "safety"
+      ],
+      "sha256": "66f5e0deb87b69bb84f7d69df3506e37f973bc922f0e1bbdefcfd1b3f7d573ea"
+    },
+    "replay.qnt": {
+      "properties": [],
+      "sha256": "dadb016a16b099c18556706c5128ee764e201e8ad5079ff9bdfaa1c7a08fc040"
+    },
+    "report.qnt": {
+      "properties": [
+        "DataLeavesShare",
+        "ReserveRetained",
+        "SnapshotOnlyAfterHealthySuccess",
+        "TickAdvances",
+        "TimedOutEstablishesNothing",
+        "safety"
+      ],
+      "sha256": "0931dc628dcc89c40336713c50eb3af7a75ef770bc81cee03485522e45d03f5f"
+    },
+    "route.qnt": {
+      "properties": [
+        "RouteMonotonic",
+        "WithdrawalOrdered",
+        "safety"
+      ],
+      "sha256": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327"
+    },
+    "saturation.qnt": {
+      "properties": [
+        "LogInductive",
+        "RefusalChangesNothing",
+        "SlotInductive",
+        "WriteMissesNamed",
+        "safety"
+      ],
+      "sha256": "162cc95fa77ed425298911511457ce96e77cf9e2f7539fb545725e2df1d83d03"
+    },
+    "session.qnt": {
+      "properties": [
+        "activationBinds",
+        "agreement",
+        "bounded",
+        "dataNamesActive",
+        "distinctEpochs",
+        "progress",
+        "safety",
+        "staleChangesNothing"
+      ],
+      "sha256": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+    },
+    "settle.qnt": {
+      "properties": [
+        "AnsweredOnce",
+        "RefusedOnlyWhileBound",
+        "WatermarkCoversAnswered",
+        "safety"
+      ],
+      "sha256": "b7a8c81265dfa78499247f76fb8a752368380cb3104d37bae57c33a28416ab10"
+    },
+    "standbys.qnt": {
+      "properties": [],
+      "sha256": "c925481a4ac32dd755e50bf0aa6e7c6094a8871fe8fd0d24c9ec246025ac3935"
+    },
+    "suffix.qnt": {
+      "properties": [
+        "HandoffCutIsExact",
+        "HistoryNotReused",
+        "InTenureCapacity",
+        "NoConflict",
+        "NoResurrection",
+        "OneOwner",
+        "RecoveredIntact",
+        "RefusalChangesNothing",
+        "ReplayReflectsCut",
+        "Retained",
+        "TransferAtCertifiedHead",
+        "TransferFollowsPublish",
+        "UncertifiedBounded",
+        "safety"
+      ],
+      "sha256": "4d4e2a5d07be73fa1f874e00543643ae5328bc6f3dfc01bd31a003fa196e51c4"
+    },
+    "tenure.qnt": {
+      "properties": [],
+      "sha256": "80ae0d840dbad32a111b6222f3e99327140426974316dffda888f89e8f55e501"
+    },
+    "visit.qnt": {
+      "properties": [
+        "BlockersHold",
+        "ChargeFollowsExtents",
+        "OneExtentPerVisit",
+        "SlotUntilLastExtent",
+        "safety"
+      ],
+      "sha256": "1b1e5947a3ff3e945185b122d13954e10cd2e5c9912107bf0320f31e14b925c7"
+    },
+    "watchdog.qnt": {
+      "properties": [
+        "ContainsAtMostOnce",
+        "DeadlineFromOwnArm",
+        "ExpiredRefusesRearm",
+        "IdleNeverContains",
+        "WorkerOutlivesDisarm",
+        "safety"
+      ],
+      "sha256": "6c2f611491d4239090bc37c44b19148354c7b03972d6bba52f25463b7e42ee6d"
+    },
+    "watermark.qnt": {
+      "properties": [
+        "MarkIsDurable",
+        "NoAdoptionBelowMark",
+        "RefusalWithdraws",
+        "WithdrawnIsSilent",
+        "safety"
+      ],
+      "sha256": "6ae80cbea4a2d6fbcdd1c702348d39e765deb85ece57ee27e73e550b5f4d764d"
+    },
+    "window.qnt": {
+      "properties": [
+        "BoundManifest",
+        "CompleteNeedsAll",
+        "ExposedIsIncomplete",
+        "InOrder",
+        "InWindow",
+        "safety"
+      ],
+      "sha256": "a451f874ba1a96a3b22a9cda2dfbeeeee9bcfa230b63fb0ef22d941700b4ced8"
+    }
+  },
+  "recorded": {
+    "commit": "89124748728a9a149164b043544583082d89f2f3",
+    "runner": "8747df080ea10438b2836b802fe1524cc37038d0",
+    "view_commit": "867c8bccc34964364258aaed343d2fd87c462c80"
+  }
+}

@@ -593,7 +593,7 @@ fn found_in(row: &Row, mut scratch: Scratch) -> Found {
         &scratch.place(row.measurement),
     );
     match outcome {
-        Ok(written) => Found::Envelope(scratch.mark_json(&envelope_text(&written))),
+        Ok(written) => Found::Envelope(scratch.mark_json(&envelope_text(&written).unwrap())),
         Err(Refusal::Sentence(sentence)) => Found::Sentence(scratch.mark(&sentence)),
         Err(Refusal::Fault(fault)) => Found::Fault(scratch.mark_fault(fault)),
     }
@@ -1403,6 +1403,37 @@ const ENVELOPE: [&str; 10] = [
 ];
 const ENVELOPED_ASAN: [&str; 2] = ["sanitizer", "runtime"];
 const ENVELOPED_QEMU: [&str; 5] = ["artifact", "host", "inputs", "executable", "initrd"];
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_verifier_credits_the_fields_the_writer_fills() {
+    let (common, domains, artifact) = crate::verify_receipts::enveloped_fields();
+    let mut common: Vec<&str> = common;
+    common.sort_unstable();
+    let mut expected = ENVELOPE;
+    expected.sort_unstable();
+    assert_eq!(common, expected);
+    let mut names: Vec<&str> = domains.iter().map(|(domain, _)| *domain).collect();
+    names.sort_unstable();
+    let mut expected = super::super::DEADLINES.map(|(domain, _)| domain.name());
+    expected.sort_unstable();
+    assert_eq!(names, expected);
+    for (domain, fields) in [
+        ("asan", ENVELOPED_ASAN.as_slice()),
+        ("qemu", ENVELOPED_QEMU.as_slice()),
+    ] {
+        let (_, found) = domains
+            .iter()
+            .find(|(named, _)| *named == domain)
+            .expect(domain);
+        let mut found = found.clone();
+        found.sort_unstable();
+        let mut expected = fields.to_vec();
+        expected.sort_unstable();
+        assert_eq!(found, expected, "{domain}");
+    }
+    assert_eq!(artifact, super::super::records::ARTIFACT_FIELDS);
+}
 
 fn sorted(value: &Value) -> String {
     json::text_sorted(value)

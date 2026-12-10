@@ -20,7 +20,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Stdio};
 
 use crate::environ::Environ;
 use crate::git::fed;
@@ -101,26 +101,32 @@ impl Done<String> {
     }
 }
 
-/// `command` builds `git FIXED -C dir ARGS` with exactly the first variable of each name of `env` and
-/// passes it to [`crate::git::ready`]. A caller sets streams alone on the returned command: an
-/// argument, a variable or a hook added behind `ready` stays out of the child's image.
+/// `started` starts `git FIXED -C dir ARGS` through [`crate::git::spawned`] with exactly the first
+/// variable of each name of `env`, the standard input `input` makes and both output streams piped.
 ///
 /// # Errors
 ///
 /// A variable's name holds `=` after its first byte, which no environment entry can carry, or
-/// [`crate::git::ready`] returns an error.
-fn command(env: &Environ, dir: &Path, args: &[&OsStr]) -> Result<Command, CallError> {
+/// [`crate::git::spawned`] returns an error.
+fn started(
+    env: &Environ,
+    dir: &Path,
+    args: &[&OsStr],
+    input: fn() -> Stdio,
+) -> Result<Child, CallError> {
     crate::environ::check(env).map_err(CallError::Start)?;
-    let mut command = crate::git::command(env, "git");
-    command
-        .args(FIXED)
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    crate::git::ready(&mut command).map_err(CallError::Start)?;
-    Ok(command)
+    let started = crate::git::spawned(env, "git", |command| {
+        command
+            .args(FIXED)
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdin(input())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    });
+    started.map_err(CallError::Start)
 }
 
 fn step(args: &[&OsStr]) -> Text {
@@ -135,10 +141,7 @@ fn step(args: &[&OsStr]) -> Text {
 ///
 /// Git cannot be started or waited for, or a stream is no UTF-8.
 pub fn text(env: &Environ, dir: &Path, args: &[&OsStr]) -> Result<Done<String>, CallError> {
-    let child = command(env, dir, args)?
-        .stdin(Stdio::inherit())
-        .spawn()
-        .map_err(CallError::Start)?;
+    let child = started(env, dir, args, Stdio::inherit)?;
     let step = step(args);
     let output = match child.wait_with_output() {
         Ok(output) => output,
@@ -176,10 +179,7 @@ pub fn text_until(
     interrupt: &Interrupt,
 ) -> Result<Done<String>, CallError> {
     interrupt.check().map_err(CallError::Interrupted)?;
-    let child = command(env, dir, args)?
-        .stdin(Stdio::inherit())
-        .spawn()
-        .map_err(CallError::Start)?;
+    let child = started(env, dir, args, Stdio::inherit)?;
     let step = step(args);
     match captured(child, interrupt).map_err(CallError::Interrupted)? {
         Ok(output) => decoded(step, output),
@@ -200,10 +200,7 @@ pub fn bytes(
     args: &[&OsStr],
     input: &[u8],
 ) -> Result<Done<Vec<u8>>, CallError> {
-    let child = command(env, dir, args)?
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(CallError::Start)?;
+    let child = started(env, dir, args, Stdio::piped)?;
     let step = step(args);
     let output = match fed(child, input) {
         Ok(output) => output,

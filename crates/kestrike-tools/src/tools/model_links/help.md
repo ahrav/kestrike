@@ -13,9 +13,9 @@ non-empty list of `{path, quote, digest?}`, or `abstraction`, the stated reason 
 site, and a `note` with the reviewer's reasoning.
 
 `check` refuses, with exit 2 and one line per breach naming the row or the action:
-- an enrolled model whose path is other than `tla/<file>`, the directory `tla/check.py` reads its
+- an enrolled model whose path is other than `tla/<file>`, the directory the TLC runner reads its
   models from, or that resolves outside the tree root, and a model that defines no `Next`;
-- an action set that differs from the union of `Case.coverage` over the cases of `tla/check.py`
+- an action set that differs from the union of `Case.coverage` over the unmodified TLC runner cases
   whose `target` is the model and that are expected to complete. The action set is every name the
   model defines at column 0 with `==`, read by the runner's `definitions`, that the body of `Next`
   names once comments, string literals and the bound part of each `\E` or `\A` quantifier are
@@ -26,18 +26,17 @@ site, and a `note` with the reviewer's reasoning.
   or `UNCHANGED`. A `\/` inside a guard also splits, so such a guard belongs in a named definition.
   A disjunct that names a definition and takes no step of its own passes whatever its branches, so
   a definition named only as a guard enters the action set; the TLC lane's coverage rule
-  (`uncovered` in `tla/check.py`) then fails its completing cases, which report no step of that
-  name;
+  then fails its completing cases, which report no step of that name;
 - an action without a row, a row for a name that is no action, a model that is not enrolled or a
   kind the model does not enroll, two rows for one name, and a row with both or neither of an anchor
   list and an abstraction text;
 - an anchor whose path is other than a tree-relative path spelled without `.`, `..` or empty parts,
   or is no file of the tree, or whose quote occurs other than once in it. A path ending in `.rs` is
   a Rust file, read as rustc reads it, with each CRLF as LF, and counted with its comments blanked by
-  `code_text` of `scripts/judge-verus.py`, so a quote that occurs only in a comment is absent and a
+  the tool's `code_text`, so a quote that occurs only in a comment is absent and a
   doc comment that repeats a header is not a second place. An occurrence in a Rust file whose span
-  holds white space alone in the judge's masked text is not counted either: `masked_literals` of the
-  same judge blanks each string and character literal behind its opening quote, and each raw
+  holds white space alone in the masked text is not counted either: the tool's `masked_literals`
+  blanks each string and character literal behind its opening quote, and each raw
   literal behind its `r`; a `b` or `c` prefix stays. So a quote found only in a
   message string is absent and a string that repeats a header is not a second place. An occurrence
   that holds the opening quote of a literal that is not raw, as a quoted whole literal does, the
@@ -53,8 +52,8 @@ site, and a `note` with the reviewer's reasoning.
   `?`, which continue the expression;
 - a digest other than the item digest, printed beside the row and the anchor. The item is the
   comment-blanked text from the quote's first character through the brace that closes the first `{`
-  after the quote, with braces inside string and character literals skipped (`masked_literals` of
-  the same judge) and each run of white space collapsed to one space. Its digest is the SHA-256 of
+  after the quote, with braces inside string and character literals skipped (the same
+  `masked_literals`) and each run of white space collapsed to one space. Its digest is the SHA-256 of
   that text's UTF-8 bytes. A move of the item inside its file, an edit inside a comment and a change
   to the white space between tokens already apart keep the digest. White space or a comment between
   two tokens that touched, and a formatter re-wrap that adds or removes a token such as a trailing
@@ -70,21 +69,24 @@ These end the check with exit 2 and one line: a root that cannot be resolved or 
 a looping link; a registry that cannot
 be read or does not match this shape; a registry that does not enroll `tla/Lifecycle.tla` for action
 rows; a model or an anchor's file that cannot be read, or not as UTF-8; a Rust file with a block
-comment that never closes; a failed load of the runner or the judge; a runner or judge whose
-functions raise or exit; a `python3` that cannot be started or fails; and a start with SIGCHLD
-ignored. Model and anchor paths must resolve inside the tree root, and a path whose resolution stops
+comment that never closes; and a model the runner refuses to parse or a case with an unknown outcome.
+Model and anchor paths must resolve inside the tree root, and a path whose resolution stops
 at a looping link counts as outside it. The tool reads
-the registry, a trusted input, at its fixed path under the root through any link; `tla/check.py` and
-`scripts/judge-verus.py` are trusted inputs, executed at their fixed
-paths under the root by one `python3 -I -B` child found on `PATH`, and the judge loads
-`scripts/judge-rc11.py` beside its own resolved file. The check's result depends on no network,
-evidence directory or clock; the tool reads the monotonic clock to bound the grace after the child's
-input ends, and a wait for an answer or for the child's exit has no bound.
+the registry, a trusted input, at its fixed path under the root through any link. The tool's compiled
+runner parses the models and supplies the cases, and the tool's compiled readers of Rust source,
+`code_text` and `masked_literals` of `crates/kestrike-tools/src/rust_text.rs`, give the two texts of
+each cited Rust file. `--root` selects the registry, the models and the cited files. Coverage agrees
+with the parser and completing cases compiled into the binary, and the rules a cited Rust file is
+read by are those of the binary as well. The pre-push hook uses the pushing checkout's binary to
+check the pushed tip's tree. The tool starts no other program.
+The check's result depends on no network, evidence directory or clock. A cited file under another
+process's write lease is opened again until the lease breaks, with no bound of the tool's own.
 
 A pass prints one line on standard output and exits 0. Each refusal and each line that ends the
 check goes to standard error behind `model-links: `. A write to either stream that fails ends the
 tool with exit 120, the usage, the help and a refusal of the arguments included. At SIGINT, SIGTERM
-or SIGHUP the tool stops the child before its next request, reaps it, prints no further line and
+or SIGHUP the tool stops the check before its next model step, before its next read of a cited Rust
+file or at its next look at a leased file, prints no further line and
 exits 128 plus the signal's number.
 
 A pass shows that at the checked tree every action of every enrolled model has one row, every quote
