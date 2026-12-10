@@ -854,6 +854,54 @@ fn made_configurations_hold_the_setting_symmetry_and_search_rules() {
         derive(&case, &format!("{once}Bound = 2\n")).unwrap_err(),
         "made: expected one setting for Bound, got 2"
     );
+    case.settings = vec![
+        ("Alias".into(), "Earlier".into()),
+        ("Alias".into(), "Later".into()),
+    ];
+    let substitution = format!("{base}CONSTANTS\nAlias <- Original\n");
+    assert_eq!(
+        derive(&case, &substitution),
+        Ok(format!("{base}CONSTANTS\nAlias <- Later\n"))
+    );
+}
+
+#[test]
+fn made_configuration_refuses_the_recorded_directive_spellings() {
+    let case = Case::new("put", "Small.cfg", "Small", "Small.tla", &[]);
+    let base = "SPECIFICATION Spec\nINVARIANT Safe\nCONSTANTS\n    Frags = {0, 1}";
+    let derive = |suffix| {
+        super::from_text(&case, format!("{base}{suffix}")).map_err(|error| match error {
+            Error::Refused(reason) => reason.to_string(),
+            other => panic!("expected a directive refusal, got {other:?}"),
+        })
+    };
+    assert_eq!(derive("\nSYMMETRY Perms\n"), Ok(format!("{base}\n")));
+    for suffix in [
+        "\n  SYMMETRY Perms\n",
+        "\nSYMMETRY\tPerms\n",
+        "\nSYMMETRY Perms",
+    ] {
+        assert_eq!(
+            derive(suffix),
+            Err(
+                "put: the configuration holds a SYMMETRY statement the case does not declare"
+                    .into()
+            ),
+            "{suffix:?}"
+        );
+    }
+    for (suffix, keyword) in [
+        ("\n  CONSTRAINTS Bound\n", "CONSTRAINTS"),
+        ("CONSTRAINT Bound\n", "CONSTRAINT"),
+    ] {
+        assert_eq!(
+            derive(suffix),
+            Err(format!(
+                "put: search pruning, a view or a deadlock override is not allowed: ['{keyword}']"
+            )),
+            "{suffix:?}"
+        );
+    }
 }
 
 /// The test treats a missing registry `properties` field as an empty list.

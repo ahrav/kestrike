@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::bind::DeviceLock;
+use crate::bind::tool_tests::errno_action;
 use crate::exact_child::{self, ExactChild, Outcome, credited, entered};
 
 const CONTROL: &str = "exact_child_tests::a_control_child";
@@ -384,12 +385,6 @@ const BY_PROCESS_ID: [libc::c_long; 6] = [
     libc::SYS_pidfd_open,
 ];
 
-/// The seccomp verdict uses the low 16 bits of `errno.unsigned_abs()` as its
-/// error number.
-fn failing(errno: libc::c_int) -> u32 {
-    libc::SECCOMP_RET_ERRNO | (errno.unsigned_abs() & libc::SECCOMP_RET_DATA)
-}
-
 /// `answered` installs a seccomp filter on the calling thread. The filter
 /// returns `verdict` for each system call in `calls` and allows every other
 /// system call.
@@ -438,9 +433,9 @@ fn signals_under_filters() {
     // The worker thread isolates the spawn-failure filters from the signal
     // legs.
     let (wait, creation) = std::thread::spawn(|| {
-        answered(&[libc::SYS_waitid], failing(libc::ECHILD));
+        answered(&[libc::SYS_waitid], errno_action(libc::ECHILD));
         let wait = failed_spawn();
-        answered(&[libc::SYS_clone3], failing(libc::EAGAIN));
+        answered(&[libc::SYS_clone3], errno_action(libc::EAGAIN));
         (wait, failed_spawn())
     })
     .join()
@@ -493,7 +488,7 @@ fn signals_under_filters() {
         "a signal through the descriptor ends each running child, and its wait reaps it"
     );
 
-    answered(&[libc::SYS_pidfd_send_signal], failing(libc::EPERM));
+    answered(&[libc::SYS_pidfd_send_signal], errno_action(libc::EPERM));
     let (_, eperm_dropped) = attempts(|| drop(eperm_drop));
     let (eperm_killed, eperm_kills) = attempts(|| eperm_kill.kill());
     let eperm_killed = eperm_killed.expect_err("a kill refused with EPERM fails");
@@ -507,7 +502,7 @@ fn signals_under_filters() {
         "a wait follows a signal refused with EPERM"
     );
 
-    answered(&[libc::SYS_pidfd_send_signal], failing(libc::ESRCH));
+    answered(&[libc::SYS_pidfd_send_signal], errno_action(libc::ESRCH));
     assert!(
         within(until, || kept.iter().all(|pid| zombie(*pid))),
         "premise: children {kept:?} end by {DEADLINE:?}"

@@ -881,7 +881,9 @@
     }
   },
   "recorded": {
+    "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
+    "python": "3.9.25",
     "runner": "8747df080ea10438b2836b802fe1524cc37038d0",
     "view_commit": "867c8bccc34964364258aaed343d2fd87c462c80"
   }

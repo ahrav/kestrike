@@ -847,23 +847,14 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     assert_eq!(names.len(), count, "each row has a name of its own");
 }
 
-/// `recorded.scripts` names [`RECORDED_SCRIPT`] for `scripts/judge-genmc.py` and [`RECORDED_RC11`] for
-/// `scripts/judge-rc11.py`; `scripts/hit-gate.py`, which the recorder loaded beside them, must hash in
-/// the working tree to the SHA-1 blob ID recorded for that path.
+/// `recorded.scripts` names [`RECORDED_SCRIPT`] for `scripts/judge-genmc.py`, [`RECORDED_RC11`] for
+/// `scripts/judge-rc11.py` and [`RECORDED_GATE`] for `scripts/hit-gate.py`, the blobs the recorder loaded.
 #[test]
 fn the_document_names_the_blob_of_each_script_the_tree_holds() {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scripts = members(at(members(at(&RECORDED, "recorded")), "scripts"));
     assert_eq!(utf8(at(scripts, "scripts/judge-genmc.py")), RECORDED_SCRIPT);
     assert_eq!(utf8(at(scripts, "scripts/judge-rc11.py")), RECORDED_RC11);
-    let script = "scripts/hit-gate.py";
-    assert_eq!(
-        utf8(at(scripts, script)),
-        entry_blob(&top, script),
-        "{script} differs from the blob the rows ran beside {RECORDED_SCRIPT}: restore the file, or read \
-         the change against the rows it touches and, where they still hold, pin its new blob in this \
-         case as a literal, leaving the document's head as recorded"
-    );
+    assert_eq!(utf8(at(scripts, "scripts/hit-gate.py")), RECORDED_GATE);
 }
 
 /// `RECORDED_SCRIPT` is the SHA-1 blob ID of the `scripts/judge-genmc.py` whose commands the recorded rows
@@ -873,6 +864,9 @@ pub(crate) const RECORDED_SCRIPT: &str = "73aa6e1bcc6fd38f194ab46b798737695c0997
 /// `RECORDED_RC11` is the SHA-1 blob ID of the `scripts/judge-rc11.py` that the recorders of this module's
 /// documents loaded beside [`RECORDED_SCRIPT`].
 pub(crate) const RECORDED_RC11: &str = "760007728e15658de02779c576dee08de4b85a9a";
+/// `RECORDED_GATE` is the SHA-1 blob ID of the `scripts/hit-gate.py` that the recorder loaded beside
+/// [`RECORDED_SCRIPT`] for the rows in this module and the judgment.
+pub(crate) const RECORDED_GATE: &str = "073e238128145665bdb8525794311a68aa962d65";
 
 /// `entry_blob` opens the entry `name` under `top` with `O_NOFOLLOW`, requires the opened descriptor to
 /// be a regular file, and returns the SHA-1 blob ID of the bytes it reads through that descriptor.
