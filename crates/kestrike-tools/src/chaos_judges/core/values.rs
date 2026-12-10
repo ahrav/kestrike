@@ -10,7 +10,6 @@ use std::fmt;
 use crate::json::{Integer, MAX_INTEGER_DIGITS, Object, Text, Value};
 use crate::python;
 use crate::text::{TryPiece, no_memory, try_format, try_text};
-use crate::tools::chaos_validate_contract::fallible;
 
 use super::{INVALID, Verdict};
 
@@ -252,7 +251,7 @@ pub fn fault(what: &str) -> Verdict {
     if what == "MemoryError: " {
         return Verdict::memory();
     }
-    match fallible(|| try_text!("judge fault: ", what)) {
+    match try_text!("judge fault: ", what) {
         Ok(detail) => Verdict::new(INVALID, detail),
         Err(error) => error.into(),
     }
@@ -264,25 +263,23 @@ pub fn fault(what: &str) -> Verdict {
 ///
 /// When [`natural`] returns `None`, `counted` returns an `INVALID` verdict that quotes `value`.
 pub fn counted(value: &Value, key: &Text, what: &Text) -> Result<Count, Verdict> {
-    fallible(|| {
-        if let Some(natural) = try_natural(value)? {
-            return Ok(natural);
-        }
-        let detail = try_text!(
-            what,
-            " records ",
-            key,
-            " as ",
-            try_shown(value)?,
-            ", which is no count"
-        )?;
-        Err(Verdict::new(INVALID, detail))
-    })
+    if let Some(natural) = try_natural(value)? {
+        return Ok(natural);
+    }
+    let detail = try_text!(
+        what,
+        " records ",
+        key,
+        " as ",
+        try_shown(value)?,
+        ", which is no count"
+    )?;
+    Err(Verdict::new(INVALID, detail))
 }
 
 /// A non-object `entry` produces an `INVALID` verdict.
 pub fn count(entry: &Value, key: &str, what: &Text) -> Result<Count, Verdict> {
-    counted(member(entry, key), &fallible(|| try_text!(key))?, what)
+    counted(member(entry, key), &try_text!(key)?, what)
 }
 
 /// `total` is the sum of `counts`. It adds the counts above 2^64 - 1 in ascending order.
@@ -345,12 +342,10 @@ impl Sum {
         if let Some(count) = self.exact() {
             return Ok(count);
         }
-        let words = fallible(|| {
-            try_format(format_args!(
-                "ValueError: Exceeds the limit ({MAX_INTEGER_DIGITS}) for integer string \
+        let words = try_format(format_args!(
+            "ValueError: Exceeds the limit ({MAX_INTEGER_DIGITS}) for integer string \
              conversion; use sys.set_int_max_str_digits() to increase the limit"
-            ))
-        })?;
+        ))?;
         Err(fault(&words))
     }
 }
