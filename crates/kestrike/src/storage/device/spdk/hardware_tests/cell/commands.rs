@@ -43,6 +43,9 @@ use crate::storage::owner_fixture::TestPlatform;
 const ORDINAL: &str = "ORDINAL";
 /// The unit variable that carries the SHA-256 of the workload snapshot `start` chose the owner by.
 const CHOSEN: &str = "WORKLOAD_SHA256";
+const WITHHELD: [&str; 3] = ["EVENT", "PEER_OPEN", "PEER_LEDGER"];
+/// `submitted` sets `NO_IOMMU` to `1` in the unit's environment when `no_iommu_allowed()` returns true.
+const NO_IOMMU: &str = "KESTRIKE_ALLOW_NO_IOMMU";
 const PASSED: [&str; 10] = [
     "RUN",
     "CYCLE",
@@ -278,18 +281,17 @@ pub(crate) fn unit_env(var: Var<'_>, ordinal: u64, workload_sha256: &str) -> Vec
     env
 }
 
-/// `kind_env` is the part of `passed`, a kind's own variables, that the unit takes behind the launch data `launch`:
-/// each pair whose name `launch` does not hold, in its order. A name is read up to its first `=`, where the service
-/// manager splits an assignment. The unit's ordinal and workload digest are therefore the ones `start` set.
-pub(crate) fn kind_env(
-    launch: &[(String, String)],
-    passed: Vec<(String, String)>,
-) -> Vec<(String, String)> {
-    let set = |name: &str| {
+pub(crate) fn kind_env(passed: Vec<(String, String)>) -> Vec<(String, String)> {
+    let owned = |name: &str| {
+        // The service manager splits an assignment at its first `=`.
         let key = name.split('=').next().unwrap_or(name);
-        launch.iter().any(|(held, _)| held == key)
+        let mut cell = PASSED.iter().chain(&WITHHELD).chain([&ORDINAL, &CHOSEN]);
+        key == NO_IOMMU || cell.any(|short| Reader::name(short) == key)
     };
-    passed.into_iter().filter(|(name, _)| !set(name)).collect()
+    passed
+        .into_iter()
+        .filter(|(name, _)| !owned(name))
+        .collect()
 }
 
 /// `chosen` holds the owner to the workload `start` chose it by: `loaded`, the SHA-256 of the bytes the owner
@@ -1841,10 +1843,9 @@ pub(crate) fn submitted(
 ) -> Result<(), Vec<String>> {
     let dir = base.state.as_path();
     let mut env = unit_env(var, ordinal, workload_sha256);
-    let kind = kind_env(&env, binder.passed());
-    env.extend(kind);
+    env.extend(kind_env(binder.passed()));
     if no_iommu_allowed() {
-        env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
+        env.push((NO_IOMMU.to_owned(), "1".to_owned()));
     }
     let unit = unit_name(base, ordinal);
     let words = cased_words(&unit, base.limit_s, &env, executable, binder.case());

@@ -3498,6 +3498,14 @@ fn state_guard_aliases_have_distinct_names_in_one_process() {
 
 struct Unlinked(std::path::PathBuf);
 
+impl Unlinked {
+    /// `removed` attempts to unlink the path exactly once, even on error.
+    fn removed(self) -> std::io::Result<()> {
+        let mut held = std::mem::ManuallyDrop::new(self);
+        std::fs::remove_file(std::mem::take(&mut held.0))
+    }
+}
+
 impl Drop for Unlinked {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
@@ -5407,8 +5415,7 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
         Ok(()) => {
             let unlinked = Unlinked(alias.clone());
             let through = ruled_by(&base(&alias.join("state")), euid());
-            std::fs::remove_file(&alias).unwrap();
-            drop(unlinked);
+            unlinked.removed().unwrap();
             let why = through.unwrap_err();
             assert!(why.contains("outside /run"), "a link under /run: {why}");
         }
@@ -9767,17 +9774,36 @@ fn launched_on<'h>(
 #[test]
 fn a_kind_s_variables_replace_no_launch_data_of_start_in_the_unit_s_environment() {
     use super::commands::{kind_env, submit_bound};
-    const TAKEN: [(&str, &str); 5] = [
+    const UNSET: [&str; 4] = [
+        "KESTRIKE_CELL_KEYS",
+        "KESTRIKE_CELL_EVENT",
+        "KESTRIKE_CELL_PEER_OPEN",
+        "KESTRIKE_CELL_PEER_LEDGER",
+    ];
+    const ALLOWANCE: &str = "KESTRIKE_ALLOW_NO_IOMMU";
+    const TAKEN: [(&str, &str); 15] = [
         ("KESTRIKE_CELL_WORKLOAD_SHA256", "kind"),
         ("KESTRIKE_CELL_ORDINAL", "9"),
         ("KESTRIKE_CELL_WORKLOAD_SHA256=kind", "tail"),
         ("KESTRIKE_CELL_STATE", "/var/lib/kind"),
+        (UNSET[0], "7"),
+        ("KESTRIKE_CELL_KEYS=7", "tail"),
+        (UNSET[1], "successor"),
+        ("KESTRIKE_CELL_EVENT=successor", "tail"),
+        (UNSET[2], "/var/lib/kind/open"),
+        ("KESTRIKE_CELL_PEER_OPEN=/var/lib/kind/open", "tail"),
+        (UNSET[3], "/var/lib/kind/ledger"),
+        ("KESTRIKE_CELL_PEER_LEDGER=/var/lib/kind/ledger", "tail"),
+        (ALLOWANCE, "1"),
+        ("KESTRIKE_ALLOW_NO_IOMMU=1", "tail"),
         ("KESTRIKE_CELL_PAIRED_A", "first"),
     ];
     let _quiet = super::binding::spawn_quiet();
     let bound = Bound::on("nvme");
     let (base, binding) = admitted_on(&bound);
     let vars = vars(&bound.state);
+    let held: Vec<_> = UNSET.iter().filter_map(|name| vars.get(*name)).collect();
+    assert!(held.is_empty(), "the starter sets none of {UNSET:?}");
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let seams = Seams {
         passed: &TAKEN,
@@ -9823,23 +9849,62 @@ fn a_kind_s_variables_replace_no_launch_data_of_start_in_the_unit_s_environment(
         (1, 1),
         "{ahead:?}"
     );
+    let allowed = usize::from(super::device::no_iommu_allowed());
+    let counted = |name: &&str| named(&format!("--setenv={name}"));
+    let words: Vec<usize> = UNSET.iter().chain([&ALLOWANCE]).map(counted).collect();
+    assert_eq!(
+        (words, whole("--setenv=KESTRIKE_ALLOW_NO_IOMMU=1")),
+        (vec![0, 0, 0, 0, allowed], allowed),
+        "the unit's words of each name that the starter leaves unset, then of the allowance, which stands once \
+         where the starter holds it: {ahead:?}"
+    );
     assert_eq!(
         whole("--setenv=KESTRIKE_CELL_PAIRED_A=first"),
         1,
         "a variable of the kind's own name: {ahead:?}"
     );
 
-    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
-    let launch = [pair("A", "1"), pair("B", "2")];
-    let passed = vec![
-        pair("C", "3"),
-        pair("A", "kind"),
-        pair("B=", "kind"),
-        pair("AB", "4"),
-        pair("", "5"),
+    const OWNED: [&str; 16] = [
+        "KESTRIKE_CELL_RUN",
+        "KESTRIKE_CELL_CYCLE",
+        "KESTRIKE_CELL_DEVICE",
+        "KESTRIKE_CELL_BYTES",
+        "KESTRIKE_CELL_STATE",
+        "KESTRIKE_CELL_LIMIT_S",
+        "KESTRIKE_CELL_WC_MANIFEST",
+        "KESTRIKE_CELL_WORKLOAD",
+        "KESTRIKE_CELL_SEED",
+        "KESTRIKE_CELL_KEYS",
+        "KESTRIKE_CELL_ORDINAL",
+        "KESTRIKE_CELL_WORKLOAD_SHA256",
+        "KESTRIKE_CELL_EVENT",
+        "KESTRIKE_CELL_PEER_OPEN",
+        "KESTRIKE_CELL_PEER_LEDGER",
+        "KESTRIKE_ALLOW_NO_IOMMU",
     ];
-    let kept = [pair("C", "3"), pair("AB", "4"), pair("", "5")];
-    assert_eq!(kind_env(&launch, passed), kept, "in the kind's order");
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    for owned in OWNED {
+        let near = [
+            pair(&format!("{owned}_X"), "1"),
+            pair(&owned[..owned.len() - 1], "2"),
+            pair(&owned.to_lowercase(), "3"),
+            pair("", "4"),
+        ];
+        let passed = vec![
+            near[0].clone(),
+            pair(owned, "kind"),
+            near[1].clone(),
+            pair(&format!("{owned}=kind"), "tail"),
+            near[2].clone(),
+            pair(&format!("{owned}="), ""),
+            near[3].clone(),
+        ];
+        assert_eq!(
+            kind_env(passed),
+            near,
+            "{owned}: the kind's other names, in the kind's order"
+        );
+    }
 }
 
 fn options(units: &Recording<'_>) -> Vec<String> {
