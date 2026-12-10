@@ -131,12 +131,115 @@ fn a_missing_model_ends_the_listing_with_the_library_s_sentence_and_exit_2() {
 }
 
 #[test]
-fn an_operand_behind_cases_ends_2_with_one_line() {
-    let listing = cases(&tree(), &["--case", "typecheck"]);
-    assert_eq!(listing.status.code(), Some(2), "{listing:?}");
-    assert!(listing.stdout.is_empty(), "{listing:?}");
+fn an_operand_of_another_form_behind_cases_ends_2_with_one_line() {
+    for operands in [
+        &["typecheck"][..],
+        &["--case"],
+        &["--fields", "--case", "typecheck"],
+        &["--case=typecheck"],
+    ] {
+        let listing = cases(&tree(), operands);
+        assert_eq!(listing.status.code(), Some(2), "{listing:?}");
+        assert!(listing.stdout.is_empty(), "{listing:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&listing.stderr),
+            "quint-check: error: cases takes no operand, --fields, or --case NAME pairs\n"
+        );
+    }
+    for (operands, line) in [
+        (
+            &["--case", "read-safety", "--case", "read-safety"][..],
+            "quint-check: error: cases names 'read-safety' twice\n",
+        ),
+        (
+            &["--case", "read-safety", "--case", "nope"],
+            "quint-check: error: unknown cases: ['nope']\n",
+        ),
+    ] {
+        let listing = cases(&tree(), operands);
+        assert_eq!(listing.status.code(), Some(2), "{listing:?}");
+        assert!(listing.stdout.is_empty(), "{listing:?}");
+        assert_eq!(String::from_utf8_lossy(&listing.stderr), line);
+    }
+}
+
+fn listed(listing: &Output) -> Vec<Value> {
+    assert_eq!(listing.status.code(), Some(0), "{listing:?}");
+    assert!(listing.stderr.is_empty(), "{listing:?}");
+    let text = std::str::from_utf8(&listing.stdout).expect("the listing is text");
+    match json::parse_unique(text) {
+        Ok(Value::Array(listed)) => listed,
+        other => panic!("the listing is an array: {other:?}"),
+    }
+}
+
+fn member<'a>(case: &'a Value, name: &str) -> &'a Value {
+    match case {
+        Value::Object(members) => members.get(name).expect("the member stands"),
+        other => panic!("a listed case is an object: {other:?}"),
+    }
+}
+
+/// `cases --fields` lists every case of the frozen listing in its order, each with empty inputs
+/// and a null module. `cases --case NAME` pairs list the named cases alone, in the runner's order,
+/// each as the frozen listing records it.
+#[test]
+fn the_fields_and_the_named_cases_hold_the_frozen_listing_s_cases() {
+    let recorded = rows("rows");
+    let fields = listed(&cases(&tree(), &["--fields"]));
+    assert_eq!(fields.len(), recorded.len());
+    for (case, row) in fields.iter().zip(&recorded) {
+        let (name, _) = pair(row);
+        assert_eq!(text(member(case, "name")), name);
+        assert_eq!(json::text(member(case, "inputs")), "{}", "{name}");
+        assert_eq!(member(case, "module"), &Value::Null, "{name}");
+    }
+    let wanted = ["read-safety", "typecheck"];
+    let named = listed(&cases(&tree(), &["--case", wanted[0], "--case", wanted[1]]));
+    let frozen: Vec<_> = recorded
+        .iter()
+        .map(pair)
+        .filter(|(name, _)| wanted.contains(name))
+        .collect();
+    assert_eq!(frozen.len(), 2);
     assert_eq!(
-        String::from_utf8_lossy(&listing.stderr),
-        "quint-check: error: cases takes no operands\n"
+        frozen[0].0, wanted[1],
+        "the runner lists the second name first"
     );
+    assert_eq!(named.len(), frozen.len());
+    for (case, (name, digest)) in named.iter().zip(frozen) {
+        assert_eq!(text(member(case, "name")), name);
+        let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
+        assert_eq!(actual, digest, "{name}");
+    }
+}
+
+/// The fields and a listing of named cases read the input texts of no case they leave out: in a
+/// checkout without `tenure.qnt`, which the inputs of the family `tenure` read, the fields list
+/// every case and a case of another family lists whole, while the whole listing and a named case
+/// of `tenure` end 2 with the library's sentence.
+#[test]
+fn a_listing_reads_the_input_texts_of_the_cases_it_holds_alone() {
+    let top = copied("tenure.qnt");
+    let place = top.0.to_str().expect("the scratch path is text");
+    let sentence = "{top}/quint/tenure.qnt: No such file or directory (os error 2)\n";
+    let fields = listed(&cases(&top.0, &["--fields"]));
+    assert_eq!(fields.len(), rows("rows").len());
+    let tenure = fields
+        .iter()
+        .find(|case| {
+            text(member(case, "family")) == "tenure" && text(member(case, "command")) == "tlc"
+        })
+        .map(|case| text(member(case, "name")))
+        .expect("the family lists a tlc case");
+    let named = listed(&cases(&top.0, &["--case", "read-safety"]));
+    assert_eq!(named.len(), 1);
+    assert_ne!(json::text(member(&named[0], "inputs")), "{}");
+    for operands in [&[][..], &["--case", tenure]] {
+        let listing = cases(&top.0, operands);
+        assert_eq!(listing.status.code(), Some(2), "{listing:?}");
+        assert!(listing.stdout.is_empty(), "{listing:?}");
+        let error = String::from_utf8_lossy(&listing.stderr);
+        assert_eq!(error.replace(place, "{top}"), sentence);
+    }
 }

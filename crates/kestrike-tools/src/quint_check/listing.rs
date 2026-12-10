@@ -1,14 +1,21 @@
-//! `quint-check cases` writes one JSON array containing every Quint case of [`DISPATCH`] in its
-//! order. Each case object holds the members of [`FIELDS`] in that order; `module` names the
-//! projection module of a join case other than its typecheck, and `null` stands for every other
-//! `module` and for an unset field.
+//! `quint-check cases` writes one JSON array of the Quint cases of [`DISPATCH`] in its order. Each
+//! case object holds the members of [`FIELDS`] in that order; `module` names the projection module
+//! of a join case other than its typecheck, and `null` stands for every other `module` and for an
+//! unset field. The operands behind `cases` select what the array holds: none lists every case
+//! with its input texts and its module, `--fields` lists every case with empty `inputs` and a null
+//! `module` and reads no input text, and `--case NAME` pairs list the named cases alone, each with
+//! its input texts and its module. Every form refuses a listing that holds a case whose family the
+//! run table leaves out.
 
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
 
+use super::command::{named, unknown};
 use super::{Case, Command, DISPATCH, Expected, InputTexts, RUN_TABLE};
 use crate::json::{self, Integer, Object, Text, Value};
+use crate::python;
 use crate::stream::emit;
 
 #[cfg(test)]
@@ -45,11 +52,52 @@ pub(crate) enum Unlisted {
     Failed(String),
 }
 
-/// `run` writes the listing to standard output and returns 0. For `Unlisted::Refused` it writes the
-/// text on standard error; for `Unlisted::Failed` it prefixes the reason with `quint-check: error:`
-/// there; both return 2. A failed write returns 120.
-pub fn run(top: &Path) -> u8 {
-    let (line, code) = match listed(top, RUN_TABLE) {
+/// The cases a listing holds and whether it reads their input texts.
+#[derive(Debug, PartialEq)]
+enum Listing<'a> {
+    /// Every case, each with its input texts and its module.
+    Whole,
+    /// Every case, each with empty inputs and a null module.
+    Fields,
+    /// The cases these names hold, each with its input texts and its module.
+    Named(Vec<&'a OsStr>),
+}
+
+const OPERANDS: &str = "cases takes no operand, --fields, or --case NAME pairs";
+
+/// `chosen` reads the operands behind `cases`: none, the one word `--fields`, or one or more
+/// `--case NAME` pairs that name each case once.
+fn chosen(operands: &[OsString]) -> Result<Listing<'_>, Unlisted> {
+    match operands {
+        [] => return Ok(Listing::Whole),
+        [fields] if fields == "--fields" => return Ok(Listing::Fields),
+        _ => {}
+    }
+    let mut names: Vec<&OsStr> = Vec::with_capacity(operands.len() / 2);
+    for pair in operands.chunks(2) {
+        let [option, name] = pair else {
+            return Err(Unlisted::Failed(OPERANDS.into()));
+        };
+        if option != "--case" {
+            return Err(Unlisted::Failed(OPERANDS.into()));
+        }
+        if names.contains(&name.as_os_str()) {
+            let name = python::repr_3_9(&Value::String(Text::from_os(name)));
+            return Err(Unlisted::Failed(format!("cases names {name} twice")));
+        }
+        names.push(name);
+    }
+    Ok(Listing::Named(names))
+}
+
+/// `run` writes the listing that `operands` select to standard output and returns 0. For
+/// `Unlisted::Refused` it writes the text on standard error; for `Unlisted::Failed`, which
+/// includes operands of another form, a name given twice and a name that no case holds, it
+/// prefixes the reason with `quint-check: error:` there; both return 2. A failed write returns
+/// 120.
+pub fn run(top: &Path, operands: &[OsString]) -> u8 {
+    let listed = chosen(operands).and_then(|listing| gathered(top, RUN_TABLE, &listing));
+    let (line, code) = match listed {
         Ok(cases) => {
             let text = json::dump(&Value::Array(cases));
             return emit(io::stdout().as_fd(), &text).map_or(120, |()| 0);
@@ -60,20 +108,35 @@ pub fn run(top: &Path) -> u8 {
     emit(io::stderr().as_fd(), &line).map_or(120, |()| code)
 }
 
-/// `listed` refuses a case whose family `run_table` leaves out, naming the case and its family.
+/// `listed` lists every case with its input texts and refuses a case whose family `run_table`
+/// leaves out, naming the case and its family.
+#[cfg(test)]
 pub(crate) fn listed(top: &Path, run_table: &[&str]) -> Result<Vec<Value>, Unlisted> {
-    gathered(top, run_table, true)
+    gathered(top, run_table, &Listing::Whole)
 }
 
 /// Lists case fields with empty inputs and a null projection module.
 pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
-    gathered(top, RUN_TABLE, false)
+    gathered(top, RUN_TABLE, &Listing::Fields)
 }
 
-fn gathered(top: &Path, run_table: &[&str], full: bool) -> Result<Vec<Value>, Unlisted> {
+/// `gathered` checks the family of every case against `run_table` in the cases' order, and reads
+/// the input texts of each case `listing` holds with them behind that case's own check.
+///
+/// # Errors
+///
+/// `gathered` returns `Unlisted::Refused` with the library's sentence for cases it cannot load
+/// and for input texts it refuses, and `Unlisted::Failed` for a name of `Listing::Named` that no
+/// case holds, for a family the run table leaves out and for a case [`case_value`] rejects.
+fn gathered(top: &Path, run_table: &[&str], listing: &Listing<'_>) -> Result<Vec<Value>, Unlisted> {
     let source = top.join("quint");
     let refused = |refusal: super::Refusal| Unlisted::Refused(refusal.to_string());
     let cases = DISPATCH.cases(&source).map_err(refused)?;
+    if let Listing::Named(names) = listing
+        && let Some(sentence) = unknown(names, &cases)
+    {
+        return Err(Unlisted::Failed(sentence));
+    }
     let mut listed = Vec::with_capacity(cases.len());
     for case in &cases {
         let f = case.fields();
@@ -84,11 +147,13 @@ fn gathered(top: &Path, run_table: &[&str], full: bool) -> Result<Vec<Value>, Un
             );
             return Err(Unlisted::Failed(reason));
         }
-        let row = if full {
-            let inputs = DISPATCH.inputs(case, &source).map_err(refused)?;
-            case_value(case, &inputs)
-        } else {
-            case_fields(case, &InputTexts::new(), None)
+        let row = match listing {
+            Listing::Fields => case_fields(case, &InputTexts::new(), None),
+            Listing::Named(names) if !names.iter().any(|name| named(case, name)) => continue,
+            Listing::Whole | Listing::Named(_) => {
+                let inputs = DISPATCH.inputs(case, &source).map_err(refused)?;
+                case_value(case, &inputs)
+            }
         };
         listed.push(row.map_err(Unlisted::Failed)?);
     }

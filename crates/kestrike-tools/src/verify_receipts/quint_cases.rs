@@ -1,11 +1,13 @@
-//! [`Runner`] lists the Quint runner's cases for one command: it starts `quint-check cases`
-//! through [`Starts::output`] under [`LISTING`] at the first judgment that reads a case, and
-//! keeps the list for the judgments behind it, since the committed runner and models stay
-//! unchanged for one command. The list holds every family the runner lists, in the runner's
-//! order.
+//! [`Runner`] reads the Quint runner's cases for one command through starts of `quint-check
+//! cases`, each through [`Starts::output`] under [`LISTING`]. The first judgment that reads a
+//! case starts `quint-check cases --fields`, which lists the fields of every family's cases in
+//! the runner's order and reads no input text; the runner keeps that list for the judgments
+//! behind it, since the committed runner and models stay unchanged for one command. A judgment
+//! that reads the texts of passing cases starts `quint-check cases` with one `--case` pair for
+//! each of them, so the runner writes the input texts of those cases alone.
 
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::num::NonZeroU32;
 
@@ -18,10 +20,14 @@ use crate::text::text;
 
 const TOOL: &str = "quint-check";
 const COMMAND: &str = "cases";
+const FIELDS: &str = "--fields";
+const CASE: &str = "--case";
 
 /// The bounds of one listing: 300 seconds and 512 MiB of cases, each with the texts it checks.
 pub(super) const LISTING: Limit = Limit::new(NonZeroU32::new(300).unwrap(), 1 << 29);
 
+/// A listed case's fields.
+#[derive(Debug, PartialEq)]
 pub(super) struct Listed {
     pub name: String,
     /// `ok` or `violation`.
@@ -29,9 +35,8 @@ pub(super) struct Listed {
     pub family: String,
     /// The case's invariant where it names one, and its temporal property otherwise.
     pub property: Option<String>,
-    /// What the case checks, for a `tlc` or `simulate` case that expects `ok` and applies no
-    /// mutation.
-    pub passing: Option<Passing>,
+    /// Whether the case is a `tlc` or `simulate` case that expects `ok` and applies no mutation.
+    pub passes: bool,
 }
 
 /// The texts a passing case checks.
@@ -90,7 +95,8 @@ fn passing(case: &Object) -> Result<Passing, Fault> {
     })
 }
 
-fn case(listed: &Value) -> Result<Listed, Fault> {
+/// `case` reads a listed case's fields, and the texts of a case that passes.
+fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
     let Value::Object(case) = listed else {
         return Err(unlisted("a case is no object"));
     };
@@ -100,27 +106,27 @@ fn case(listed: &Value) -> Result<Listed, Fault> {
     let (command, expected) = (word(case, "command")?, word(case, "expected")?);
     let checks = matches!(command.as_str(), "tlc" | "simulate") && expected == "ok";
     let invariant = optional(case, "invariant")?.filter(|name| !name.is_empty());
-    Ok(Listed {
+    let fields = Listed {
         name: word(case, "name")?,
         family: word(case, "family")?,
         property: invariant.or(optional(case, "temporal")?),
-        passing: (checks && mutations.is_empty())
-            .then(|| passing(case))
-            .transpose()?,
+        passes: checks && mutations.is_empty(),
         expected,
-    })
+    };
+    let texts = fields.passes.then(|| passing(case)).transpose()?;
+    Ok((fields, texts))
 }
 
-/// `listed` starts `quint-check cases` under [`LISTING`] and reads its output as UTF-8 and as
-/// strict JSON: one array of case objects.
+/// `listed` starts `quint-check` with `words` under [`LISTING`] and reads its output as UTF-8 and
+/// as strict JSON: one array of case objects.
 ///
 /// # Errors
 ///
 /// `listed` returns a `Crash` fault: the crash of [`Starts::output`], or `quint-check cases
 /// printed no list of cases: <reason>` for any other output and for a case that lacks a member
 /// the verifier reads or holds it as another kind.
-fn listed(starts: &Starts) -> Result<Vec<Listed>, Fault> {
-    let printed = starts.output(TOOL, &[OsString::from(COMMAND)], LISTING, &[])?;
+fn listed(starts: &Starts, words: &[OsString]) -> Result<Vec<(Listed, Option<Passing>)>, Fault> {
+    let printed = starts.output(TOOL, words, LISTING, &[])?;
     let text = str::from_utf8(&printed).map_err(|error| unlisted(&error.to_string()))?;
     let Value::Array(cases) = strict_json(text).map_err(|reason| unlisted(&reason))? else {
         return Err(unlisted("it holds no JSON array"));
@@ -128,8 +134,8 @@ fn listed(starts: &Starts) -> Result<Vec<Listed>, Fault> {
     cases.iter().map(case).collect()
 }
 
-/// The Quint runner's cases for one command, listed once by the first call of [`Runner::cases`]
-/// that succeeds.
+/// The Quint runner's cases for one command: the fields of every case, listed once by the first
+/// call of [`Runner::cases`] that succeeds, and the texts of the cases [`Runner::passing`] names.
 pub(super) struct Runner {
     starts: Starts,
     cases: OnceCell<Vec<Listed>>,
@@ -143,15 +149,56 @@ impl Runner {
         }
     }
 
+    /// `cases` returns the fields of every case the runner lists, in the runner's order.
+    ///
     /// # Errors
     ///
     /// `cases` returns the fault of [`listed`].
     pub(super) fn cases(&self) -> Result<&[Listed], Fault> {
         if self.cases.get().is_none() {
-            let listed = listed(&self.starts)?;
-            let _ = self.cases.set(listed);
+            let listed = listed(&self.starts, &[COMMAND.into(), FIELDS.into()])?;
+            let fields = listed.into_iter().map(|(fields, _)| fields).collect();
+            let _ = self.cases.set(fields);
         }
         Ok(self.cases.get().map_or(&[], Vec::as_slice))
+    }
+
+    /// `passing` returns the texts of each case of `chosen`, in the order of `chosen`, from one
+    /// start that names each of those cases once. `chosen` holds cases of [`Runner::cases`] that
+    /// pass, in the runner's order, and an empty `chosen` starts nothing.
+    ///
+    /// # Errors
+    ///
+    /// `passing` returns the fault of [`listed`], and `quint-check cases printed no list of
+    /// cases: <reason>` for a listing that holds a case under a name `chosen` lacks and for one
+    /// whose passing cases are other cases than `chosen`, by any field.
+    pub(super) fn passing(&self, chosen: &[&Listed]) -> Result<Vec<Passing>, Fault> {
+        if chosen.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut words = vec![OsString::from(COMMAND)];
+        let mut named = HashSet::new();
+        for case in chosen {
+            if named.insert(case.name.as_str()) {
+                words.extend([OsString::from(CASE), OsString::from(&case.name)]);
+            }
+        }
+        let listed = listed(&self.starts, &words)?;
+        if let Some((other, _)) = listed
+            .iter()
+            .find(|(case, _)| !named.contains(case.name.as_str()))
+        {
+            let reason = format!("it lists the case {}, which no --case names", other.name);
+            return Err(unlisted(&reason));
+        }
+        let (cases, texts): (Vec<Listed>, Vec<Passing>) = listed
+            .into_iter()
+            .filter_map(|(case, texts)| Some((case, texts?)))
+            .unzip();
+        if !cases.iter().eq(chosen.iter().copied()) {
+            return Err(unlisted("its passing cases differ from the cases named"));
+        }
+        Ok(texts)
     }
 
     /// `outcomes` maps each case's name to `<expected> <property>`, with `None` for a case that
