@@ -399,7 +399,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         "head_form",
         "forward_single_reach",
     ];
-    const MACROS: [&str; 2] = ["head_form", "forward_single_reach"];
+    const MACROS: [&str; 3] = ["head_form", "forward_single_reach", "refusal_cases"];
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/storage/device/spdk/hardware_tests/cell");
     let mut named = std::collections::BTreeSet::new();
@@ -481,8 +481,8 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert_eq!(forward_of(include_str!("binding.rs")), expected);
     assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
-        assert_eq!(source.matches("macro_rules!").count(), 2);
-        for name in ["forward_single_reach", "head_form"] {
+        assert_eq!(source.matches("macro_rules!").count(), 3);
+        for name in ["forward_single_reach", "head_form", "refusal_cases"] {
             assert_eq!(
                 source.matches(&format!("macro_rules! {name} {{")).count(),
                 1
@@ -497,6 +497,7 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
 const ADAPTER: &str = "adapter";
 const ATTACH: &str = "attach";
 const FORWARD: &str = "forward";
+const REFUSAL: &str = "refusal";
 const VERDICT: &str = "verdict";
 const SOAK: &str = "soak";
 
@@ -561,8 +562,8 @@ const SOAK_START: &str = concat!(
     "}\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `soak` covers the soak items the start commit lacks and the head form's macro.
-const REPLACEMENTS: [(&str, &str, &str); 39] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal.
+const REPLACEMENTS: [(&str, &str, &str); 40] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -758,6 +759,18 @@ const REPLACEMENTS: [(&str, &str, &str); 39] = [
             "}\n",
         ),
         "",
+    ),
+    (
+        REFUSAL,
+        concat!(
+            "    ($($case:item)*) => {\n",
+            "        $(\n",
+            "            #[cfg(debug_assertions)]\n",
+            "            $case\n",
+            "        )*\n",
+            "    };\n",
+        ),
+        "    ($($case:item)*) => {};\n",
     ),
     (
         ADAPTER,
@@ -1496,6 +1509,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "adapted",
             "listing",
             "reads",
+            "unarmed",
             "plain",
             "regular",
             "undo",
@@ -1508,6 +1522,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "bound",
             "clean",
             "reads",
+            "unarmed",
             "plain",
             "regular",
             "undo",
@@ -2365,9 +2380,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
                 "a function of another name in the opening form",
                 "\ncargo() {\n  true\n}\nlane=\"$(",
                 if first {
-                    "the block defines the functions [\"built\", \"units\", \"compiler\", \"bound\", \"clean\", \"overlaid\", \"packages\", \"adapted\", \"listing\", \"reads\", \"plain\", \"regular\", \"undo\", \"configured\", \"cargo\"]"
+                    "the block defines the functions [\"built\", \"units\", \"compiler\", \"bound\", \"clean\", \"overlaid\", \"packages\", \"adapted\", \"listing\", \"reads\", \"unarmed\", \"plain\", \"regular\", \"undo\", \"configured\", \"cargo\"]"
                 } else {
-                    "the block defines the functions [\"built\", \"units\", \"compiler\", \"bound\", \"clean\", \"reads\", \"plain\", \"regular\", \"undo\", \"depends\", \"locked\", \"configured\", \"cargo\"]"
+                    "the block defines the functions [\"built\", \"units\", \"compiler\", \"bound\", \"clean\", \"reads\", \"unarmed\", \"plain\", \"regular\", \"undo\", \"depends\", \"locked\", \"configured\", \"cargo\"]"
                 },
             ),
         ] {
@@ -5935,6 +5950,98 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         "each tracked .cargo/config.toml beside an ignored file that stands"
     );
     assert!(repo.join(".cargo/extra.toml").is_file());
+}
+
+#[test]
+fn each_block_of_the_recipe_lists_its_release_executable_and_its_measure_copy_for_the_cases_that_arm_the_refusal()
+ {
+    let [first, later] = blocks();
+    let body = function(first, "unarmed");
+    assert_eq!(body, function(later, "unarmed"));
+    assert_eq!(body.lines().count(), 8);
+    for (block, units) in [(first, UNITS), (later, "")] {
+        let lines = commands(block);
+        let calls: Vec<usize> = (0..lines.len())
+            .filter(|&at| lines[at].starts_with("unarmed "))
+            .collect();
+        let [release, copy] = calls.as_slice() else {
+            panic!("{} calls of unarmed", calls.len());
+        };
+        let around = |at: usize| (lines[at - 1], lines[at], lines[at + 1]);
+        let run = format!("{units}cargo test --locked -p kestrike --lib --release -- \\");
+        assert_eq!(
+            around(*release),
+            (
+                r#"held="$(sha256sum "$release")""#,
+                r#"unarmed "$release""#,
+                run.as_str()
+            )
+        );
+        assert_eq!(lines[*release + 2], RUN_TAIL);
+        assert_eq!(
+            around(*copy),
+            (
+                r#"chmod 0755 "$staged""#,
+                r#"unarmed "$staged""#,
+                r#"reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'"#
+            )
+        );
+    }
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let allocator =
+        "an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it";
+    let cell = "a_flush_whose_key_reservation_is_refused_writes_its_rows_once_and_its_phase_closes_with_no_compared_sum";
+    let defined = |source: &str, name: &str| source.matches(&format!("fn {name}()")).count();
+    let instrument = include_str!("../../../../../instrument.rs");
+    assert_eq!(defined(instrument, allocator), usize::from(head_form));
+    assert_eq!(defined(include_str!("measure_tests.rs"), cell), 1);
+    for name in [allocator, cell] {
+        assert_eq!(body.matches(&format!("-e '{name}'")).count(), 1, "{name}");
+    }
+    assert_eq!(body.matches(" -e '").count(), 2);
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let measure = "storage::device::spdk::hardware_tests::cell::measure::measure: test";
+    let other = "storage::device::spdk::hardware_tests::cell::commands::check: test";
+    let listed = |lines: &[&str], code: u8| {
+        let rows: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        format!(
+            "#!/bin/sh\ntest \"$1\" = --list || exit 9\ncat <<'ROWS'\n{rows}ROWS\nexit {code}\n"
+        )
+    };
+    let armed = format!("instrument::tests::{allocator}: test");
+    let flushed =
+        format!("storage::device::spdk::hardware_tests::cell::measure_tests::{cell}: test");
+    let script = [
+        "set -e -o pipefail\n",
+        body,
+        "unarmed ./listed\necho reached\n",
+    ]
+    .concat();
+    for (row, lines, code, passes) in [
+        (
+            "the measure's entry beside another case",
+            vec![other, measure],
+            0,
+            true,
+        ),
+        (
+            "the allocator's arming case",
+            vec![measure, &armed],
+            0,
+            false,
+        ),
+        ("the cell's arming case", vec![&flushed, measure], 0, false),
+        ("no entry of the measure", vec![other], 0, false),
+        ("an empty listing", vec![], 0, false),
+        ("a listing that fails", vec![other, measure], 2, false),
+    ] {
+        executable(&dir.join("listed"), &listed(&lines, code));
+        let (ended, output) = ran(dir, &script, &[]);
+        assert_eq!(ended == Some(0), passes, "{row}: {output}");
+        assert_eq!(output.contains("reached"), passes, "{row}: {output}");
+    }
 }
 
 #[test]
