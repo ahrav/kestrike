@@ -35,6 +35,10 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 /// A caller's filter that reports the write to standard error blocks the
 /// failed install at that write.
 ///
+/// The allocator can call `brk` while `install` reads
+/// `/proc/thread-self/status` under `filter`. A caller's filter that reports
+/// `brk` blocks `install` at that call.
+///
 /// # Panics
 ///
 /// When `flags` is neither 0 nor `SECCOMP_FILTER_FLAG_NEW_LISTENER`; when
