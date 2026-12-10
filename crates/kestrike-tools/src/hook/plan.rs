@@ -4,7 +4,7 @@
 //! It also keeps the base that each tip's admission names, which [`Plan::line`] reads for a line whose
 //! checks hold `Check::Admit`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 
@@ -46,6 +46,7 @@ pub struct Plan {
     probe: Probe,
     tracked: Vec<OsString>,
     remote: bool,
+    comparisons: HashMap<(Text, Check), Vec<Comparison>>,
     planned: Vec<(Text, Vec<Check>, Option<Text>)>,
     scans: Vec<(Text, Text)>,
     guarded: Vec<Text>,
@@ -55,12 +56,21 @@ pub struct Plan {
     sent_once: HashSet<Text>,
 }
 
+/// The destination ref and commit against which one selected chaos check runs.
+#[derive(Clone, Debug)]
+pub struct Comparison {
+    pub reference: Text,
+    pub base: Option<Text>,
+    pub new_ref: bool,
+}
+
 impl fmt::Debug for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Plan")
             .field("tracked", &self.tracked)
             .field("remote", &self.remote)
             .field("planned", &self.planned)
+            .field("comparisons", &self.comparisons)
             .field("scans", &self.scans)
             .field("guarded", &self.guarded)
             .field("pushed", &self.pushed)
@@ -101,6 +111,7 @@ impl Plan {
             probe,
             tracked,
             remote,
+            comparisons: HashMap::new(),
             planned: Vec::new(),
             scans: Vec::new(),
             guarded: Vec::new(),
@@ -148,6 +159,14 @@ impl Plan {
                 (tip, ordered)
             })
             .collect()
+    }
+
+    /// Each ref line that selected `check` for `tip`, in push order. A new ref names the
+    /// merge base with `refs/remotes/origin/main`; an absent merge base leaves it unknown.
+    pub fn comparisons(&self, tip: &Text, check: Check) -> &[Comparison] {
+        self.comparisons
+            .get(&(tip.clone(), check))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// `admission_base` returns the base that the admission of `tip` names, as the first line of `tip`
@@ -220,7 +239,7 @@ impl Plan {
         let reads = self.reads();
         let base = comparison_base(reads, &local, &remote)?;
         let (ledger, frozen) = contract_paths(reads, &local)?;
-        let (checks, guard) = match &base {
+        let (mut checks, guard) = match &base {
             None => {
                 let registry = holds(reads, &local, LINKS_REGISTRY)?;
                 note(Skipped(local.clone()));
@@ -246,6 +265,15 @@ impl Plan {
                 (checks, chaos_change(&paths))
             }
         };
+        if !null_id(&remote) && base.as_ref() != Some(&remote) {
+            // The fallback diff cannot exclude a change to a chaos input at the missing remote tip.
+            if ledger && !checks.contains(&Check::Contract) {
+                checks.push(Check::Contract);
+            }
+            if !checks.contains(&Check::Judges) && holds_check(reads, &local, Check::Judges)? {
+                checks.push(Check::Judges);
+            }
+        }
         let mut admitted = if checks.contains(&Check::Admit) {
             admission_base(reads, &local)?
         } else {
@@ -262,6 +290,30 @@ impl Plan {
             self.remote,
             &self.sent_once,
         )?;
+        let paired: Vec<_> = checks
+            .iter()
+            .copied()
+            .filter(|check| matches!(check, Check::Contract | Check::Judges))
+            .collect();
+        if !paired.is_empty() {
+            let new_ref = null_id(&remote);
+            let old = if new_ref {
+                base.clone()
+            } else {
+                Some(remote.clone())
+            };
+            let reference = Text::from_os(line).split()[2].clone();
+            for check in paired {
+                self.comparisons
+                    .entry((local.clone(), check))
+                    .or_default()
+                    .push(Comparison {
+                        reference: reference.clone(),
+                        base: old.clone(),
+                        new_ref,
+                    });
+            }
+        }
         if let Some(base) = base {
             let pair = (base, local.clone());
             if !self.scans.contains(&pair) {

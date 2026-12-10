@@ -3790,16 +3790,32 @@ job runs them until then.
 
 The contract check starts as the tip's own launcher, `bash scripts/tool.sh
 chaos-validate-contract ...` in the tip's worktree, so the tip's own validator
-judges the tip's contract; a push that changes `chaos/` builds the tip's tools
-in the worktree once for each tip. The test selection's check, the receipt
+judges the tip's contract. The launcher builds cold in the tip worktree's own
+`target/tools`. The contract row takes no shared target lock on its own. If any
+selected row for that tip uses the shared target, the hook holds the lock
+through all its rows and their cleanup.
+
+For each ref that selects either chaos row, the hook runs the same command in
+a detached checkout of its base with a separate build target. For an updated
+ref the base is the reported remote commit; a new ref uses its merge base
+with `refs/remotes/origin/main`. The validator prints `row: rule: detail`;
+the comparison keeps the ledger path, row, rule and full detail. The judges'
+comparison keeps failing case names from a completed libtest summary whose
+counts match its named outcomes. A new finding or failing case refuses the
+push. A missing base, failed checkout or build, or unreadable, ambiguous or
+incomplete result also refuses it. An unavailable old tip cannot be replaced by
+`origin/main` for either comparison.
+
+The test selection's check, the receipt
 replay, the links check and the Verus reconciliation start as the hook's own
 image, as `/proc/self/exe <worktree> select-tests check`,
 `/proc/self/exe <worktree> chaos-receipt-replay`,
 `/proc/self/exe <worktree> model-links check` and
 `/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges start as
-that running image with `.` and the ledger row's judge words. Each check starts with the
-push's environment, the tool's three streams and the worktree as its working
-directory.
+that running image with `.` and the ledger row's judge words. Checks run in the
+worktree with the push's environment and the build settings described above.
+The hook captures standard output for the two comparisons; other checks inherit
+all three standard streams.
 
 Before the worktree checks, the tool guards the chaos records: the receipts
 (each `.json` path under `chaos/receipts/` or `chaos/tests/receipts/`) and the

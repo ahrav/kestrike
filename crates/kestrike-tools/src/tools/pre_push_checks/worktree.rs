@@ -87,7 +87,7 @@ use std::thread;
 
 use crate::environ::Environ;
 use crate::git::{self, GitError};
-use crate::hook::{Check, LAUNCHER, TOOLS_TARGET, argument, short};
+use crate::hook::{Check, LAUNCHER, Plan, TOOLS_TARGET, argument, short};
 use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid};
 use crate::text::{Text, strip_str};
 
@@ -95,6 +95,9 @@ use super::cancel::{self, Lingering, Unwaited};
 use super::lock::{self, Held, Unheld};
 use super::place::{self, Place};
 use super::{Exit, NAME, fail, failed, say, shown};
+
+#[path = "comparison.rs"]
+mod comparison;
 
 const PREFIX: &str = "kestrike-pre-push-";
 /// The link that names the image this process runs, also after a build has replaced the file at the
@@ -192,8 +195,9 @@ pub(super) enum Ended {
 /// followed by `: ` and the sentence of [`advice`] where the check has one; a row refused before its
 /// `cargo` starts gives its command, `: ` and the refusal's reason.
 /// Each check starts in `environ` with the worktree as its working directory and
-/// the tool's three streams, leading a process group of its own, and fails on any status but 0.
-/// Where `base` is `Some`, `--base` and that commit follow the words of `Check::Admit`.
+/// its own process group. Contract and judge rows capture standard output and compare it with
+/// each selecting ref's base. Other rows use the tool's three streams and fail on nonzero exit.
+/// For an admission with a planned base, `--base` and that commit follow its command.
 ///
 /// When any check satisfies `placed(*check, linux)`, `run_checks` calls `row_lock` for
 /// `top.join(TOOLS_TARGET)` before creating the worktree directory. If `row_lock` succeeds,
@@ -218,12 +222,12 @@ pub(super) enum Ended {
 /// where the directory cannot be made or removed, if starting or waiting for a check or for
 /// `git worktree add` fails, or if Git fails to start for `git worktree remove`.
 pub(super) fn run_checks(
-    environ: &Environ,
+    plan: &Plan,
     top: &Path,
     tip: &Text,
     checks: &[Check],
-    base: Option<&Text>,
 ) -> Result<Vec<String>, Exit> {
+    let environ = plan.environ();
     let refused = |error: Unusable| match cancel::check() {
         Ok(()) => error.exit(),
         Err(code) => code,
@@ -234,8 +238,13 @@ pub(super) fn run_checks(
         cleared(ran, tree, tip, say, remove, clear, end)
     };
     if !checks.iter().any(|check| placed(*check, linux)) {
-        let tree = make_tree(None).map_err(refused)?;
-        let ran = checks_in(environ, top, &tree, tip, checks, base, None);
+        let parent = checks
+            .contains(&Check::Contract)
+            .then(|| own(top))
+            .transpose()
+            .map_err(refused)?;
+        let tree = make_tree(parent.as_deref()).map_err(refused)?;
+        let ran = checks_in(plan, top, &tree, tip, checks, None);
         return cleanup(&tree, ran, &|| ());
     }
     let parent = own(top).map_err(refused)?;
@@ -247,7 +256,7 @@ pub(super) fn run_checks(
         groups: Vec::new(),
     };
     let made = make_tree(Some(&parent)).map_err(refused).map(|tree| {
-        let ran = checks_in(environ, top, &tree, tip, checks, base, Some(&mut unit));
+        let ran = checks_in(plan, top, &tree, tip, checks, Some(&mut unit));
         (tree, ran)
     });
     let Unit {
@@ -533,22 +542,22 @@ pub(super) fn cleared(
 /// A row with `tools_target` keeps its build in [`TOOLS_TARGET`] under `top`, past the worktree's
 /// removal, with Cargo's cache of rustc's answers disabled.
 fn checks_in(
-    environ: &Environ,
+    plan: &Plan,
     top: &Path,
     tree: &Path,
     tip: &Text,
     checks: &[Check],
-    base: Option<&Text>,
     mut unit: Option<&mut Unit<'_>>,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
+    let environ = plan.environ();
     add(environ, tree, tip)?;
     let mut failures = Vec::new();
     for check in checks {
         cancel::check().map_err(Ended::Cancelled)?;
         let row = check.row();
         let argv = row.argv;
-        let based: Vec<OsString> = match base {
+        let based: Vec<OsString> = match plan.admission_base(tip) {
             Some(base) if *check == Check::Admit => vec![BASE_OPTION.into(), argument(base)],
             _ => Vec::new(),
         };
@@ -577,7 +586,15 @@ fn checks_in(
         } else {
             None
         };
-        let set = |started: &mut Command| {
+        let paired = matches!(check, Check::Contract | Check::Judges);
+        let output = paired
+            .then(|| comparison::capture(tree))
+            .transpose()
+            .map_err(|error| Ended::Fault(format!("{command}: {error}")))?;
+        let set = |started: &mut Command| -> io::Result<()> {
+            if let Some(file) = &output {
+                started.stdout(file.try_clone()?);
+            }
             if row.image {
                 started.arg(tree);
             }
@@ -586,19 +603,25 @@ fn checks_in(
                 .args(&based)
                 .current_dir(tree)
                 .process_group(0);
+            Ok(())
         };
-        let passed = match unit {
+        let code = match unit {
             None if row.tools_target => {
                 unreachable!("run_checks takes the lock for each tip whose row placed holds for")
             }
             None => {
-                let started = git::spawned(environ, program, |check| {
-                    set(check);
-                    Ok(())
-                });
+                if paired && let Err(reason) = private_build(top, tree, tip)? {
+                    failures.push(format!("{command}: {reason}"));
+                    continue;
+                }
+                let started = git::spawned(environ, program, &set);
                 let mut child =
                     started.map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
-                cancel::wait(&mut child, || true).map(|status| status.success())
+                if paired {
+                    cancel::comparison(&mut child).map(Some)
+                } else {
+                    cancel::wait(&mut child, || true).map(|status| status.code())
+                }
             }
             Some(unit) => {
                 let held = match unit.lock {
@@ -630,7 +653,7 @@ fn checks_in(
                 let mut started = Command::new(program);
                 started.env_clear();
                 crate::environ::give(&mut started, environ);
-                set(&mut started);
+                set(&mut started).map_err(|error| Ended::Fault(format!("{command}: {error}")))?;
                 started
                     .env("CARGO_TARGET_DIR", place.build())
                     .env("CARGO_BUILD_BUILD_DIR", place.build())
@@ -640,10 +663,52 @@ fn checks_in(
                     .spawn(started, true)
                     .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
                 let locked = place.build().join(LOCK);
-                tracked(&mut unit.groups, leader, locked, cancel::kept)
+                if paired {
+                    let mut leader = leader;
+                    let code = cancel::comparison(&mut leader).map(Some);
+                    unit.groups.push((leader, locked));
+                    code
+                } else {
+                    tracked(&mut unit.groups, leader, locked, cancel::kept)
+                        .map(|passed| Some(i32::from(!passed)))
+                }
             }
         };
-        if !passed.map_err(|unwaited| ended(program, unwaited))? {
+        let code = code.map_err(|unwaited| ended(program, unwaited))?;
+        if let Some(file) = output {
+            let records = match comparison::records(*check, file, code) {
+                Ok(records) => records,
+                Err(error) => {
+                    failures.push(format!("{command}: tip {}: {error}", short(tip)));
+                    continue;
+                }
+            };
+            for pair in plan.comparisons(tip, *check) {
+                let source = if pair.new_ref {
+                    "new ref, origin/main merge base"
+                } else {
+                    "remote base"
+                };
+                let Some(base) = &pair.base else {
+                    failures.push(format!(
+                        "{command}: {}: {source} unavailable",
+                        pair.reference
+                    ));
+                    continue;
+                };
+                let label = format!("{command}: {}: {source} {}", pair.reference, short(base));
+                say(&format!("pre-push: {}: {label}", short(tip))).map_err(Ended::Stream)?;
+                failures.extend(base_results(
+                    plan.environ(),
+                    top,
+                    tree,
+                    base,
+                    *check,
+                    &records,
+                    &label,
+                )?);
+            }
+        } else if code != Some(0) {
             failures.push(match advice(*check) {
                 Some(advice) => format!("{command}: {advice}"),
                 None => command,
@@ -651,6 +716,96 @@ fn checks_in(
         }
     }
     Ok(failures)
+}
+
+/// The launcher and the base Cargo run both build in a private worktree. Only a fresh target
+/// directory can establish that the arm started from its own sources.
+fn private_build(top: &Path, tree: &Path, revision: &Text) -> Result<Result<(), String>, Ended> {
+    let target = tree.join(TOOLS_TARGET);
+    match fs::create_dir(tree.join("target")) {
+        Ok(()) => (),
+        Err(error) => return Ok(Err(format!("cannot create an isolated target: {error}"))),
+    }
+    fs::create_dir(&target).map_err(|e| Ended::Fault(format!("{}: {e}", shown(&target))))?;
+    let place = Place::read(top, tree, &target)
+        .map_err(|e| Ended::Fault(format!("{}: {}", shown(e.path()), e.error())))?;
+    if let Some(reason) = refusal(&place, tree, &target, host_reading())? {
+        return Ok(Err(reason));
+    }
+    configured(&place, tree, revision)?;
+    Ok(Ok(()))
+}
+
+fn base_results(
+    environ: &Environ,
+    top: &Path,
+    tip_tree: &Path,
+    base: &Text,
+    check: Check,
+    tip: &std::collections::BTreeSet<comparison::Record>,
+    label: &str,
+) -> Result<Vec<String>, Ended> {
+    cancel::check().map_err(Ended::Cancelled)?;
+    let tree = make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
+    let run = || {
+        match add(environ, &tree, base) {
+            Err(Ended::Git(error)) => {
+                return Ok(vec![format!("{label}: checkout failed: {error}")]);
+            }
+            added => added?,
+        }
+        if let Err(reason) = private_build(top, &tree, base)? {
+            return Ok(vec![format!("{label}: {reason}")]);
+        }
+        let file = comparison::capture(&tree)
+            .map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
+        let argv = check.row().argv;
+        let started = git::spawned(environ, argv[0], |cmd| {
+            cmd.args(&argv[1..])
+                .current_dir(&tree)
+                .process_group(0)
+                .stdout(file.try_clone()?);
+            if check == Check::Judges {
+                let target = tree.join(TOOLS_TARGET);
+                cmd.env("CARGO_TARGET_DIR", &target)
+                    .env("CARGO_BUILD_BUILD_DIR", &target)
+                    .env("CARGO_CACHE_RUSTC_INFO", "0");
+            }
+            Ok(())
+        });
+        let mut child = started.map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
+        let code = cancel::comparison(&mut child).map_err(|why| ended(label, why))?;
+        let failures = match comparison::records(check, file, Some(code)) {
+            Ok(records) => {
+                let kind = if check == Check::Contract {
+                    "findings"
+                } else {
+                    "failing cases"
+                };
+                say(&format!(
+                    "pre-push: {label}: {kind}: tip {}, base {}",
+                    tip.len(),
+                    records.len()
+                ))
+                .map_err(Ended::Stream)?;
+                tip.difference(&records)
+                    .map(|record| format!("{label}: new: {record}"))
+                    .collect()
+            }
+            Err(error) => vec![format!("{label}: {error}")],
+        };
+        Ok(failures)
+    };
+    cleared(
+        run(),
+        &tree,
+        base,
+        say,
+        || remove(environ, &tree),
+        || fs::remove_dir_all(&tree),
+        || (),
+    )
+    .map_err(Ended::Stream)
 }
 
 fn configured(place: &Place, tree: &Path, tip: &Text) -> Result<(), Ended> {

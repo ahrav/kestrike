@@ -3300,7 +3300,7 @@ fn the_tool_s_directory_is_used_only_as_the_user_s_own_directory_that_no_one_els
 }
 
 #[test]
-fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host() {
+fn a_tip_takes_the_shared_lock_only_for_a_shared_target_row_that_runs_on_this_host() {
     for row in ORDER {
         let cargo = matches!(
             row.check,
@@ -3310,11 +3310,9 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
                 | Check::LinksSelfTest
                 | Check::TlaCheck
                 | Check::Judges
-                | Check::Contract
         );
-        let anywhere = row.check == Check::Contract;
         assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
-        assert_eq!(placed(row.check, false), anywhere, "{:?}", row.check);
+        assert!(!placed(row.check, false), "{:?}", row.check);
     }
 }
 

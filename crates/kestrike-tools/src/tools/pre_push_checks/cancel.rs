@@ -295,6 +295,11 @@ fn ended(child: &Child) -> io::Result<bool> {
 /// neither blocks nor reaps. A poll that a signal interrupts reads as a child that runs, so the
 /// caller reads its deadline before the next poll.
 fn state(child: &Child) -> io::Result<Option<bool>> {
+    Ok(status(child)?.map(|code| code == 0))
+}
+
+/// The exit code or negated signal of a waitable leader. The probe preserves its process ID.
+fn status(child: &Child) -> io::Result<Option<i32>> {
     let pid = libc::id_t::from(child.id());
     // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call; `waitid` writes it only where a
     // child changed state, so a zero `si_signo` reads as no change.
@@ -314,7 +319,11 @@ fn state(child: &Child) -> io::Result<Option<bool>> {
         }
         // SAFETY: `waitid` filled `info` for a child that ended, so its status field is set.
         let status = unsafe { info.si_status() };
-        return Ok(Some(info.si_code == libc::CLD_EXITED && status == 0));
+        return Ok(Some(if info.si_code == libc::CLD_EXITED {
+            status
+        } else {
+            -status
+        }));
     }
     let error = io::Error::last_os_error();
     if error.kind() == io::ErrorKind::Interrupted {
@@ -344,6 +353,14 @@ fn terminal(code: libc::c_int) -> bool {
 /// `killpg` fails otherwise, or the kill or the reap of the leader fails; the first error is returned.
 pub(super) fn stop(child: &mut Child, exited: bool) -> io::Result<()> {
     halt(child, exited, killed, |child| child.wait().map(drop))
+}
+
+/// Reads a comparison leader's exit while its PID is reserved, then calls [`stop`] on
+/// that leader and its group before returning the exit code or negated signal.
+pub(super) fn comparison(child: &mut Child) -> Result<i32, Unwaited> {
+    let code = watched(child, status, || true, stop)?;
+    stop(child, true).map_err(|error| Unwaited::Unstopped(1, error))?;
+    Ok(code)
 }
 
 fn signal_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {

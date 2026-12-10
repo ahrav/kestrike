@@ -97,7 +97,7 @@ block device.
   `crates/campaign-supervisor/src/protocol/summary.rs`, also run
   `cargo test -p kestrike-tools --lib -- chaos_`, the cases of the chaos
   libraries, which hold the judges' copies of the supervisor's tables to those
-  four files. The hook runs those cases on Linux alone.
+  four files. For each pushed ref the hook compares validator findings and failing chaos case names with the ref’s base (the origin/main merge base for a new ref), refusing new failures and incomplete comparisons; the cases run on Linux alone.
   With `git config --local core.hooksPath .githooks`, the pre-push hook runs
   each of them on the pushed tips that need it; no CI job runs them. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).

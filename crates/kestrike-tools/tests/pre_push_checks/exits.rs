@@ -64,7 +64,7 @@ fn a_check_runs_in_the_pushed_tip_s_worktree_with_the_push_s_environment_and_out
     }
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(run.stdout, "output of chaos-validate-contract\n");
+    assert!(run.stdout.is_empty());
     assert!(
         run.stderr
             .contains("\nerror output of chaos-validate-contract\n"),
@@ -735,7 +735,8 @@ fn a_failed_worktree_removal_is_named_and_the_checks_decide_the_exit() {
         "pre-push: could not remove worktree {}/kestrike-pre-push-",
         fx.top.join("target/pre-push.d").display()
     );
-    for (pushes, code) in (1..).zip([0, 1]) {
+    let mut registrations = 1;
+    for code in [0, 1] {
         let run = fx.push_with(&[(&head, &fx.base)], &[("chaos-validate-contract", code)]);
         assert_eq!(run.code, Some(code), "{}", run.stderr);
         let named: Vec<&str> = run
@@ -743,7 +744,9 @@ fn a_failed_worktree_removal_is_named_and_the_checks_decide_the_exit() {
             .lines()
             .filter(|line| line.starts_with(&prefix))
             .collect();
-        assert_eq!(named.len(), 1, "{}", run.stderr);
+        let trees = 2 + usize::from(code == 0);
+        assert_eq!(named.len(), trees, "{}", run.stderr);
+        registrations += trees;
         assert!(
             named[0].ends_with(": error: kept by the stand-in"),
             "{}",
@@ -752,7 +755,7 @@ fn a_failed_worktree_removal_is_named_and_the_checks_decide_the_exit() {
         assert!(fx.left().is_empty(), "{:?}", fx.left());
         assert_eq!(
             fx.worktrees(),
-            1 + pushes,
+            registrations,
             "the refused worktree stays registered"
         );
     }
@@ -856,11 +859,18 @@ fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
             Fixture::input(&[(&head, &fx.base)]),
         ));
         assert_eq!(run.code, Some(code), "{}", run.stderr);
-        assert_eq!(
-            run.failures(),
-            &[contract_command()][..usize::from(code == 1)]
+        let error = format!(
+            "{}: tip {}: incomplete validator output or unexpected exit Some(1)",
+            contract_command(),
+            &head[..12]
         );
-        assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+        assert_eq!(run.failures(), &[error][..usize::from(code == 1)]);
+        let mut expected = vec![CONTRACT_CHECK];
+        if code == 0 {
+            expected.push(CONTRACT_CHECK);
+        }
+        expected.extend([JUDGES_RUN; 2]);
+        assert_eq!(fx.ran(), expected);
         assert_eq!(fx.worktrees(), 1);
         assert!(fx.left().is_empty(), "{:?}", fx.left());
     }
@@ -919,7 +929,7 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
         run.stderr
     );
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK]);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
     assert_eq!(fx.worktrees(), 2, "the worktree stays registered");
     fx.git(&["worktree", "prune"]);
@@ -1614,7 +1624,10 @@ fn a_worktree_directory_that_cannot_be_removed_exits_1() {
         run.stderr
     );
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+    assert_eq!(
+        fx.ran(),
+        [CONTRACT_CHECK, CONTRACT_CHECK, JUDGES_RUN, JUDGES_RUN]
+    );
     assert_eq!(left.len(), 1, "{left:?}");
     fx.git(&["worktree", "prune"]);
 }
@@ -1634,7 +1647,10 @@ fn bytes_outside_utf8_on_standard_input_read_as_surrogates() {
     line.extend(format!("{head} refs/heads/x {}\n", fx.base).as_bytes());
     let run = finished(spawn_with_input(&mut fx.tool(), line));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+    assert_eq!(
+        fx.ran(),
+        [CONTRACT_CHECK, CONTRACT_CHECK, JUDGES_RUN, JUDGES_RUN]
+    );
 }
 
 /// A removal that Git refuses with an interior CRLF and a lone CR in its error prints each as one line

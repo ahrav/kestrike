@@ -62,7 +62,7 @@ trusted_base:
   - the profiles that the scenario rows name, their default counts and fault rates, their controls, the rule texts the invariants quote and campaign's classification of a run live in crates/ outside frozen_paths, so a commit can change what a run offers or records and no freeze check reports it; the approval policy stops such a change for the owner
   - the copy's build path: campaign sim archive builds the worker from the checkout and campaign sweep verifies the archive before its first run and after its last, which ties a receipt to the worker; the campaign binary that classifies each run is built from the checkout and lies outside that digest
   - the archive pins the worker binary and the files it records beside it
-  - the freeze pins the validator sources and build inputs
+  - the validator freeze pins the Rust modules the validator reaches and its listed build inputs; other modules linked into the tools binary lie outside this validator freeze
   - the campaign binary, the installed Rust toolchain, the AWS CLI and gh float
   - the installed probe_fence.py that writes each fence receipt floats
   - the installed render_loop.py and vacuity_check.py float
