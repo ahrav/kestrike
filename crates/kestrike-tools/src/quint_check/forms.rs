@@ -25,7 +25,7 @@ fn witnesses_keep_order_and_duplicates_and_require_a_word_suffix() {
     );
 }
 
-fn declaration(family: &str, name: String) -> CaseFields {
+pub(super) fn declaration(family: &str, name: String) -> CaseFields {
     CaseFields {
         family: family.into(),
         ..CaseFields::new(name)
@@ -74,16 +74,34 @@ pub fn directed(
 }
 
 /// Each mutation requires one non-overlapping match in the text produced by earlier mutations.
-pub fn mutate(case: &Case, mut text: String) -> Result<String, Refusal> {
+pub fn mutate(case: &Case, text: String) -> Result<String, Refusal> {
     let f = case.fields();
-    for (old, new) in &f.mutations {
-        if text.matches(old).count() != 1 {
-            return Err(Refusal(format!(
-                "{}: mutation target is not unique",
-                f.name
-            )));
+    mutated(&f.name, text, &f.mutations)
+}
+
+pub(super) fn mutated<'m>(
+    case: &str,
+    text: String,
+    mutations: impl IntoIterator<Item = &'m (String, String)>,
+) -> Result<String, Refusal> {
+    replaced(text, mutations).map_err(|_| Refusal(format!("{case}: mutation target is not unique")))
+}
+
+/// Applies `mutations` in order, each to the text the earlier ones leave.
+///
+/// # Errors
+///
+/// The count of non-overlapping matches of the first target that does not occur exactly once.
+pub(super) fn replaced<'m>(
+    mut text: String,
+    mutations: impl IntoIterator<Item = &'m (String, String)>,
+) -> Result<String, usize> {
+    for (old, new) in mutations {
+        let count = text.matches(old.as_str()).count();
+        if count != 1 {
+            return Err(count);
         }
-        text = text.replace(old, new);
+        text = text.replace(old.as_str(), new);
     }
     Ok(text)
 }
@@ -280,14 +298,7 @@ pub(super) fn setting<'c>(case: &'c Case, name: &str, default: &'c str) -> &'c s
 /// replaces the value at its constant's place, and settings that name no constant follow in the
 /// case's order.
 pub(super) fn bindings(constants: &[(&str, &str)], case: &Case) -> String {
-    let mut merged = Settings::default();
-    for &(name, value) in constants {
-        merged.insert(name.into(), value.into());
-    }
-    for (name, value) in case.fields().settings.entries() {
-        merged.insert(name.clone(), value.clone());
-    }
-    binding_text(&merged)
+    binding_text(&Settings::overlaid(constants, &case.fields().settings))
 }
 
 pub(super) fn binding_text(merged: &Settings) -> String {

@@ -1,3 +1,6 @@
+//! `roots_recorded.json` is the reference for the `standbys` prefix roots: their tables, builder actions and cases.
+//! `roots_recorded.json` names the writer's family blob.
+
 use std::sync::LazyLock;
 
 use super::roots::*;
