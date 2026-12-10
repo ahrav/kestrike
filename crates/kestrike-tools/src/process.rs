@@ -6,16 +6,16 @@
 //! The handlers of SIGINT, SIGTERM and SIGHUP record the first of them in [`INTERRUPT`] and count each
 //! delivery; a later signal leaves the first one as it is.
 //! The tools `bounded-start`, `weaken-orderings`, `plant-runner`, `mutants-diff`, `model-links`,
-//! `chaos-receipt-replay`
-//! and `suite-with-selection` install these handlers, and `red-green` installs handlers of its own that
-//! record into the same value. Each of the eight reads the record between its own steps through
-//! [`Interrupt::check`] or [`Interrupt::recorded`]. While a child runs, the following waits check the
-//! record: [`capture`] in `weaken-orderings`; [`captured`] in `weaken-orderings`, `plant-runner`,
-//! `mutants-diff` and `red-green`; [`exited_within`] in `plant-runner`; [`captured_within`] in
-//! `chaos-receipt-replay`; the check that `mutants-diff` passes to [`leader_left_within`] and that the
-//! library modules `test_run` and `bounded_start` pass to [`leader_left_by`]; and a poll of its own in
-//! `weaken-orderings`,
-//! `suite-with-selection` and `red-green`. A signal recorded during startup remains available
+//! `chaos-receipt-replay`, `suite-with-selection` and `quint-check` install these handlers, and
+//! `red-green` installs handlers of its own that record into the same value. Each of these tools
+//! reads the record between its own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
+//! While a child runs, the following waits check the record: [`capture`] in `weaken-orderings`;
+//! [`captured`] in `weaken-orderings`, `plant-runner`, `mutants-diff` and `red-green`;
+//! [`exited_within`] in `plant-runner`; [`captured_within`] in `chaos-receipt-replay`;
+//! [`captured_from`] in the startup probes of `quint-check`; the check that `mutants-diff` passes to
+//! [`leader_left_within`] and that the library modules `test_run`, `bounded_start` and `quint_check`
+//! pass to [`leader_left_by`]; and a poll of its own in `weaken-orderings`, `suite-with-selection`
+//! and `red-green`. A signal recorded during startup remains available
 //! when a wait checks for interruption. A wait can return a completed result before that check. An
 //! interrupt-aware wait polls the child and checks the record between pauses that start at 0.5 ms and
 //! double up to a cap, 20 ms unless the caller names another, on the monotonic clock.
@@ -59,10 +59,11 @@
 //! musl target, so every sentence about musl is by the code and the C library's source, by no
 //! run.
 //!
-//! Seven functions start programs with the inherited environment.
-//! The standard library searches this process's `PATH` for bare program names.
-//! They start the first word of the FIS controller's AWS command and the program `--qemu` names for the guest binder.
-//! `plants_due` starts `git` and `bash`; `suite-with-selection` starts `uname` and `cargo`; the receipt verifier starts `git`.
+//! These starts go through the standard library's own start with the inherited environment, so the
+//! standard library searches this process's `PATH` for a bare program name: the first word of the
+//! FIS controller's AWS command, the program `--qemu` names for the guest binder, the `git` and
+//! `bash` of `plants_due`, the `uname` and `cargo` of `suite-with-selection` and the `git` of the
+//! receipt verifier.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;

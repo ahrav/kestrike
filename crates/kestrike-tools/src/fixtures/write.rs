@@ -60,9 +60,9 @@ pub enum Style {
     /// The writer refuses a trace without a recipe, before it makes the trace's directory, with `<name>: a
     /// trace of this style follows a recipe`. As under [`Style::Record`], Quint's standard output reaches the
     /// writer's, and the writer replaces `#meta` with the record. The record is `recipe`, the trace's own
-    /// fields and `model_sha256`. The `quint run` call uses Quint's default trace count. The writer returns
-    /// `<name>: recipe stopped before its final action` when the trace's state count differs from the count
-    /// the recipe requires.
+    /// fields and `model_sha256`. The `quint run` call uses Quint's default trace count. For a trace without
+    /// [`Trace::declared`], the writer returns `<name>: recipe stopped before its final action` when the
+    /// trace's state count differs from the count the recipe requires.
     Recipe,
     RecipeWithTraceCount,
     /// Runs a recipe in `main` and keeps Quint's output. Adds the recipe record at `key` in Quint's
@@ -169,10 +169,13 @@ impl Trace {
     }
 
     /// `max_steps` bounds the run; `steps` specifies the trace length.
-    /// The styles `Format`, `FormatRecord`, `Record` and `Recipe` report a declared trace by its name.
-    /// A state count other than `steps + 1` reads `<name>: the trace holds <held> steps, not the <steps> declared`.
-    /// In those four styles `read_trace` reports UTF-8 decoding or JSON parsing failures of a declared trace as
+    /// Under the styles `Format`, `FormatRecord`, `Record` and `Recipe`, a declared trace with a state count
+    /// other than `steps + 1` reads `<name>: the trace holds <held> steps, not the <steps> declared`, and
+    /// `read_trace` reports a UTF-8 decoding or JSON parsing failure of a declared trace as
     /// `<name>: the trace quint wrote is not JSON: <error>`.
+    /// Under `Kept` and `RecipeWithTraceCount`, a declared trace keeps `<name>: recipe stopped before its
+    /// final action` and `<name>: Quint wrote no readable trace: <error>`.
+    /// Under every style, a trace that parses as a JSON value other than an object is reported by its file's path.
     ///
     /// # Panics
     ///

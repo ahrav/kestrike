@@ -40,7 +40,8 @@ const MAKERS: &[(&str, &str)] = &[
     // `start` constructs the Quint command on non-Linux targets and in the sealed Linux branch.
     // In the sealed branch, `start` calls `exec_last` with `Environment::Cleared`.
     ("src/fixtures/quint.rs", "start"),
-    // The next seven functions inherit the environment and use the standard library's `PATH` search for bare program names.
+    // These go through the standard library's own start with the inherited environment, so the
+    // standard library searches `PATH` for a bare program name.
     ("src/fis_controller/aws.rs", "child"),
     ("src/guest_binder/check.rs", "version"),
     ("src/plants_due.rs", "git"),
