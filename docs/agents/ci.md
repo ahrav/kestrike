@@ -3132,9 +3132,11 @@ require:
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, or a file at or under `crates/kestrike-tools/src/`. The hook parses registry dependencies with the
   checker's parser. Exact path selection applies when the pushed Git tree
-  holds each dependency as a regular blob at its written path. A refused
-  registry or a dependency without that proof selects the check for every
-  nonempty diff. This covers a change to the target of a model or anchor alias.
+  holds each dependency as a regular blob at its written path. Tracked
+  `.gitattributes` on those paths also select the check because checkout can
+  change the bytes it materializes. A refused registry or a dependency without
+  a regular Git entry selects the check for every nonempty diff. A linked
+  registry parent also selects the check at a tip with no comparison base.
   The row is the pushing
   checkout's tool on the tip's tree: it starts the image the hook runs with the
   tip's worktree as the checkout. The registry, the models and the cited code
@@ -3145,8 +3147,8 @@ require:
   before the tool, the row's command names a tool that tree lacks, and a person
   runs it again as that checkout's
   `scripts/tool.sh model-links check --root <the tip's tree>`. A push that
-  removes or renames the registry runs the check at every tip, which refuses
-  the tree. A failed start of the image fails the push, and a recorded signal
+  removes the registry or a parent link that supplies it runs the check,
+  which refuses an unreadable registry. A failed start of the image fails the push, and a recorded signal
   ends it with 128 plus the signal's number. On a host that is not Linux the hook prints a line for
   each links row and runs neither, and no CI job runs the check, so a writer
   there runs `bash scripts/tool.sh model-links check` on a Linux host before
