@@ -74,16 +74,21 @@ pub fn directed(
 }
 
 /// Each mutation requires one non-overlapping match in the text produced by earlier mutations.
-pub fn mutate(case: &Case, mut text: String) -> Result<String, Refusal> {
+pub fn mutate(case: &Case, text: String) -> Result<String, Refusal> {
     let f = case.fields();
-    for (old, new) in &f.mutations {
-        if text.matches(old).count() != 1 {
-            return Err(Refusal(format!(
-                "{}: mutation target is not unique",
-                f.name
-            )));
+    mutated(&f.name, text, &f.mutations)
+}
+
+pub(super) fn mutated<'m>(
+    case: &str,
+    mut text: String,
+    mutations: impl IntoIterator<Item = &'m (String, String)>,
+) -> Result<String, Refusal> {
+    for (old, new) in mutations {
+        if text.matches(old.as_str()).count() != 1 {
+            return Err(Refusal(format!("{case}: mutation target is not unique")));
         }
-        text = text.replace(old, new);
+        text = text.replace(old.as_str(), new);
     }
     Ok(text)
 }

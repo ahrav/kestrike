@@ -345,13 +345,19 @@ pub(crate) fn read_model(path: &Path) -> Result<String, Refusal> {
         .map_err(|error| Refusal(format!("{}: {error}", path.display())))
 }
 
-/// A packet-mode pipe discards the unread tail of a packet.
-/// On a pipe containing only packet-mode writes, a 64 KiB read request can hold any single packet.
 pub(super) fn read_model_closing(
     path: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> io::Result<String> {
-    let mut file = File::open(path)?;
+    read_opened(File::open(path)?, close)
+}
+
+/// A packet-mode pipe discards the unread tail of a packet.
+/// On a pipe containing only packet-mode writes, a 64 KiB read request can hold any single packet.
+pub(super) fn read_opened(
+    mut file: File,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<String> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 1 << 16];
     let read = loop {

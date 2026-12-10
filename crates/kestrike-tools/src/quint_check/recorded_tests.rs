@@ -172,18 +172,16 @@ pub(super) fn unmutated(case: &Case) -> Result<Case, Refusal> {
 }
 
 pub(super) fn texts_hold(
-    case: &Case,
+    name: &str,
+    got: &[(String, String)],
     recorded: &[(String, String)],
-    source: &Path,
     model: &str,
     same: bool,
 ) -> Result<(), String> {
-    let name = &case.fields().name;
-    let got = DISPATCH.inputs(case, source).map_err(|e| e.to_string())?;
     let files = |texts: &[(String, String)]| -> Vec<String> {
         texts.iter().map(|(file, _)| file.clone()).collect()
     };
-    if files(&got) != files(recorded) {
+    if files(got) != files(recorded) {
         return Err(format!("{name}: the input texts differ in name"));
     }
     for ((file, body), (_, digest)) in got.iter().zip(recorded) {
@@ -203,7 +201,8 @@ fn a_row_with_another_file_name_or_another_count_of_files_does_not_hold() {
         .map(|(file, body)| (file.clone(), hexdigest(body.as_bytes())))
         .collect();
     assert_eq!(row.len(), 2);
-    let held = |row: &[(String, String)]| texts_hold(&case, row, &tree(), "burst.qnt", true);
+    let held =
+        |row: &[(String, String)]| texts_hold("burst-safety", &texts, row, "burst.qnt", true);
     assert_eq!(held(&row), Ok(()));
     let differs = Err("burst-safety: the input texts differ in name".to_owned());
     let mut renamed = row.clone();
@@ -612,11 +611,11 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
                 return Err(format!("{n}: the argv differs from the recorded row"));
             }
         }
-        let mut probe = row.clone();
-        if !same {
-            probe.mutations.clear();
-        }
-        let probe = Case::try_from(probe).map_err(|e| e.to_string())?;
+        let probe = if same {
+            case.clone()
+        } else {
+            unmutated(&case).map_err(|e| e.to_string())?
+        };
         let texts = member(input, "texts")?;
         if matches!(texts, Value::Null) {
             let wanted = format!("{n}: the {name} replay requires committed traces");
@@ -634,26 +633,19 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
                 }
             }
         }
-        let texts = array(texts);
+        let mut recorded_texts = Vec::new();
+        for pair in array(texts) {
+            let [file, digest] = array(pair) else {
+                return Err(format!("{n}: an input text is no pair"));
+            };
+            recorded_texts.push((text(file).to_owned(), text(digest).to_owned()));
+        }
         for got in [
             DISPATCH.inputs(&probe, &source),
             (entry.inputs)(&probe, &source),
         ] {
             let got = got.map_err(|e| e.to_string())?;
-            if got.len() != texts.len() {
-                return Err(format!("{n}: the input texts differ in count"));
-            }
-            for ((file, body), pair) in got.iter().zip(texts) {
-                let [file_row, digest] = array(pair) else {
-                    return Err(format!("{n}: an input text is no pair"));
-                };
-                if file != text(file_row) {
-                    return Err(format!("{n}: the input texts differ in name"));
-                }
-                if (same || *file != model) && hexdigest(body.as_bytes()) != text(digest) {
-                    return Err(format!("{n}: {file} differs from its recorded digest"));
-                }
-            }
+            texts_hold(n, &got, &recorded_texts, &model, same)?;
         }
     }
     let notice = (!same).then(|| {

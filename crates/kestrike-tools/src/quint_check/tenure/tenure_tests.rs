@@ -172,7 +172,10 @@ fn row_holds(
     } else {
         unmutated(case).map_err(|refusal| refusal.to_string())?
     };
-    texts_hold(&probe, recorded, source, "tenure.qnt", same)
+    let got = DISPATCH
+        .inputs(&probe, source)
+        .map_err(|refusal| refusal.to_string())?;
+    texts_hold(&probe.fields().name, &got, recorded, "tenure.qnt", same)
 }
 
 fn inputs_row(label: &str, row: &Value) {
