@@ -50,13 +50,19 @@
 //!
 //! A start without a hook that hands in the child's environment and names its program by a bare
 //! name goes through [`spawned`]: the starts of `git::spawned`, the measurement frame's runner, the
-//! programs of the GenMC identity check and the `cargo` of `plants::roots`.
+//! Quint program of `fixtures::quint`, the startup probes of `quint_check`, the `java` of `tla_check`,
+//! the programs of the GenMC, Quint, TLC, RC11 and Verus identity checks and the `cargo` of `plants::roots`.
 //! It tries the same candidate paths in the same order by one start of the standard library each,
 //! so a program is found by one spelling of its path behind a hook and through `spawned`, on
 //! every C library, and where the library starts a command named by a path through `posix_spawn`
 //! the search makes no `fork`. The search and the hook were run on glibc alone; no lane builds a
 //! musl target, so every sentence about musl is by the code and the C library's source, by no
 //! run.
+//!
+//! Seven functions start programs with the inherited environment.
+//! The standard library searches this process's `PATH` for bare program names.
+//! They start the first word of the FIS controller's AWS command and the program `--qemu` names for the guest binder.
+//! `plants_due` starts `git` and `bash`; `suite-with-selection` starts `uname` and `cargo`; the receipt verifier starts `git`.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;

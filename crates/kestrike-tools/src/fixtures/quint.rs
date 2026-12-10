@@ -60,10 +60,16 @@ impl fmt::Display for Failure {
     }
 }
 
+/// `run` starts the clock of `limit` after the child is spawned.
+/// A failed read of the child's status returns [`Failure::Wait`] at once; `run` kills the child only when `limit` passes.
+///
 /// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
 /// disposition or a handler and keeps `SA_NOCLDWAIT` clear. With no `limit`, the wait ends only at
 /// the child's exit.
 ///
+/// On Linux, a bare Quint name of at most `NAME_MAX` bytes fails with `InvalidInput` before Quint starts where a
+/// nonfinal `PATH` entry is at least `PATH_MAX` bytes long, even if an earlier entry contains the program.
+/// On Linux, a bare Quint name of more than `NAME_MAX` bytes fails with `ENAMETOOLONG` for every `PATH`.
 /// The Linux launcher skips a final `PATH` entry of at least `PATH_MAX` bytes.
 /// It uses a program name containing `/` as the executable path.
 /// The Linux launcher snapshots the process environment.
