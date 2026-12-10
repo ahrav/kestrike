@@ -11,7 +11,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
@@ -2024,7 +2025,8 @@ fn a_child_that_executes_nothing_inside_the_bound_is_killed_and_reaped() {
                 format!("the child executed no program inside {bound:?}")
             )
         );
-        assert!(took >= bound && took < DEADLINE, "{took:?}");
+        let slack = Duration::from_secs(2);
+        assert!(took >= bound && took < bound + slack, "{took:?}");
         assert_eq!(
             (open_descriptors(), signals_sent()),
             (before.0, before.1 + 1)
@@ -2826,27 +2828,76 @@ fn handling(signal: libc::c_int) {
     assert_eq!(handled, 0, "premise: the case installs a handler");
 }
 
+/// The calls in which a thread blocks in `poll`: glibc makes `poll` on
+/// x86-64 and `ppoll` elsewhere.
+#[cfg(target_arch = "x86_64")]
+const POLLS: &[libc::c_long] = &[libc::SYS_poll, libc::SYS_ppoll];
+#[cfg(not(target_arch = "x86_64"))]
+const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
+
+const WAITS: &[libc::c_long] = &[libc::SYS_waitid];
+
 /// `interrupting` starts a thread that sends `SIGUSR1` to the calling
-/// thread after 300 ms, runs `then` 300 ms later and returns the result of
-/// its `pthread_kill`.
-fn interrupting(then: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<libc::c_int> {
+/// thread each time `/proc` shows that thread blocked in one of `calls`,
+/// at most once every 100 ms, until the returned flag is set. After the
+/// `after`th signal it runs `then`. The thread returns the count of
+/// signals it sent, or an error once [`REAP`] passes before the flag.
+fn interrupting(
+    calls: &'static [libc::c_long],
+    after: usize,
+    then: impl FnOnce() + Send + 'static,
+) -> (
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<Result<usize, String>>,
+) {
     // SAFETY: any thread may call `pthread_self` to obtain its own ID.
-    let caller = unsafe { libc::pthread_self() };
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
-        // SAFETY: the calling thread joins this one, so `caller` names a
-        // live thread through `pthread_kill`.
-        let sent = unsafe { libc::pthread_kill(caller, libc::SIGUSR1) };
-        std::thread::sleep(Duration::from_millis(300));
-        then();
-        sent
-    })
+    let target = unsafe { libc::pthread_self() };
+    let thread = caller();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let sender = std::thread::spawn(move || {
+        let (mut then, mut sent) = (Some(then), 0);
+        let until = Instant::now() + REAP;
+        while !stopped.load(Ordering::SeqCst) {
+            if Instant::now() >= until {
+                return Err(format!(
+                    "the case's thread runs past {REAP:?} after {sent} signals"
+                ));
+            }
+            let record = fs::read_to_string(format!("/proc/self/task/{thread}/syscall"));
+            let number = record.ok().and_then(|record| {
+                let number = record.split_ascii_whitespace().next()?;
+                number.parse::<libc::c_long>().ok()
+            });
+            if !number.is_some_and(|number| calls.contains(&number)) {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            // SAFETY: the case's thread joins this one, so `target` names
+            // a live thread through `pthread_kill`.
+            let refused = unsafe { libc::pthread_kill(target, libc::SIGUSR1) };
+            if refused != 0 {
+                return Err(format!("the signal is refused: {refused}"));
+            }
+            sent += 1;
+            if sent == after
+                && let Some(then) = then.take()
+            {
+                then();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(sent)
+    });
+    (stop, sender)
 }
 
 /// Under a handler installed without `SA_RESTART`, a signal fails a blocked
-/// `waitid` and a blocked `poll` with `EINTR`. The wait through a child's
-/// descriptor then still returns the child's status, and a launch still
-/// waits out its bound for its child's `execve`, which a listener holds.
+/// `waitid` and a blocked `poll` with `EINTR`. A sender signals the case's
+/// thread each time it finds the thread blocked in the call. The wait
+/// through a child's descriptor still returns the child's status, and a
+/// launch whose child's `execve` a listener holds ends at its bound
+/// through signals that arrive throughout it.
 #[test]
 fn a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts() {
     let id = "child::tests::a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts";
@@ -2857,33 +2908,38 @@ fn a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts() {
         let mut launch = Launch::of("cat");
         launch.stdin(read);
         let mut reading = launch.spawn().expect("premise: `cat` starts");
-        let sender = interrupting(move || drop(write));
+        let (stop, sender) = interrupting(WAITS, 2, move || drop(write));
         let waited = reading.wait().map_err(|error| error.kind());
-        assert_eq!(sender.join().unwrap(), 0, "premise: the signal is sent");
-        assert_eq!(
-            INTERRUPTS.load(Ordering::SeqCst),
-            1,
-            "premise: the handler ran once"
-        );
+        stop.store(true, Ordering::SeqCst);
+        let sent = sender.join().unwrap();
         assert_eq!(waited.map(|status| status.code()), Ok(Some(0)));
+        assert!(
+            sent.as_ref().is_ok_and(|sent| *sent >= 2),
+            "premise: the signals reach the blocked wait: {sent:?}"
+        );
+        let mut handled = sent.unwrap_or_default();
+        assert_eq!(INTERRUPTS.load(Ordering::SeqCst), handled);
 
         let listener = listened(libc::SYS_execve);
         let bound = Duration::from_secs(1);
-        let sender = interrupting(|| {});
+        let (stop, sender) = interrupting(POLLS, 0, || {});
         let began = Instant::now();
         let held = Launch::of("/bin/sh").spawn_within(bound);
         let took = began.elapsed();
-        assert_eq!(sender.join().unwrap(), 0, "premise: the signal is sent");
-        assert_eq!(
-            INTERRUPTS.load(Ordering::SeqCst),
-            2,
-            "premise: the handler ran once more"
+        stop.store(true, Ordering::SeqCst);
+        let sent = sender.join().unwrap();
+        assert!(
+            sent.as_ref().is_ok_and(|sent| *sent >= 2),
+            "premise: the signals reach the blocked poll: {sent:?}"
         );
+        handled += sent.unwrap_or_default();
+        assert_eq!(INTERRUPTS.load(Ordering::SeqCst), handled);
         assert_eq!(
             held.map(|_| ()).map_err(|error| error.kind()),
             Err(io::ErrorKind::TimedOut)
         );
-        assert!(took >= bound && took < DEADLINE, "{took:?}");
+        let slack = Duration::from_secs(2);
+        assert!(took >= bound && took < bound + slack, "{took:?}");
         assert!(childless(), "the launch left the child it killed unreaped");
         drop(listener);
     });
