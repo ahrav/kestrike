@@ -1,10 +1,7 @@
 pub const NAME: &str = "quint-check";
 
-/// `run` writes one line on standard error and returns 2 where SIGXFSZ cannot be caught, or 120
-/// where that write returns an error. With the one operand `cases` it calls
-/// [`crate::quint_check::listing::run`]; with `cases` and further operands it writes one line on
-/// standard error and returns 2, or 120 where that write fails. Otherwise it calls
-/// [`crate::quint_check::bridge::run`], which returns 2 where it cannot start the Quint runner.
+/// `run` catches SIGXFSZ before dispatch. `cases` selects the listing when it is the sole
+/// argument; extra operands return 2. A failed diagnostic write returns 120.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
@@ -22,7 +19,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
             let line = format!("{NAME}: error: cases takes no operands\n");
             emit(io::stderr().as_fd(), &line).map_or(120, |()| 2)
         }
-        _ => crate::quint_check::bridge::run(top, args),
+        _ => crate::quint_check::command::main(top, args),
     }
 }
 

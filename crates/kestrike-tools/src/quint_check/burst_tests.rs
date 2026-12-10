@@ -1,4 +1,6 @@
-//! The tests compare burst cases with the rows recorded from the script.
+//! The tests compare burst cases with the rows recorded from the script. The document holds the blob
+//! of `quint/burst_check.py`, `cd0bd1f4694084c8bfef2bcd650e3da37fdb1cd3`, which the tests compare
+//! with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::*;

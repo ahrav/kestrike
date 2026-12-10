@@ -16,7 +16,7 @@ use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, settings, text, texts};
 use crate::quint_check::recorded_tests::{
-    blobs, other_blob, rows, script_blobs_hold, texts_hold, unmutated,
+    blobs, frozen_modules_hold, other_blob, rows, texts_hold, unmutated,
 };
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
@@ -29,8 +29,7 @@ static FAMILY_BLOB: LazyLock<()> = LazyLock::new(|| {
     let recorded = blobs(RECORDED).unwrap();
     let paths: Vec<&str> = recorded.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(paths, ["quint/standbys_check.py", MODEL]);
-    let family = include_bytes!("../../../../../quint/standbys_check.py");
-    script_blobs_hold(RECORDED, &[("quint/standbys_check.py", family)]).unwrap();
+    frozen_modules_hold(RECORDED, &["quint/standbys_check.py"]).unwrap();
 });
 
 fn member(name: &str) -> Vec<Value> {
@@ -234,6 +233,9 @@ fn digest(text: &str) -> String {
     hex(text.as_bytes())
 }
 
+const FOLDED: &str =
+    "module stray {\n  pure def a(): int = 1; pure def b(): int = 2\n  val safety = b()\n}\n";
+
 fn prune_row(case: &str, row: &Value) {
     let Value::String(model) = field(row, "model") else {
         if text(field(row, "result")) == "ok" && passed_over(case, row) {
@@ -250,6 +252,20 @@ fn prune_row(case: &str, row: &Value) {
         return expect(row, found, |v| text(v).to_owned());
     };
     let model = model.to_str().unwrap();
+    if model == FOLDED && keep(row) == BTreeSet::from(["safety".into()]) {
+        assert_eq!(text(field(row, "result")), "ok");
+        assert_eq!(
+            text(field(row, "value")),
+            "module stray {\n  val safety = b()\n}\n"
+        );
+        assert_eq!(
+            prune(model, &keep(row), "stray", Names::Shared)
+                .unwrap_err()
+                .0,
+            "stray: the model holds a second declaration on an item's line: '  pure def a(): int = 1; pure def b(): int = 2'",
+        );
+        return;
+    }
     expect(row, prune(model, &keep(row), "stray", Names::Shared), |v| {
         text(v).to_owned()
     });
@@ -541,11 +557,11 @@ fn every_case_gives_its_recorded_argv_and_texts() {
         }
         row_holds(named(text(name)), &pairs(recorded), &source(), same).unwrap();
     }
-    let replay = DISPATCH.inputs(named("standbys-replay"), &source());
-    assert_eq!(
-        replay.unwrap_err().to_string(),
-        "standbys-replay: the standbys replay requires committed traces"
-    );
+    let expected = json::parse_unique(include_str!("writer_recorded.json")).unwrap();
+    let replay = DISPATCH
+        .inputs(named("standbys-replay"), &source())
+        .unwrap();
+    assert_eq!(digests(&replay), pairs(field(&expected, "replay_inputs")));
     let rows = refusals("command");
     assert_eq!(rows.len(), 10);
     for row in &rows {
@@ -705,6 +721,46 @@ fn equal_model_blobs_hold_a_row_to_its_model_digest_and_other_blobs_pass_it_over
     assert_eq!(row_holds(&case, &wrong, &source.0, same), Ok(()));
     let skipped = |same| passes_over(same, "control", &Value::Null);
     assert_eq!((skipped(true), skipped(false)), (false, true));
+}
+
+#[test]
+fn a_folded_module_declaration_is_refused_but_local_bindings_stay() {
+    let keep = BTreeSet::from(["first".into()]);
+    for body in [
+        "  val first = 1 val dropped = 2",
+        "  action first = all { true } pure def dropped(x) = x",
+        "  val first = 1 val (left, right) = (2, 3)",
+        "  val first = 1 assume true",
+        "  val first = 1 temporal later = true",
+        "  val first = 1 import Other.*",
+        "  val first = 1 run later = true",
+        "  val first = 1 export Other.*",
+        "  val first = 1 val\n    dropped = 2",
+        "  action first = all {\n    true\n  } val dropped = 2",
+    ] {
+        let model = format!("module standbys {{\n{body}\n}}\n");
+        assert!(
+            prune(&model, &keep, "standbys", Names::Shared)
+                .unwrap_err()
+                .0
+                .starts_with("standbys: the model holds a second declaration on an item's line:"),
+            "{body}"
+        );
+    }
+    for body in [
+        "  pure def first(): int =\n    val local = 1\n    local",
+        "  val first = (val local = 1; local)",
+        "  val first = val local = 1; local",
+        "  action first = all {\n    val local = true\n    local\n  }",
+        "  val first = \"val literal\" // pure def comment",
+    ] {
+        let model = format!("module standbys {{\n{body}\n}}\n");
+        assert_eq!(
+            prune(&model, &keep, "standbys", Names::Shared).unwrap(),
+            model,
+            "{body}"
+        );
+    }
 }
 
 #[test]

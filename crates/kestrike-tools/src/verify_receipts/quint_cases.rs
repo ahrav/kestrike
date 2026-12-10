@@ -1,0 +1,170 @@
+//! [`Runner`] lists the Quint runner's cases for one command: it starts `quint-check cases`
+//! through [`Starts::output`] under [`LISTING`] at the first judgment that reads a case, and
+//! keeps the list for the judgments behind it, since the committed runner and models stay
+//! unchanged for one command. The list holds every family the runner lists, in the runner's
+//! order.
+
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::num::NonZeroU32;
+
+use super::fault::Fault;
+use super::register::strict_json;
+use super::shared::Crash;
+use super::starts::{Limit, Starts};
+use crate::json::{Object, Value};
+use crate::text::text;
+
+const TOOL: &str = "quint-check";
+const COMMAND: &str = "cases";
+
+/// The bounds of one listing: 300 seconds and 512 MiB of cases, each with the texts it checks.
+pub(super) const LISTING: Limit = Limit::new(NonZeroU32::new(300).unwrap(), 1 << 29);
+
+pub(super) struct Listed {
+    pub name: String,
+    /// `ok` or `violation`.
+    pub expected: String,
+    pub family: String,
+    /// The case's invariant where it names one, and its temporal property otherwise.
+    pub property: Option<String>,
+    /// What the case checks, for a `tlc` or `simulate` case that expects `ok` and applies no
+    /// mutation.
+    pub passing: Option<Passing>,
+}
+
+/// The texts a passing case checks.
+pub(super) struct Passing {
+    /// The definitions the case adds to its instance module.
+    pub extra: String,
+    /// Each input file's name with the text the case checks under that name.
+    pub inputs: Vec<(String, String)>,
+    /// The projection module of `joins.qnt` that a case of the family `join` checks.
+    pub module: Option<String>,
+}
+
+fn unlisted(reason: &str) -> Fault {
+    let sentence = text!(TOOL, " ", COMMAND, " printed no list of cases: ", *reason);
+    Fault::from(Crash::new(sentence))
+}
+
+fn held<'a>(case: &'a Object, name: &str) -> Result<&'a Value, Fault> {
+    case.get(name)
+        .ok_or_else(|| unlisted(&format!("a case holds no {name}")))
+}
+
+fn word(case: &Object, name: &str) -> Result<String, Fault> {
+    match held(case, name)? {
+        Value::String(text) => text.to_str().map(str::to_owned),
+        _ => None,
+    }
+    .ok_or_else(|| unlisted(&format!("a case's {name} is no text")))
+}
+
+fn optional(case: &Object, name: &str) -> Result<Option<String>, Fault> {
+    match held(case, name)? {
+        Value::Null => Ok(None),
+        _ => word(case, name).map(Some),
+    }
+}
+
+fn passing(case: &Object) -> Result<Passing, Fault> {
+    let Value::Object(texts) = held(case, "inputs")? else {
+        return Err(unlisted("a case's inputs are no object"));
+    };
+    let inputs = texts
+        .iter()
+        .map(|(name, text)| match (name.to_str(), text) {
+            (Some(name), Value::String(text)) => {
+                text.to_str().map(|text| (name.into(), text.into()))
+            }
+            _ => None,
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(|| unlisted("a case's inputs hold a value that is no text"))?;
+    Ok(Passing {
+        extra: word(case, "extra")?,
+        inputs,
+        module: optional(case, "module")?,
+    })
+}
+
+fn case(listed: &Value) -> Result<Listed, Fault> {
+    let Value::Object(case) = listed else {
+        return Err(unlisted("a case is no object"));
+    };
+    let Value::Array(mutations) = held(case, "mutations")? else {
+        return Err(unlisted("a case's mutations are no array"));
+    };
+    let (command, expected) = (word(case, "command")?, word(case, "expected")?);
+    let checks = matches!(command.as_str(), "tlc" | "simulate") && expected == "ok";
+    let invariant = optional(case, "invariant")?.filter(|name| !name.is_empty());
+    Ok(Listed {
+        name: word(case, "name")?,
+        family: word(case, "family")?,
+        property: invariant.or(optional(case, "temporal")?),
+        passing: (checks && mutations.is_empty())
+            .then(|| passing(case))
+            .transpose()?,
+        expected,
+    })
+}
+
+/// `listed` starts `quint-check cases` under [`LISTING`] and reads its output as UTF-8 and as
+/// strict JSON: one array of case objects.
+///
+/// # Errors
+///
+/// `listed` returns a `Crash` fault: the crash of [`Starts::output`], or `quint-check cases
+/// printed no list of cases: <reason>` for any other output and for a case that lacks a member
+/// the verifier reads or holds it as another kind.
+fn listed(starts: &Starts) -> Result<Vec<Listed>, Fault> {
+    let printed = starts.output(TOOL, &[OsString::from(COMMAND)], LISTING, &[])?;
+    let text = str::from_utf8(&printed).map_err(|error| unlisted(&error.to_string()))?;
+    let Value::Array(cases) = strict_json(text).map_err(|reason| unlisted(&reason))? else {
+        return Err(unlisted("it holds no JSON array"));
+    };
+    cases.iter().map(case).collect()
+}
+
+/// The Quint runner's cases for one command, listed once by the first call of [`Runner::cases`]
+/// that succeeds.
+pub(super) struct Runner {
+    starts: Starts,
+    cases: OnceCell<Vec<Listed>>,
+}
+
+impl Runner {
+    pub(super) fn new(starts: Starts) -> Self {
+        Self {
+            starts,
+            cases: OnceCell::new(),
+        }
+    }
+
+    /// # Errors
+    ///
+    /// `cases` returns the fault of [`listed`].
+    pub(super) fn cases(&self) -> Result<&[Listed], Fault> {
+        if self.cases.get().is_none() {
+            let listed = listed(&self.starts)?;
+            let _ = self.cases.set(listed);
+        }
+        Ok(self.cases.get().map_or(&[], Vec::as_slice))
+    }
+
+    /// `outcomes` maps each case's name to `<expected> <property>`, with `None` for a case that
+    /// names no property. A name the runner lists more than once keeps its last case.
+    ///
+    /// # Errors
+    ///
+    /// `outcomes` returns the fault of [`Runner::cases`].
+    pub(super) fn outcomes(&self) -> Result<HashMap<String, String>, Fault> {
+        let outcome = |case: &Listed| {
+            let property = case.property.as_deref().unwrap_or("None");
+            (case.name.clone(), format!("{} {property}", case.expected))
+        };
+        Ok(self.cases()?.iter().map(outcome).collect())
+    }
+}
