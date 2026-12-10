@@ -1399,15 +1399,19 @@ struct Line {
     file: bool,
 }
 
-fn declared(path: &Path, text: &str) -> Result<Vec<Line>, Error> {
-    let tokens = rust_tokens::read(text).map_err(|refusal| {
+fn tokens_of(path: &Path, text: &str) -> Result<Tokens, Error> {
+    rust_tokens::read(text).map_err(|refusal| {
         fault(format!(
             "{}: line {}: {}",
             path.display(),
             refusal.line(),
             refusal.reason()
         ))
-    })?;
+    })
+}
+
+fn declared(path: &Path, text: &str) -> Result<Vec<Line>, Error> {
+    let tokens = tokens_of(path, text)?;
     let entries = siblings(&tokens, None);
     let is = |place: usize, expected: &str| {
         entries
@@ -1482,14 +1486,7 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
     if !(text.contains("macro_rules") && text.contains("unit_test")) {
         return Ok(Vec::new());
     }
-    let tokens = rust_tokens::read(text).map_err(|refusal| {
-        fault(format!(
-            "{}: line {}: {}",
-            path.display(),
-            refusal.line(),
-            refusal.reason()
-        ))
-    })?;
+    let tokens = tokens_of(path, text)?;
     let top = siblings(&tokens, None);
     let top_cfg = inner_cfg(text, &top);
     let mut found = Vec::new();
@@ -2321,8 +2318,56 @@ fn keeper_test(top: &Path, caller: &Text) -> Result<bool, Error> {
     {
         return Ok(false);
     }
-    let text = rust_source(&top.join("crates/kestrike/src/storage").join(file))?;
-    Ok(compiled(&format!(r"\bfn {name}{SPACE}*\(")).is_match(&text))
+    let path = top.join("crates/kestrike/src/storage").join(file);
+    let text = rust_source(&path)?;
+    let tokens = tokens_of(&path, &text)?;
+    let own = format!("storage::{}::", stem(file).replace('/', "::"));
+    let Some(inside) = prefix.strip_prefix(own.as_str()) else {
+        return Ok(false);
+    };
+    let mut entries = siblings(&tokens, None);
+    if let Some(module) = inside.strip_suffix("::") {
+        let body = (0..entries.len()).find_map(|place| {
+            (word(&text, entries[place].1) == "mod"
+                && entries
+                    .get(place + 1)
+                    .is_some_and(|(_, entry)| word(&text, entry) == module))
+            .then(|| bracketed(&entries, place + 2, Bracket::Brace))
+            .flatten()
+        });
+        let Some(body) = body else {
+            return Ok(false);
+        };
+        entries = siblings(&tokens, Some(body));
+    }
+    let is = |place: usize, expected: &str| {
+        entries
+            .get(place)
+            .is_some_and(|(_, entry)| word(&text, entry) == expected)
+    };
+    Ok((0..entries.len()).any(|place| {
+        if !(is(place, "fn") && is(place + 1, name)) {
+            return false;
+        }
+        let mut start = place;
+        while start > 0 {
+            let before = entries[start - 1].1;
+            let qualifier = matches!(
+                word(&text, before),
+                "pub" | "const" | "async" | "unsafe" | "extern"
+            ) || matches!(before.kind(), Token::Literal { .. })
+                || (start >= 2
+                    && is(start - 2, "pub")
+                    && bracketed(&entries, start - 1, Bracket::Parenthesis).is_some());
+            if !qualifier {
+                break;
+            }
+            start -= 1;
+        }
+        outer(&text, &entries, start)
+            .iter()
+            .any(|named| named == "test" || named.ends_with("::test"))
+    }))
 }
 
 fn script_names(top: &Path) -> Result<Vec<Text>, Error> {
@@ -2340,14 +2385,7 @@ fn script_names(top: &Path) -> Result<Vec<Text>, Error> {
     }
     let path = top.join(KEYOPS_DRIVER);
     let driver = rust_source(&path)?;
-    let tokens = rust_tokens::read(&driver).map_err(|refusal| {
-        fault(format!(
-            "{}: line {}: {}",
-            path.display(),
-            refusal.line(),
-            refusal.reason()
-        ))
-    })?;
+    let tokens = tokens_of(&path, &driver)?;
     for entry in tokens.entries() {
         if let Token::Literal {
             content: Some(content),

@@ -1791,6 +1791,71 @@ fn a_barrier_symbol_under_a_keeper_names_no_test_a_lane_runs_there() {
     );
 }
 
+#[test]
+fn a_barrier_caller_that_is_no_test_fn_of_its_keeper_is_a_problem() {
+    const KEEPER: &str = "storage::barrier_tests::";
+    let rows = [
+        ("", "sequence_begin", false),
+        ("", "a_case_the_file_lacks", false),
+        (
+            "#[test]\nfn the_caf\u{e9}_caller() {}\n",
+            "the_caf\u{e9}_caller",
+            false,
+        ),
+        (
+            "mod inner {\n    #[test]\n    fn a_nested_case() {}\n}\n",
+            "a_nested_case",
+            false,
+        ),
+        (
+            "/*\n#[test]\nfn a_commented_case() {}\n*/\n",
+            "a_commented_case",
+            false,
+        ),
+        ("#[cfg(test)]\nfn a_helper() {}\n", "a_helper", false),
+        (
+            "#[test]\n#[ignore = \"a reason\"]\npub(crate) fn a_visible_case() {}\n",
+            "a_visible_case",
+            true,
+        ),
+    ];
+    for (added, name, test) in rows {
+        let scratch = Top::new();
+        own_copy(&scratch, "verification/barriers");
+        let storage = with_storage(&scratch);
+        let path = storage.join("barrier_tests.rs");
+        let source = fs::read_to_string(&path).expect("the keeper reads");
+        fs::write(&path, format!("{source}{added}")).expect("the keeper is written");
+        let caller = Text::from(format!("{KEEPER}{name}"));
+        scratch.edit("verification/barriers/expected.json", |barriers| {
+            push_text(barriers, &["callers"], caller.clone());
+        });
+        let expected = if test {
+            Vec::new()
+        } else {
+            vec![format!(
+                "verification/barriers/expected.json names the caller {}, which is no test of a module that keeps its tests in the library's target",
+                caller.repr()
+            )]
+        };
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            expected,
+            "{name}"
+        );
+    }
+    let scratch = Top::new();
+    own_copy(&scratch, "verification/barriers");
+    scratch.edit("verification/barriers/expected.json", |barriers| {
+        push_name(
+            barriers,
+            &["callers"],
+            "storage::gate::tests::gate_is_exclusive_and_reopens_on_release",
+        );
+    });
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+}
+
 fn parsed(text: &str) -> Value {
     json::parse(text).expect("JSON")
 }
