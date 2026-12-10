@@ -10,8 +10,8 @@ use super::{Evidence, Lane, derive, receipt as composed};
 use crate::environ::Environ;
 use crate::genmc::command::command;
 use crate::genmc::identity::tests::{
-    Ended, Places, RECORDED_SCRIPT, argument, at, bytes, denies, ended, entry_blob, environ_of,
-    items, members, one_line, overlaid, panic_words, place, relative, separable, utf8,
+    Ended, Places, RECORDED_RC11, RECORDED_SCRIPT, argument, at, bytes, denies, ended, entry_blob,
+    environ_of, items, members, one_line, overlaid, panic_words, place, relative, separable, utf8,
 };
 use crate::genmc::refusal::Error;
 use crate::json::{self, Object, Value};
@@ -1310,8 +1310,8 @@ fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
     let scripts = members(at(head(), "scripts"));
     assert_eq!(scripts.iter().count(), 4);
     assert_eq!(utf8(at(scripts, "scripts/judge-genmc.py")), RECORDED_SCRIPT);
+    assert_eq!(utf8(at(scripts, "scripts/judge-rc11.py")), RECORDED_RC11);
     for name in [
-        "scripts/judge-rc11.py",
         "scripts/hit-gate.py",
         "crates/kestrike-tools/src/genmc/identity_recorded.json",
     ] {

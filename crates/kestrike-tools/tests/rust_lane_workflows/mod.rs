@@ -378,8 +378,9 @@ fn only_the_tlc_run_step_receives_the_repository_token() {
 }
 
 /// Each lane's job has two `--kill-after` budgets plus one per `scripts/rust-lane.sh` call of a step of its
-/// [`ADDED_STEPS`] and one per step that installs the pinned stable with `rustup`, and one `timeout-minutes`
-/// at least [`MARGIN_MINUTES`] above their sum.
+/// [`ADDED_STEPS`], one per step that installs the pinned stable with `rustup` and one per step that starts
+/// `bash scripts/tool.sh` under `exec timeout`, and one `timeout-minutes` at least [`MARGIN_MINUTES`] above
+/// their sum.
 #[test]
 fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     let jobs = both_workflow_jobs();
@@ -400,7 +401,12 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
                     .count()
             })
             .sum();
-        assert_eq!(budgets.len(), 2 + added + installs, "lane {lane}: {body}");
+        let tools = find_all(r"--kill-after=\d+s (\d+)m\n +bash scripts/tool\.sh ", body).len();
+        assert_eq!(
+            budgets.len(),
+            2 + added + installs + tools,
+            "lane {lane}: {body}"
+        );
         let timeouts = groups(&timeout, body);
         assert_eq!(timeouts.len(), 1, "lane {lane}: {body}");
         let margin = number(timeouts[0]) - budgets.iter().sum::<i128>();
