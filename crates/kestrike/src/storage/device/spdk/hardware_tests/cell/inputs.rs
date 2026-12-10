@@ -353,7 +353,11 @@ impl Reader<'_> {
         Ok((base, unread))
     }
 
-    fn state(&self, placed: Placed<'_>) -> Result<(PathBuf, Option<std::io::ErrorKind>), String> {
+    /// `state` reads `KESTRIKE_CELL_STATE` as an absolute path and returns `Err(Self::name("STATE"))` for `Overlap::Overlapping`. It pairs the path with `Some(kind)` for `Overlap::DeviceUnread(kind)` and with `None` for `Overlap::Apart`. For `Overlap::StateUnread(InvalidInput)` it returns the path with `None` when the path contains `Component::ParentDir`, and it returns the variable's name for every other `Overlap::StateUnread`.
+    pub(crate) fn state(
+        &self,
+        placed: Placed<'_>,
+    ) -> Result<(PathBuf, Option<std::io::ErrorKind>), String> {
         let state = self.path("STATE")?;
         let stepped = (state.components()).any(|part| part == std::path::Component::ParentDir);
         match placed(&state) {
