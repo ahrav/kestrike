@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::super::super::binding_tests::{BDF, EBS, on_driver, planted, rebooted, stated};
 use super::super::super::commands::{Owner, Settle, owner_by, ruled_by, settle_by, stop_by};
 use super::super::super::inputs::{Inputs, Reader};
 use super::super::super::measure::{
-    Reads, Standing, Steps, Stopped, bind, concluded, custody_ended, device as probed, returned,
+    NODE_POLL, Reads, Standing, Steps, Stopped, bind, concluded, custody_ended, device as probed,
+    returned,
 };
 use super::super::super::measure_steps_tests::{freed, made_host};
 use super::super::super::measure_tests::{
@@ -109,7 +111,11 @@ impl Planted {
 
     fn local(&self, stated: Stated) -> Local {
         let binder = Binder::new(self.host.clone(), self.state.clone());
-        Local { binder, stated }
+        Local {
+            binder,
+            stated,
+            limit: Duration::ZERO,
+        }
     }
 
     fn lock(&self) -> OwnerLock {
@@ -724,12 +730,17 @@ fn worded(state: &Path, word: &str, pairs: &[(&str, &str)]) -> Result<Local, Str
 fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_state() {
     let scratch = Scratch::new();
     let state = scratch.path();
-    let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
-    let hdd_pairs = [(VOLUME, VOLUME_ID)];
+    let nvme_pairs = [
+        (VOLUME, CACHE_NAME),
+        (SERIAL, LOCAL_SERIAL),
+        ("LIMIT_S", "30"),
+    ];
+    let hdd_pairs = [(VOLUME, VOLUME_ID), ("LIMIT_S", "30")];
+    let unlimited = Err(Reader::name("LIMIT_S"));
     type Pairs<'p> = &'p [(&'p str, &'p str)];
     let alone = |word: &str| format!("kind {word}: these entries bind nvme or hdd alone");
     let grammar = "KESTRIKE_CELL_SERIAL: 1 to 20 printable ASCII characters with no space and no =";
-    let words: [(&str, Pairs<'_>, Result<DeviceKind, String>); 8] = [
+    let words: [(&str, Pairs<'_>, Result<DeviceKind, String>); 11] = [
         ("ebs", &nvme_pairs, Err(alone("ebs"))),
         ("ebs", &hdd_pairs, Err(alone("ebs"))),
         ("made", &nvme_pairs, Err(alone("made"))),
@@ -748,6 +759,17 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
             &[(VOLUME, CACHE_NAME), (SERIAL, "AWS 1")],
             Err(grammar.to_owned()),
         ),
+        ("nvme", &nvme_pairs[..2], unlimited.clone()),
+        (
+            "hdd",
+            &[(VOLUME, VOLUME_ID), ("LIMIT_S", "0")],
+            unlimited.clone(),
+        ),
+        (
+            "hdd",
+            &[(VOLUME, VOLUME_ID), ("LIMIT_S", "604801")],
+            unlimited,
+        ),
         ("nvme", &nvme_pairs, Ok(DeviceKind::Nvme)),
         ("hdd", &hdd_pairs, Ok(DeviceKind::Hdd)),
     ];
@@ -760,6 +782,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
             "{word}"
         );
         if let Ok(local) = made {
+            assert_eq!(local.limit, Duration::from_secs(30), "{word}");
             assert_eq!(local.attached(word), Ok(()));
             for other in ["ebs", "made"] {
                 assert_eq!(local.attached(other), Err(alone(other)), "{word}");
@@ -865,6 +888,7 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
     let local = Local {
         binder: binder(),
         stated: nvme(),
+        limit: Duration::ZERO,
     };
     assert_eq!(local.case(), OWNER_CASE);
     let named = |short: &str, value: &str| (Reader::name(short), value.to_owned());
@@ -873,6 +897,7 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
     let st1 = Local {
         binder: binder(),
         stated: hdd(),
+        limit: Duration::ZERO,
     };
     assert_eq!(st1.passed(), [named(VOLUME, VOLUME_ID)]);
     let words = super::super::super::units::cased_words("unit", 60, &passed, "/x", local.case());
@@ -1491,6 +1516,7 @@ fn a_release_under_the_owner_lock_of_another_state_directory_is_refused_with_bot
     let over = |dir: &Path| Local {
         binder: Binder::new(handed.cell.host.clone(), dir.to_owned()),
         stated: nvme(),
+        limit: Duration::ZERO,
     };
     let stood = || (handed.device(), listing(state), listing(&empty));
     let before = stood();
@@ -1698,13 +1724,17 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
     assert_eq!(read(&handed.attribute), "\n");
 }
 
-/// `Moved` stands in for the kernel behind the sysfs writer. A write of an address to a driver's `unbind` file removes that function's driver link, and a write to a driver's `bind` file links the function to that driver when `binds` is set.
-struct Moved {
+/// `Moved` stands in for the kernel behind the sysfs writer. A write of an address to a driver's `unbind` file removes that function's driver link, and a write to a driver's `bind` file links the function to that driver when `binds` is set. A settle sleeps no time: it advances the clock by its interval and then runs `settled` with the number of settles so far.
+struct Moved<'m> {
     devices: PathBuf,
     binds: bool,
+    settled: &'m dyn Fn(u32),
+    settles: std::cell::Cell<u32>,
+    opened: std::time::Instant,
+    waited: std::cell::Cell<std::time::Duration>,
 }
 
-impl crate::bind::Kernel for Moved {
+impl crate::bind::Kernel for Moved<'_> {
     fn write(&self, path: &Path, value: &str) -> std::io::Result<()> {
         SysfsKernel.write(path, value)?;
         let link = self.devices.join(value).join("driver");
@@ -1728,11 +1758,13 @@ impl crate::bind::Kernel for Moved {
     }
 
     fn settle(&self, interval: std::time::Duration) {
-        SysfsKernel.settle(interval);
+        self.waited.set(self.waited.get() + interval);
+        self.settles.set(self.settles.get() + 1);
+        (self.settled)(self.settles.get());
     }
 
     fn now(&self) -> std::time::Instant {
-        SysfsKernel.now()
+        self.opened + self.waited.get()
     }
 
     fn open_group(&self, path: &Path) -> std::io::Result<std::fs::File> {
@@ -1773,10 +1805,18 @@ impl Handed {
         }
     }
 
-    fn kernel(&self, binds: bool) -> Moved {
+    fn kernel(&self, binds: bool) -> Moved<'static> {
+        self.settling(binds, &|_| ())
+    }
+
+    fn settling<'m>(&self, binds: bool, settled: &'m dyn Fn(u32)) -> Moved<'m> {
         Moved {
             devices: self.cell.host.sys().join("bus/pci/devices"),
             binds,
+            settled,
+            settles: std::cell::Cell::new(0),
+            opened: std::time::Instant::now(),
+            waited: std::cell::Cell::default(),
         }
     }
 
@@ -1798,21 +1838,20 @@ impl Handed {
 
 const UNFIT: &str = "the override does not fit the driver link of the recorded address";
 const UNSHOWN: &str = "the recorded address does not show the recorded device";
+const UNSHOWN_BOUND: &str = "the recorded address does not show the recorded device inside the limit of 0 s behind the release's own bind";
 
 /// A release that starts on `vfio-pci` moves the function to the kernel driver through the guard. Behind that bind, the guard refuses every override but the admitted record's saved one, and writes the saved one ahead of the refusal while the stated serial resolves to the recorded device. Where it does not, the override keeps the kernel driver's name.
 #[test]
 fn an_override_refused_behind_the_guard_s_own_bind_leaves_the_saved_one_where_the_recorded_device_shows()
  {
     use crate::bind::Kernel;
-    let hidden = format!(
-        "{UNFIT}; the recorded device does not show, and the saved override stays unwritten"
-    );
+    let hidden = format!("{UNFIT}; {UNSHOWN_BOUND}, and the saved override stays unwritten");
     let rows = [
         ("\n", true, None, "\n"),
         ("pci-stub", true, Some(UNFIT), "\n"),
         ("nvme", true, Some(UNFIT), "\n"),
         ("pci-stub", false, Some(hidden.as_str()), "nvme"),
-        ("\n", false, Some(UNSHOWN), "nvme"),
+        ("\n", false, Some(UNSHOWN_BOUND), "nvme"),
     ];
     for (last, shown, refusal, left) in rows {
         let row = format!("{last:?} {shown}");
@@ -1849,9 +1888,7 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     let untaken = format!(
         "{UNFIT}; the kernel driver's bind behind the guard's unbind does not show on the driver link, and the saved override stays unwritten"
     );
-    let hidden = format!(
-        "{UNFIT}; the recorded device does not show, and the saved override stays unwritten"
-    );
+    let hidden = format!("{UNFIT}; {UNSHOWN_BOUND}, and the saved override stays unwritten");
     let read = |path: &Path| std::fs::read_to_string(path).ok();
     let refused = |written: std::io::Result<()>| {
         let refused = written.unwrap_err();
@@ -1956,6 +1993,120 @@ fn a_handoff_copy_with_another_override_behind_the_release_s_own_bind_ends_under
     );
 }
 
+/// `Late` is a controller that the kernel driver lists in three steps behind its bind: the class entry with no namespace, the namespace with another size, and the recorded size.
+struct Late {
+    entry: PathBuf,
+    kept: PathBuf,
+    size: String,
+}
+
+impl Late {
+    /// `hidden` removes the controller's class entry, the state of a function that no driver holds.
+    fn hidden(handed: &Handed) -> Self {
+        let sys = handed.cell.host.sys();
+        let entry = sys.join("class/nvme/nvme1");
+        let kept = sys.join("kept");
+        std::fs::create_dir(&kept).unwrap();
+        let size = std::fs::read_to_string(entry.join("nvme1n1/size")).unwrap();
+        std::fs::rename(entry.join("nvme1n1"), kept.join("nvme1n1")).unwrap();
+        std::fs::rename(&entry, kept.join("nvme1")).unwrap();
+        let unlisted = handed.local.resolved(LOCAL_SERIAL);
+        assert_eq!(unlisted, Err("NotFound".to_owned()));
+        Self { entry, kept, size }
+    }
+
+    fn step(&self, step: u32) {
+        let namespace = self.entry.join("nvme1n1");
+        match step {
+            1 => std::fs::rename(self.kept.join("nvme1"), &self.entry).unwrap(),
+            2 => {
+                std::fs::write(self.kept.join("nvme1n1/size"), "8\n").unwrap();
+                std::fs::rename(self.kept.join("nvme1n1"), namespace).unwrap();
+            }
+            3 => std::fs::write(namespace.join("size"), &self.size).unwrap(),
+            _ => panic!("a settle behind the read that shows the recorded device"),
+        }
+    }
+}
+
+/// The kernel driver lists a controller and its namespace behind the return of the bind's write. A release that bound the function itself asks the identity again at each poll, and finishes at the first read that shows the recorded device.
+#[test]
+fn a_release_finishes_where_the_recorded_device_shows_inside_the_limit_behind_its_own_bind() {
+    let _quiet = spawn_quiet();
+    let mut handed = Handed::new();
+    handed.local.limit = Duration::from_secs(1);
+    handed.relinked(None);
+    let late = Late::hidden(&handed);
+    let settles = std::cell::Cell::new(0);
+    let listed = |settle: u32| {
+        settles.set(settle);
+        late.step(settle);
+    };
+    let kernel = handed.settling(true, &listed);
+    let lock = handed.cell.lock();
+    let whole = Some(&handed.recorded);
+    let released = (handed.local).released_through(lock, LOCAL_SERIAL, whole, kernel);
+    assert_eq!(released.as_ref(), Ok(&handed.recorded));
+    assert_eq!(settles.get(), 3, "one poll for each step of the listing");
+    let back = handed.device();
+    assert_eq!((back.0, back.2.as_str()), (None, "\n"));
+    assert_eq!(handed.driver().as_deref(), Some("nvme"));
+}
+
+/// A release whose window passes with the recorded device not shown refuses at the override behind its own bind. The refusal names the limit, the record and the state directory stand, and the function stays on the kernel driver under that driver's name. The next release finds the function on the kernel driver, reads the identity once, and finishes when the device shows.
+#[test]
+fn a_release_refuses_with_its_record_where_the_recorded_device_shows_at_no_poll_of_its_limit() {
+    let _quiet = spawn_quiet();
+    let named = "release: override failed: the recorded address does not show the recorded device inside the limit of 1 s behind the release's own bind";
+    let polls = Duration::from_secs(1).as_millis() / NODE_POLL.as_millis();
+    let refused_behind = |listed: u32| {
+        let mut handed = Handed::new();
+        handed.local.limit = Duration::from_secs(1);
+        handed.relinked(None);
+        let late = Late::hidden(&handed);
+        let before = (handed.cell.record(), listing(&handed.cell.state));
+        let settles = std::cell::Cell::new(0);
+        let polled = |settle: u32| {
+            settles.set(settle);
+            if settle == 1 {
+                (1..=listed).for_each(|step| late.step(step));
+            }
+        };
+        let kernel = handed.settling(true, &polled);
+        let lock = handed.cell.lock();
+        let whole = Some(&handed.recorded);
+        let refused = (handed.local).released_through(lock, LOCAL_SERIAL, whole, kernel);
+        let refused = refused.unwrap_err();
+        assert_eq!(u128::from(settles.get()), polls, "{listed}: {refused}");
+        assert!(refused.starts_with(named), "{listed}: {refused}");
+        assert!(before.0.is_some());
+        let after = (handed.cell.record(), listing(&handed.cell.state));
+        assert_eq!(after, before, "{listed}");
+        assert_eq!(handed.device().2, "nvme", "{listed}");
+        assert_eq!(handed.driver().as_deref(), Some("nvme"), "{listed}");
+        (handed, late, before)
+    };
+    refused_behind(1);
+    refused_behind(2);
+    let (handed, late, before) = refused_behind(0);
+    let whole = Some(&handed.recorded);
+    let unsettled = |_: u32| panic!("a poll for a function found on the kernel driver");
+    let lock = handed.cell.lock();
+    let kernel = handed.settling(true, &unsettled);
+    let found = (handed.local).released_through(lock, LOCAL_SERIAL, whole, kernel);
+    let found = found.unwrap_err();
+    let single = format!("release: override failed: {UNSHOWN}; device now");
+    assert!(found.starts_with(&single), "{found}");
+    let after = (handed.cell.record(), listing(&handed.cell.state));
+    assert_eq!(after, before);
+    (1..=3).for_each(|step| late.step(step));
+    let lock = handed.cell.lock();
+    let next = Owner::release_under(&handed.local, lock, LOCAL_SERIAL, whole);
+    assert_eq!(next.as_ref(), Ok(&handed.recorded));
+    let back = handed.device();
+    assert_eq!((back.0, back.2.as_str()), (None, "\n"));
+}
+
 #[test]
 fn a_serial_outside_utf_8_is_refused_and_an_unset_serial_alone_selects_hdd() {
     use std::ffi::OsString;
@@ -1994,10 +2145,14 @@ fn the_stated_pci_pair_is_the_one_of_the_binder_s_own_host() {
         let binder = Binder::new(host.clone(), scratch.path().to_owned());
         Local::of(&var(pairs), binder).unwrap().stated.pci
     };
-    let hdd_pairs = [(VOLUME, VOLUME_ID)];
+    let hdd_pairs = [(VOLUME, VOLUME_ID), ("LIMIT_S", "30")];
     assert_eq!(pci(&own, &hdd_pairs), (0x1d0f, 0x8061));
     assert_eq!(pci(&renumbered, &hdd_pairs), (0x1d0f, 0x8062));
-    let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
+    let nvme_pairs = [
+        (VOLUME, CACHE_NAME),
+        (SERIAL, LOCAL_SERIAL),
+        ("LIMIT_S", "30"),
+    ];
     for host in [&own, &renumbered] {
         assert_eq!(pci(host, &nvme_pairs), (0x1d0f, 0xcd01));
     }
@@ -2210,20 +2365,22 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
             ),
             (
                 "letmutwhy=\"\";ifon_kernel&&self.bound.get(){self.kernel.write(path,saved)?;}",
-                "letmutwhy=UNFIT;ifon_kernel&&self.bound.get(){matchself.local.holds(self.record)\
-                 {true=>self.kernel.write(path,saved)?,false=>why=HIDDEN,}}",
+                "letmutwhy=UNFIT.to_owned();ifon_kernel&&self.bound.get(){matchself.shown()\
+                 {true=>self.kernel.write(path,saved)?,false=>why=self.unwritten(),}}",
             ),
             (
                 "matchself.host.0.driver_link(bdf).flatten().as_deref()\
                  {Some(KERNEL_DRIVER)=>self.kernel.write(path,saved)?,_=>{why=\"\"}}",
                 "matchhost.0.driver_link(bdf).flatten().as_deref()\
-                 {Some(KERNEL_DRIVER)ifself.local.holds(self.record)=>{self.kernel.write(path,saved)?}\
-                 Some(KERNEL_DRIVER)=>why=HIDDEN,_=>why=UNTAKEN,}",
+                 {Some(KERNEL_DRIVER)ifself.shown()=>self.kernel.write(path,saved)?,\
+                 Some(KERNEL_DRIVER)=>why=self.unwritten(),_=>why=UNTAKEN.to_owned(),}",
             ),
             (
                 "letstanding=overrides&&!self.bound.get()&&on_kernel;\
-                 ifstanding&&!self.host.holds(self.record){",
-                "ifoverrides&&on_kernel&&!self.local.holds(self.record){",
+                 ifstanding&&!self.host.holds(self.record){letwhy=\"\";\
+                 returnErr(io::Error::new(io::ErrorKind::InvalidData,why));}",
+                "ifoverrides&&on_kernel&&!self.shown(){\
+                 returnErr(io::Error::new(io::ErrorKind::InvalidData,self.unshown()));}",
             ),
             (
                 "self.host.0.bind_file(KERNEL_DRIVER)",

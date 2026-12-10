@@ -1,4 +1,6 @@
 //! With `KESTRIKE_CELL_SERIAL` set, the binder selects `nvme`, uses the stated serial, and reads `KESTRIKE_CELL_VOLUME` as the cache's name. With `KESTRIKE_CELL_SERIAL` unset, the binder selects `hdd` and reads `KESTRIKE_CELL_VOLUME` as an `st1` volume ID. The binder's host supplies the PCI pair from its identity row of the selected kind.
+//!
+//! A release that moves the function back to the kernel driver itself writes the saved override once the stated serial resolves to the recorded address, namespace and geometry. It reads that identity again at each poll for one window of `KESTRIKE_CELL_LIMIT_S`, and a release whose window passes refuses with the record in place.
 
 use std::cell::Cell;
 use std::fs::{self, File};
@@ -11,7 +13,7 @@ use super::super::commands::{Owner, owner_of, start_of, stop_of};
 use super::super::device::started;
 use super::super::exercise::{USAGE, identity_serial};
 use super::super::inputs::Reader;
-use super::super::measure::{Reads, Steps, Untenured, command, marked};
+use super::super::measure::{NODE_POLL, Reads, Steps, Untenured, command, marked};
 use super::super::owner::{Cpus, Refused};
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
@@ -132,10 +134,11 @@ impl Stated {
     }
 }
 
-/// `Local` binds `nvme` and `hdd` commands.
+/// `Local` binds `nvme` and `hdd` commands. `limit` is one window of `KESTRIKE_CELL_LIMIT_S`: the longest a release waits, behind its own kernel-driver bind, for the stated serial to resolve to the recorded device.
 pub(crate) struct Local {
     binder: Binder,
     stated: Stated,
+    limit: Duration,
 }
 
 impl Local {
@@ -160,8 +163,17 @@ impl Local {
         }
     }
 
+    /// # Errors
+    ///
+    /// `of` returns the refusal of `Stated::read`, or the name of `KESTRIKE_CELL_LIMIT_S` when that variable is unset or outside 1 to 604800.
     pub(crate) fn of(var: Var<'_>, binder: Binder) -> Result<Self, String> {
-        Stated::read(var, binder.host()).map(|stated| Self { binder, stated })
+        let stated = Stated::read(var, binder.host())?;
+        let limit = Duration::from_secs(Reader(var).limit_s()?);
+        Ok(Self {
+            binder,
+            stated,
+            limit,
+        })
     }
 
     /// `worded` reads the binding variables only after validating the workload kind as `nvme` or `hdd`, then requires the stated kind to match the workload kind.
@@ -434,7 +446,7 @@ impl Local {
     }
 }
 
-/// `Restoring` carries the writes of the product's release on the handoff copy and limits them to the admitted record's address and to that record's `driver_override` values. It writes the saved override of a function on the kernel driver only while `local.holds(record)` is true.
+/// `Restoring` carries the writes of the product's release on the handoff copy and limits them to the admitted record's address and to that record's `driver_override` values. It writes the saved override of a function on the kernel driver only once `shown` returns `true`.
 struct Restoring<'r, K> {
     local: &'r Local,
     record: &'r Recorded,
@@ -457,10 +469,43 @@ impl<'r, K: Kernel> Restoring<'r, K> {
 
 const UNFIT: &str = "the override does not fit the driver link of the recorded address";
 const UNTAKEN: &str = "the override does not fit the driver link of the recorded address; the kernel driver's bind behind the guard's unbind does not show on the driver link, and the saved override stays unwritten";
-const HIDDEN: &str = "the override does not fit the driver link of the recorded address; the recorded device does not show, and the saved override stays unwritten";
+
+impl<K: Kernel> Restoring<'_, K> {
+    /// `shown` returns whether the stated serial resolves to the recorded address, namespace and geometry. The kernel driver lists a controller and its namespace after the bind's write returns, so behind `self`'s own bind `shown` reads again every `NODE_POLL` of the kernel seam's clock, until a read holds or one window of `self.local.limit` has passed. For a function that `self` found on the kernel driver, `shown` reads once.
+    fn shown(&self) -> bool {
+        let opened = self.kernel.now();
+        loop {
+            if self.local.holds(self.record) {
+                return true;
+            }
+            let waited = self.kernel.now().saturating_duration_since(opened);
+            if !self.bound.get() || waited >= self.local.limit {
+                return false;
+            }
+            self.kernel.settle(NODE_POLL);
+        }
+    }
+
+    /// The refusal behind a `shown` that returned `false`. Behind `self`'s own bind it names the window `shown` waited.
+    fn unshown(&self) -> String {
+        let why = "the recorded address does not show the recorded device";
+        match self.bound.get() {
+            true => {
+                let limit_s = self.local.limit.as_secs();
+                format!("{why} inside the limit of {limit_s} s behind the release's own bind")
+            }
+            false => why.to_owned(),
+        }
+    }
+
+    fn unwritten(&self) -> String {
+        let unshown = self.unshown();
+        format!("{UNFIT}; {unshown}, and the saved override stays unwritten")
+    }
+}
 
 impl<K: Kernel> Kernel for Restoring<'_, K> {
-    /// `write` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded function's `driver_override`, `write` accepts `KERNEL_DRIVER` when the driver link shows an unbound function and `self` has yet to bind it. When the link shows the kernel driver, `write` accepts the saved override (`"\n"` if absent) while `self.local.holds(self.record)` is true. All other override requests return an error. When `self` previously bound the function and the link shows the kernel driver, `write` writes the saved override before it returns that error, provided `holds` is true. When `self` forwarded the `vfio-pci` unbind, has yet to bind the function and the link shows an unbound function, `write` writes `KERNEL_DRIVER` as the override and the recorded address to the kernel driver's bind file before it returns that error. If a fresh read of the link then shows the kernel driver and `holds` is true, `write` also writes the saved override.
+    /// `write` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded function's `driver_override`, `write` accepts `KERNEL_DRIVER` when the driver link shows an unbound function and `self` has yet to bind it. When the link shows the kernel driver, `write` accepts the saved override (`"\n"` if absent) once `shown` returns `true`. All other override requests return an error. When `self` previously bound the function and the link shows the kernel driver, `write` writes the saved override before it returns that error, provided `shown` returns `true`. When `self` forwarded the `vfio-pci` unbind, has yet to bind the function and the link shows an unbound function, `write` writes `KERNEL_DRIVER` as the override and the recorded address to the kernel driver's bind file before it returns that error. If a fresh read of the link then shows the kernel driver and `shown` returns `true`, `write` also writes the saved override.
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
         let (host, bdf) = (self.local.host(), self.record.bdf());
         let overrides = path == host.0.pci(bdf).join("driver_override");
@@ -485,29 +530,26 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
             _ => (false, false),
         };
         if overrides && !fits {
-            let mut why = UNFIT;
+            let mut why = UNFIT.to_owned();
             if on_kernel && self.bound.get() {
-                match self.local.holds(self.record) {
+                match self.shown() {
                     true => self.kernel.write(path, saved)?,
-                    false => why = HIDDEN,
+                    false => why = self.unwritten(),
                 }
             } else if link == Some(None) && self.unbound.get() && !self.bound.get() {
                 self.kernel.write(path, KERNEL_DRIVER)?;
                 self.kernel.write(&controls[1], bdf)?;
                 self.bound.set(true);
                 match host.0.driver_link(bdf).flatten().as_deref() {
-                    Some(KERNEL_DRIVER) if self.local.holds(self.record) => {
-                        self.kernel.write(path, saved)?
-                    }
-                    Some(KERNEL_DRIVER) => why = HIDDEN,
-                    _ => why = UNTAKEN,
+                    Some(KERNEL_DRIVER) if self.shown() => self.kernel.write(path, saved)?,
+                    Some(KERNEL_DRIVER) => why = self.unwritten(),
+                    _ => why = UNTAKEN.to_owned(),
                 }
             }
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
-        if overrides && on_kernel && !self.local.holds(self.record) {
-            let why = "the recorded address does not show the recorded device";
-            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        if overrides && on_kernel && !self.shown() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, self.unshown()));
         }
         self.kernel.write(path, value)?;
         if path == host.0.bind_file(KERNEL_DRIVER) && value == bdf {
