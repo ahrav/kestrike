@@ -65,19 +65,19 @@ fn revision(commit: &Text, suffix: &str) -> OsString {
     revision
 }
 
-/// What the tree of a commit holds at a path: a blob, a symbolic link's among them, or a tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
     Blob,
+    Link,
     Tree,
+    Submodule,
 }
 
 /// `entries` lists the entry of each of the distinct `paths` in the tree of `commit` with one
 /// `git ls-tree`, which reads the trees on the way to each path. Each path goes to Git as
 /// `:(literal)<path>`, so a path that starts with `:` is read as a name. The answer for a path is `None`
 /// where the listing holds no record for it, as for a path the tree lacks and for a tree that holds
-/// another path of `paths`, and where its record is a submodule's, whose object belongs to another
-/// repository. For a tree that holds another path of `paths` Git lists each entry below the tree, and
+/// another path of `paths`. A submodule entry retains its kind even when the named object is absent. For a tree that holds another path of `paths` Git lists each entry below the tree, and
 /// `entries` passes over the records of the entries that `paths` leaves out. The listing starts with
 /// [`AS_WRITTEN`], so Git on macOS asks for each path in the spelling the batch read's name has. The
 /// listing preserves path bytes. `entries` compares each record's path with `paths` byte for byte and
@@ -108,7 +108,7 @@ fn entries(reads: Reads<'_>, commit: &Text, paths: &[&str]) -> Result<Vec<Option
     }
     let listed = shown.stdout;
     let other = || form("ls-tree", commit, &String::from_utf8_lossy(&listed));
-    let mut found: Vec<Option<Option<Entry>>> = vec![None; paths.len()];
+    let mut found = vec![None; paths.len()];
     let records: Vec<&[u8]> = match listed.strip_suffix(b"\0") {
         Some(records) => records.split(|byte| *byte == 0).collect(),
         None if listed.is_empty() => Vec::new(),
@@ -120,9 +120,10 @@ fn entries(reads: Reads<'_>, commit: &Text, paths: &[&str]) -> Result<Vec<Option
         let (meta, name) = (str::from_utf8(meta).map_err(|_| other())?, &name[1..]);
         let fields: Vec<&str> = meta.split(' ').collect();
         let entry = match fields.as_slice() {
-            ["100644" | "100755" | "120000", "blob", id] if is_object_id(id) => Some(Entry::Blob),
-            ["040000", "tree", id] if is_object_id(id) => Some(Entry::Tree),
-            ["160000", "commit", id] if is_object_id(id) => None,
+            ["100644" | "100755", "blob", id] if is_object_id(id) => Entry::Blob,
+            ["120000", "blob", id] if is_object_id(id) => Entry::Link,
+            ["040000", "tree", id] if is_object_id(id) => Entry::Tree,
+            ["160000", "commit", id] if is_object_id(id) => Entry::Submodule,
             _ => return Err(other()),
         };
         let at = paths.iter().position(|path| path.as_bytes() == name);
@@ -136,14 +137,17 @@ fn entries(reads: Reads<'_>, commit: &Text, paths: &[&str]) -> Result<Vec<Option
             _ => return Err(other()),
         }
     }
-    Ok(found.into_iter().map(Option::flatten).collect())
+    Ok(found)
 }
 
 /// `holds` holds where [`entries`] gives a blob or a tree for `path` at `commit`, whether or not this
 /// clone holds the blob's bytes. Git omits paths beneath files, symlinks, and submodules from the
 /// listing, so `holds` returns `false` for those paths. `holds` propagates errors from [`entries`].
 pub(super) fn holds(reads: Reads<'_>, commit: &Text, path: &str) -> Result<bool, Failure> {
-    Ok(entries(reads, commit, &[path])?[0].is_some())
+    Ok(matches!(
+        entries(reads, commit, &[path])?[0],
+        Some(Entry::Blob | Entry::Link | Entry::Tree)
+    ))
 }
 
 /// `holds_check` holds when the tree of `commit` holds the file `check` asks for.
@@ -435,10 +439,52 @@ fn shown_file(reads: Reads<'_>, commit: &Text, path: &str) -> Result<Option<Vec<
         Err(failed) => failed,
     };
     match entries(reads, commit, &[path])?[0] {
-        None => Ok(None),
+        None | Some(Entry::Submodule) => Ok(None),
         Some(Entry::Tree) => Ok(Some(Vec::new())),
-        Some(Entry::Blob) => Err(failed.into()),
+        Some(Entry::Blob | Entry::Link) => Err(failed.into()),
     }
+}
+
+/// A pre-contract tip has neither file. A ledger requires a regular project with a single
+/// nonempty block list of repository-relative paths. Both reads use the same commit ID.
+pub(super) fn contract_paths(
+    reads: Reads<'_>,
+    tip: &Text,
+) -> Result<(bool, Option<Vec<Text>>), Failure> {
+    const PROJECT: &str = "chaos/project.yaml";
+    let paths = entries(reads, tip, &["chaos/ledger.json", PROJECT])?;
+    let refused =
+        |why: &str| Failure::Refused(format!("{PROJECT} at {}: {why}", super::short(tip)));
+    match paths[1] {
+        None if paths[0].is_none() => return Ok((false, None)),
+        Some(Entry::Blob) => {}
+        _ => return Err(refused("the contract requires a regular project file")),
+    }
+    let bytes = printed(reads, tip, PROJECT)??;
+    let source = str::from_utf8(&bytes).map_err(|_| refused("the project is not UTF-8"))?;
+    let mut keys = source
+        .lines()
+        .filter(|line| line.starts_with("frozen_paths:"));
+    let mut wrapped = Vec::new();
+    let items =
+        crate::chaos_contract::yaml_list(&Text::from(source), "frozen_paths", Some(&mut wrapped));
+    if keys.next().map(str::trim_end) != Some("frozen_paths:")
+        || keys.next().is_some()
+        || items.is_empty()
+        || !wrapped.is_empty()
+        || items.iter().any(|path| {
+            path.as_bytes().contains(&0)
+                || !crate::chaos_contract::inside(&crate::json::Value::String(path.clone()))
+        })
+    {
+        return Err(refused(
+            "frozen_paths must be one nonempty block list of paths inside the repository",
+        ));
+    }
+    Ok((
+        matches!(paths[0], Some(Entry::Blob | Entry::Link | Entry::Tree)),
+        Some(items),
+    ))
 }
 
 /// The pathspec magic that makes Git read the path behind it as a name.
@@ -479,7 +525,7 @@ fn unread(
     let mut settled = Vec::with_capacity(paths.len());
     for (path, entry) in paths.iter().zip(listed) {
         settled.push(match entry {
-            Some(Entry::Blob) => Some(printed(reads, commit, path)??),
+            Some(Entry::Blob | Entry::Link) => Some(printed(reads, commit, path)??),
             _ => None,
         });
     }

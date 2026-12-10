@@ -16,7 +16,7 @@ const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/cont
 /// `selected` is `checks_for` of one path with no Verus source, no links input and `held`.
 fn selected(path: &str, held: Held) -> Vec<Check> {
     let none = Members::default();
-    checks_for(&[path], Some(&none), Some(&none), false, held)
+    checks_for(&[path], Some(&none), Some(&none), false, false, held)
 }
 
 fn argv(check: Check) -> Vec<&'static str> {
