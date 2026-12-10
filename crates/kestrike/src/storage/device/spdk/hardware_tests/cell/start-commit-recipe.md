@@ -503,8 +503,13 @@ else
   mv -T "$closure" "$kind/closure.txt"
   mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }
   trap - EXIT
-  (umask 022; set -C; printf 'seeded %s\n%s  start-form.lock\n%s  closure.txt\n' "$head" "${whole%% *}" "${listed%% *}" > "$kind.seed")
-  chmod 0644 "$kind.seed"
+  seeded=
+  trap 'rm -f -- ${seeded:+"$seeded"}' EXIT
+  seeded="$(mktemp "$kind.seed.XXXXXX")"
+  printf 'seeded %s\n%s  start-form.lock\n%s  closure.txt\n' "$head" "${whole%% *}" "${listed%% *}" >| "$seeded"
+  chmod 0644 "$seeded"
+  mv -n -T "$seeded" "$kind.seed" && test ! -e "$seeded" || { printf '%s stands, or the rename of the receipt to it failed\n' "$kind.seed" >&2; false; }
+  trap - EXIT
   original
   printf 'start-form.lock is seeded from the tracked Cargo.lock of %s\n' "$head"
 fi
@@ -872,10 +877,12 @@ through a descriptor: it opens the listing's staging file once, for reading, end
 staging name is then a symbolic link or names another file than the open one, and has `tee` write to that
 descriptor as `/dev/fd/8`, so a link put at the staging name behind the check receives no byte of the
 listing. Behind both renames of
-the seeding it creates the receipt exclusively from those two digests, in a subshell under a umask of 022,
-and then sets its mode to 0644 with `chmod`,
-so neither its group nor others may write it whatever umask the caller has and whatever default access
-control list the directory beside the kind carries, and holds the installed files
+the seeding it writes the receipt from those two digests into a file that `mktemp` makes beside the
+receipt's name, sets that file's mode to 0644 with `chmod`, and renames it to the receipt's name with
+`mv -n -T`, which replaces no entry: the block ends, with a message, where the staged file still stands
+behind the rename. The receipt therefore reaches its name with its mode set, whatever umask the caller has
+and whatever default access control list the directory beside the kind carries, and a block that ends
+ahead of the rename leaves no entry at the receipt's name. It then holds the installed files
 to it once. A file replaced in the kind between its staging and that hold ends the block, and the receipt
 that then stands names the block's own bytes.
 
@@ -898,13 +905,18 @@ that holds the kind's directory, so it holds against a writer of the kind's dire
 that parent directory can replace the receipt with the two files, which the recorded administration of the
 kind's directory and its parents covers. The comparison reads the three files by name, one after another,
 so an exchange made and taken back between two reads is not seen, and the link count and the mode say what
-stood at the check alone. The receipt's mode keeps out a writer that is neither its owner nor root. A seeding
-that ends behind its last rename leaves a kind that every later run refuses: a kind with no receipt where
-it ended ahead of the receipt's creation, and a kind beside a receipt that fails `original` where it ended
-at the `chmod` or at the hold behind the creation. Ahead of the next seeding the start tree of that run is then removed from the checkout
+stood at the check alone. The receipt's mode keeps out a writer that is neither its owner nor root.
+
+A seeding that ends behind its last rename leaves one of three states. Where it ended ahead of the
+receipt's rename to its name, the kind holds no receipt, and every later run refuses it. Where it ended
+at the hold behind that rename, the receipt names the seeding's own bytes and a file of the kind differs
+from it, and every later run refuses the kind as the hold did. Where it ended behind the hold, at a later
+step of the block, or was killed between the rename and the hold with the kind's files unchanged, the kind
+passes `original` and nothing of the kind is removed. In the first two states, ahead of the next seeding
+the start tree of that run is removed from the checkout
 whose recipe made it, with `git worktree remove --force` while its directory stands and with
 `git worktree prune` where the directory is already gone, and the kind's directory of that run and a
-receipt it left are removed by hand.
+receipt or a staged receipt file (`kestrike-kind.seed.` and six characters) it left are removed by hand.
 
 ## Reading a pair
 
@@ -939,8 +951,9 @@ test ! -L "$into"
 into="$(cd -P -- "$into" && pwd -P && echo x)"; into="${into%$'\n'x}"
 test ! -L "$kind"; test -d "$kind"; test -d "$into"
 case "$receipt" in /*) ;; *) receipt="./$receipt" ;; esac
-test -f "$receipt" && test ! -L "$receipt" || { printf '%s is no regular file\n' "$receipt" >&2; false; }
 given="$(realpath -e -- "${receipt%/*}/" && echo x)"; given="${given%$'\n'x}"
+receipt="$given/${receipt##*/}"
+test -f "$receipt" && test ! -L "$receipt" || { printf '%s is no regular file\n' "$receipt" >&2; false; }
 held="$(realpath -e -- "$kind" && echo x)"; held="${held%$'\n'x}"
 case "$given/" in "$held"/*) printf '%s stands in %s\n' "$receipt" "$kind" >&2; false ;; esac
 measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256"
@@ -988,7 +1001,7 @@ again from the values it took: a name reference or a lower-case, upper-case or i
 caller's shell declared on one of those names changes no value the block stores, and a read-only one ends the
 block at that line. `unset -v` removes the variable of the nearest scope alone, so behind the two unsets the
 block ends, with a message, where `declare -p` still prints one of those names, as a publishing block does:
-the inputs are variables of the shell's top level or of its environment. The block takes the lock a writer holds on the kind's directory, `flock` on `$kind/.publish.lock`, shared
+the inputs are variables of the shell's top level or of its environment. The block takes the lock a writer holds on the kind's directory, `flock` on `$held/.publish.lock`, shared
 and without waiting, ahead of its read of the pair file, and holds it to its end, behind the check of the
 copies: it ends, with a message, while a publishing block, the first block or a later build, holds that
 lock, and a publishing block ends while a reader holds it. Two readers do not refuse each other. The check
@@ -1007,7 +1020,7 @@ the binder's, each behind a SHA-256 value and two spaces; empty lines behind the
 below that bound. It copies both files into
 `$into` and takes the SHA-256 of each copy there: it ends, with both copies removed, where a copy fails or
 either digest is not the value the pair file names. Behind that check and under the same lock it compares the
-count file `$kind/measure-<T>-<H>.units` with one line, the digest the check verified for the measure copy and
+count file `$held/measure-<T>-<H>.units` with one line, the digest the check verified for the measure copy and
 `codegen-units=1`: it ends, with both copies removed and then a message, where the count file's bytes are not
 that line, so a message that cannot be written leaves no copy. A pair beside a count file that a failed
 rename left from another build ends there, and a pair that stands with no count file ends ahead of the copy. On a pass it prints that line, last, and where that
@@ -1025,8 +1038,11 @@ that strips execute bits; where that fails it removes both and ends. Behind a pa
 files in `$into`, and a measured run takes the printed line for its notes.
 
 The block takes `receipt` as a required input and has one form. Ahead of the lock it ends where `receipt` is
-empty, and, with a message, where the file is no regular file or is a symbolic link, or where the physical
-path of its directory, read with `realpath`, is the kind's directory or stands under it. Under the lock,
+empty. It resolves the physical path of the receipt's directory once, with `realpath`, and from there on
+names the receipt by that path and the value's last component, in its checks, its read and its messages,
+so a link in the caller's spelling that is replaced behind the resolve names no file the block reads. It
+ends, with a message, where that file is no regular file or is a symbolic link, or where that directory
+is the kind's directory or stands under it. Under the lock,
 behind its read of the pair file and ahead of any copy, it reads the receipt once, through `head -c 4096`
 with each NUL turned into a byte of value 1, and ends, with a message, where those bytes are not exactly
 four lines: `trees` and the value of `trees`, the two rows it read from the pair file, and the count line
