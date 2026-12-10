@@ -1193,8 +1193,8 @@
     "difference": "the tool lists the cases of the families of its run table from its own library and reads their models in the checkout, where the script lists the cases of the checkout's quint/check.py; this row's checkout holds a runner of its own and no model of the family session",
     "tool": {
      "code": 2,
-     "stderr": "verify-receipts: crash: quint-check cases ended with exit 2 and standard error '{top}/quint/session.qnt: No such file or directory (os error 2)\n'\n",
-     "stdout": "{\"command\": \"admit\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"Crash: quint-check cases ended with exit 2 and standard error '{top}/quint/session.qnt: No such file or directory (os error 2)\\n'\"}\n",
+     "stderr": "verify-receipts: crash: quint-check cases --fields ended with exit 2 and standard error '{top}/quint/session.qnt: No such file or directory (os error 2)\n'\n",
+     "stdout": "{\"command\": \"admit\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"Crash: quint-check cases --fields ended with exit 2 and standard error '{top}/quint/session.qnt: No such file or directory (os error 2)\\n'\"}\n",
      "written": {}
     }
    }
@@ -1228,8 +1228,8 @@
     "difference": "the tool lists the cases of the families of its run table from its own library and reads their models in the checkout, where the script lists the cases of the checkout's quint/check.py; this row's checkout holds a runner of its own and no model of the family session",
     "tool": {
      "code": 2,
-     "stderr": "verify-receipts: crash: quint-check cases ended with exit 2 and standard error '{top}/quint/session.qnt: No such file or directory (os error 2)\n'\n",
-     "stdout": "{\"command\": \"admit\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"Crash: quint-check cases ended with exit 2 and standard error '{top}/quint/session.qnt: No such file or directory (os error 2)\\n'\"}\n",
+     "stderr": "verify-receipts: crash: quint-check cases --fields ended with exit 2 and standard error '{top}/quint/session.qnt: No such file or directory (os error 2)\n'\n",
+     "stdout": "{\"command\": \"admit\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"Crash: quint-check cases --fields ended with exit 2 and standard error '{top}/quint/session.qnt: No such file or directory (os error 2)\\n'\"}\n",
      "written": {}
     }
    }
