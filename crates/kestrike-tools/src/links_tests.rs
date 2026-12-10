@@ -52,6 +52,81 @@ fn the_places_of_a_quote_overlap_reach_the_last_code_point_and_stop_at_a_longer_
     assert_eq!(super::anchor::places(&code, &masked, &points("\"ok")), [4]);
 }
 
+#[test]
+fn a_model_resolution_outside_the_root_is_refused() {
+    let scratch = Scratch::new("model-resolution");
+    let root = scratch.0.join("tree");
+    let path = Text::from("tla/Model.tla");
+    for (candidate, admitted) in [
+        (scratch.0.join("outside.tla"), false),
+        (root.join("real.tla"), true),
+    ] {
+        let found = super::check::inside_with(&root, &path, |_, _| Ok(Some(candidate)));
+        assert_eq!(found.ok().map(|value| value.is_some()), Some(admitted));
+    }
+}
+
+#[test]
+fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long() {
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("model-deep-alias");
+    let root = scratch.0.canonicalize().unwrap();
+    let tla = root.join("tla");
+    fs::create_dir(&tla).unwrap();
+    let mut dir = fs::File::open(&tla).unwrap();
+    let component = "d".repeat(220);
+    let named =
+        |dir: &fs::File| std::path::PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    let mut expanded = tla.clone();
+    for length in [3, 3, 3, 3, 3, 3, 2] {
+        let mut target: std::path::PathBuf = std::iter::repeat_n(&component, length).collect();
+        target.push(if length == 2 { "Real.tla" } else { "part" });
+        symlink(target, named(&dir).join("part")).unwrap();
+        for _ in 0..length {
+            expanded.push(&component);
+            let child = named(&dir).join(&component);
+            fs::create_dir(&child).unwrap();
+            dir = fs::File::open(child).unwrap();
+        }
+    }
+    fs::File::create_new(named(&dir).join("Real.tla"))
+        .unwrap()
+        .write_all(b"Next == TRUE\n")
+        .unwrap();
+    assert!(expanded.join("Real.tla").as_os_str().as_bytes().len() > libc::PATH_MAX as usize);
+    symlink("part", tla.join("Relative.tla")).unwrap();
+    symlink(tla.join("part"), tla.join("Absolute.tla")).unwrap();
+    for (leaf, path) in [
+        ("Relative.tla", "tla/Relative.tla"),
+        ("Absolute.tla", "tla/Absolute.tla"),
+    ] {
+        let (enrolled, cited) =
+            super::check::inside_with(&root, &Text::from(path), super::anchor::resolved_under)
+                .ok()
+                .flatten()
+                .expect("the alias is enrolled");
+        assert_eq!(enrolled, leaf);
+        let file = super::registry::open_model(&root, std::path::Path::new(&cited))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            super::registry::model_bytes(file).unwrap(),
+            b"Next == TRUE\n",
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_nonregular_model_descriptor_supplies_no_bytes() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(writer);
+    let result = super::registry::model_bytes(fs::File::from(OwnedFd::from(reader)));
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+}
+
 #[path = "../tests/links/deadline.rs"]
 mod deadline;
 

@@ -1,6 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(target_os = "linux")]
-use std::path::Path;
+use std::{
+    ffi::CString,
+    fs::{File, OpenOptions},
+    io::{self, Read},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    },
+    path::Path,
+};
 
 use crate::json::{Object, UniqueError, Value};
 use crate::text::{Text, is_space, newlines, text};
@@ -36,7 +45,11 @@ pub(super) struct Registry {
 
 #[cfg(target_os = "linux")]
 pub(super) fn read(root: &Path) -> Result<Registry, Text> {
-    let bytes = std::fs::read(root.join(REGISTRY))
+    let bytes = OpenOptions::new()
+        .read(true)
+        .custom_flags(READ_FLAGS)
+        .open(root.join(REGISTRY))
+        .and_then(model_bytes)
         .map_err(|error| text!("unreadable ", REGISTRY, ": ", error.to_string()))?;
     from_bytes(&bytes)
 }
@@ -269,14 +282,94 @@ fn text_field<'a>(object: &'a Object, key: &str, label: &Text) -> Result<&'a Tex
     }
 }
 
-/// `utf8` reads `path` as strict UTF-8 with `\r\n` and `\r` as `\n`. Its error is the read's
-/// `io::Error` text or the decode's `Utf8Error` text.
 #[cfg(target_os = "linux")]
-pub(super) fn utf8(path: &Path) -> Result<String, String> {
-    decoded(std::fs::read(path).map_err(|error| error.to_string())?)
+const READ_FLAGS: libc::c_int = libc::O_NONBLOCK | libc::O_NOCTTY;
+
+/// The opened model supplies bytes only from beneath the held tree root.
+#[cfg(target_os = "linux")]
+pub(super) fn open_model(root: &Path, name: &Path) -> io::Result<Option<File>> {
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)?;
+    match confined(&dir, name, 0) {
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            let cited = root.join(name);
+            if let Ok(link) = cited.read_link()
+                && let Ok(relative) = link.strip_prefix(root)
+                && !relative.as_os_str().is_empty()
+            {
+                match confined(&dir, relative, 0) {
+                    Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {}
+                    Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => {
+                        return Ok(None);
+                    }
+                    result => return result.map(Some),
+                }
+            }
+            let target = match cited.canonicalize() {
+                Ok(target) => target,
+                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let Ok(relative) = target.strip_prefix(root) else {
+                return Ok(None);
+            };
+            let relative = if relative.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                relative
+            };
+            confined(&dir, relative, libc::RESOLVE_NO_SYMLINKS).map(Some)
+        }
+        Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => Ok(None),
+        result => result.map(Some),
+    }
 }
 
-/// `decoded` reads `bytes` as [`utf8`] reads a file's bytes.
+#[cfg(target_os = "linux")]
+fn confined(dir: &File, name: &Path, resolve: u64) -> io::Result<File> {
+    let name = CString::new(name.as_os_str().as_bytes())?;
+    // SAFETY: All fields of `open_how` are integers, for which zero is valid.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = u64::from((READ_FLAGS | libc::O_CLOEXEC).cast_unsigned());
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | resolve;
+    // SAFETY: `dir` owns its descriptor; the pathname and `how` live across the syscall.
+    let opened = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            &raw const how,
+            size_of::<libc::open_how>(),
+        )
+    };
+    if opened == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let fd = libc::c_int::try_from(opened).map_err(io::Error::other)?;
+    // SAFETY: Successful `openat2` transfers ownership of the new descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn model_bytes(mut file: File) -> io::Result<Vec<u8>> {
+    let kind = file.metadata()?.file_type();
+    if kind.is_dir() {
+        return Err(io::Error::from_raw_os_error(libc::EISDIR));
+    }
+    if !kind.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a regular file",
+        ));
+    }
+    super::anchor::blocking(&file)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn decoded(bytes: Vec<u8>) -> Result<String, String> {
     let read = String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())?;

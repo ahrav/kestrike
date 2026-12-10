@@ -407,7 +407,7 @@ fn regular_by_name(path: &Path) -> Result<(), Opened> {
 }
 
 /// `blocking` clears `O_NONBLOCK` in the status flags of `file` and keeps its other flags.
-fn blocking(file: &File) -> std::io::Result<()> {
+pub(super) fn blocking(file: &File) -> std::io::Result<()> {
     let fd = file.as_raw_fd();
     // SAFETY: `file` keeps `fd` open across both calls, and `fcntl` with `F_GETFL` or `F_SETFL`
     // takes integer arguments and touches no memory of the process.

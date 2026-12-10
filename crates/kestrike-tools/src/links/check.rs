@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::anchor::{Across, anchor, line_path, resolved_under};
 use super::next;
@@ -69,26 +69,12 @@ fn judge(
     for model in &registry.models {
         let path = &model.path;
         let Some((name, file)) = inside(root, path)? else {
-            refusals.push(text!(
-                path,
-                ": an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
-                 the TLC runner reads its models"
-            ));
+            refusals.push(outside(path));
             continue;
         };
-        // `inside` tested the resolved path, and this read opens the cited name under `root`. A
-        // link that the walk cannot inspect, below a path of `PATH_MAX` bytes or more, can lead
-        // this read out of the tree.
-        let read = registry::utf8(&root.join(&file));
-        let model_text = match read {
-            Ok(read) => read,
-            Err(reason) => {
-                return Err(End::Line(text!(
-                    line_path(path),
-                    " cannot be read: ",
-                    reason
-                )));
-            }
+        let Some(model_text) = model_text(root, &file, path, stop)? else {
+            refusals.push(outside(path));
+            continue;
         };
         live(stop)?;
         let Some((body, defined)) = actions(path, &model_text)? else {
@@ -202,20 +188,63 @@ pub(super) fn live(stop: &mut dyn FnMut() -> bool) -> Result<(), End> {
     if stop() { Err(End::Stopped) } else { Ok(()) }
 }
 
+fn outside(path: &Text) -> Text {
+    text!(
+        path,
+        ": an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
+         the TLC runner reads its models"
+    )
+}
+
+fn unread_model(path: &Text, reason: &str) -> End {
+    End::Line(text!(line_path(path), " cannot be read: ", reason))
+}
+
+fn model_text(
+    root: &Path,
+    file: &std::ffi::OsStr,
+    cited: &Text,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<Option<String>, End> {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let file = loop {
+        match registry::open_model(root, Path::new(file)) {
+            Ok(Some(file)) => break file,
+            Ok(None) => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                live(stop)?;
+                let left = limit.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return Err(unread_model(cited, &error.to_string()));
+                }
+                std::thread::sleep(left.min(crate::process::POLL));
+            }
+            Err(error) => return Err(unread_model(cited, &error.to_string())),
+        }
+    };
+    let bytes =
+        registry::model_bytes(file).map_err(|error| unread_model(cited, &error.to_string()))?;
+    registry::decoded(bytes)
+        .map(Some)
+        .map_err(|error| unread_model(cited, &error))
+}
+
 fn inside(root: &Path, path: &Text) -> Result<Option<(Text, OsString)>, End> {
+    inside_with(root, path, resolved_under)
+}
+
+pub(super) fn inside_with(
+    root: &Path,
+    path: &Text,
+    resolve: impl FnOnce(&Path, &Text) -> std::io::Result<Option<PathBuf>>,
+) -> Result<Option<(Text, OsString)>, End> {
     let (head, name) = path.rpartition(b'/');
     if head != "tla" || name.is_empty() || name == "." {
         return Ok(None);
     }
-    if resolved_under(root, path)
-        .map_err(|error| {
-            End::Line(text!(
-                line_path(path),
-                " cannot be read: ",
-                error.to_string()
-            ))
-        })?
-        .is_none()
+    if !resolve(root, path)
+        .map_err(|error| unread_model(path, &error.to_string()))?
+        .is_some_and(|resolved| resolved.starts_with(root))
     {
         return Ok(None);
     }

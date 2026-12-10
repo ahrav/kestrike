@@ -72,8 +72,12 @@ rows; a model or an anchor's file that cannot be read, or not as UTF-8; a Rust f
 comment that never closes; and a model the runner refuses to parse or a case with an unknown outcome.
 A parse refusal names the model. An unknown outcome names the model and case.
 Model and anchor paths must resolve inside the tree root, and a path whose resolution stops
-at a looping link counts as outside it. The tool reads
-the registry, a trusted input, at its fixed path under the root through any link. The tool's compiled
+at a looping link counts as outside it. The model open uses Linux 5.6 or later to confine the read
+beneath the opened tree root. For a root-prefixed absolute alias, the tool can use its target
+relative to the root. It checks any canonical target against the same root before opening it.
+Coverage uses the enrolled filename. The registry and
+models supply bytes from regular file descriptors. The registry is a trusted input at its fixed
+path under the root, with links followed. The tool's compiled
 runner parses the models and supplies the cases. The check reads outcomes only for cases whose
 `target` names the model being checked. Its compiled readers of Rust source,
 `code_text` and `masked_literals` of `crates/kestrike-tools/src/rust_text.rs`, give the two texts of
@@ -81,8 +85,8 @@ each cited Rust file. `--root` selects the registry, the models and the cited fi
 with the parser and completing cases compiled into the binary, and the rules a cited Rust file is
 read by are those of the binary as well. The pre-push hook uses the pushing checkout's binary to
 check the pushed tip's tree. The tool starts no other program.
-The check's result depends on no network, evidence directory or clock. A cited file under another
-process's write lease is opened again until the lease breaks, with no bound of the tool's own.
+The check reads no network or evidence directory. The model open gives retries a one-second
+budget. An anchor open retries a write lease until the lease breaks or the check stops.
 
 A pass prints one line on standard output and exits 0. Each refusal and each line that ends the
 check goes to standard error behind `model-links: `. A write to either stream that fails ends the
