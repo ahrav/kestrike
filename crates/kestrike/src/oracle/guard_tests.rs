@@ -5,16 +5,16 @@
 //! rule-catalog scan, so a literal or a comment has the same extent for
 //! both.
 
+use unicode_ident::{is_xid_continue, is_xid_start};
+
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use unicode_ident::{is_xid_continue, is_xid_start};
-
 /// The crate roots this crate's `Cargo.toml` dependencies bind;
 /// `external_crates_list_every_manifest_dependency` holds the list equal
 /// to the manifest's dependency keys.
-pub(crate) const EXTERNAL_CRATES: [&str; 16] = [
+pub(crate) const EXTERNAL_CRATES: [&str; 17] = [
     "libc",
     "memchr",
     "polyval",
@@ -29,6 +29,7 @@ pub(crate) const EXTERNAL_CRATES: [&str; 16] = [
     "serde",
     "serde_json",
     "unicode_ident",
+    "litrs",
     "unit_test_attribute",
     "campaign_supervisor",
 ];
@@ -43,11 +44,7 @@ pub(crate) const KEYWORDS: [&str; 22] = [
 pub(crate) const FORBIDDEN_TOKENS: [&str; 4] =
     ["macro_rules", "include", "include_str", "include_bytes"];
 
-fn is_ident(c: char) -> bool {
-    is_xid_continue(c)
-}
-
-fn is_pattern_space(c: char) -> bool {
+pub(crate) fn is_pattern_space(c: char) -> bool {
     matches!(
         c,
         '\t'..='\r' | ' ' | '\u{85}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
@@ -131,7 +128,7 @@ fn space_end(source: &str, mut at: usize) -> usize {
 fn ident_end(source: &str, mut at: usize) -> usize {
     loop {
         match char_at(source, at) {
-            Some(c) if is_ident(c) => at += c.len_utf8(),
+            Some(c) if is_xid_continue(c) => at += c.len_utf8(),
             _ => return at,
         }
     }
@@ -159,6 +156,16 @@ fn name_end(source: &str, at: usize) -> usize {
 
 fn word(source: &str, at: usize) -> (Lexeme, usize) {
     let (bytes, end) = (source.as_bytes(), ident_end(source, at));
+    match (&bytes[at..end], bytes.get(end)) {
+        (b"b" | b"c", Some(b'"')) => return cooked(source, end),
+        (b"b", Some(b'\'')) => {
+            let (kind, after) = ticked(source, end);
+            if kind == Lexeme::Char {
+                return (kind, after);
+            }
+        }
+        _ => {}
+    }
     if !matches!(&bytes[at..end], b"r" | b"br" | b"cr") {
         return (Lexeme::Word, end);
     }
@@ -262,8 +269,18 @@ pub(crate) fn tokens(source: &str) -> Vec<&str> {
         let text = &source[at..end];
         match kind {
             Lexeme::Space | Lexeme::Comment => {}
-            Lexeme::Str { .. } => out.push("\"\""),
-            Lexeme::Char => out.push("''"),
+            Lexeme::Str { .. } => {
+                if text.starts_with("b\"") || text.starts_with("c\"") {
+                    out.push(&text[..1]);
+                }
+                out.push("\"\"");
+            }
+            Lexeme::Char => {
+                if text.starts_with('b') {
+                    out.push(&text[..1]);
+                }
+                out.push("''");
+            }
             Lexeme::Unclosed => out.push(UNTERMINATED),
             Lexeme::Word => out.push(text.strip_prefix("r#").unwrap_or(text)),
             Lexeme::Lifetime => {
@@ -321,11 +338,8 @@ fn violations(file: &str, source: &str) -> Vec<String> {
             "}",
             ";",
         ];
-        if let Some(at) = tokens
-            .windows(lexer_import.len())
-            .position(|window| window == lexer_import)
-        {
-            tokens.drain(at..at + lexer_import.len() - 1);
+        if tokens.starts_with(&lexer_import) {
+            tokens.drain(..lexer_import.len());
         }
     }
     let depth = depth(file);
@@ -351,7 +365,7 @@ fn violations(file: &str, source: &str) -> Vec<String> {
             let previous = at(i.wrapping_sub(1));
             let continues = i > 0
                 && !KEYWORDS.contains(&previous)
-                && (previous == ">" || previous.chars().all(is_ident));
+                && (previous == ">" || previous.chars().all(is_xid_continue));
             if !continues {
                 found.push(format!("{file}: absolute path `::{next}`"));
             }
@@ -701,6 +715,10 @@ fn identifier_continuation_keeps_raw_prefixes_in_their_own_lexeme() {
         ["\"\"", "\"\"", "tail"]
     );
     assert_eq!(tokens("\"a\"4"), ["\"\"", "4"]);
+    assert_eq!(
+        tokens("r#4 'a'4\u{a0}\u{0661}word"),
+        ["r", "#", "4", "''", "4", "\u{a0}", "\u{0661}", "word"]
+    );
 }
 
 #[test]
@@ -708,6 +726,15 @@ fn the_identifier_table_import_is_scoped_to_the_test_lexer() {
     let import = "use unicode_ident::{is_xid_continue, is_xid_start};";
     assert!(violations("guard_tests.rs", import).is_empty());
     assert!(!violations("row.rs", import).is_empty());
+    for prefix in ["pub ", "pub(crate) ", "#[cfg(test)] ", import] {
+        let findings = violations("guard_tests.rs", &format!("{prefix}{import}"));
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("external crate `unicode_ident`")),
+            "{findings:?}"
+        );
+    }
     assert!(!violations("guard_tests.rs", "use unicode_ident::UnicodeVersion;").is_empty());
     assert!(
         !violations(

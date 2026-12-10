@@ -998,6 +998,7 @@ dependencies = [
  "kept-threads",
  "libc",
  "libfuzzer-sys",
+ "litrs",
  "loom",
  "memchr",
  "polyval",
