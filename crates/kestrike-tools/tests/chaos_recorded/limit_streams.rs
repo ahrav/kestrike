@@ -39,9 +39,14 @@ fn one(row: &Object, ledger: &str) {
         Value::Bool(value) => *value,
         other => panic!("{key}: {other:?}"),
     };
-    fs::create_dir_all(root.join("chaos/judges/sample")).unwrap();
-    File::create_new(root.join("chaos/judges/sample/check.py")).unwrap();
-    fs::write(root.join("chaos/ledger.json"), ledger).unwrap();
+    fs::create_dir(root.join("chaos")).unwrap();
+    let script = "chaos/judges/sample/check.py alpha";
+    assert_eq!(ledger.matches(script).count(), 1);
+    fs::write(
+        root.join("chaos/ledger.json"),
+        ledger.replace(script, "chaos-judge-validity alpha"),
+    )
+    .unwrap();
     File::create_new(root.join("readonly")).unwrap();
     fs::create_dir(root.join("bin")).unwrap();
     let helpers = object(member(row, "scripts")).unwrap();

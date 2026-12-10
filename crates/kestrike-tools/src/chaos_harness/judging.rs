@@ -19,12 +19,13 @@ use crate::chaos_judges::core::values::{held, member, object, string};
 use crate::chaos_judges::core::{BROKEN, Code, HELD, INCOMPLETE, INVALID, row_digest};
 use crate::environ::{self, Environ};
 use crate::json::{Object, Text, Value};
+use crate::judges;
 use crate::process;
 use crate::python;
 use crate::text::text;
 
 use super::files::{at, create_new, parsed_below, read_bounded, sha256, text_of, write_new};
-use super::settings::Judged;
+use super::settings::{Judge, Judged};
 use super::stopper::{Reach, Started, ended, reaped_elsewhere, signalled, started};
 use super::sweep::Fault;
 
@@ -32,56 +33,24 @@ pub use crate::chaos_replay::JUDGE_WAIT;
 
 /// The most bytes the harness reads of one receipt.
 pub const RECEIPT_BYTES: u64 = 1 << 24;
+/// The library of this package that holds every judge tool's sources.
+const LIBRARY: &str = "chaos_judges";
 /// The script's calls between its read of the ledger and its read of a receipt.
 const RECEIPT_CALLS: usize = 4;
 
-/// A source reader maps the judge's source paths to the digests its receipt must carry.
-pub type Sources = fn(&Path, &str) -> Result<Object, Text>;
+/// A `Sources` reads the sources of a judge tool under the checkout's top and returns their
+/// digest, or the words of the read that failed.
+pub type Sources = fn(&Path, &Judge<'_>) -> Result<String, Text>;
 
-/// `tree_sources` hashes regular files in the judge's family and shared core, visiting each
-/// directory once. The script path comes from the checked ledger row.
+/// `tree_sources` hashes the judges' library under `top` as the build script hashes it, so the
+/// digest equals the one a judge of a build of that tree writes into its receipt.
 ///
 /// # Errors
 ///
-/// A failed listing or read, a link or a non-regular file leaves the judgement undecided.
-pub fn tree_sources(top: &Path, script: &str) -> Result<Object, Text> {
-    let path = Path::new(script);
-    let family = path
-        .parent()
-        .ok_or_else(|| Text::from("a judge has no family"))?;
-    let folders = std::collections::BTreeSet::from([Path::new("chaos/judges/core"), family]);
-    let mut digests = Object::new();
-    for folder in folders {
-        let directory = top.join(folder);
-        if !fs::symlink_metadata(&directory).is_ok_and(|m| m.is_dir()) {
-            return Err(text!(
-                super::files::decoded(&directory),
-                " is no directory of the judges"
-            ));
-        }
-        let entries = at(fs::read_dir(&directory), &directory).map_err(|e| e.words())?;
-        let mut names = Vec::new();
-        for entry in entries {
-            names.push(at(entry, &directory).map_err(|e| e.words())?.file_name());
-        }
-        names.sort_by_key(|name| locale::decode(name));
-        for name in names {
-            let relative = folder.join(name);
-            let file = top.join(&relative);
-            if !fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
-                return Err(text!(
-                    super::files::decoded(&file),
-                    " is no regular file; the harness and the judges run beside regular files only"
-                ));
-            }
-            let digest = sha256(&file).map_err(|e| e.words().clone())?;
-            digests.insert(
-                super::files::decoded(&relative),
-                Value::String(digest.into()),
-            );
-        }
-    }
-    Ok(digests)
+/// The words of `judges::tree_digest`'s error: a source that is a link or another entry than a
+/// regular file, and a listing, an open or a read that fails.
+pub fn tree_sources(top: &Path, _judge: &Judge<'_>) -> Result<String, Text> {
+    judges::tree_digest(LIBRARY, top).map_err(|error| Text::from(error.to_string()))
 }
 
 /// `Note` pairs a relay stream (1 for stdout, 2 for stderr) with text. Captured text can span
@@ -98,6 +67,8 @@ pub struct Judges<'a> {
     /// `started` uses the first element as the executable and passes the remaining elements before
     /// `row.tool`. An empty slice yields an `InvalidInput` error note.
     pub program: &'a [OsString],
+    /// Each judge tool of the caller with the digest its build gives the judges' library.
+    pub table: &'a [Judge<'a>],
     /// `judge_all` reads each row's judge through `sources` ahead of its start and binds the
     /// row's receipt to the digest it returns.
     pub sources: Sources,
@@ -359,7 +330,7 @@ impl Judges<'_> {
     /// its receipt must name: the row, the digests of that row and the scenario row, and the
     /// digest `sources` reads for the row's judge. It returns `Some(code)` for a row only when the judge's exit is 0–3 and
     /// the judge's receipt is accepted and kept; otherwise the row gets `None`, as does a row whose
-    /// judge `sources` cannot read, which starts no judge and
+    /// tool `table` lacks and a row whose judge `sources` cannot read, which starts no judge and
     /// adds the line `run_scenario: cannot read the judge of <row>: <words>`. The second vector
     /// holds the lines to relay. `binding` holds the run's
     /// `scenario`, `mode`, `defect`, `system_build`, `harness`, `run_id` and `started`.
@@ -385,6 +356,12 @@ impl Judges<'_> {
         at(fs::DirBuilder::new().mode(0o700).create(staging), staging)?;
         let texted = |text: &str| Value::String(Text::from(text));
         for row in rows {
+            let Some(tool) = self.table.iter().find(|judge| judge.tool == row.tool) else {
+                let head = text!("run_scenario: cannot run the judge of ", row.id, ": ");
+                said.push((2, text!(head, row.tool, " is no judge of the harness")));
+                codes.push((row.id.clone(), None));
+                continue;
+            };
             let mut expected = binding.clone();
             expected.insert("row", texted(&row.id));
             let command = vec![texted(&row.tool), texted(&row.id)];
@@ -393,7 +370,7 @@ impl Judges<'_> {
             digests.insert(row.id.as_str(), texted(&row_digest(&row.row)));
             digests.insert(scenario.id.as_str(), texted(&row_digest(&scenario.row)));
             expected.insert("rows", Value::Object(digests));
-            let judge = match (self.sources)(self.top, &row.tool) {
+            let digest = match (self.sources)(self.top, tool) {
                 Ok(digest) => digest,
                 Err(words) => {
                     let head = text!("run_scenario: cannot read the judge of ", row.id, ": ");
@@ -402,6 +379,8 @@ impl Judges<'_> {
                     continue;
                 }
             };
+            let mut judge = Object::new();
+            judge.insert(row.tool.as_str(), texted(&digest));
             expected.insert("judge", Value::Object(judge));
             let control = row.row.get("control").filter(|_| scenario.id != row.id);
             let rule = control.and_then(|control| string(member(control, "expect")));

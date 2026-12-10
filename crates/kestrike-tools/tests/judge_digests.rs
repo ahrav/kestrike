@@ -1418,6 +1418,7 @@ fn the_table_names_each_judge_with_ordered_paths() {
         [
             "acceptance",
             "chaos_harness",
+            "chaos_judges",
             "control_text",
             "hardware_lane",
             "hit_gate",
@@ -2636,8 +2637,8 @@ fn chaos_tools() -> Vec<String> {
 #[test]
 fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
     let tools = chaos_tools();
-    assert_eq!(tools.len(), 4, "{tools:?}");
-    assert_eq!(judges::SHARING, ["chaos_harness"]);
+    assert!(tools.len() >= 10, "{tools:?}");
+    assert_eq!(judges::SHARING, ["chaos_harness", "chaos_judges"]);
     let mut reached = chaos_reach(&checkout, &tools).unwrap_or_else(|fault| panic!("{fault}"));
     reached.extend(INPUTS.map(str::to_owned));
     for judge in judges::SHARING {
@@ -2736,7 +2737,7 @@ fn the_frozen_paths_cover_each_hashed_file_of_the_chaos_judges() {
         );
     }
     for entry in &frozen {
-        if CONTRACT.contains(&entry.as_str()) || entry == "chaos/judges/" {
+        if CONTRACT.contains(&entry.as_str()) {
             continue;
         }
         if !hashed.iter().any(|below| covers(entry, below)) {
@@ -2983,7 +2984,7 @@ fn a_tree_digest_changes_with_each_hashed_file_and_with_no_other() {
 fn a_tree_digest_stops_where_the_build_script_stops() {
     use judges::TreeError;
     use std::os::unix::fs::symlink;
-    let judge = "chaos_harness";
+    let judge = "chaos_judges";
     let entry_at = |result: Result<String, TreeError>, scratch: &Scratch, below: &str| match result
     {
         Err(TreeError::Entry { path, .. }) => assert_eq!(path, scratch.0.join(below)),
@@ -3116,7 +3117,7 @@ fn inventory(judge: &str) -> Vec<(&'static str, String)> {
 
 #[test]
 fn a_listing_of_the_package_names_each_build_input() {
-    let judge = "chaos_harness";
+    let judge = "chaos_judges";
     let files = judges::files(judge).expect("a chaos judge has files");
     let package: Vec<(&[u8], bool)> = files
         .iter()
@@ -3184,8 +3185,9 @@ fn the_build_script_watches_each_hashed_file() {
 /// `sha256sum -c` at the repository's top checks a saved copy of the file lines.
 #[test]
 fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_digest() {
-    let judged = inventory("chaos_harness");
-    assert_eq!(judges::SHARING, ["chaos_harness"]);
+    let [harness, judged] = ["chaos_harness", "chaos_judges"].map(inventory);
+    assert_eq!(judges::SHARING, ["chaos_harness", "chaos_judges"]);
+    assert_eq!(harness, judged, "the two chaos judges hash one set");
     for judge in judges::SHARING {
         let lines: String = judged
             .iter()

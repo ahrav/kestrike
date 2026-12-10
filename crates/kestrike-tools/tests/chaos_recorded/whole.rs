@@ -1,4 +1,4 @@
-//! Each whole-run row records a scenario invocation:
+//! `neutral_whole_recorded.json` holds 24 whole runs of `chaos/harness/run_scenario.py`:
 //! each row starts the script on a tree with a stand-in for the campaign binary, and the stop rows
 //! send the script a signal once the file the row names exists. A case that replays the rows
 //! compares both streams, the exit status, the run record, the receipts and every other entry the
@@ -32,10 +32,15 @@
 //! and send ten signals. A case runs the three rows that last to the SIGKILL at once, each on a
 //! thread of its own, beside the other rows.
 //!
-//! A run record names the built harness and its source digest. A Python judge copies that
-//! binding into its receipt. The replay keeps the recorded judge command, source map, row
-//! digests and interpreter version. It checks recorded times against the replay interval.
+//! Expected records use the tool's identity in place of the script's. The ledger names the judge
+//! tools, so each row digest is the digest of the row with the tool's name. The run record and
+//! each receipt name `chaos-run-scenario` with the digest of `chaos_harness`, each receipt names
+//! its judge tool with the digest of `chaos_judges`, and `interpreter` names the tool with the
+//! package's version. A recorded `<time>` takes a time between the case's start and its end,
+//! `<seconds>` a count of seconds, and `<sha256:path>` the digest of the file at `path` after the
+//! run.
 
+use std::collections::BTreeMap;
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::Read as _;
@@ -47,20 +52,22 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use kestrike_tools::chaos_contract::tools::judge_tools;
 use kestrike_tools::chaos_harness::judging::tree_sources;
 use kestrike_tools::chaos_harness::run::run_under;
-use kestrike_tools::chaos_harness::{Root, Start, on_cgroup2};
-use kestrike_tools::chaos_judges::core::forms::stamp;
+use kestrike_tools::chaos_harness::{Judge, Root, Start, on_cgroup2};
+use kestrike_tools::chaos_judges::core::forms::{row_digest, stamp};
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judges::digest;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::tools::chaos_run_scenario::NAME;
 
-use super::command::{ENVIRONMENT, launcher, named};
+use super::command::{ENVIRONMENT, TOOLS, judges_named, launcher, named};
+use super::judges::now;
 use super::support::{
-    Document, Outcome, Part, Snapshot, Tree, document, items_of, object, snapshot, string, text_of,
-    with_exit, with_text,
+    Document, Outcome, Part, Snapshot, Tree, array, document, items_of, object, snapshot, string,
+    text_of, with_exit, with_text,
 };
 use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::{fresh, signal};
@@ -69,7 +76,6 @@ use crate::restart::{
     Start as Token, own_proc, started_again, waitable, without_token_under, without_token_with,
 };
 use crate::scratch_support::{executable_on, scratch_root};
-use kestrike_tools::chaos_judges::core::receipt::stamp_now as now;
 
 const FILE: &str = "neutral_whole_recorded.json";
 
@@ -141,6 +147,22 @@ fn environment(tree: &Tree, row: &Object, places: &Places) -> Environ {
     environ
 }
 
+/// `digests` gives the digest of each row of the ledger at `path` under the row's id.
+pub(super) fn digests(path: &Path) -> BTreeMap<String, String> {
+    let text = fs::read_to_string(path).expect("the tree's ledger reads");
+    let Ok(Value::Object(ledger)) = json::parse(&text) else {
+        panic!("the tree's ledger is a JSON object");
+    };
+    let mut found = BTreeMap::new();
+    for section in ["invariants", "scenarios"] {
+        let rows = ledger.get(section).and_then(array).unwrap_or_default();
+        for row in rows.iter().filter_map(object) {
+            found.insert(text_of(row, "id").to_owned(), row_digest(row));
+        }
+    }
+    found
+}
+
 fn library(name: &str) -> &'static str {
     digest(name).expect("the build hashes the library")
 }
@@ -149,6 +171,9 @@ fn library(name: &str) -> &'static str {
 struct Owed<'a> {
     tree: &'a Tree,
     places: &'a Places,
+    /// Each row digest of the ledger that names the judge scripts, with the digest of the same row
+    /// in the ledger that names the judge tools.
+    rows: &'a [(String, String)],
     since: &'a str,
     /// The row's bounds on the run record's `seconds`.
     seconds: Option<(f64, f64)>,
@@ -208,12 +233,15 @@ impl Owed<'_> {
     /// `file` gives the text a written file owes for its `recorded` text, with the times and the
     /// count of seconds of `gave`.
     fn file(&self, recorded: &str, gave: &[u8]) -> Result<String, String> {
-        let text = self.digested(recorded)?;
+        let mut text = self.digested(recorded)?;
+        for (script, tool) in self.rows {
+            text = text.replace(script, tool);
+        }
         let gave = String::from_utf8_lossy(gave);
         let version = env!("CARGO_PKG_VERSION");
         let now = now();
         let mut owed = String::with_capacity(text.len());
-        let run_record = recorded.contains("\"campaign_binary\": {");
+        let mut judge = None;
         let mut inside: Option<usize> = None;
         for line in text.split_inclusive('\n') {
             let member = line.trim_start_matches(' ');
@@ -225,12 +253,24 @@ impl Owed<'_> {
                 }
                 continue;
             }
+            let script = TOOLS.iter().find(|(script, _)| {
+                script.starts_with("chaos/judges/") && member == format!("\"{script}\",\n")
+            });
             if member == "\"harness\": {\n" {
                 let digest = library("chaos_harness");
                 owed.push_str(&format!("{line}{indent}  \"{NAME}\": \"{digest}\"\n"));
                 inside = Some(indent.len());
-            } else if run_record && member.starts_with("\"interpreter\": ") {
-                owed.push_str(&format!("{indent}\"interpreter\": \"{NAME} {version}\",\n"));
+            } else if member == "\"judge\": {\n" {
+                let tool = judge.ok_or("a receipt names its judge ahead of the judge's digest")?;
+                let digest = library("chaos_judges");
+                owed.push_str(&format!("{line}{indent}  \"{tool}\": \"{digest}\"\n"));
+                inside = Some(indent.len());
+            } else if let Some((_, tool)) = script {
+                judge = Some(*tool);
+                owed.push_str(&format!("{indent}\"{tool}\",\n"));
+            } else if member.starts_with("\"interpreter\": ") {
+                let tool = judge.unwrap_or(NAME);
+                owed.push_str(&format!("{indent}\"interpreter\": \"{tool} {version}\",\n"));
             } else if let Some((lead, end)) = line.split_once("<time>") {
                 let time = value_at(&gave, lead, end.trim_end_matches('\n'))
                     .ok_or_else(|| format!("no line gives the time of {lead}"))?;
@@ -756,14 +796,27 @@ fn process(tree: &Tree, row: &Object, places: &Places, sends: &Sends) -> Ran {
     }
 }
 
-/// The child process runs one row with the fixture cgroup opener and the frozen Python judges.
+/// `one` is the started process's part of [`process`]: it calls `run_under` with the judge table
+/// and the digests of the built tools, the built binary as the program that starts a judge,
+/// `Root::open_directory` as the opener of the cgroup root, and `tree_sources` as the reader of the
+/// judges' sources.
 fn one(place: &Path) {
     let top = PathBuf::from(words(place, "top").remove(0));
-    let program = ["python3", "-I", "-B"].map(OsString::from);
+    let table: Vec<Judge<'_>> = judge_tools()
+        .map(|tool| Judge {
+            tool,
+            digest: library("chaos_judges"),
+        })
+        .collect();
+    let program = [
+        OsString::from(env!("CARGO_BIN_EXE_kestrike-tools")),
+        top.clone().into_os_string(),
+    ];
     let start = Start {
         top: &top,
         tool: NAME,
         digest: library("chaos_harness"),
+        judges: &table,
         program: &program,
     };
     let pair = |pair: OsString| {
@@ -865,6 +918,9 @@ fn running(row: &Object, runtime: &Path) -> Option<String> {
 struct Run {
     tree: Tree,
     places: Places,
+    /// Each row digest of the ledger that names the judge scripts, with the digest of the same row
+    /// in the ledger that names the judge tools.
+    rows: Vec<(String, String)>,
     before: Snapshot,
     ran: Ran,
     /// What [`left`] and [`running`] report behind the run.
@@ -872,7 +928,8 @@ struct Run {
 }
 
 impl Run {
-    /// `start` checks the row's plan, builds its tree from the recorded inputs and starts the harness by `arm`.
+    /// `start` reads the row's [`plan`], builds the row's tree with the judge tools named in its
+    /// ledger and the judges' sources at their paths, and starts the harness by `arm`.
     ///
     /// # Panics
     ///
@@ -882,10 +939,19 @@ impl Run {
         let plan = plan(row).unwrap_or_else(|why| panic!("{id}: {why}"));
         waitable().unwrap_or_else(|reason| panic!("{id}: the run is not started: {reason}"));
         let tree = Tree::build(document, row);
+        let ledger = tree.root.join("chaos/ledger.json");
+        let scripts = digests(&ledger);
         let stand_ins = match arm {
             Arm::Tool(_) => Some(launcher(&tree)),
             Arm::Process => None,
         };
+        judges_named(&tree);
+        tree.sources("chaos_judges");
+        let tools = digests(&ledger);
+        let rows = scripts
+            .into_iter()
+            .filter_map(|(id, script)| Some((script, tools.get(&id)?.clone())))
+            .collect();
         let kept = beside(&tree);
         let cgroup = match arm {
             Arm::Tool(scope) => scope
@@ -918,6 +984,7 @@ impl Run {
         Self {
             tree,
             places,
+            rows,
             before,
             ran,
             left,
@@ -932,6 +999,7 @@ impl Run {
         let owed = Owed {
             tree: &self.tree,
             places: &self.places,
+            rows: &self.rows,
             since,
             seconds,
         };

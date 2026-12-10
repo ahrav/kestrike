@@ -9,7 +9,7 @@ use crate::chaos_contract::locale;
 use crate::chaos_contract::python_text::unencodable;
 use crate::chaos_contract::reads::{Refusal, STALE_ROW_DEPTH, row_digest_under};
 use crate::chaos_contract::scenarios::judge_words;
-use crate::chaos_contract::tools::library;
+use crate::chaos_contract::tools::{judge_tool, library};
 use crate::chaos_contract::values::{
     Rows, as_dict, as_list, digests, get, inside, is_string, names, one_of, text,
 };
@@ -312,7 +312,8 @@ impl Checker {
     }
 
     /// `stale` gives the first reason that `receipt`, filed under `stem`, no longer describes the ledger
-    /// and the tree: its rows, its scenario's members, its command, its judge map and, with a root, each
+    /// and the tree: its rows, its scenario's members, its command, its judge map, the harness map of a
+    /// judge-written receipt (the harness map must name `chaos-run-scenario`), and, with a root, each
     /// member of its judge and harness maps: a file's digest, or for a chaos tool the digest
     /// `judges::tree_digest` computes from the tool's library under the root.
     pub fn stale(&mut self, stem: &Text, receipt: &Object) -> Result<Option<Text>, Refusal> {
@@ -357,14 +358,19 @@ impl Checker {
                 "its judge digests leave out the script that judged it",
             )));
         }
+        let native = matches!(command.first(), Some(Value::String(tool)) if judge_tool(tool));
+        let runner = crate::tools::chaos_run_scenario::NAME;
+        if native && as_dict(get(receipt, "harness")).get(runner).is_none() {
+            return Ok(Some(Text::from(
+                "its harness digests leave out chaos-run-scenario",
+            )));
+        }
         if given(&self.args.root).is_none() {
             return Ok(None);
         }
         for kind in ["judge", "harness"] {
             for (path, digest) in as_dict(get(receipt, kind)).iter() {
-                if kind == "harness"
-                    && let Some(library) = library(path)
-                {
+                if let Some(library) = library(path) {
                     let built = self
                         .root
                         .as_ref()

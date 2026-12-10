@@ -1797,8 +1797,9 @@ fn an_owning_judge_off_the_receipts_keys_ends_the_import() {
 }
 
 /// `UNOWNED` lists the judge modules of the build that are exempt from a key in `OWNING.judges`.
-const UNOWNED: [&str; 7] = [
+const UNOWNED: [&str; 8] = [
     "chaos_harness",
+    "chaos_judges",
     "judge_quint",
     "kani",
     "readiness",

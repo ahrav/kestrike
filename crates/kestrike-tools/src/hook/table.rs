@@ -56,7 +56,7 @@ const CONTRACT: &str = "chaos/ledger.json";
 const PROJECT: &str = "chaos/project.yaml";
 const RECEIPTS: &str = "chaos/receipts";
 const CLAIM: &str = "chaos/READINESS.md";
-const JUDGES: &str = "chaos/tests/test_judges.py";
+const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
@@ -156,9 +156,18 @@ pub const ORDER: [Row; 12] = [
     },
     Row {
         check: Check::Judges,
-        argv: &["python3", "-I", JUDGES],
+        argv: &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--",
+            "chaos_",
+        ],
         held: Some(JUDGES),
-        tools_target: false,
+        tools_target: true,
         image: false,
     },
     Row {
@@ -360,24 +369,29 @@ const RESTART: [&str; 3] = [
 /// every crate module they call. A change at or under it runs the links check on the tip's tree.
 const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 
+const VALIDATOR: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
+
 /// The directories whose change, at or under them, selects the judges' test.
-const JUDGES_DIRS: [&str; 6] = [
-    "crates/kestrike-tools/src/chaos_harness/",
-    "chaos/judges/",
-    "chaos/tests/",
-    "crates/kestrike-tools/src/chaos_contract/",
-    "crates/kestrike-tools/src/chaos_judges/",
+const JUDGES_DIRS: [&str; 9] = [
     "chaos/receipts/",
+    "crates/kestrike-tools/src/chaos_contract/",
+    "crates/kestrike-tools/src/chaos_harness/",
+    "crates/kestrike-tools/src/chaos_judges/",
+    "crates/kestrike-tools/src/chaos_replay/",
+    "crates/kestrike-tools/src/chaos_replay_tests.rs",
+    RESTART[0],
+    RESTART_CASES,
+    RESTART_CORE,
 ];
 
-const VALIDATOR: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
-const JUDGES_FILES: [&str; 6] = [
+const JUDGES_FILES: [&str; 7] = [
     CONTRACT,
     PROJECT,
     "chaos/approval-policy.md",
-    VALIDATOR,
-    "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
+    "chaos/READINESS.md",
     "crates/kestrike-tools/src/tools/chaos_run_scenario.rs",
+    "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
+    VALIDATOR,
 ];
 
 /// The Rust sources that the judges' test reads, which select it only at a tip that holds it.
@@ -572,34 +586,46 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
 type BuildInputs = Result<HashSet<String>, &'static str>;
 pub(super) static SHARED_INPUTS: OnceLock<BuildInputs> = OnceLock::new();
 
-pub(super) fn digest_inputs(library: &str) -> BuildInputs {
+pub(super) fn digest_inputs(harness: &str, judges: &str) -> BuildInputs {
     let inputs = crate::judges::TOOL_BUILD_INPUTS;
     if inputs.is_empty() {
         return Err("the build lists no inputs for the contract validator");
     }
-    let files = crate::judges::files(library)
-        .filter(|files| !files.is_empty())
-        .ok_or("the build lists no source files for the chaos harness digest")?;
-    Ok(inputs
+    let mut paths: HashSet<_> = inputs
         .iter()
         .map(|path| path.trim_end_matches('/').to_owned())
-        .chain(files.iter().map(|path| crate::judges::below_top(path)))
-        .collect())
+        .collect();
+    for (name, missing) in [
+        (
+            harness,
+            "the build lists no source files for the chaos harness digest",
+        ),
+        (
+            judges,
+            "the build lists no source files for the chaos judges digest",
+        ),
+    ] {
+        let files = crate::judges::files(name)
+            .filter(|files| !files.is_empty())
+            .ok_or(missing)?;
+        paths.extend(files.iter().map(|path| crate::judges::below_top(path)));
+    }
+    Ok(paths)
 }
 
 pub(super) fn build_inputs() -> Result<&'static HashSet<String>, Failure> {
     SHARED_INPUTS
-        .get_or_init(|| digest_inputs("chaos_harness"))
+        .get_or_init(|| digest_inputs("chaos_harness", "chaos_judges"))
         .as_ref()
         .map_err(|message| Failure::Refused((*message).to_owned()))
 }
 
-/// Build-time inputs include the tools build and the harness digest. Directory entries cover
+/// Build-time inputs include the tools build and both chaos digests. Directory entries cover
 /// files added or removed at the pushed tip. The tip's project supplies the frozen paths.
 ///
 /// # Errors
 ///
-/// The push requires both build inventories to be present and nonempty.
+/// The push requires each build inventory to be present and nonempty.
 pub fn validator_change<S: AsRef<str>>(paths: &[S], frozen: &[Text]) -> Result<bool, Failure> {
     let inputs = build_inputs()?;
     if frozen.iter().any(|entry| entry.as_bytes() == b".") {
@@ -612,6 +638,15 @@ pub fn validator_change<S: AsRef<str>>(paths: &[S], frozen: &[Text]) -> Result<b
         if [CONTRACT, PROJECT, CLAIM].contains(&path)
             || std::path::Path::new(path).starts_with(RECEIPTS)
             || std::path::Path::new(path).starts_with(&evidence)
+            || at_or_under(
+                &[
+                    "chaos/tests/",
+                    "crates/kestrike-tools/tests/chaos_recorded/",
+                    "crates/kestrike-tools/tests/chaos_contract_streams/",
+                ],
+                path,
+            )
+            || JUDGES_SOURCES.contains(&path)
             || under(&Text::from(path), frozen)
         {
             return true;

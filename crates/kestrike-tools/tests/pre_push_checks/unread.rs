@@ -18,7 +18,7 @@ use super::push::{
 use super::repository::{Repository, child, id};
 use super::sent::tracks_an_unrelated_root;
 
-const JUDGES: &str = "chaos/tests/test_judges.py";
+const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
 const SOURCE: &str = "crates/campaign-supervisor/src/campaign/seeds.rs";
 const REGISTRY: &str = "verification/models/links.json";
 const INVENTORY: &str = "verification/verus/inventory.json";
@@ -170,7 +170,7 @@ fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
             JUDGES,
             &[(JUDGES, STUB)],
             [SOURCE, "a\n", "b\n"],
-            "chaos/tests",
+            "crates/kestrike-tools/src/chaos_judges",
             true,
             &[Check::Judges],
         ),
@@ -396,7 +396,7 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     directory(named.parent().expect("a file has a parent"), 0o755);
     fs::write(named, "{}").expect("the worktree entry is written");
     let gone = |path: &str| lost(&fx.repo, &fx.git(&["rev-parse", &format!("{head}:{path}")]));
-    let [tree, away] = gone("chaos/tests");
+    let [tree, away] = gone("crates/kestrike-tools/src/chaos_judges");
     let refused = sentence(fx.command("git"), &listing(&head, JUDGES));
     fx.wrap_git_around(r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#);
     let naming = |paths: &[&str]| -> Vec<String> {
@@ -460,7 +460,10 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     run.admitted(&[ADMIT]);
     assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
-    assert_eq!(fx.ran(), ["test_judges.py"]);
+    assert_eq!(
+        fx.ran(),
+        ["cargo test --locked --package kestrike-tools --lib -- chaos_"]
+    );
     assert!(run.reconciled(&head), "{}", run.stderr);
     let [tree, away] = gone("verification");
     let registry = listed(&head, &[REGISTRY, "verification", "verification/models"]).join(" ");
@@ -478,7 +481,10 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     let input = Fixture::input(&[(&head, &held)]);
     let run = finished(fx.start_in(&fx.repo.join("crates"), &input, &[]));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), ["test_judges.py"]);
+    assert_eq!(
+        fx.ran(),
+        ["cargo test --locked --package kestrike-tools --lib -- chaos_"]
+    );
     let form = format!("pre-push: git ls-tree at {}: the record ", &head[..12]);
     for printed in [
         "echo x",
