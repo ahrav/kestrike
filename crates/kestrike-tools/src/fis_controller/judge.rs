@@ -1,5 +1,5 @@
-//! The controller judges a lane receipt against its launch identity. [`Judgment::limit`] applies
-//! to the registry child's output wait.
+//! The controller judges a lane receipt against its launch identity. The judgment, the registry
+//! check among its steps, runs in the calling process under no time limit.
 
 use std::fmt;
 use std::path::Path;
@@ -38,10 +38,10 @@ pub enum Judged {
     Unjudged(Text),
 }
 
-/// `judge` decides credit for the launched identity between two signal checks. The registry child uses
-/// the supplied environment. Its caller is its sole waiter and observes the writer's SIGPIPE
-/// requirement in [`registry_rows_under`]. The caller keeps the manifest path stable: the type
-/// check and the open are separate. Local reads and judgment run outside the registry limit.
+/// `judge` decides credit for the launched identity between two signal checks. The registry check
+/// is [`registry_rows`] over the checkout at `judgment.top`: it reads the inventory, the registry and
+/// the catalog there in the calling process and starts no child. The caller keeps the manifest path
+/// stable: the type check and the open are separate.
 ///
 /// # Errors
 ///
