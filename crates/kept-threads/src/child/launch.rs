@@ -968,12 +968,14 @@ struct Named {
 const _: () = assert!(size_of::<Named>() == 64);
 
 /// `named` returns the process ID and thread-group ID for the process
-/// `descriptor` names. `named` returns `None` for `ENOTTY` or `EINVAL`.
+/// `descriptor` names. `named` returns `None` when the request returns a
+/// negative result or when the request succeeds and the record names no
+/// process: bit 0 of `mask` clear, or a process ID of 0.
 /// For `PIDFD_GET_INFO`, Linux returns `ENOTTY` before 6.11 and `EINVAL`
 /// in 6.11 and 6.12.
 fn named(descriptor: RawFd) -> Option<(u32, u32)> {
     let mut named = Named {
-        mask: 1,
+        mask: 0,
         cgroup: 0,
         process: 0,
         group: 0,
@@ -1001,7 +1003,8 @@ fn named(descriptor: RawFd) -> Option<(u32, u32)> {
     // volatile read checks for a kernel write through the address the
     // call took as an integer.
     let named = unsafe { ptr::read_volatile(&raw const named) };
-    Some((named.process, named.group))
+    let written = named.mask & 1 != 0 && named.process != 0;
+    written.then_some((named.process, named.group))
 }
 
 /// A child that [`Launch::spawn`] created, with its process descriptor and

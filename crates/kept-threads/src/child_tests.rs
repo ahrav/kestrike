@@ -3529,6 +3529,7 @@ fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() 
                     // frame, whose process ID and thread-group ID are
                     // the `u32` words 4 and 5.
                     unsafe {
+                        named.cast::<u64>().write(1);
                         named.add(4).write(other);
                         named.add(5).write(other);
                     }
@@ -3651,20 +3652,17 @@ fn a_launchs_program_starts_with_an_allocated_real_time_signal_at_its_default() 
     });
 }
 
-#[test]
-fn a_launch_whose_identity_request_is_refused_owns_the_child_that_reported() {
-    let id =
-        "child::tests::a_launch_whose_identity_request_is_refused_owns_the_child_that_reported";
+fn unnamed(id: &'static str, verdict: u32, answers: (libc::c_long, Option<i32>)) {
     run(id, DEADLINE, || {
-        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
-        answered_where(libc::SYS_ioctl, 1, NAMES, refused);
-        // SAFETY: The seccomp filter returns `EPERM` before `ioctl` can
+        answered_where(libc::SYS_ioctl, 1, NAMES, verdict);
+        // SAFETY: The seccomp filter returns `verdict` before `ioctl` can
         // access the null argument for `NAMES`.
         let answer = unsafe { raw(libc::SYS_ioctl, [0, NAMES as Word, 0, 0, 0, 0]) };
+        let errno = io::Error::last_os_error().raw_os_error();
         assert_eq!(
-            (answer, io::Error::last_os_error().raw_os_error()),
-            (-1, Some(libc::EPERM)),
-            "premise: the filter refuses the identity request"
+            (answer, errno.filter(|_| answer < 0)),
+            answers,
+            "premise: the filter answers the identity request"
         );
         let mut launched = Launch::of("true")
             .spawn()
@@ -3675,6 +3673,24 @@ fn a_launch_whose_identity_request_is_refused_owns_the_child_that_reported() {
         assert!(status.success(), "{status}");
         assert!(childless(), "the launch left its child unreaped");
     });
+}
+
+#[test]
+fn a_launch_whose_identity_request_is_refused_owns_the_child_that_reported() {
+    unnamed(
+        "child::tests::a_launch_whose_identity_request_is_refused_owns_the_child_that_reported",
+        libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap(),
+        (-1, Some(libc::EPERM)),
+    );
+}
+
+#[test]
+fn a_launch_whose_identity_request_writes_nothing_owns_the_child_that_reported() {
+    unnamed(
+        "child::tests::a_launch_whose_identity_request_writes_nothing_owns_the_child_that_reported",
+        libc::SECCOMP_RET_ERRNO,
+        (0, None),
+    );
 }
 
 #[test]
