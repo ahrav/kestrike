@@ -28,7 +28,7 @@ use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView,
 };
 use crate::failover::zone_loop::plan::{
-    Context, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, Unit, plan, presized,
+    Context, Moves, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, Unit, plan, presized,
 };
 use crate::failover::zone_loop::sources::{ListedVolume, Unreachable};
 use crate::failover::zone_loop::status::{
@@ -299,7 +299,7 @@ fn plan_holding(
         overdue: &BTreeSet::new(),
         units,
         withheld: &BTreeSet::new(),
-        moving: &BTreeSet::new(),
+        moving: &Moves::NONE,
     };
     plan(observation, &context)
 }
@@ -338,7 +338,7 @@ fn plan_at(
         overdue: &BTreeSet::new(),
         units: &counted(observation),
         withheld: &BTreeSet::new(),
-        moving: &BTreeSet::new(),
+        moving: &Moves::NONE,
     };
     plan(observation, &context)
 }
@@ -369,7 +369,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
         overdue: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &withheld,
-        moving: &BTreeSet::new(),
+        moving: &Moves::NONE,
     };
     plan(&scene.observation(), &context)
 }
@@ -377,7 +377,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
 /// The plan of `scene` at `START` with the hosts `moving` under a move outside the deploy gate.
 fn plan_moving(scene: &Scene, bounds: &ZoneBounds, moving: &[u64]) -> Plan {
     let exposure = Exposure::default();
-    let moving: BTreeSet<Host> = moving.iter().map(|&number| host(number)).collect();
+    let moving = Moves::Known(moving.iter().map(|&number| host(number)).collect());
     let context = Context {
         bounds,
         now_us: START,
@@ -435,9 +435,23 @@ fn the_plan_chooses_no_host_under_a_move_as_a_new_standby_a_fresh_host_or_a_repl
         assert_eq!(state_of(&none, 1), unplaced, "{need:?}");
         let mut slotted = scene;
         slotted.census = census_of(&[(slotted.shards[0].record, first)]);
-        let kept = plan_moving(&slotted, &bounds, &[first]);
-        assert!(!kept.steps.is_empty(), "{need:?}");
-        assert_eq!(kept.steps, slotted.plan().steps, "{need:?}");
+        assert!(!slotted.plan().steps.is_empty(), "{need:?}");
+        let held = plan_moving(&slotted, &bounds, &[first]);
+        assert_eq!(held.steps, [], "{need:?}");
+        let state = ShardState::Enrolling {
+            need,
+            phase: EnrollPhase::Reserved,
+            host: host(first),
+        };
+        let refused = (state, Some(Blocker::NoEligibleHost));
+        assert_eq!(state_of(&held, 1), refused, "{need:?}");
+        let mut stale = slotted.shards[0].record;
+        stale.attempts += 1;
+        slotted.census = census_of(&[(stale, first)]);
+        assert_eq!(reserves(&slotted.plan()), [(1, first)], "{need:?}");
+        let refused = plan_moving(&slotted, &bounds, &[first]);
+        assert_eq!(reserves(&refused), [], "{need:?}");
+        assert_eq!(state_of(&refused, 1), unplaced, "{need:?}");
     }
     let mut scene = Scene::standby_needs(1);
     created_receipt(&mut scene.shards[0]);
@@ -838,7 +852,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             overdue: &BTreeSet::new(),
             units: &counted(&observation),
             withheld: &BTreeSet::new(),
-            moving: &BTreeSet::new(),
+            moving: &Moves::NONE,
         };
         let plan = plan(&observation, &context);
         for start in plan.starts {
@@ -1708,7 +1722,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         overdue: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
-        moving: &BTreeSet::new(),
+        moving: &Moves::NONE,
     };
     let plan = plan(&scene.observation(), &context);
     let order: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
@@ -2375,7 +2389,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             overdue,
             units: &counted(&scene.observation()),
             withheld: &BTreeSet::new(),
-            moving: &BTreeSet::new(),
+            moving: &Moves::NONE,
         };
         plan(&scene.observation(), &context)
     };
@@ -5700,7 +5714,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         overdue: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
-        moving: &BTreeSet::new(),
+        moving: &Moves::NONE,
     };
     plan(&scene.observation(), &context)
 }
@@ -5919,7 +5933,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             overdue: &BTreeSet::new(),
             units: &counted(&scene.observation()),
             withheld: &BTreeSet::new(),
-            moving: &BTreeSet::new(),
+            moving: &Moves::NONE,
         };
         plan(&scene.observation(), &context)
     };
@@ -7767,7 +7781,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         overdue: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
-        moving: &BTreeSet::new(),
+        moving: &Moves::NONE,
     };
     let plan = plan(&scene.observation(), &context);
     assert_eq!(reserves(&plan), [(1, 13)], "{:?}", plan.shards);
@@ -8221,7 +8235,7 @@ fn plan_stuck_of(
         overdue: &BTreeSet::new(),
         units: &counted(observation),
         withheld: &BTreeSet::new(),
-        moving: &BTreeSet::new(),
+        moving: &Moves::NONE,
     };
     plan(observation, &context)
 }

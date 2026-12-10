@@ -93,7 +93,7 @@ use crate::failover::zone_loop::actuate::records;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{Observation, ZoneView};
-use crate::failover::zone_loop::plan::{Plan, Step, Survey, hold_due, need_of, owner_hold};
+use crate::failover::zone_loop::plan::{Moves, Plan, Step, Survey, hold_due, need_of, owner_hold};
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
@@ -257,6 +257,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             sent: BTreeMap::new(),
             last: None,
         });
+        self.survey.stale = true;
         Ok(())
     }
 
@@ -269,6 +270,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
+        self.survey.stale = true;
         Some(deploy.gate.rebuild(log, moves, now_us))
     }
 
@@ -612,11 +614,12 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeS
 
 /// The hosts under a move outside the gate of the open phase ([`Gate::host_moves`]), which the plan leaves out of
 /// its choices (MOVE-EXCLUDED in `zone_loop::plan`).
-pub(super) fn moving(deploy: Option<&Deploy>) -> BTreeSet<Host> {
-    let moves = deploy
-        .into_iter()
-        .flat_map(|deploy| deploy.gate.host_moves());
-    moves.map(|held| held.host).collect()
+pub(super) fn moving(deploy: Option<&Deploy>) -> Moves {
+    match deploy {
+        Some(deploy) if !deploy.gate.rebuilt() => Moves::Unknown,
+        Some(deploy) => Moves::Known(deploy.gate.host_moves().map(|held| held.host).collect()),
+        None => Moves::NONE,
+    }
 }
 
 /// Drops each designation that would pair an owner host in flight with a standby host that is in flight or is the

@@ -1067,9 +1067,9 @@ fn a_replacement_flips_onto_its_attaching_host_only_after_that_host_s_move_ends(
         .rebuild_deploy(Vec::new(), vec![(attacher, id)], cell.now_us);
     assert_eq!(restored, Some(Ok(())));
     let named = cell.shard(1);
+    let waits = Some(Verdict::Wait(Reason::Attacher));
     for _ in 0..4 {
         let (_, outcomes) = cell.tick();
-        let waits = Some(Verdict::Wait(Reason::Attacher));
         assert_eq!(replace_verdict(&outcomes), waits, "{outcomes:?}");
         assert_eq!(cell.shard(1), named);
         let standing: Vec<_> = (cell.zone.gate().unwrap().host_moves())
@@ -1077,6 +1077,20 @@ fn a_replacement_flips_onto_its_attaching_host_only_after_that_host_s_move_ends(
             .collect();
         assert_eq!(standing, [(attacher, None)]);
     }
+    assert_eq!(cell.zone.open_deploy(&gate, bounds, deadline, 200), Ok(()));
+    for _ in 0..2 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), waits, "{outcomes:?}");
+        assert_eq!(cell.shard(1), named);
+        assert_eq!(cell.zone.gate().unwrap().host_moves().count(), 0);
+    }
+    let restored = cell
+        .zone
+        .rebuild_deploy(Vec::new(), vec![(attacher, id)], cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
+    let (_, outcomes) = cell.tick();
+    assert_eq!(replace_verdict(&outcomes), waits, "{outcomes:?}");
+    assert_eq!(cell.shard(1), named);
     let ended = Command::HostMoved { host: attacher, id };
     cell.zone.command(ended).unwrap();
     cell.run_until(4, |cell| flipped(cell, &lost));

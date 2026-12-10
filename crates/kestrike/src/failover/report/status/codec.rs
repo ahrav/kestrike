@@ -281,7 +281,7 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
 
 /// Whether the gate's state and reason form a pair the gate emits: no reason without a state, `NoWave` with `Idle`
 /// alone and `Idle` with it alone, a reason beside `Held` and `Halted`, and none beside `Admitting` and `Done`.
-/// `Verifying` reads with or without a reason.
+/// `Verifying` reads with or without a reason. `HostMove`, `Owns` and `Inventory` are command-only reasons.
 fn paired(state: Option<State>, reason: Option<Reason>) -> bool {
     match (state, reason) {
         (None, reason) => reason.is_none(),

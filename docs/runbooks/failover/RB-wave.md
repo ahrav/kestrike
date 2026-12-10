@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 41 |
+| Revision | 42 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -71,10 +71,12 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   (`TBD - BLOCKS EXECUTION`: O-12 leaves the controller's contract to the owner).
 - The gate records a host's move outside the gate from an accepted `Command::HostMove` to the
   `Command::HostMoved` of the same move identity (OUTSIDE in `failover/rollout/gate.rs`). The controller mints
-  one identity for each move and names it in both commands: a `HostMoved` under another identity than the
-  standing move's ends no move and reads `unknown`, a `HostMove` under another identity while a move of the host
-  stands reads `host-move`, and a copy of a `HostMove` behind its own move's `HostMoved` reads `unknown` and
-  records no move. It decides a first `HostMove` behind the checks that stand ahead of a handoff (the rebuild
+  one identity for each move, above each earlier identity of the same host, and names it in both commands: a
+  `HostMoved` under another identity than the standing move's ends no move and reads `unknown`, a `HostMove`
+  under another identity while a move of the host stands reads `host-move`, and a `HostMove` whose identity is
+  at or below the last one ended for its host, as a copy behind its own move's `HostMoved` is, reads `unknown`
+  and records no move. The gate holds a standing move or an ended identity for at most 4,096 hosts
+  (`MAX_HOSTS`): the `HostMove` of a further host reads `receipts`. It decides a first `HostMove` behind the checks that stand ahead of a handoff (the rebuild
   wait, a latched halt, a zone hold, a halt input that stands on the tick), so on whole store reads, and for a
   host the view lists (`unknown` otherwise). A hold of the wave's own step refuses no `HostMove`, and a repeat
   for a standing move answers `Accepted` ahead of every check: the time in `Gate::host_moves`, and not the
@@ -92,21 +94,27 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   refuses the restart and the transfer of an owner whose record names the host standby `standby-in-flight`, and
   refuses a `Handoff` whose record names the host standby with `host-move`, ahead of those checks
   (`Gate::handoff`). It admits, retries and delivers no action on the host or onto it, and such an action waits
-  `busy`. The loop plans no designation of the host for an owner in flight (`withhold` in
-  `failover/zone_loop/deploy.rs`), chooses the host as no new standby, fresh takeover host or replacement host
-  (MOVE-EXCLUDED in the loop's plan), and defers a replacement's flip onto the host (`ZoneLoop::promote`). `Gate::host_moves` lists each standing move with its host, its identity and the time of
+  `busy`. The loop gives the host no step of an enrollment and chooses it as no new standby, fresh takeover host or
+  replacement host, also where a census entry or the named standby names it (MOVE-EXCLUDED in the loop's plan),
+  and defers a replacement's flip onto the host (`ZoneLoop::promote`). While the gate of an open phase has not
+  rebuilt, the loop reads every host as under a move: it flips no replacement and gives no new role until
+  `ZoneLoop::rebuild_deploy` succeeds, and it discards a survey taken ahead of an `open_deploy` or a
+  `rebuild_deploy` at its actuation. `Gate::host_moves` lists each standing move with its host, its identity and the time of
   the last tick that read the zone's store whole, with that inventory, and no shard record naming the host
-  owner. A move stands until its `HostMoved`. A tick that reads a record naming the host owner, a tick whose
-  view does not list the host, and a rebuild that restores a row on the host or a transfer onto it each lapse
-  the move: the list shows it with no time from then on, whatever later ticks read, and the host stays in the
-  flight and refused as a handoff's target (`Gate::read_moves`, `Gate::rebuild`). The gate stops no takeover: a
+  owner. A move stands until its `HostMoved`. A tick that reads a record naming the host owner and a tick
+  whose view does not list the host each lapse the move, and a rebuild that restores an unreleased row or
+  another move lapses every move the gate held: the list shows a lapsed move with no time from then on, whatever
+  later ticks read, and the host stays in the flight and refused as a handoff's target (`Gate::read_moves`,
+  `Gate::rebuild`). The gate stops no takeover: a
   standby that takes over a shard while its host is under a move shows as a lapsed move on the next tick that
   reads the record. An abandoned transfer whose request is still in transit shows on no report and refuses no
   `HostMove`; its accounts are those of [RB-emergency-stop](RB-emergency-stop.md) step 4. A new gate, of a
   reopened phase or of a successor, takes the controller's standing moves with its action log (`Gate::rebuild`,
-  `ZoneLoop::rebuild_deploy`) and decides every queued command behind them; a restored move stands lapsed, and a
-  list that names a host under two identities, or under another identity than its standing move, refuses the
-  rebuild. The two commands and the read of the list go through the controller's command path (Required access).
+  `ZoneLoop::rebuild_deploy`). Ahead of its rebuild it answers a `Handoff`, a `HostMove` and the `HostMoved` of
+  a move it does not hold `rebuilding`, and the controller sends each again behind the rebuild. A restored move
+  stands lapsed. A list that names a host under two identities, in either order of its rows, or under another
+  identity than its standing move, refuses the rebuild, as does a list that takes the gate past 4,096 hosts with
+  a move or an ended identity. The two commands and the read of the list go through the controller's command path (Required access).
 - `Held` rechecks its input each tick and clears by itself once the input clears (warm-up `rebuilding`, `store`,
   `control-plane`, `hosts`, `enrolling`). An expired authorization (`authorization`) clears only when the
   controller supplies a current one. `moved` holds while the canary's shard record names another owner or

@@ -67,7 +67,7 @@ use super::actuate::Cell as Actuated;
 use super::directory::{host_key, instance};
 use super::observe::{Fixture, S, START, ZONE, entry, error, volume};
 use super::replace::{receipt, warning};
-use super::survey::{designate_all, roomy_fixture, warm};
+use super::survey::{designate_all, roomy_fixture, state_of, warm};
 
 pub(crate) const SLOT: &str = "an action left flight with no verified evidence and no abandonment";
 
@@ -1462,6 +1462,11 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
     let gate = StandbyGate::qualified();
     let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Ok(()));
+    assert_eq!(
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
+        Some(Ok(()))
+    );
     let planned = cell.planned(|step| matches!(step, Step::Designate { .. }));
     let record = cell.shard(1);
     let named = (planned.plan.steps.iter())
@@ -1527,7 +1532,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
 }
 
 #[test]
-fn a_survey_plans_no_designation_of_a_host_under_a_move_for_an_owner_in_flight() {
+fn a_survey_plans_no_designation_of_a_host_under_a_move() {
     let mut cell = Actuated::new(6, 1);
     let gate = StandbyGate::qualified();
     let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
@@ -1579,7 +1584,9 @@ fn a_survey_plans_no_designation_of_a_host_under_a_move_for_an_owner_in_flight()
         .collect();
     assert_eq!(moves, [(named, id)]);
     let at_rest = surveyed_with(&mut cell, None);
-    assert!(designated(&at_rest), "{:?}", at_rest.plan.steps);
+    assert!(!designated(&at_rest), "{:?}", at_rest.plan.steps);
+    let blocker = state_of(&at_rest.plan, 1).1;
+    assert_eq!(blocker, Some(Blocker::NoEligibleHost));
     let paired = surveyed_with(&mut cell, draining());
     assert!(!designated(&paired), "{:?}", paired.plan.steps);
     let ended = decided(&mut cell, Command::HostMoved { host: named, id });
@@ -1614,6 +1621,44 @@ fn a_survey_reserves_no_host_under_a_move_as_a_shard_s_new_standby() {
         "{:?}",
         beside.plan.steps
     );
+}
+
+#[test]
+fn a_survey_gives_no_new_role_before_the_rebuild_and_a_rebuild_supersedes_the_survey_ahead_of_it() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let mut cell = Actuated::new(6, 1);
+    let reserved = |survey: &Survey| {
+        (survey.plan.steps.iter()).find_map(|step| match *step {
+            Step::Reserve { host, .. } => Some(host),
+            _ => None,
+        })
+    };
+    let first = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+    let chosen = reserved(&first).unwrap();
+    let gate = StandbyGate::qualified();
+    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    let world = &mut cell.fixture.world;
+    let behind = cell.zone.actuate(&gate, &first, cell.now_us, world);
+    assert_eq!(behind.err(), Some(Discard::Superseded));
+    let unknown = cell.survey();
+    assert_eq!(unknown.plan.steps, [], "{:?}", unknown.plan.steps);
+    let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
+    assert_eq!(state_of(&unknown.plan, 1), unplaced);
+    let rebuilt = cell
+        .zone
+        .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let planned = cell.survey();
+    assert_eq!(reserved(&planned), Some(chosen));
+    let moves = vec![(chosen, MoveId::new([7; 16]))];
+    let restored = cell.zone.rebuild_deploy(Vec::new(), moves, cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
+    let world = &mut cell.fixture.world;
+    let stale = cell.zone.actuate(&gate, &planned, cell.now_us, world);
+    assert_eq!(stale.err(), Some(Discard::Superseded));
+    let beside = reserved(&cell.survey());
+    assert!(beside.is_some_and(|other| other != chosen), "{beside:?}");
 }
 
 /// A zone of six hosts and two shards with a deploy phase open at a cap of two hosts and two transfers. Shard 1 of

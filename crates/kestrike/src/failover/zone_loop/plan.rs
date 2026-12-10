@@ -364,7 +364,24 @@ pub struct Context<'a> {
     /// The shards an unreleased transfer of the deploy phase holds at its admitted tenure.
     pub withheld: &'a BTreeSet<Shard>,
     /// The hosts under a move outside the deploy gate (MOVE-EXCLUDED).
-    pub moving: &'a BTreeSet<Host>,
+    pub moving: &'a Moves,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Moves {
+    Known(BTreeSet<Host>),
+    Unknown,
+}
+
+impl Moves {
+    pub const NONE: Self = Self::Known(BTreeSet::new());
+
+    pub fn holds(&self, host: Host) -> bool {
+        match self {
+            Self::Known(hosts) => hosts.contains(&host),
+            Self::Unknown => true,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -679,7 +696,7 @@ struct Zone<'a> {
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeSet<Shard>,
-    moving: &'a BTreeSet<Host>,
+    moving: &'a Moves,
     /// END-BINDS: an `End` of each stuck entry `Zone::ends` has left out so far because its end has no instance
     /// to bind, in the order it met them: by rising shard number and by attach in entry order, since `plan`
     /// calls `Zone::ends` once for each shard it read, ascending by shard. `Zone::ends_stuck` is the one place
@@ -1276,7 +1293,8 @@ impl<'a> Zone<'a> {
                     self.choose(records, need, Some(host), &Tally::default())
                         .err()
                 })
-                .map(|(_, blocker, _)| blocker);
+                .map(|(_, blocker, _)| blocker)
+                .or((self.moving.holds(host)).then_some(Blocker::NoEligibleHost));
             let unopened = blocker == Some(Blocker::NoEligibleHost);
             let blocker = blocker
                 .filter(|_| !unopened)
@@ -1329,10 +1347,8 @@ impl<'a> Zone<'a> {
                     || (state == DirectoryState::Draining && keeps(view.entry.host))
             })
             .filter(|view| view.verdict == HostEvidence::Live && view.entry.host != record.owner)
-            .filter(|view| match fixed {
-                Some(host) => view.entry.host == host,
-                None => !self.moving.contains(&view.entry.host),
-            })
+            .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
+            .filter(|view| !self.moving.holds(view.entry.host))
             .filter(|view| !self.stuck(records, view.entry.host));
         let mut hosts: Vec<&HostView> = presized(bound, eligible);
         if hosts.is_empty() {
@@ -1674,7 +1690,7 @@ impl<'a> Zone<'a> {
             let era = view.report.as_ref().map(|report| report.host.build.era);
             view.entry.state == DirectoryState::Active
                 && view.verdict == HostEvidence::Live
-                && !self.moving.contains(&view.entry.host)
+                && !self.moving.holds(view.entry.host)
                 && era.is_some_and(|era| era >= MIN_ERA)
                 && !self.holds_device(view.entry.host, records)
                 && self.attachable(view, record.shard, extra(view.entry.host))
@@ -2323,6 +2339,7 @@ pub(crate) struct Memory {
     started_us: Option<u64>,
     last_us: Option<u64>,
     tick: u64,
+    pub(super) stale: bool,
     /// The sources warm-up has seen whole on some call: `reports`, `instances` and `volumes` from the flag of
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
@@ -2381,6 +2398,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let memory = &mut self.survey;
         let started_us = *memory.started_us.get_or_insert(now_us);
         memory.tick += 1;
+        memory.stale = false;
         memory.last_us = Some(now_us);
         let Completeness {
             reports,

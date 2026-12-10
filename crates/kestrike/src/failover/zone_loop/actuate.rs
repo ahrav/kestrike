@@ -950,7 +950,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some((tick, started_us, surveyed_us)) = self.survey.times() else {
             return Err(Discard::Superseded);
         };
-        if survey.status.tick != tick {
+        if survey.status.tick != tick || self.survey.stale {
             return Err(Discard::Superseded);
         }
         if self.actuated >= tick {

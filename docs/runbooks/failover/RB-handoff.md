@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 29 |
+| Revision | 30 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -99,11 +99,14 @@
   for its whole life, and at `MAX_HOSTS` (4096) rows refuses every handoff under a new id (RECEIPTS in
   `failover/rollout/gate.rs`), so a resend refuses the same way. No step of this procedure frees a row: record the
   decision, leave the shard where the read after the refusal shows it, escalate to `{escalation_owner}` with the
-  decision, that read and the zone, and stop; the handoff stays blocked until the escalation decides. `Refused` with `busy` has three
-  causes (`Gate::check` in `failover/rollout/gate.rs`): a report of the owner host shows an exit in progress or an
+  decision, that read and the zone, and stop; the handoff stays blocked until the escalation decides. `Refused` with `busy` has four
+  causes (`Gate::check` in `failover/rollout/gate.rs`): the owner host stands under the controller's move
+  outside the gate, which a host that took a shard over during its move does until the move's `HostMoved`
+  ([RB-wave](RB-wave.md) step 3); a report of the owner host shows an exit in progress or an
   active roll on any of its entries; the owner host is the host or the target of another unreleased action, as it
   is after it handed off a shard until the gate releases that handoff's action (step 4); or the target host is the
-  host or the target of another unreleased action. Wait for that exit, roll or release to end and send again.
+  host or the target of another unreleased action. Wait for that move, exit, roll or release to end and send
+  again.
   `Refused` with `spacing`: the gate admitted another action on the owner host, released or not, less than
   `{wave_spacing_us}` ago; wait out the rest and send again. The admission checks read the whole owner host: a
   ready standby for every shard it owns, and a serving owner with no roll due or active for every shard it stands
