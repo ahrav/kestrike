@@ -878,8 +878,11 @@ entry's stream writer observes a recorded signal, it refuses further writes.
 
 SANY and TLC receive the jar path as native filename bytes. The evidence line
 also prints the directory's native bytes; the JSON record escapes undecodable
-bytes. The runner waits up to 60 seconds for `java -version` and its captured
-output under a single deadline.
+bytes. The runner gives `java -version` and its capture one 60-second deadline after
+spawn. The capture worker closes the parent's writer, drains the reader, and reports its
+completion time after closing the reader. The supervisor checks that time and the time it
+observes Java's exit against the same deadline. On error, a direct-child reap and a bounded
+worker join can follow the deadline.
 
 The runner searches the child's `PATH` for `java`. A candidate that fails with `ENOENT`, `ENOTDIR`,
 `EACCES`, `ESTALE`, `ENODEV` or `ETIMEDOUT` lets the search try the next candidate. Other errors end

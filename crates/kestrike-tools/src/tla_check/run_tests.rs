@@ -912,7 +912,7 @@ fn a_traced_tlc_stop_is_not_a_terminal_status() {
         interrupt: None,
         expiry: "TLC deadline",
     };
-    let result = job.supervise(&mut child, None);
+    let result = job.supervise(&mut child, None, Instant::now());
     let reaped = pin.reaped();
     if !reaped {
         pin.signal(libc::SIGKILL).unwrap();
@@ -1130,7 +1130,12 @@ fn a_stalled_capture_read_cannot_delay_timeout_and_reap() {
     };
     let (hold, gate) = mpsc::channel();
     let (entered, reading) = mpsc::sync_channel(1);
-    let result = job.captured_with(1024, "made output", |pipe| HeldRead(pipe, gate, entered));
+    let result = job.captured_with(
+        1024,
+        "made output",
+        |pipe| HeldRead(pipe, gate, entered),
+        drop,
+    );
     assert_eq!(
         reading.try_recv(),
         Ok(()),
@@ -1142,6 +1147,128 @@ fn a_stalled_capture_read_cannot_delay_timeout_and_reap() {
         .expect("the read remains held through the deadline and reap");
     assert!(matches!(result, Err(RunFailure::Limit(text)) if
         text == "capture deadline; Java capture reader did not stop after cancellation"));
+}
+
+#[test]
+fn the_supervisor_returns_while_capture_writer_close_is_held() {
+    for launches in [true, false] {
+        let scratch = Scratch::new("tlc-held-writer-close");
+        let env = if launches {
+            java(
+                &scratch.0,
+                "#!/bin/sh\nexec >/dev/null 2>&1\nset -C; printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 10\n",
+            )
+        } else {
+            vec![("PATH".into(), scratch.0.as_os_str().to_owned())]
+        };
+        let job = Java {
+            args: &[],
+            directory: Some(&scratch.0),
+            environ: &env,
+            limit: Duration::from_secs(1),
+            interrupt: None,
+            expiry: "capture deadline",
+        };
+        let (release, gate) = mpsc::channel();
+        let (entered, closing) = mpsc::sync_channel(1);
+        let pid_path = scratch.0.join("java.pid");
+        let ready = pid_path.clone();
+        let result =
+            job.captured_with(1024, "made output", std::convert::identity, move |writer| {
+                if launches {
+                    let until = Instant::now() + Duration::from_millis(800);
+                    while java_pid(&ready).is_none() && Instant::now() < until {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    assert!(java_pid(&ready).is_some());
+                }
+                entered.send(()).unwrap();
+                let _ = gate.recv_timeout(Duration::from_secs(5));
+                drop(writer);
+            });
+        assert_eq!(closing.try_recv(), Ok(()));
+        if launches {
+            let pid = java_pid(&pid_path).expect("the direct child closed its output aliases");
+            assert!(matches!(process::held(pid as u32), Ok(process::Held::Gone)));
+        }
+        release
+            .send(())
+            .expect("the close is held when the supervisor returns");
+        if launches {
+            assert!(
+                matches!(result, Err(RunFailure::Limit(text)) if text.starts_with("capture deadline"))
+            );
+        } else {
+            assert!(
+                matches!(result, Err(RunFailure::IoAt { error, .. }) if error.kind() == io::ErrorKind::NotFound)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_terminal_capture_wakes_the_final_wait_at_the_original_cutoff() {
+    use std::cell::Cell;
+    use std::os::unix::process::ExitStatusExt;
+
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &Vec::new(),
+        limit: Duration::from_secs(1),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let started = Instant::now();
+    let cutoff = started + job.limit;
+    let tick = Duration::from_nanos(1);
+    let exit = ExitStatus::from_raw(3 << 8);
+    for (finished, timely) in [
+        (cutoff - tick, true),
+        (cutoff, true),
+        (cutoff + tick, false),
+    ] {
+        let (send, ended) = mpsc::channel();
+        let mut capture = Capture {
+            cancel: Arc::default(),
+            task: None,
+            ended,
+            ready: None,
+            bytes: None,
+        };
+        let mut status = Some((exit, started));
+        let clock = Cell::new(cutoff - tick - tick);
+        let woke = Cell::new(false);
+        let mut send = Some(send);
+        let outcome = job.observe(
+            started,
+            &mut status,
+            || panic!("the child has already been reaped"),
+            Some(&mut capture),
+            (
+                || clock.get(),
+                |pending, span| {
+                    assert_eq!(span, tick + tick);
+                    send.take()
+                        .unwrap()
+                        .send((finished, Ok(b"captured".to_vec())))
+                        .unwrap();
+                    if let Some(pending) = pending {
+                        pending.wait(Duration::ZERO);
+                        woke.set(true);
+                    }
+                    clock.set(cutoff + tick);
+                },
+            ),
+        );
+        if timely {
+            assert_eq!(outcome.unwrap(), exit);
+            assert!(woke.get());
+            assert_eq!(capture.bytes.as_deref(), Some(b"captured".as_slice()));
+        } else {
+            assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+        }
+    }
 }
 
 #[test]
