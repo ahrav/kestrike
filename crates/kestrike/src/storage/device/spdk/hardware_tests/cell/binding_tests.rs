@@ -1342,9 +1342,9 @@ const FOUND: &str = "install_run found ";
 /// The filters of a later block's listing in their order, each a whole line of the block; [`COMPARE`]
 /// follows the last of them.
 const FILTERS: [&str; 3] = [
-    "LC_ALL=C grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\",
-    "  | LC_ALL=C grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \\",
-    "  | LC_ALL=C grep -v -x -F 'litrs v1.1.0' \\",
+    "LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\",
+    "  | LC_ALL=C command grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \\",
+    "  | LC_ALL=C command grep -v -x -F 'litrs v1.1.0' \\",
 ];
 const COMPARE: &str = r#"  | cmp - "$kind/closure.txt""#;
 const DEPENDS: [&str; 2] = [
@@ -1361,9 +1361,9 @@ const CLEARED: [&str; 8] = [
     "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \\",
     "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \\",
     "  second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
-    "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE",
+    "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL",
     "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \\",
-    "  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT",
+    "  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT",
     r#"unset -v "$@""#,
     DECLARED,
 ];
@@ -2057,8 +2057,18 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (
-            " CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT\n",
-            " LC_ALL ROOT\n",
+            " CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT\n",
+            " ROOT\n",
+            key,
+        ),
+        (
+            " CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL\n",
+            " CARGO_TERM_QUIET CARGO_TERM_VERBOSE\n",
+            key,
+        ),
+        (
+            " CARGO_TERM_VERBOSE LC_ALL\nunset -n \"$@\" GIT_NO_REPLACE_OBJECTS ",
+            " CARGO_TERM_VERBOSE\nunset -n \"$@\" LC_ALL GIT_NO_REPLACE_OBJECTS ",
             key,
         ),
         ("unset -v \"$@\"\n", "", key),
@@ -2177,59 +2187,80 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             later,
             false,
-            "| LC_ALL=C grep -v -x -F 'kept-threads",
-            "| LC_ALL=C grep -v -F 'kept-threads",
+            "| LC_ALL=C command grep -v -x -F 'kept-threads",
+            "| LC_ALL=C command grep -v -F 'kept-threads",
             key,
         ),
         (later, false, "'litrs v1.1.0'", "'litrs v1.1.1'", key),
         (
             later,
             false,
-            "| LC_ALL=C grep -v -x -F 'litrs",
-            "| LC_ALL=C grep -v -F 'litrs",
+            "| LC_ALL=C command grep -v -x -F 'litrs",
+            "| LC_ALL=C command grep -v -F 'litrs",
             key,
         ),
         (
             later,
             false,
-            "| LC_ALL=C grep -v -x -F 'litrs",
-            "| LC_ALL=C grep -v -x 'litrs",
+            "| LC_ALL=C command grep -v -x -F 'litrs",
+            "| LC_ALL=C command grep -v -x 'litrs",
             key,
         ),
         (later, false, &[FILTERS[2], "\n"].concat(), "", key),
         (
             later,
             false,
+            "LC_ALL=C command grep -v -x -F 'unit-test-attribute",
             "LC_ALL=C grep -v -x -F 'unit-test-attribute",
-            "grep -v -x -F 'unit-test-attribute",
             key,
         ),
         (
             later,
             false,
+            "| LC_ALL=C command grep -v -x -F 'kept-threads",
             "| LC_ALL=C grep -v -x -F 'kept-threads",
-            "| grep -v -x -F 'kept-threads",
             key,
         ),
         (
             later,
             false,
+            "| LC_ALL=C command grep -v -x -F 'litrs",
             "| LC_ALL=C grep -v -x -F 'litrs",
-            "| grep -v -x -F 'litrs",
             key,
         ),
         (
             later,
             false,
-            "  | LC_ALL=C grep -v -x -F 'kept-threads",
-            "  | cat \\\n  | LC_ALL=C grep -v -x -F 'kept-threads",
+            "LC_ALL=C command grep -v -x -F 'unit-test-attribute",
+            "command grep -v -x -F 'unit-test-attribute",
+            key,
+        ),
+        (
+            later,
+            false,
+            "| LC_ALL=C command grep -v -x -F 'kept-threads",
+            "| command grep -v -x -F 'kept-threads",
+            key,
+        ),
+        (
+            later,
+            false,
+            "| LC_ALL=C command grep -v -x -F 'litrs",
+            "| command grep -v -x -F 'litrs",
+            key,
+        ),
+        (
+            later,
+            false,
+            "  | LC_ALL=C command grep -v -x -F 'kept-threads",
+            "  | cat \\\n  | LC_ALL=C command grep -v -x -F 'kept-threads",
             "a command stands between a filter",
         ),
         (
             later,
             false,
-            "  | LC_ALL=C grep -v -x -F 'litrs",
-            "  | cat \\\n  | LC_ALL=C grep -v -x -F 'litrs",
+            "  | LC_ALL=C command grep -v -x -F 'litrs",
+            "  | cat \\\n  | LC_ALL=C command grep -v -x -F 'litrs",
             "a command stands between a filter",
         ),
         (
@@ -2578,10 +2609,10 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "  local tracked own change rows added",
             r#"  tracked="$(git -C "$root" cat-file blob "$head:Cargo.lock" | packages)" || return 1"#,
             r#"  own="$(packages < Cargo.lock)" || return 1"#,
-            r#"  change="$(diff /dev/fd/3 /dev/fd/4 3<<<"$tracked" 4<<<"$own")" || test "$?" = 1 || return 1"#,
-            r#"  rows="$(LC_ALL=C grep '^[<>]' <<<"$change")" || test "$?" = 1 || return 1"#,
+            r#"  change="$({ command diff /dev/fd/3 /dev/fd/4 || test "$?" = 1; } 3<<<"$tracked" 4<<<"$own")" || return 1"#,
+            r#"  rows="$({ LC_ALL=C command grep '^[<>]' || test "$?" = 1; } <<<"$change")" || return 1"#,
             r#"  printf 'adapted: packages left out (<) and packages added or moved (>):\n%s\n' "$rows" >&2"#,
-            r#"  added="$(LC_ALL=C grep -c '^>' <<<"$rows")" || test "$?" = 1 || return 1"#,
+            r#"  added="$({ LC_ALL=C command grep -c '^>' || test "$?" = 1; } <<<"$rows")" || return 1"#,
             r#"  test -n "$own" && test "$added" = 0"#,
             "}",
         ],
@@ -3296,6 +3327,37 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
                 "a name reference on {prefix}, the first block: {own}"
             );
         }
+        let given = "LC_ALL=C env | grep -x 'LC_ALL=C'\n";
+        let started = script.replacen("echo passed\n", given, 1);
+        assert_ne!(started, script);
+        for (row, caller, unguarded) in [
+            (
+                "a name reference on LC_ALL in two calling scopes",
+                format!(
+                    "declare -n LC_ALL=other\ng() {{ local -n LC_ALL=inner; h; }}\nh() {{\n{started}}}\ng\n"
+                ),
+                (Some(1), ""),
+            ),
+            (
+                "LC_ALL declared by the function that runs the block",
+                format!("h() {{\nlocal LC_ALL=POSIX\n{started}}}\nh\n"),
+                (Some(0), "LC_ALL=C\n"),
+            ),
+        ] {
+            assert_eq!(
+                ran(dir, &caller, &[]),
+                (Some(1), scoped.to_owned()),
+                "{row}, the first block: {own}"
+            );
+            let open = caller.replacen(&format!("{DECLARED}\n"), "", 1);
+            assert_ne!(open, caller, "{row}");
+            let found = ran(dir, &open, &[]);
+            assert_eq!(
+                (found.0, found.1.as_str()),
+                unguarded,
+                "{row}, the check taken out, the first block: {own}"
+            );
+        }
         for held in [
             "readonly name",
             "readonly exported",
@@ -3861,7 +3923,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
     executable(&dir.join("bin/cargo"), cargo);
     let kind = ["anyhow v1.0.105 default,std", "zmij v1.0.23"];
     std::fs::write(dir.join("closure.txt"), kind.join("\n") + "\n").unwrap();
-    let judged = |row: &str, added: &[&[u8]], passes: bool, set: &[(&str, &std::ffi::OsStr)]| {
+    let found = |script: &str, added: &[&[u8]], set: &[(&str, &std::ffi::OsStr)]| {
         let mut listed: Vec<&[u8]> = kind.iter().map(|line| line.as_bytes()).collect();
         listed.extend(added);
         listed.sort_unstable();
@@ -3869,8 +3931,12 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
         let mut set = set.to_vec();
         set.extend([("LISTED", listed.as_os_str()), ("MARK", mark.as_os_str())]);
         let _ = std::fs::remove_file(&mark);
-        let (code, output) = ran(dir, &script, &set);
-        let found = (code, output.contains("closure.txt differ: "), mark.exists());
+        let (code, output) = ran(dir, script, &set);
+        let differ = output.contains("closure.txt differ: ");
+        ((code, differ, mark.exists()), output)
+    };
+    let judged = |row: &str, added: &[&[u8]], passes: bool, set: &[(&str, &std::ffi::OsStr)]| {
+        let (found, output) = found(&script, added, set);
         match passes {
             true => assert_eq!(found, (Some(0), false, true), "{row}: {output}"),
             false => assert_eq!(found, (Some(1), true, false), "{row}: {output}"),
@@ -3961,6 +4027,94 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
             ("LC_MESSAGES", os("C")),
         ];
         judged(&row, &[literals.as_bytes(), &further], false, &set);
+    }
+    let seen = dir.join("seen");
+    let used = || {
+        let used = match std::fs::read_to_string(&seen) {
+            Ok(used) => Some(used),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("the log of the stand-in: {error}"),
+        };
+        let _ = std::fs::remove_file(&seen);
+        used
+    };
+    let drops = concat!(
+        "#!/bin/sh\nprintf 'grep\\n' >> \"$SEEN\"\n",
+        "grep \"$@\" | grep -v -x -F 'indoc v2.0.7'\n",
+    );
+    executable(&dir.join("bin/lenient"), drops);
+    let fourth: Vec<&[u8]> = [attribute, supervisor, literals, "indoc v2.0.7"]
+        .iter()
+        .map(|line| line.as_bytes())
+        .collect();
+    let aliased = "alias grep=lenient\ngrep -c x /dev/null || true\n";
+    let shadowed = "grep() { lenient \"$@\"; }\ngrep -c x /dev/null || true\n";
+    for (row, caller) in [
+        ("a fourth crate under the caller's alias of grep", aliased),
+        (
+            "a fourth crate under the caller's function named grep",
+            shadowed,
+        ),
+    ] {
+        let caller = [
+            "PATH=\"$PWD/bin:$PATH\"\nshopt -s expand_aliases\n",
+            caller,
+            &script,
+        ]
+        .concat();
+        let (found, output) = found(&caller, &fourth, &[("SEEN", seen.as_os_str())]);
+        assert_eq!(
+            (found, used().as_deref()),
+            ((Some(1), true, false), Some("grep\n")),
+            "{row}: {output}"
+        );
+    }
+    std::fs::create_dir(dir.join("locale")).unwrap();
+    let states = concat!(
+        "#!/bin/sh\nprintf '%s\\n' \"${LC_ALL-unset}\" >> \"$SEEN\"\n",
+        "PATH=\"${PATH#*:}\" exec grep \"$@\"\n",
+    );
+    executable(&dir.join("locale/grep"), states);
+    let cleared = [DECLARED, "\n"].concat();
+    let to = later.find(&cleared).expect("the check of the names") + cleared.len();
+    let own = script
+        .strip_prefix("set -e -o pipefail\n")
+        .expect("the options");
+    let stated = own.replacen("PATH=\"$PWD/bin:", "PATH=\"$PWD/locale:$PWD/bin:", 1);
+    assert_ne!(stated, own);
+    let block = format!("{}{stated})\n", &later[..to]);
+    let scoped = "a calling scope declares a name this block sets\n";
+    let named: Vec<&[u8]> = fourth[..3].to_vec();
+    for (row, caller, passes) in [
+        ("no declaration of LC_ALL", block.clone(), true),
+        (
+            "a name reference on LC_ALL at the top level",
+            format!("declare -n LC_ALL=other\n{block}"),
+            true,
+        ),
+        (
+            "a name reference on LC_ALL in two calling scopes",
+            format!(
+                "declare -n LC_ALL=other\ng() {{ local -n LC_ALL=inner; h; }}\nh() {{\n{block}}}\ng\n"
+            ),
+            false,
+        ),
+        (
+            "LC_ALL declared by the function that runs the block",
+            format!("h() {{\nlocal LC_ALL=POSIX\n{block}}}\nh\n"),
+            false,
+        ),
+    ] {
+        let (found, output) = found(&caller, &named, &[("SEEN", seen.as_os_str())]);
+        let wanted = match passes {
+            true => ((Some(0), false, true), Some("C\nC\nC\n"), false),
+            false => ((Some(1), false, false), None, true),
+        };
+        assert_eq!(
+            (found, used().as_deref(), output.ends_with(scoped)),
+            wanted,
+            "{row}: {output}"
+        );
     }
 }
 
@@ -4073,6 +4227,92 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         );
         let row = format!("a package added whose name is no text under {locale}");
         assert_eq!(found, (Some(1), true, false), "{row}: {output}");
+    }
+    let bulky = |name: &str| {
+        let rest =
+            "version = \"1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        format!(
+            "[[package]]\nname = \"{name}\"\n{rest}checksum = \"{}\"\n\n",
+            "ab".repeat(32)
+        )
+    };
+    let held: String = (0..1000).map(|at| bulky(&format!("held{at}"))).collect();
+    let further: String = (0..1000).map(|at| bulky(&format!("more{at}"))).collect();
+    let grown = format!("{held}{further}");
+    let unwritable = "cannot create temp file for here-document";
+    for (row, tracked, own, step, code) in [
+        ("a thousand packages left out", &grown, &held, None, Some(0)),
+        ("a thousand packages added", &held, &grown, None, Some(1)),
+        (
+            "the comparison's two inputs cannot be written",
+            &held,
+            &grown,
+            Some("  change=\"$("),
+            Some(1),
+        ),
+        (
+            "the comparison's rows cannot be written",
+            &held,
+            &grown,
+            Some("  rows=\"$("),
+            Some(1),
+        ),
+        (
+            "the added rows cannot be written",
+            &held,
+            &grown,
+            Some("  added=\"$("),
+            Some(1),
+        ),
+    ] {
+        std::fs::write(adapted.join("tracked.lock"), tracked).unwrap();
+        std::fs::write(adapted.join("Cargo.lock"), own).unwrap();
+        let limited = match step {
+            Some(line) => {
+                let limit = format!("  ulimit -f 0\n{line}");
+                let planted = script.replacen(line, &limit, 1);
+                assert_ne!(planted, script, "{row}");
+                format!("trap '' XFSZ\n{planted}")
+            }
+            None => script.clone(),
+        };
+        let (found, output) = ran(&adapted, &limited, &[("STUBS", os(""))]);
+        let refused = output.contains(unwritable);
+        assert_eq!(
+            (found, refused),
+            (code, step.is_some()),
+            "{row}: {}",
+            output.lines().rev().take(3).collect::<Vec<_>>().join("\n")
+        );
+    }
+    let seen = adapted.join("seen");
+    let logs = "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$SEEN\"\nexec \"$@\"\n";
+    executable(&adapted.join("bin/seen"), logs);
+    let aliased = concat!(
+        "PATH=\"$STUBS$PATH\"\nshopt -s expand_aliases\n",
+        "alias diff='seen diff -u' grep='seen grep --color=always'\n",
+        "diff /dev/null /dev/null\ngrep -c x /dev/null || true\n",
+    );
+    let shadowed = concat!(
+        "PATH=\"$STUBS$PATH\"\n",
+        "diff() { seen diff -u \"$@\"; }\ngrep() { seen grep --color=always \"$@\"; }\n",
+        "diff /dev/null /dev/null\ngrep -c x /dev/null || true\n",
+    );
+    for (row, caller) in [
+        ("the caller's aliases of diff and grep", aliased),
+        ("the caller's functions named diff and grep", shadowed),
+    ] {
+        std::fs::write(adapted.join("tracked.lock"), &both).unwrap();
+        std::fs::write(adapted.join("Cargo.lock"), package("a") + &package("c")).unwrap();
+        let _ = std::fs::remove_file(&seen);
+        let set = [("STUBS", os(&stubs)), ("SEEN", seen.as_os_str())];
+        let (code, output) = ran(&adapted, &[caller, &script].concat(), &set);
+        let used = std::fs::read_to_string(&seen).unwrap_or_default();
+        assert_eq!(
+            (code, output.contains("\n> "), used.as_str()),
+            (Some(1), true, "diff\ngrep\n"),
+            "{row}: {output}"
+        );
     }
 
     let reads = dir.join("reads");

@@ -216,8 +216,8 @@ condition of an `if`, or ahead of `||` or `&&`, bash ignores the `set -e` inside
 block runs past a refusal, and bash's manual names a command behind `!` beside them: a block is run in
 none of those places. Each block sets every name it uses, `kind`
 included, so the later block needs nothing of the first block's shell. Its subshell inherits the variables of
-the shell it is pasted into with their attributes, so each block first unsets `IFS` and every name that it
-assigns or exports outside a command's prefix, first as a name reference and then as a variable: a
+the shell it is pasted into with their attributes, so each block first unsets `IFS`, `LC_ALL` and every name
+that it assigns or exports outside a command's prefix, first as a name reference and then as a variable: a
 lower-case, upper-case or integer attribute or a name reference that the caller's shell declared on one of
 them changes no value the block stores, and a read-only one ends the block at that line. `unset -v` removes
 the variable of the nearest scope alone: where the block runs inside a function, a name that the function
@@ -226,8 +226,14 @@ attributes. Behind the two unsets the block therefore ends, with a message, wher
 one of those names, and behind its unset of `GIT_NO_REPLACE_OBJECTS` it ends the same way for that name. A
 block is pasted at a shell's top level, or run in a function that declares none of its names. With them it removes
 a name reference, and no ordinary variable, from `GIT_NO_REPLACE_OBJECTS`, `KESTRIKE_MEASURE_INSTALL_RUN` and
-the five names it sets as a command's prefix: an assignment or an export through a name reference sets the
-variable it refers to, and the command gets no variable of the name the block wrote. Behind its refusal of
+four names it sets as a command's prefix alone, the two dev profile values, the codegen unit count and `ROOT`:
+an assignment or an export through a name reference sets the
+variable it refers to, and the command gets no variable of the name the block wrote. `LC_ALL` is set as a
+command's prefix alone and stands among the names the block unsets as a variable and checks: behind a name
+reference that a second calling scope declares, the prefix `LC_ALL=C` would set the variable it refers to and
+its command would read its lines under the caller's locale, so the block ends there with the message. An
+`LC_ALL` that the calling shell exports is unset with the other names, and a command of the block that
+carries no prefix runs under the locale that the caller's `LANG` and other `LC_` variables give. Behind its refusal of
 the names that `git rev-parse --local-env-vars` lists and ahead of its export, it unsets
 `GIT_NO_REPLACE_OBJECTS` as a variable: bash exports no array, and the refusal reads an inherited empty
 array of that name as unset, so the export of that array would reach no Git command. A
@@ -240,9 +246,9 @@ set -e -o pipefail
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
   listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \
   second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
-  CARGO_TERM_QUIET CARGO_TERM_VERBOSE
+  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
-  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT
+  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT
 unset -v "$@"
 test -z "$(declare -p "$@" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
@@ -370,10 +376,10 @@ adapted() {
   local tracked own change rows added
   tracked="$(git -C "$root" cat-file blob "$head:Cargo.lock" | packages)" || return 1
   own="$(packages < Cargo.lock)" || return 1
-  change="$(diff /dev/fd/3 /dev/fd/4 3<<<"$tracked" 4<<<"$own")" || test "$?" = 1 || return 1
-  rows="$(LC_ALL=C grep '^[<>]' <<<"$change")" || test "$?" = 1 || return 1
+  change="$({ command diff /dev/fd/3 /dev/fd/4 || test "$?" = 1; } 3<<<"$tracked" 4<<<"$own")" || return 1
+  rows="$({ LC_ALL=C command grep '^[<>]' || test "$?" = 1; } <<<"$change")" || return 1
   printf 'adapted: packages left out (<) and packages added or moved (>):\n%s\n' "$rows" >&2
-  added="$(LC_ALL=C grep -c '^>' <<<"$rows")" || test "$?" = 1 || return 1
+  added="$({ LC_ALL=C command grep -c '^>' || test "$?" = 1; } <<<"$rows")" || return 1
   test -n "$own" && test "$added" = 0
 }
 listing() {
@@ -567,9 +573,9 @@ set -e -o pipefail
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
   listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \
   second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
-  CARGO_TERM_QUIET CARGO_TERM_VERBOSE
+  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
-  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT
+  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT
 unset -v "$@"
 test -z "$(declare -p "$@" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
@@ -737,9 +743,9 @@ printf '%s  the whole listing of %s\n' "${whole%% *}" "$head"
 depends unit-test-attribute ''
 depends kept-threads 'libc v0.2.191,loom v0.7.2'
 regular "$kind/closure.txt"
-LC_ALL=C grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
-  | LC_ALL=C grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
-  | LC_ALL=C grep -v -x -F 'litrs v1.1.0' \
+LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
+  | LC_ALL=C command grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
+  | LC_ALL=C command grep -v -x -F 'litrs v1.1.0' \
   | cmp - "$kind/closure.txt"
 
 lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
@@ -1046,7 +1052,12 @@ as no pair.
   `key = "value"`, `dependencies = [`, a quoted row with its comma, `]`, the file's `version = N`, a comment
   line and an empty line. `adapted` takes `diff`'s own
   status and ends the block above 1, and each `grep` that filters the rows stands in a step of its own that
-  ends the block above 1, so a comparison that failed does not read as no package added. Each of those two
+  ends the block above 1, so a comparison that failed does not read as no package added. Each of the three
+  commands stands in a group that reads its here-strings and turns the command's status 1 into 0, so a step
+  that ends with another status than 0 ends the block: a here-string that bash cannot write leaves status 1
+  and starts no command, and the block ends there as it does at a command that failed. `diff` and both `grep`
+  commands start through `command`, so the program on the `PATH` runs where the calling shell holds an alias
+  or a function of that name. Each of those two
   `grep` commands runs under `LC_ALL=C` and so reads a row by its bytes: under another locale GNU grep prints
   no line whose bytes are no text of that locale's encoding and still exits 0, and a package added under such
   a name would be counted as none. Ahead of any read
@@ -1092,7 +1103,11 @@ as no pair.
   The three lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
   compares every other line of the listing. Under `LC_ALL=C` each filter compares a line by its bytes: under
   another locale GNU grep prints no line whose bytes are no text of that locale's encoding and still exits 0,
-  so such a line would leave the listing ahead of the `cmp`. Another version, path or feature of one of the three crates
+  so such a line would leave the listing ahead of the `cmp`. Each filter starts `grep` through `command`: bash
+  expands an alias where it reads a command, and it reads a block whole ahead of the block's first line, so a
+  line of the block clears no alias of the shell the block is pasted into, and `command` runs the program on
+  the `PATH` where that shell holds an alias or a function named `grep`. An alias or a function named
+  `command` stands outside the recipe. Another version, path or feature of one of the three crates
   leaves a line that no filter takes, and so does a fourth crate's line, so the `cmp` ends the build there. A
   dependency one of the crates gains is held by the lock file: the listing holds each package once, so a
   dependency on a package it already names with the features it lists, such as `quote`, leaves every line as
