@@ -616,6 +616,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
                 Refused::new("store")
             })?;
         self.records = drawn.records;
+        self.closed = 0;
         Ok(drawn.authority)
     }
 

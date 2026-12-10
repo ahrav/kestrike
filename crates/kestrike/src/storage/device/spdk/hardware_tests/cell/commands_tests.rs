@@ -1478,6 +1478,8 @@ fn a_clean_end_takes_no_other_writer_s_file_at_the_end_name_as_its_confirmation(
         let stands = Some(identity(&dir.join(&name)));
         assert_eq!(stands, planted.get(), "{another}: by its inode");
         assert_eq!(state::read(dir, &name).unwrap(), Some(clean), "{another}");
+        // The entry holds the clean line in both rows, so a reader of the name reads status 0 beside either exit.
+        assert_eq!(end_status(dir, 1, &base), Ok(Some(0)), "{another}");
     }
 }
 

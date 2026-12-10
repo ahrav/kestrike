@@ -199,7 +199,9 @@ lock and writes the mark again each second, and ending it there is a killed owne
 The command installs the stop mark by a link and keeps a second link to it at cell-unstopped.tmp. A file that
 another writer puts at cell-unstopped stays: a tenure that finds one at its install is refused, a clean end
 removes the mark only where the name still holds the file the command installed, and the write behind an
-unproven stop takes a file that holds this boot's id as the mark and fails on any other.
+unproven stop takes a file that holds this boot's id as the mark and fails on any other. One file is excepted:
+a stale mark, the well-formed id of another boot, is removed ahead of a tenure's install and ahead of the
+write behind an unproven stop, whoever wrote it.
 RECORD's cut names the step that ended a run early. The timed loop's cuts: limit, refill-cap, clock,
 starts-refused, `<phase>: fill of key <key> <outcome>`, and replay-behind, where a replay reaches its cutoff
 with a row unstarted that was due the slack or more before it; the slack is the smaller of one second and a

@@ -1323,8 +1323,9 @@ fn served(
 /// after a publication error that `state::replaced` reads false for, a call to `state::read` returns the clean line.
 /// Otherwise, `end_published` returns 1. Behind a failed publication of the clean line, an entry of other text at
 /// the end name stays as it is, and so does an entry that holds the clean line where the publication's error names
-/// another file there. The failed end line is installed only where the name is absent, by a link that keeps an entry
-/// that arrives.
+/// another file there. Behind that refused clean line the failed end line is installed only where the name is
+/// absent, by a link that keeps an entry that arrives. A failed tenure and a refused pending line publish the failed
+/// line through `published`, which renames over the name and unlinks the name where that fails too.
 pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
     end_published_by(base, ordinal, ended, &mut state::publish)
 }

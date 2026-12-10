@@ -122,9 +122,13 @@ fn linked(dir: &Path, name: &str, bytes: &[u8], beside: bool) -> io::Result<bool
     }
     sync_directory(dir)?;
     match own {
-        true => installed(&target, &file).map(|()| true).inspect_err(|_| {
-            let _ = fs::remove_file(&staged);
-        }),
+        true => installed(&target, &file)
+            .map(|()| true)
+            .inspect_err(|error| {
+                if replaced(error) || error.kind() == io::ErrorKind::NotFound {
+                    let _ = fs::remove_file(&staged);
+                }
+            }),
         false => Ok(false),
     }
 }
@@ -156,6 +160,9 @@ pub(crate) fn remove_own(dir: &Path, name: &str) -> io::Result<()> {
         false if entry(&path)?.is_none() => Ok(()),
         false => Err(another(dir, name)),
     };
+    if removed.is_err() && own(dir, name)? {
+        return removed;
+    }
     match fs::remove_file(staging(dir, name)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => sync_directory(dir)?,

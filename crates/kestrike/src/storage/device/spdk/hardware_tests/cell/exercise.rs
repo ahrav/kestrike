@@ -149,7 +149,9 @@ writes the mark again each second, and ending it there is a killed owner. The ow
 link and keeps a second link to it at cell-unstopped.tmp. A file that another writer puts at cell-unstopped
 stays: an owner that finds one at its install refuses its tenure, a proven stop removes the mark only where
 the name still holds the file the owner installed, and the write behind an unproven stop takes a file that
-holds this boot's id as the mark and fails on any other. A record that stop reads and
+holds this boot's id as the mark and fails on any other. One file is excepted: a stale mark, the well-formed
+id of another boot, is removed ahead of an owner's install and ahead of the write behind an unproven stop,
+whoever wrote it. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
 names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's

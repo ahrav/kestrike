@@ -244,6 +244,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
         if let Some(reach) = &mut self.reach {
             let drawn = (reach.draw)();
             reach.records = drawn.records;
+            reach.closed = 0;
             return Ok(drawn.authority);
         }
         if let Some(drawn) = &mut self.drawn {
