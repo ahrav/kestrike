@@ -504,7 +504,83 @@ fn a_muted_reader_reads_its_pipe_and_forwards_nothing_until_its_drop() {
             Some(io::ErrorKind::BrokenPipe),
             "the reader of a dropped pipe reads on"
         );
+
+        let chunk = [b'x'; 64];
+        for muted in [true, false] {
+            let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+            let mut pipe = super::Lines::of(Some(read));
+            if muted {
+                pipe.mute(KEPT_BYTES);
+            }
+            for _ in 0..4096 {
+                write
+                    .write_all(&chunk)
+                    .expect("a reader stops reading output that has no line feed");
+            }
+            assert_eq!(
+                pipe.lines.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty),
+                "a reader forwards output that has no line feed (muted: {muted})"
+            );
+            drop(pipe);
+            let closed = (0..16384).find_map(|_| write.write_all(&chunk).err());
+            assert_eq!(
+                closed.map(|error| error.kind()),
+                Some(io::ErrorKind::BrokenPipe),
+                "the reader of a dropped pipe reads on through output that has no line feed \
+                 (muted: {muted})"
+            );
+        }
     });
+}
+
+/// A reader that is not muted forwards each line whole, whatever pieces
+/// its reads return: a line longer than one read, an empty line, bytes
+/// that are no UTF-8, and a last line that ends at the pipe's close.
+#[test]
+fn a_reader_joins_the_pieces_of_each_line() {
+    let long = "y".repeat(3 * super::PIECE + 17);
+    let exact = "z".repeat(super::PIECE - 1);
+    let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+    let mut pipe = super::Lines::of(Some(read));
+    let written = std::thread::spawn(move || {
+        for part in [
+            b"one\n\ntwo\n".as_slice(),
+            long.as_bytes(),
+            b"\n",
+            exact.as_bytes(),
+            b"\n",
+            b"\xff\n",
+            b"last",
+        ] {
+            write.write_all(part).expect("the reader reads the pipe");
+        }
+        (long, exact)
+    });
+    let lines = pipe.drain();
+    let (long, exact) = written.join().expect("the writer ends");
+    assert_eq!(
+        lines,
+        ["one", "", "two", &long, &exact, "\u{fffd}", "last"],
+        "the reader's lines differ from the lines written"
+    );
+}
+
+/// A line that the mute finds partly read is discarded whole, with the
+/// lines behind it.
+#[test]
+fn a_mute_discards_the_line_it_cuts() {
+    let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+    let mut pipe = super::Lines::of(Some(read));
+    write.write_all(b"par").unwrap();
+    pipe.mute(KEPT_BYTES);
+    write.write_all(b"tial\nnext\n").unwrap();
+    drop(write);
+    assert_eq!(
+        pipe.drain(),
+        [CUT],
+        "a muted reader forwards a line, or names no cut behind a discarded one"
+    );
 }
 
 /// A child that has ended with both its pipes closed leaves no reader
@@ -3114,57 +3190,64 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
     }
 }
 
+/// The open that the case makes for its own process is refused at the
+/// device check, which leaves the process descriptor and the `fdinfo`
+/// record it opened open and unowned, so the case runs alone in a child
+/// process, whose exit closes both.
 #[test]
 fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased() {
-    let child = control("stall");
-    let fd = child.descriptor().as_raw_fd();
-    let pid = libc::pid_t::try_from(child.id()).unwrap();
-    let root = proc();
-    let numbered = proc_numbers_caller(&root).unwrap();
-    names_process(&root, fd, pid, numbered).unwrap();
-    let elsewhere = names_process(&root, fd, pid, numbered.wrapping_add(1)).unwrap_err();
-    let own = std::process::id();
-    let opened = open_descriptor(own, &root, numbered.wrapping_add(1)).unwrap_err();
-    for elsewhere in [elsewhere, opened] {
-        assert_eq!(elsewhere.kind(), io::ErrorKind::InvalidData, "{elsewhere}");
+    let id = "child::tests::a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased";
+    run(id, DEADLINE, || {
+        let child = control("stall");
+        let fd = child.descriptor().as_raw_fd();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        let root = proc();
+        let numbered = proc_numbers_caller(&root).unwrap();
+        names_process(&root, fd, pid, numbered).unwrap();
+        let elsewhere = names_process(&root, fd, pid, numbered.wrapping_add(1)).unwrap_err();
+        let own = std::process::id();
+        let opened = open_descriptor(own, &root, numbered.wrapping_add(1)).unwrap_err();
+        for elsewhere in [elsewhere, opened] {
+            assert_eq!(elsewhere.kind(), io::ErrorKind::InvalidData, "{elsewhere}");
+            assert!(
+                elsewhere.to_string().ends_with(
+                    "whose fdinfo stands on another file system than the caller's status"
+                ),
+                "{elsewhere}"
+            );
+        }
+        let kept = child.descriptor().try_clone().unwrap();
+        send(kept.as_raw_fd(), 0).unwrap();
+        waits(kept.as_raw_fd()).unwrap();
+        let own = opens(libc::pid_t::try_from(std::process::id()).unwrap());
+        let own = RawFd::try_from(own).unwrap();
         assert!(
-            elsewhere
-                .to_string()
-                .ends_with("whose fdinfo stands on another file system than the caller's status"),
-            "{elsewhere}"
+            own > 0,
+            "premise: this process opens a process descriptor for itself: {}",
+            io::Error::last_os_error()
         );
-    }
-    let kept = child.descriptor().try_clone().unwrap();
-    send(kept.as_raw_fd(), 0).unwrap();
-    waits(kept.as_raw_fd()).unwrap();
-    let own = opens(libc::pid_t::try_from(std::process::id()).unwrap());
-    let own = RawFd::try_from(own).unwrap();
-    assert!(
-        own > 0,
-        "premise: this process opens a process descriptor for itself: {}",
-        io::Error::last_os_error()
-    );
-    // SAFETY: `own` is the new descriptor that the `pidfd_open` above
-    // returned, and this value alone owns it.
-    let own = unsafe { OwnedFd::from_raw_fd(own) };
-    send(own.as_raw_fd(), 0).unwrap();
-    let no_child = waits(own.as_raw_fd()).unwrap_err();
-    assert_eq!(no_child.raw_os_error(), Some(libc::ECHILD), "{no_child}");
-    let outcome = child.kill();
-    assert!(
-        matches!(
-            outcome,
-            Outcome::Crashed {
-                signal: libc::SIGKILL,
-                ..
-            }
-        ),
-        "{outcome:?}"
-    );
-    let released = send(kept.as_raw_fd(), 0).unwrap_err();
-    assert_eq!(released.raw_os_error(), Some(libc::ESRCH), "{released}");
-    let reaped = waits(kept.as_raw_fd()).unwrap_err();
-    assert_eq!(reaped.raw_os_error(), Some(libc::ECHILD), "{reaped}");
+        // SAFETY: `own` is the new descriptor that the `pidfd_open` above
+        // returned, and this value alone owns it.
+        let own = unsafe { OwnedFd::from_raw_fd(own) };
+        send(own.as_raw_fd(), 0).unwrap();
+        let no_child = waits(own.as_raw_fd()).unwrap_err();
+        assert_eq!(no_child.raw_os_error(), Some(libc::ECHILD), "{no_child}");
+        let outcome = child.kill();
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Crashed {
+                    signal: libc::SIGKILL,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        let released = send(kept.as_raw_fd(), 0).unwrap_err();
+        assert_eq!(released.raw_os_error(), Some(libc::ESRCH), "{released}");
+        let reaped = waits(kept.as_raw_fd()).unwrap_err();
+        assert_eq!(reaped.raw_os_error(), Some(libc::ECHILD), "{reaped}");
+    });
 }
 
 thread_local! {
@@ -3229,8 +3312,6 @@ fn a_record_outside_the_process_file_system_is_refused() {
     assert!(names_pid(&String::from_utf8(read).unwrap(), pid));
 }
 
-/// `stained` writes the process file system's type across 512 words of the
-/// stack below its caller so the next call can reuse those words.
 type Recorded = io::Result<(Vec<u8>, u64)>;
 
 #[repr(C)]
@@ -3239,6 +3320,8 @@ struct Marked {
     bytes: [u8; size_of::<libc::statfs>()],
 }
 
+/// `stained` writes the process file system's type across 512 words of the
+/// stack below its caller so the next call can reuse those words.
 #[inline(never)]
 fn stained() {
     std::hint::black_box([libc::PROC_SUPER_MAGIC; 512]);
