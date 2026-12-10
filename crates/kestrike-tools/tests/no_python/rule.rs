@@ -16,6 +16,8 @@ fn a_line_starts_an_interpreter_where_it_holds_the_word() {
         "/usr/bin/python2.7 a",
         "a | python3",
         "see a python.",
+        "python3.13t -m venv v",
+        "python3t x",
         "tool --python",
         "(python)",
         "x=\"python3\"",
@@ -38,6 +40,10 @@ fn a_line_starts_an_interpreter_where_it_holds_the_word() {
         "python3-devel",
         "my-python",
         "python3x",
+        "python3.13tx",
+        "python2to3",
+        "pythont x",
+        "python3.t",
         "PYTHON3 x",
     ] {
         assert!(!starts(line.as_bytes()), "{line:?}");

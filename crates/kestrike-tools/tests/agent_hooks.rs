@@ -1758,8 +1758,7 @@ fn pre_push_ends_with_the_built_tool_s_refusal_before_the_global_hook() {
         (
             "ref-update\n",
             2,
-            "no-python: the ref line \"ref-update\" is not a local ref, a full object id, a remote ref \
-             and a full object id\n",
+            "no-python: malformed ref line: 'ref-update'\n",
             false,
         ),
         ("", 0, "", true),

@@ -157,18 +157,19 @@ fn reply(batch: &mut impl BufRead, id: &[u8], whole: bool) -> Result<Vec<u8>, St
     Ok(held)
 }
 
-/// `asked` writes each id and a line feed to the batch's standard input and closes it. A closed
-/// pipe ends the writing with no error: the reader then meets the end of the replies early and
-/// reports it.
+/// `asked` writes each id and a line feed to the batch's standard input, the ids as one run of
+/// bytes, and closes it. A closed pipe ends the writing with no error: the reader then meets the
+/// end of the replies early and reports it.
 fn asked(mut input: ChildStdin, ids: &[&[u8]]) -> io::Result<()> {
-    for id in ids {
-        let written = input.write_all(id).and_then(|()| input.write_all(b"\n"));
-        match written {
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
-            other => other?,
-        }
+    let lines: Vec<u8> = ids
+        .iter()
+        .flat_map(|id| id.iter().chain(b"\n"))
+        .copied()
+        .collect();
+    match input.write_all(&lines) {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        written => written,
     }
-    Ok(())
 }
 
 /// What [`read`] takes from one tree.

@@ -1343,8 +1343,8 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   file named `Makefile`, `makefile` or `GNUmakefile` or whose name ends in `.mk`, and in a file under
   `scripts/` whose name ends in neither `.json` nor `.jsonl`. Such a line is no comment line, its first
   byte that is no space or tab being other than `#`, and holds `python`, alone or followed by digits
-  and dots, as a whole word: `python`, `python3`, `python3.12 -m venv`, `env python3` and
-  `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none.
+  and dots and then by one `t` behind a digit, as a whole word: `python`, `python3`,
+  `python3.12 -m venv`, `python3.13t`, `env python3` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none.
 
 The rule reads text. A line that starts Python by a word spelled in pieces (`pyth''on3`) or built at
 run time passes it, and so does a line of a here-document that a listed line feeds to an interpreter;
@@ -1353,9 +1353,7 @@ both stay the reviewer's, as [the review policy](../../REVIEW.md) states.
 ### The port list
 
 `crates/kestrike-tools/src/tools/no_python/left.rs` holds the port list: each line of the tree that
-starts a Python interpreter today, verbatim, with its file. It is 48 rows: 42 of
-`scripts/rust-lane.sh`, 3 of `.github/workflows/hardware.yml`, 2 of `verification/reach/measure.sh` and
-1 of `verification/genmc/provision.sh`. A starting line passes where the list holds a row of its path
+starts a Python interpreter today, verbatim, with its file. A starting line passes where the list holds a row of its path
 and its bytes that no other line of the file has taken. A starting line with no such row is a fault,
 and so is a row that no line of the tree takes, so a tree passes with exactly the listed lines. The
 change that ports a line removes its row in the same commit, and the list leaves with its last row.
@@ -1408,8 +1406,7 @@ index is outside every entry until `git add` stages it.
 The tool replaces no script and has no row in [Rules held twice](#rules-held-twice). The cases
 `no_python::entries` hold each entry to a new `.py` file, a file renamed to `.py`, a first line that
 names an interpreter, a workflow line that starts one and a new starting line in
-`scripts/rust-lane.sh`, and hold the checkout to the rule through the tool and through the build
-script's call.
+`scripts/rust-lane.sh`, and hold the checkout's index and head to the rule through the tool.
 
 ## The readiness word tables
 

@@ -15,9 +15,11 @@ mod left;
 mod rule;
 mod tree;
 
-use std::ffi::OsString;
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -27,8 +29,9 @@ pub use tree::{Held, LEFT_PATH, Start, Tree, is_object_id, judged, output, read}
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::git::{caller_environ, git_spawned};
+use crate::hook::{Plan, argument};
 use crate::stream::{catch_file_size_signal, emit};
-use crate::text::escaped;
+use crate::text::{Text, escaped};
 
 const USAGE: &str = "usage: no-python [-h] (--staged | --pushed | --commit COMMIT)";
 
@@ -63,7 +66,8 @@ fn help() -> String {
          interpreter in a file whose name ends in .sh, a file whose first line opens with #! and\n\
          a word, a .yml or .yaml file under .github/, a Makefile, and a file under scripts/ other\n\
          than a .json or .jsonl file. Such a line is no comment line and holds python, alone or\n\
-         followed by digits and dots, as a whole word. The port list, the file\n\
+         followed by digits and dots and then by one t behind a digit, as a whole word. The\n\
+         port list, the file\n\
          {LEFT_PATH} of the tree, holds the lines that\n\
          start a Python interpreter today: a tree passes with exactly the lines of its own\n\
          list, and fails for each other such line and for each line of the list it lacks. A\n\
@@ -82,39 +86,23 @@ fn help() -> String {
 }
 
 /// `tips` returns the local object id of each ref line of `input`, the lines Git writes to a
-/// pre-push hook: `<local ref> <local id> <remote ref> <remote id>`. It leaves out a line whose
+/// pre-push hook, as [`Plan::object_ids`] reads a line for the tool `pre-push-checks`, so the
+/// hook's two readers take and refuse the same lines. It leaves out a blank line, a line whose
 /// local id is all zeros, which deletes the remote ref, and a second line of one id.
 ///
 /// # Errors
 ///
-/// `tips` returns the sentence for a line of other than four fields, for an empty ref name and
-/// for a local or remote id that is no full object id.
+/// `tips` returns the sentence of [`Plan::object_ids`] for a line of other than four fields and
+/// for a local or remote field that is no full object id.
 pub fn tips(input: &[u8]) -> Result<Vec<String>, String> {
     let mut found: Vec<String> = Vec::new();
-    if input.is_empty() {
-        return Ok(found);
-    }
-    let lines = input.strip_suffix(b"\n").unwrap_or(input);
-    for line in lines.split(|&byte| byte == b'\n') {
-        let refused = || {
-            format!(
-                "the ref line {:?} is not a local ref, a full object id, a remote ref and a \
-                 full object id",
-                String::from_utf8_lossy(line)
-            )
+    let mut seen = HashSet::new();
+    for line in Text::from_os(OsStr::from_bytes(input)).splitlines() {
+        let ids = Plan::object_ids(&argument(&line)).map_err(|failure| failure.to_string())?;
+        let Some(local) = ids.as_ref().and_then(|(local, _)| local.to_str()) else {
+            continue;
         };
-        let fields: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
-        let [[_, ..], local, [_, ..], remote] = fields.as_slice() else {
-            return Err(refused());
-        };
-        let (Ok(local), true, true) = (
-            std::str::from_utf8(local),
-            is_object_id(local),
-            is_object_id(remote),
-        ) else {
-            return Err(refused());
-        };
-        if local.bytes().any(|byte| byte != b'0') && !found.iter().any(|tip| tip == local) {
+        if local.bytes().any(|byte| byte != b'0') && seen.insert(local.to_owned()) {
             found.push(local.to_owned());
         }
     }

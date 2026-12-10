@@ -12,7 +12,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 
-use kestrike_tools::tools::no_python::{LEFT, LEFT_PATH, NAME, Start, Tree, judged, tips};
+use kestrike_tools::tools::no_python::{LEFT, LEFT_PATH, NAME, tips};
 
 use crate::pre_push_checks::push::{BINARY, Run, ZERO, finished, spawn_with_input, top};
 use crate::restart::executable;
@@ -338,10 +338,10 @@ fn checkout(program: &str) -> Command {
     command
 }
 
-/// The checkout's index and its head pass through the tool, and its index passes through the
-/// call the build script makes, so the port list is the checkout's starting lines.
+/// The checkout's index and its head pass through the tool, each by the port list it holds, so
+/// the list is the tree's starting lines.
 #[test]
-fn the_checkout_s_index_and_head_pass_at_each_entry() {
+fn the_checkout_s_index_and_head_pass_through_the_tool() {
     let ran = |args: &[&str]| {
         let mut command = checkout(BINARY);
         command.arg(top()).arg(NAME).args(args);
@@ -355,20 +355,6 @@ fn the_checkout_s_index_and_head_pass_at_each_entry() {
         "{}",
         head.stdout
     );
-    let start: Start<'_> = &|args, piped| {
-        let mut git = checkout("git");
-        let input = if piped {
-            std::process::Stdio::piped()
-        } else {
-            std::process::Stdio::null()
-        };
-        git.args(args)
-            .stdin(input)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-    };
-    assert_eq!(judged(start, Tree::Staged), Ok(Vec::new()));
 }
 
 fn no_verdict(repo: &Repo, args: &[&str], input: &str, sentence: &str) {
@@ -397,9 +383,15 @@ fn a_tree_the_tool_cannot_read_has_no_verdict() {
     no_verdict(&repo, &["--commit", "absent"], "", "git rev-parse");
     no_verdict(&repo, &["--commit", "^HEAD"], "", "names no single commit");
     no_verdict(&repo, &["--pushed"], &line(absent), "git ls-tree");
-    no_verdict(&repo, &["--pushed"], &line("HEAD"), "the ref line");
-    no_verdict(&repo, &["--pushed"], "refs/heads/x\n", "the ref line");
-    no_verdict(&repo, &["--pushed"], &(line(&head) + "\n"), "the ref line");
+    no_verdict(&repo, &["--pushed"], &line("HEAD"), "malformed ref line: ");
+    no_verdict(
+        &repo,
+        &["--pushed"],
+        "refs/heads/x\n",
+        "malformed ref line: 'refs/heads/x'",
+    );
+    let unread = line(&head) + &format!("refs/heads/x  {head} {ZERO}\n");
+    no_verdict(&repo, &["--pushed"], &unread, "malformed ref line: ");
     fs::write(repo.repo.join(".git/index"), "no index").expect("the index is overwritten");
     no_verdict(&repo, &["--staged"], "", "git ls-files");
 }
@@ -413,15 +405,28 @@ fn the_ref_lines_name_each_pushed_tip_once_and_no_deleted_ref() {
     let input = line(&a) + &line(ZERO) + &line(&b) + &line(&a);
     assert_eq!(tips(input.as_bytes()), Ok(vec![a.clone(), b]));
     assert_eq!(tips(line(&a).trim_end().as_bytes()), Ok(vec![a.clone()]));
+    // A blank line names no ref, and an id reads in lowercase, the form Git writes.
+    assert_eq!(tips((line(&a) + "\n").as_bytes()), Ok(vec![a.clone()]));
+    assert_eq!(
+        tips(line(&a.to_uppercase()).as_bytes()),
+        Ok(vec![a.clone()])
+    );
     for input in [
-        "\n".to_owned(),
-        line(&a) + "\n",
         format!("refs/heads/x {a} refs/heads/y\n"),
         format!("refs/heads/x {} refs/heads/y {ZERO}\n", &a[1..]),
-        format!("refs/heads/x {} refs/heads/y {ZERO}\n", a.to_uppercase()),
+        format!("refs/heads/x {a} refs/heads/y {}\n", &ZERO[1..]),
         format!("refs/heads/x {a} refs/heads/y {ZERO} more\n"),
+        format!("refs/heads/x  {a} {ZERO}\n"),
+        format!(" {a} refs/heads/y {ZERO}\n"),
+        line(&a) + "refs/heads/x\n",
     ] {
-        assert!(tips(input.as_bytes()).is_err(), "{input:?}");
+        let refused = tips(input.as_bytes());
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|sentence| sentence.starts_with("malformed ref line: ")),
+            "{input:?}: {refused:?}"
+        );
     }
 }
 

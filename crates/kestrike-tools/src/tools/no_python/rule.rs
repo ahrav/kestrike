@@ -49,10 +49,11 @@ pub fn scanned(path: &[u8], first: &[u8]) -> bool {
 
 /// `starts` tells whether `line` starts a Python interpreter: the line is no comment, its first
 /// byte that is no space or tab being other than `#`, and it holds `python`, alone or followed
-/// by digits and dots, as a whole word. A word ends at the line's end and at each byte other
-/// than an ASCII letter, a digit, `_` and `-`. To its left a `.` continues it as well, and a `-`
-/// continues it only behind a letter, a digit or `_`, so `setup-python` holds no such word and
-/// `${PYTHON:-python3}`, `env python3` and `python3.12 -m venv` each hold one.
+/// by digits and dots and then by one `t` behind a digit, as a whole word. A word ends at the
+/// line's end and at each byte other than an ASCII letter, a digit, `_` and `-`. To its left a
+/// `.` continues it as well, and a `-` continues it only behind a letter, a digit or `_`, so
+/// `setup-python` holds no such word and `${PYTHON:-python3}`, `env python3`,
+/// `python3.12 -m venv` and `python3.13t` each hold one.
 pub fn starts(line: &[u8]) -> bool {
     let name = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
     let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
@@ -64,7 +65,11 @@ pub fn starts(line: &[u8]) -> bool {
             return false;
         };
         let version = |byte: &&u8| byte.is_ascii_digit() || **byte == b'.';
-        let end = rest.iter().take_while(version).count();
+        let digits = rest.iter().take_while(version).count();
+        // The free-threaded build's name ends in `t` behind the last digit of its version.
+        let threaded =
+            digits > 0 && rest[digits - 1].is_ascii_digit() && rest.get(digits) == Some(&b't');
+        let end = digits + usize::from(threaded);
         let joined = match &line[..at] {
             [.., before, b'-'] => name(before),
             [.., before] => name(before) || *before == b'.',
