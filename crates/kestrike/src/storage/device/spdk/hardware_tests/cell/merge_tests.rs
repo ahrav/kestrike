@@ -13,7 +13,7 @@ use super::commands_tests::private_scratch;
 use super::measure::{PATTERN_BYTES, generator, hugepaged, published, sealed, share_ppm};
 use super::measure_tests::{inputs, provenance};
 use super::merge::{
-    BOUND_PPM, Effects, Given, Part, apart, command, in_step, merged, parts, prepared, read_units,
+    BOUND_PPM, Effects, Given, Part, command, in_step, loaded, merged, parts, prepared, read_units,
     summed,
 };
 use super::owner::{Shape, cpus, cpus_of};
@@ -685,21 +685,23 @@ fn a_merged_file_past_the_limit_is_refused_ahead_of_its_text() {
         bound_ppm: BOUND_PPM,
     };
     let whole = MERGED.len() as u64;
-    let (_, units) = read_units(&given, whole).unwrap();
+    let (_, _, units) = read_units(&given, whole)
+        .map_err(|unread| unread.why)
+        .unwrap();
     assert_eq!(merged(&units, whole).unwrap(), MERGED);
     let past = format!("the merged file would pass {} bytes", whole - 1);
     assert_eq!(merged(&units, whole - 1), Err(past));
     let one = SAMPLES.len() as u64;
-    let early = read_units(&given, one).err();
+    let early = read_units(&given, one).err().map(|unread| unread.why);
     let passes = Some(format!("the merged file would pass {one} bytes"));
     assert_eq!(early, passes);
     let other = vec![b'x'; SAMPLES.len()];
     for unit in &pair.units {
         state::publish(unit.path(), CELL_SAMPLES, &other).unwrap();
     }
-    let unread = read_units(&given, one).err();
+    let unread = read_units(&given, one).err().map(|unread| unread.why);
     assert_eq!(unread, passes);
-    let read = read_units(&given, whole).err();
+    let read = read_units(&given, whole).err().map(|unread| unread.why);
     let digest = "cell-samples is not the file its record's samples_sha256 names";
     assert_eq!(read, Some(unit_named(&pair, 0, digest)));
     assert_eq!(FILE_LIMIT, 8 * 1024 * 1024 * 1024);
@@ -711,9 +713,9 @@ fn a_unit_s_samples_file_above_the_limit_is_refused_by_name_ahead_of_its_read() 
     let (mut given, _) = golden_given(&pair);
     given.units.truncate(1);
     let length = SAMPLES.len() as u64;
-    let at_limit = read_units(&given, length).map(|(_, units)| units.len());
+    let at_limit = units_read(&given, length);
     assert_eq!(at_limit, Ok(1));
-    let above = read_units(&given, length - 1).map(|(_, units)| units.len());
+    let above = units_read(&given, length - 1);
     let named = format!(
         "unit 1 {}: cell-samples holds {length} bytes, above a samples file's limit of {}",
         given.units[0].display(),
@@ -722,9 +724,9 @@ fn a_unit_s_samples_file_above_the_limit_is_refused_by_name_ahead_of_its_read() 
     assert_eq!(above, Err(named.clone()));
     let other = vec![b'x'; SAMPLES.len()];
     state::publish(pair.units[0].path(), CELL_SAMPLES, &other).unwrap();
-    let unread = read_units(&given, length - 1).map(|(_, units)| units.len());
+    let unread = units_read(&given, length - 1);
     assert_eq!(unread, Err(named));
-    let read = read_units(&given, length).map(|(_, units)| units.len());
+    let read = units_read(&given, length);
     let digest = "cell-samples is not the file its record's samples_sha256 names";
     assert_eq!(read, Err(unit_named(&pair, 0, digest)));
 }
@@ -1128,6 +1130,19 @@ fn shape(digest: &str, read_ahead: u64) -> Value {
     })
 }
 
+/// The pages of 2 MiB that the pools of `shape(_, read_ahead)` take.
+fn pooled(read_ahead: u8) -> u64 {
+    let values = super::shape::Values {
+        read_ops: 2,
+        read_commands: 4,
+        read_ahead,
+        buffer_bytes: 16_384,
+        table_depth: 8,
+        metadata_commands: 1,
+    };
+    super::measure::arena_pages(&values.pools().unwrap().unwrap())
+}
+
 #[test]
 fn units_compare_by_the_six_members_of_their_shape_and_each_keeps_its_file_s_digest() {
     let mut pair = Pair::golden();
@@ -1289,8 +1304,14 @@ fn the_read_refuses_a_list_of_no_unit() {
         units: Vec::new(),
         bound_ppm: BOUND_PPM,
     };
-    let read = read_units(&given, FILE_LIMIT).map(|(_, units)| units.len());
+    let read = units_read(&given, FILE_LIMIT);
     assert_eq!(read, Err("KESTRIKE_CELL_UNITS names no unit".to_owned()));
+}
+
+/// The count of units that `read_units` read, or its refusal's text.
+fn units_read(given: &Given, limit: u64) -> Result<usize, String> {
+    let read = read_units(given, limit).map_err(|unread| unread.why);
+    read.map(|(_, _, units)| units.len())
 }
 
 fn golden_given(pair: &Pair) -> (Given, u32) {
@@ -1410,8 +1431,14 @@ fn a_samples_line_of_4096_bytes_is_read_and_one_of_4097_bytes_is_refused() {
 #[test]
 fn each_aggregation_refuses_a_list_of_no_unit() {
     let none = Err("KESTRIKE_CELL_UNITS names no unit".to_owned());
-    assert_eq!(apart(&[]), none);
+    assert_eq!(loaded(&[]), none);
     assert_eq!(in_step(&[]), none);
+    let given = Given {
+        state: "/run-of-no-unit".into(),
+        units: Vec::new(),
+        bound_ppm: BOUND_PPM,
+    };
+    assert_eq!(units_read(&given, FILE_LIMIT).map(drop), none);
     assert_eq!(merged(&[], FILE_LIMIT).map(drop), none);
     assert_eq!(summed(&[]).map(drop), none);
 }
@@ -2220,7 +2247,7 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         record["measures"] = 7.into();
         record["verdict"] = "none".into();
         (record["authority"], record["coverage"]) = ("a".into(), "c".into());
-        record["wc_manifest_sha256"] = Value::Null;
+        record["wc_manifest_sha256"] = "d".repeat(64).into();
         record["kernel_read"] = "another reading".into();
         let tick = json!({"install_run": 16});
         assert_ne!(record["warm"], tick);
@@ -2264,7 +2291,7 @@ fn a_record_member_the_measure_command_writes_as_an_object_is_refused_as_an_arra
         let mut pair = Pair::golden();
         for at in 0..2 {
             set(&mut pair, at, "shape", shape("a", 0));
-            let pages = json!({"share": 4, "arena": 3, "free": 100});
+            let pages = json!({"share": 4, "arena": pooled(0), "free": 100});
             set(&mut pair, at, "hugepages", pages);
         }
         pair
@@ -2372,7 +2399,13 @@ fn a_record_of_exit_0_states_its_executable_and_tools_digests_and_a_manifest_dig
         let refusal = form_refused("wc_manifest_sha256", value.clone().into());
         assert!(refusal.ends_with(other), "{value}: {refusal}");
     }
-    let pair = recorded(0, |record| record["wc_manifest_sha256"] = Value::Null);
+    // The measure command ends a run whose manifest is unread with exit 1, so a record of exit 0 states the digest.
+    let pair = recorded(1, |record| record["wc_manifest_sha256"] = Value::Null);
+    unit_refused(&pair, 1, other);
+    drop(pair);
+    let pair = recorded(0, |record| {
+        record["wc_manifest_sha256"] = "d".repeat(64).into()
+    });
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
 }
@@ -2809,6 +2842,158 @@ fn two_spellings_of_one_volume_id_are_one_device_under_a_volume_kind_and_two_und
         let pair = kinded(kind, "vol0a", "vol0a");
         let refusal = refused(&pair, None);
         assert_eq!(refusal, "units 1 and 2 hold one device", "{kind}");
+    }
+}
+
+/// Two units of one device, or of one owner CPU, are refused from what their records and identities state, ahead of the read of any samples file: each unit's samples file here is another file than its record's digest names, which the read of its body would refuse first.
+#[test]
+fn units_of_one_device_or_owner_cpu_are_refused_ahead_of_the_read_of_any_samples_file() {
+    type Plant = fn(&mut Pair);
+    let cases: [(&str, Plant); 3] = [
+        ("units 1 and 2 hold one device", |pair| {
+            identified_as(pair, 1, "vol0a", "nvme2n1")
+        }),
+        ("units 1 and 2 hold one device", |pair| {
+            identified_as(pair, 1, "vol0b", "nvme0n1")
+        }),
+        ("units 1 and 2 hold one owner CPU, 0", |pair| {
+            set(pair, 1, "cpus", json!({"owner": 0, "recovery": 1}))
+        }),
+    ];
+    let other = SAMPLES.replacen("5000890", "5000891", 1);
+    assert_ne!(other, SAMPLES);
+    for (named, plant) in cases {
+        let mut pair = Pair::golden();
+        for unit in &pair.units {
+            state::publish(unit.path(), CELL_SAMPLES, other.as_bytes()).unwrap();
+        }
+        let unread = "is not the file its record's samples_sha256 names";
+        unit_refused(&pair, 0, unread);
+        plant(&mut pair);
+        assert_eq!(refused(&pair, None), named);
+    }
+}
+
+/// Units whose identities state different byte counts ran over different volumes' sizes and are refused by the unit that differs.
+#[test]
+fn units_whose_identities_state_different_byte_counts_are_refused() {
+    let stated = |pair: &Pair, at: usize| {
+        let text = read(pair.units[at].path(), IDENTITY).unwrap();
+        let identity: Value = serde_json::from_str(&text).unwrap();
+        identity["bytes"].as_u64().unwrap()
+    };
+    let golden = Pair::golden();
+    let bytes = stated(&golden, 0);
+    assert_eq!(stated(&golden, 1), bytes);
+    drop(golden);
+    for other in [bytes + 4096, bytes - 4096] {
+        let pair = identified(1, |identity| identity["bytes"] = other.into());
+        let why = format!("its identity states {other} bytes, and unit 1's {bytes}");
+        assert_eq!(refused(&pair, None), unit_named(&pair, 1, &why));
+    }
+}
+
+/// A record of the merge's seventeen keys is a merge's only where each value is one the merge writes. With any other value the run's directory is refused and its record, samples file and staging file stay byte for byte.
+#[test]
+fn a_record_of_the_merge_s_keys_with_a_value_the_merge_never_writes_is_refused_and_removes_nothing()
+{
+    let refused: Value = serde_json::from_str(&earlier_record()).unwrap();
+    let (exit, merged) = Pair::golden().merged(None);
+    assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
+    type Change = fn(&mut Value);
+    let changes: [(&str, bool, Change); 24] = [
+        ("", false, |_| {}),
+        ("", true, |_| {}),
+        ("an exit of 2", false, |record| record["exit"] = 2.into()),
+        ("an exit of text", false, |record| {
+            record["exit"] = "1".into()
+        }),
+        ("exit 0 beside a refusal", false, |record| {
+            record["exit"] = 0.into()
+        }),
+        ("exit 1 with no refusal", false, |record| {
+            record["refusal"] = Value::Null
+        }),
+        ("a refusal of a number", false, |record| {
+            record["refusal"] = 7.into()
+        }),
+        ("a bound of 0", false, |record| {
+            record["bound_ppm"] = 0.into()
+        }),
+        ("a bound above a million", false, |record| {
+            record["bound_ppm"] = 1_000_001.into()
+        }),
+        ("a samples digest beside a refusal", false, |record| {
+            record["samples_sha256"] = "a".repeat(64).into()
+        }),
+        ("units of an object", false, |record| {
+            record["units"] = json!({})
+        }),
+        ("phases of text", false, |record| {
+            record["phases"] = "none".into()
+        }),
+        ("a run stated with no unit", false, |record| {
+            record["run"] = "made-run-1".into()
+        }),
+        ("a shape stated with no unit", false, |record| {
+            record["shape"] = shape("a", 0)
+        }),
+        ("a form of text", false, |record| {
+            record["form"] = "1".into()
+        }),
+        ("a samples digest of other text", true, |record| {
+            record["samples_sha256"] = "A".repeat(64).into()
+        }),
+        ("exit 0 with no samples digest", true, |record| {
+            record["samples_sha256"] = Value::Null
+        }),
+        ("exit 0 with no unit", true, |record| {
+            record["units"] = json!([])
+        }),
+        ("a unit of a key fewer", true, |record| {
+            let unit = record["units"][0].as_object_mut().unwrap();
+            assert!(unit.remove("serial").is_some());
+        }),
+        ("a unit's generator of null", true, |record| {
+            record["units"][1]["generator"] = Value::Null
+        }),
+        ("a phase of another name", true, |record| {
+            record["phases"][1]["phase"] = "load".into()
+        }),
+        ("four phases", true, |record| {
+            assert!(record["phases"].as_array_mut().unwrap().pop().is_some());
+        }),
+        ("a commit of null beside its units", true, |record| {
+            record["commit"] = Value::Null
+        }),
+        ("a seed of text", true, |record| record["seed"] = "7".into()),
+    ];
+    for (name, whole, change) in changes {
+        let mut record = if whole {
+            merged.clone()
+        } else {
+            refused.clone()
+        };
+        change(&mut record);
+        assert_eq!(keys_of(&record), keys_of(&merged), "{name}");
+        let (pair, text) = (Pair::golden(), format!("{record}\n"));
+        let run = pair.run.path();
+        let staged = format!("{RECORD}.tmp");
+        state::publish(run, RECORD, text.as_bytes()).unwrap();
+        state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+        std::fs::write(run.join(&staged), b"staged").unwrap();
+        let (exit, printed) = pair.merged(None);
+        let kept = [RECORD, CELL_SAMPLES, staged.as_str()].map(|file| read(run, file));
+        if name.is_empty() {
+            assert_eq!((exit, &printed["refusal"]), (0, &Value::Null), "{whole}");
+            assert_eq!(kept[1].as_deref(), Some(MERGED), "{whole}");
+            assert_eq!(kept[2], None, "{whole}");
+            continue;
+        }
+        assert_eq!((exit, printed), (2, Value::Null), "{name}");
+        let stood =
+            [text.as_str(), "earlier samples\n", "staged"].map(|text| Some(text.to_owned()));
+        assert_eq!(kept, stood, "{name}");
     }
 }
 
@@ -3649,7 +3834,11 @@ fn the_merge_reads_a_shape_and_hugepages_as_the_measure_command_s_writers_write_
     let shaped = super::shape::Record::parse(file).unwrap().json();
     assert_eq!(input_refusal(&shaped), None);
     let share = 1u64 << 20;
-    let pages = hugepaged(Some(share), &plan().shape, |_| Some(4 * share));
+    let stated = Shape {
+        record: Some(super::shape::Record::parse(file).unwrap()),
+        ..plan().shape
+    };
+    let pages = hugepaged(Some(share), &stated, |_| Some(4 * share));
     let pages = pages.unwrap().unwrap();
     let mut pair = Pair::golden();
     for at in 0..2 {
@@ -3664,6 +3853,44 @@ fn the_merge_reads_a_shape_and_hugepages_as_the_measure_command_s_writers_write_
         assert_eq!(entry["hugepages"], pages);
     }
     assert_eq!(pages["share"], share);
+
+    drop(pair);
+
+    // An arena of another page count than the stated shape's pools take is refused, in each direction. With no shape stated the merge holds the arena to its share alone.
+    let file = br#"{"read_ops":2,"read_commands":4,"read_ahead":1,"buffer_bytes":1048576,"table_depth":8,"metadata_commands":1}"#;
+    let wide = super::shape::Record::parse(file).unwrap();
+    let shaped = wide.json();
+    let stated = Shape {
+        record: Some(wide),
+        ..plan().shape
+    };
+    let pages = hugepaged(Some(share), &stated, |_| Some(4 * share));
+    let pages = pages.unwrap().unwrap();
+    let arena = pages["arena"].as_u64().unwrap();
+    assert!(arena > 1 && arena < share, "{arena}");
+    for other in [arena - 1, arena + 1] {
+        let mut off = pages.clone();
+        off["arena"] = other.into();
+        let mut pair = Pair::golden();
+        for at in 0..2 {
+            set(&mut pair, at, "shape", shaped.clone());
+            set(&mut pair, at, "hugepages", pages.clone());
+        }
+        let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+        set(&mut pair, 1, "hugepages", off.clone());
+        let why = format!(
+            "cell-record holds hugepages with an arena of {other} pages, and its shape's pools take {arena}"
+        );
+        assert_eq!(refused(&pair, None), unit_named(&pair, 1, &why));
+        drop(pair);
+        let mut unshaped = Pair::golden();
+        for at in 0..2 {
+            set(&mut unshaped, at, "hugepages", off.clone());
+        }
+        let (exit, record) = unshaped.merged(None);
+        assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    }
 }
 
 #[test]

@@ -1637,6 +1637,11 @@ fn free_pages(count: &Path) -> Option<u64> {
     (canonical && digits).then(|| count.parse().ok()).flatten()
 }
 
+/// The pages of 2 MiB that the backing of `pools` takes, rounded up.
+pub(crate) fn arena_pages(pools: &crate::storage::ValidatedBufferConfig) -> u64 {
+    pools.backing_len().div_ceil(HUGEPAGE_BYTES) as u64
+}
+
 /// All counts use 2 MiB pages. The arena's rounded-up page count must fit both `share` and the total free pages on the configured pool nodes. The host must have at least `share` free pages. The returned `free` field reports the host-wide count.
 pub(crate) fn hugepaged(
     share: Option<u64>,
@@ -1647,7 +1652,7 @@ pub(crate) fn hugepaged(
         return Ok(None);
     };
     let pools = shape.pools().map_err(|why| format!("hugepages: {why}"))?;
-    let arena = pools.backing_len().div_ceil(HUGEPAGE_BYTES) as u64;
+    let arena = arena_pages(&pools);
     if arena > share {
         return Err(format!(
             "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {share}"
