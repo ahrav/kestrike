@@ -2653,13 +2653,15 @@ Each start of the tool `verify-receipts` that judges the atomic-site census, `ad
 starts `classify-atomics check` from its own image through the tool `bounded-start`, under
 60 seconds and 1 MiB of standard output, with the catalog cut to its
 shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
-path. The start needs `rustup` with the workflow's pinned stable, so the `rc11` job installs it ahead of
-its oracle step and the `quint` job ahead of its credit step, each under `always()`; without it the launcher exits 127 and the verifier reports a crash with the
-launcher's last line. The first start in a checkout builds the tools binary into `target/tools`: from an
-empty `target/tools` on an aarch64 worker of 32 processors that build took 53.1 s, 54.7 s and 55.1 s at two
-Cargo jobs and 37.0 s, 36.7 s and 36.7 s at four; a hosted runner's own time is read once the workflow is
-enabled. A built tool's `check` over the committed census takes about 5 s. A pre-push run that selects the
-admission pays that one cold build in the pushed tip's worktree.
+path. That start runs the verifier's own image, so it needs no toolchain and builds nothing. The
+credit step's own `bash scripts/tool.sh verify-receipts credit` needs `rustup` with the workflow's
+pinned stable, so the `rc11` job installs it ahead of its `Judge build` step and the `quint` job ahead
+of its judgment step, each under `always()`; without it the step's launcher exits 127 before the
+verifier starts and the step writes no credit report. The launcher's first start in a checkout builds
+the tools binary into `target/tools`: from an empty `target/tools` on an aarch64 worker of 32
+processors that build took 53.1 s, 54.7 s and 55.1 s at two Cargo jobs and 37.0 s, 36.7 s and 36.7 s
+at four; a hosted runner's own time is read once the workflow is enabled. A built tool's `check` over
+the committed census takes about 5 s.
 
 ## Pre-push checks
 
@@ -3138,7 +3140,7 @@ require:
   `crates/kestrike-tools/src/production_text.rs`,
   `crates/kestrike-tools/src/rust_text.rs`,
   `crates/kestrike-tools/src/bounded_start.rs` and
-  `crates/kestrike-tools/src/tools/bounded_start.rs`), the Quint runner and a file at or under the TLC or Quint runner libraries,
+  `crates/kestrike-tools/src/tools/bounded_start.rs`), a `.qnt` file directly under `quint/`, or a file at or under the TLC or Quint runner libraries,
   `crates/kestrike-tools/src/tla_check/` and
   `crates/kestrike-tools/src/quint_check/`, or the Quint judge's library
   `crates/kestrike-tools/src/judge_quint/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
@@ -4429,10 +4431,9 @@ pull request that cites a mutation report, follow
   other component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
-  of an absolute value. The Python judges and the tag comparison write
-  through `scripts/hit-gate.py`'s `write_receipt`, and the tools `judge-genmc`,
-  `hit-gate` and `scan-barriers` through its twin `write_receipt` of
-  `crates/kestrike-tools/src/hit_gate/write.rs`; each refuses a path that holds a
+  of an absolute value. The judges, the tag comparison and the tools
+  `hit-gate` and `scan-barriers` write through the `write_receipt` of
+  `crates/kestrike-tools/src/hit_gate/write.rs`, which refuses a path that holds a
   `..` step and a directory that is a link; a lane whose `EVIDENCE` it
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step
