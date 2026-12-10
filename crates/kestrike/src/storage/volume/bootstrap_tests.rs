@@ -27,6 +27,7 @@ use super::super::volume_fixture::{
 };
 use super::super::writable::FillReserveError;
 use super::super::writable::ReceiveError;
+use super::metadata::ROOT;
 use super::volume_tests::{storage as plain, storage_changed};
 use super::{AttachError, PLANT, Plant, Volume, VolumeConfig};
 use crate::storage::owner_fixture::{self, reserve};
@@ -1003,6 +1004,46 @@ fn a_failed_reset_write_replays_its_bytes_and_exhausted_retries_close_admission(
     }
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
     assert_eq!(volume.report().metadata_failed, 3);
+}
+
+/// At the largest `metadata_retries` a RESET write still ends: a write that has spent all but one of its retries is staged again on its next `Failed` terminal, and the `Failed` terminal after that one, the first past the retries, records `MetadataFailed` and closes the storage's admission.
+#[test]
+fn a_reset_write_at_the_largest_retry_count_ends_on_the_failure_past_its_retries() {
+    let storage = storage_changed(2, |volume| volume.metadata_retries = u32::MAX).expect("valid");
+    let arena = arena();
+    let store = media(MEDIA);
+    let (disk, control) = over(&store);
+    let mut volume = attach(&storage, &arena, disk);
+    assert_eq!(
+        volume.metadata.retries,
+        u32::MAX,
+        "premise: attach admits the largest retry count"
+    );
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    volume.format().unwrap();
+    let mut failed = 0;
+    for _ in 0..32 {
+        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+        for (token, _) in submitted(&control, Operation::Write).split_off(failed) {
+            if failed == 0 {
+                let command = volume.metadata.commands[ROOT].as_mut();
+                command.expect("the RESET write is outstanding").failures = u32::MAX - 1;
+            }
+            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+            failed += 1;
+        }
+        control.tick(64);
+        if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+            break;
+        }
+    }
+    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+    assert_eq!(
+        (failed, volume.metadata_outcome(), storage.is_closed()),
+        (2, MetadataOutcome::MetadataFailed, true),
+        "the write's last retry and no write after it"
+    );
+    assert_eq!(writes(&control), [Slot::A.block() * 4096; 2]);
 }
 
 /// A RESET write whose first terminal is `Failed` retries at its own slot with the same bytes, the other slot's write waits for the retry's `Persisted`, and the volume opens with both slots holding the tenure's RESET root.
