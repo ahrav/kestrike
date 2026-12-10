@@ -14,7 +14,7 @@ use super::ids::{
     ClientId, ClockSample, CutId, Episode, Incarnation, KeyId, Label, OpId, ResourceId,
     ResourceKind, SessionId, Subject, Tenure,
 };
-use super::outcome::{NoInformation, Outcome, VisibilityCause};
+use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::row::Row;
 use super::tenure::Place;
 
@@ -357,6 +357,12 @@ impl Script {
         self.instant(Self::row(op, ActionKind::Evict, key, Some(label)));
     }
 
+    /// `begin_evict` records the invocation now. Closing the returned `Open` records the response.
+    pub(crate) fn begin_evict(&mut self, key: KeyId, label: Label) -> Open {
+        let op = self.fresh();
+        self.open(op, ActionKind::Evict, key, Some(label))
+    }
+
     pub(crate) fn begin_invalidate(&mut self, key: KeyId) -> Open {
         let op = self.fresh();
         self.open(op, ActionKind::Invalidate, key, None)
@@ -591,6 +597,20 @@ impl Script {
         let mut row = self.evidence(ActionKind::CutRecorded, evidence, KeyId(0), None);
         row.subject = None;
         row.cut = Some(cut);
+        self.instant(row);
+    }
+
+    pub(crate) fn dropped(
+        &mut self,
+        evidence: impl Into<Evidence>,
+        (tenure, cut): (Tenure, CutId),
+        cause: LoadCause,
+    ) {
+        let mut row = self.evidence(ActionKind::Dropped, evidence, KeyId(0), None);
+        row.subject = None;
+        row.tenure = Some(tenure);
+        row.cut = Some(cut);
+        row.load_cause = Some(cause);
         self.instant(row);
     }
 

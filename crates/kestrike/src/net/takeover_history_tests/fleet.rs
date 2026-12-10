@@ -151,6 +151,8 @@ mod degraded_tests;
 #[cfg(test)]
 mod driven;
 #[cfg(test)]
+mod fallback_tests;
+#[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]
 mod host_tests;
@@ -1175,6 +1177,13 @@ impl Config {
         }
     }
 
+    pub(crate) fn cold_fallback(root: u64, damaged: bool) -> Self {
+        Self {
+            scenario: Scenario::ColdFallback { damaged },
+            ..Self::small(root)
+        }
+    }
+
     /// H3 restarts its shard under the store fault `cell` selects. Kill cells use the `StoreKill` profile.
     pub(crate) fn restart(root: u64, cell: restarting::Cell) -> Self {
         let config = Self {
@@ -1472,7 +1481,8 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v104-a-report-holds-the-flip-across-a-standby";
+pub(crate) const IDENTITY_TAG: &[u8] =
+    b"fleet-v105-recorded-drops-and-captures-ahead-of-their-publish";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1795,6 +1805,19 @@ pub(crate) struct Evidence {
     pub(crate) retention: Vec<Retention>,
     pub(crate) settle: Vec<Settle>,
     pub(crate) host_use: Vec<HostUse>,
+    /// Each checkpoint drop the driver recorded, in commit order ([`Fleet::fall_back`]).
+    pub(crate) drops: Vec<Dropped>,
+}
+
+/// `version` identifies the store commit in which `tenure` cleared `checkpoint` from `shard`'s record, and `cause`
+/// identifies why the warm load was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Dropped {
+    pub(crate) shard: crate::net::ownership::Shard,
+    pub(crate) tenure: Tenure,
+    pub(crate) checkpoint: crate::failover::records::NamedCheckpoint,
+    pub(crate) version: u64,
+    pub(crate) cause: crate::oracle::LoadCause,
 }
 
 impl Report {
@@ -2560,7 +2583,19 @@ impl Drop for IgnoredShare {
 /// `RETAIN_ABSENT` and `OVER_RESERVE`, the suffix's `NO_QUEUE` and `FLOORLESS`, the delta replay's `PLANT`, and the
 /// checkpoint jobs' `PER_WINDOW`, `KEEP_SUPERSEDED`, `SKIP_UNCLASSIFIED`, `PANIC`, `WINDOW_PANIC`, `REPLAY_PANIC`,
 /// `ROOM_REFUSED`, `CHUNKS_REFUSED` and `SEAL_REFUSED`.
+/// A fleet run panics if `host::fallback::PLANT` or `failover::flip::plant::BREAK` holds `Some(_)` on the calling
+/// thread.
 fn refuse_armed_controls() {
+    let fallback = crate::host::fallback::PLANT.with(std::cell::Cell::get);
+    assert!(
+        fallback.is_none(),
+        "the fallback's PLANT is armed: {fallback:?}"
+    );
+    let broken = crate::failover::flip::plant::BREAK.with(std::cell::Cell::get);
+    assert!(
+        broken.is_none(),
+        "the tenure writers' BREAK is armed: {broken:?}"
+    );
     let plant = crate::storage::checkpoint::PLANT.with(std::cell::Cell::get);
     assert!(plant.is_none(), "checkpoint::PLANT is armed: {plant:?}");
     let replay = crate::storage::DELTA_REPLAY_PLANT.with(std::cell::Cell::get);
@@ -2760,6 +2795,7 @@ struct Cell {
     period_published: std::cell::Cell<bool>,
     /// Whether the cell runs a replacement volume, which retains nothing.
     cold: bool,
+    dropped: bool,
     /// Whether no tenure has served the cell's replacement volume yet: a first activation sets it as it installs the
     /// replacement, and the first tenure whose client session opens there takes it and counts the replacement's cold
     /// start ([`volumes::VolumeLog::cold`]), whichever sequence acquired that tenure.
@@ -2797,6 +2833,33 @@ pub(crate) struct Seed {
     /// the first value is true and no checkpoint otherwise; when the second is true the volume keeps this build's
     /// format with both roots' version fields damaged in place of the earlier format.
     pub(crate) earlier: Option<(bool, bool)>,
+    /// [`seeded_suffix`] writes one removal block and returns a suffix for the capturing session with
+    /// `certified = start + 1`.
+    pub(crate) suffix: Option<bool>,
+}
+
+/// `seeded_suffix` writes a delta block for `a.named.session` to `a`'s media at `block_unit(region())`: the removal
+/// of the last object `a`'s checkpoint captured. It returns the suffix that certifies the block, the object's
+/// number and the block's device unit.
+fn seeded_suffix(
+    a: &crate::storage::warm_sim::TenureA,
+    shard: crate::net::ownership::Shard,
+) -> (crate::failover::records::Suffix, u8, u32) {
+    use crate::storage::warm_sim::{block_unit, region, removal_of, suffix_block_on};
+    let entry = a.entries.last().expect("a captured object");
+    let n = (1..=u8::MAX).find(|&n| object_key(n) == entry.key);
+    let start = region();
+    let block = suffix_block_on(shard, a.named.session, start, &[removal_of(entry)]);
+    let unit = block_unit(start);
+    let at = unit as usize * crate::storage::IO_UNIT;
+    a.media.borrow_mut()[at..at + crate::storage::IO_UNIT].copy_from_slice(&block);
+    let suffix = crate::failover::records::Suffix {
+        session: a.named.session,
+        start,
+        certified: start + 1,
+        end: start + 1,
+    };
+    (suffix, n.expect("a published key"), unit)
 }
 
 /// Root slot A's whole root of encoding version `0x8003`, which a volume an earlier build formatted carries.
@@ -2851,14 +2914,25 @@ impl Cell {
             earlier_format(&a.media, damaged);
         }
         let cold = seed.earlier.is_some_and(|(warm, _)| !warm);
+        let suffixed = seed.suffix.map(|_| seeded_suffix(&a, placement.shard));
+        let unsuffixed = restart_tests::shard_record(4);
+        let (cut, ancestry) = match suffixed {
+            Some((suffix, ..)) => {
+                let ancestry = crate::failover::records::Ancestry::new(&[suffix]);
+                (suffix.start, ancestry.expect("one suffix"))
+            }
+            None => (unsuffixed.cut, unsuffixed.ancestry),
+        };
         let record = ShardRecord {
             shard: placement.shard,
             active: placement.volume,
             owner,
             spare: None,
             checkpoint: (!cold).then_some(a.named),
+            cut,
+            ancestry,
             standby: seed.standby.then_some(standby),
-            ..restart_tests::shard_record(4)
+            ..unsuffixed
         };
         let mut successors = Vec::new();
         if seed.standby {
@@ -2912,6 +2986,13 @@ impl Cell {
         let held = (placement.shard, store.clone(), reservation);
         let mut world = World::assemble(a, held, Arc::clone(routes), |_| None);
         world.set_moving_clock(honest(0));
+        if let Some((_, n, unit)) = suffixed {
+            let (label, durable) = (first(n), true);
+            world.events.push(super::Event::Evict { n, label, durable });
+            if seed.suffix == Some(true) {
+                world.corrupt(unit);
+            }
+        }
         Self {
             world,
             placement,
@@ -2923,7 +3004,7 @@ impl Cell {
             standby_local: Stored(Ok(other)),
             holder: placement.owner,
             acknowledged: false,
-            invalidated: BTreeSet::new(),
+            invalidated: suffixed.iter().map(|&(_, n, _)| n).collect(),
             unsettled: Vec::new(),
             lost_at: None,
             pages: record.pages.get(),
@@ -2959,6 +3040,7 @@ impl Cell {
             published: std::cell::RefCell::default(),
             period_published: std::cell::Cell::new(false),
             cold: false,
+            dropped: false,
             cold_start_due: false,
             fresh_refused: false,
             fresh_unread: None,
@@ -3266,7 +3348,10 @@ impl Cell {
     /// The recoveries the history oracle accounts for. A cold activation on a replacement volume names no cut, so
     /// the oracle holds no account of its tenure, and its sweep counts no object eligible.
     fn warm(&self) -> Vec<Recovered> {
-        let cold = |r: &Recovered| self.cold && r.sweep.is_some_and(|(eligible, _)| eligible == 0);
+        let cold = |r: &Recovered| {
+            (self.cold || (self.dropped && !self.activated_warm(r.tenure)))
+                && r.sweep.is_some_and(|(eligible, _)| eligible == 0)
+        };
         (self.recoveries.iter())
             .filter(|r| !cold(r))
             .copied()
@@ -3278,16 +3363,30 @@ impl Cell {
     fn activated_capture(&self, tenure: Tenure, n: u8) -> bool {
         use super::Event;
         let events = &self.world.events;
-        let activated = events.iter().rev().find_map(|event| match event {
-            Event::Activate { tenure: of, cut } if *of == tenure => Some(*cut),
-            _ => None,
-        });
-        let Some(cut) = activated.flatten() else {
+        let Some(cut) = self.activated_cut(tenure) else {
             return false;
         };
         events.iter().any(|event| {
             matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, cut))
         })
+    }
+
+    fn activated_cut(&self, tenure: Tenure) -> Option<crate::oracle::CutId> {
+        use super::Event;
+        let activated = self
+            .world
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::Activate { tenure: of, cut } if *of == tenure => Some(*cut),
+                _ => None,
+            });
+        activated.flatten()
+    }
+
+    fn activated_warm(&self, tenure: Tenure) -> bool {
+        self.activated_cut(tenure).is_some()
     }
 
     /// The history oracle's judgment of the shard. A passing history must also account, for each swept recovery,
@@ -3401,6 +3500,48 @@ struct Due {
     n: u8,
 }
 
+/// When `fallback` is `Held(Cause)` and `planted` names a shard, `client` reads the shard record and calls
+/// `Client::drop_checkpoint` for `target` on the checkpoint that read names. The result is `Dropped` on success,
+/// `Refused` on a store error and `Kept` for a record that names no checkpoint. Every other input returns `fallback`
+/// unchanged.
+fn clear_behind_hold<S, L>(
+    fallback: crate::host::fallback::Fallback,
+    client: &mut crate::storage::store::Client<S, L>,
+    planted: Option<crate::net::ownership::Shard>,
+    target: crate::failover::retire::Target,
+) -> crate::host::fallback::Fallback
+where
+    S: Store,
+    L: crate::storage::store::WatermarkLog,
+{
+    use crate::host::fallback::{Fallback, Held};
+    let (Fallback::Held(Held::Cause), Some(shard)) = (&fallback, planted) else {
+        return fallback;
+    };
+    let read = match client.read::<ShardRecord>(Key::Shard(shard)) {
+        Ok(read) => read,
+        Err(error) => return Fallback::Refused(error),
+    };
+    let Some(named) = read.value().checkpoint else {
+        return Fallback::Kept;
+    };
+    match client.drop_checkpoint(&read, target, named) {
+        Ok(dropped) => Fallback::Dropped(Box::new(dropped)),
+        Err(error) => Fallback::Refused(error),
+    }
+}
+
+struct Attempt {
+    at: usize,
+    member: usize,
+    base: usize,
+    named: ShardRecord,
+    tenure: Tenure,
+    restores: Option<crate::failover::records::NamedCheckpoint>,
+    cause: Option<crate::storage::LoadCause>,
+    sent: std::ops::RangeInclusive<u64>,
+}
+
 /// A crash episode from the crash on. `dropped` tells whether a live tenure was dropped.
 struct Episode {
     dropped: bool,
@@ -3429,6 +3570,7 @@ struct Fleet<'c> {
     flights: Vec<Flight>,
     /// The exact-byte GETs of the sweep in progress.
     swept: u32,
+    swept_missing: u32,
     neighbours: Vec<Settled>,
     /// Open from a crash that dropped a tenure until the recovering tenure's client session is active or its
     /// recovery ends without one.
@@ -3585,6 +3727,12 @@ struct Fleet<'c> {
     /// queued, and a fresh activation's retry that was refused again. The host loop runs on for a refusal outside
     /// this set until its next incarnation's turn, and ends over one inside it.
     recurred: std::collections::BTreeSet<(usize, usize)>,
+    /// The checkpoint drops the store committed, in commit order, which the report's evidence carries.
+    drops: Vec<Dropped>,
+    attempts: Vec<Attempt>,
+    refuse_sweep: Option<u8>,
+    /// A script selects the cell whose shard [`Fleet::fall_back`] passes to [`clear_behind_hold`].
+    clock_clear: Option<usize>,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
     /// (`host::Exit::Rerun`, or a role read that failed), by cell and member, with the round it ended and whether it
     /// followed a loss. A standby wait's period that read its host named owner is such a view period. A held process
@@ -3776,6 +3924,10 @@ impl<'c> Fleet<'c> {
             .collect();
         let members = topology.members.len();
         let faults = Faults::new(config.script().0, members);
+        let plain = match config.scenario {
+            Scenario::ColdFallback { .. } => vec![hosts::FAULTED],
+            _ => Vec::new(),
+        };
         let mut fleet = Self {
             config,
             store,
@@ -3785,6 +3937,7 @@ impl<'c> Fleet<'c> {
             wait,
             flights: Vec::new(),
             swept: 0,
+            swept_missing: 0,
             neighbours: Vec::new(),
             window: false,
             recovering: None,
@@ -3856,13 +4009,17 @@ impl<'c> Fleet<'c> {
             held_returns: std::collections::BTreeSet::new(),
             rerun_starts: std::collections::BTreeMap::new(),
             recurred: std::collections::BTreeSet::new(),
+            drops: Vec::new(),
+            attempts: Vec::new(),
+            refuse_sweep: None,
+            clock_clear: None,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
             retaken: std::collections::BTreeMap::new(),
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
             capturing: Vec::new(),
-            plain: Vec::new(),
+            plain,
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,
             witness_hold: None,
@@ -3989,6 +4146,9 @@ impl<'c> Fleet<'c> {
         if fleet.config.scenario.duty_faulted() {
             members.push(fleet.cells[hosts::DUTY_CELL].placement.owner);
         }
+        for _ in 0..fleet.config.scenario.fallback_slots() {
+            members.push(fleet.cells[hosts::FAULTED].placement.owner);
+        }
         if fleet.config.scenario.returns() {
             members.extend(fleet.cells.iter().map(|cell| cell.placement.owner));
         }
@@ -4023,6 +4183,7 @@ impl<'c> Fleet<'c> {
         let ran = run(&mut fleet, &mut live, &mut slots);
         let draws = fleet.draws.take().expect("the run's decisions");
         ran?;
+        fleet.settle_attempts();
         fleet.log.fired = fleet
             .faults
             .fired
@@ -4031,6 +4192,7 @@ impl<'c> Fleet<'c> {
             .collect();
         fleet.plant_records();
         fleet.plant_admission();
+        fleet.settle_attempts();
         // A tenure whose exit still awaits its teardown, on a host that stayed paused, is one whose duties named an
         // exit: the close leaves it uncounted. A tenure whose bring-up is in progress has not served, so its close
         // counts no withdrawal.
@@ -4654,7 +4816,10 @@ impl<'c> Fleet<'c> {
         (served, missing): (bool, bool),
     ) {
         match purpose {
-            Purpose::Sweep => self.swept += u32::from(served),
+            Purpose::Sweep => {
+                self.swept += u32::from(served);
+                self.swept_missing += u32::from(missing);
+            }
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),
             Purpose::Neighbour | Purpose::Beside => {
@@ -4678,6 +4843,9 @@ impl<'c> Fleet<'c> {
     /// On local request or receive pressure: [`bounds::requests`] keeps an episode's GETs within one peer's
     /// allowance and a sweep holds one GET in flight, so pressure is a driver defect and no answer of the shard.
     fn send(&mut self, live: &mut Live<'_>, at: usize, n: u8, purpose: Purpose) {
+        if self.refuse_sweep == Some(n) && matches!(purpose, Purpose::Sweep) {
+            return self.settle(at, (purpose, self.watching), (false, false));
+        }
         let pages = self.page_counts(at);
         let serving = live[at].as_mut().expect("a request's shard serves");
         let now = serving.turn * ROUND_US;
@@ -4966,6 +5134,11 @@ impl<'c> Fleet<'c> {
             _ => None,
         };
         if outcome != MetadataOutcome::Open || short.is_some() {
+            if let Some(exit) = &short {
+                self.fall_back(live, at, exit);
+            }
+            let cell = &mut self.cells[at];
+            let serving = live[at].as_mut().expect("the recovered tenure");
             let charge = Charge {
                 host,
                 share: share_of(serving.storage),
@@ -4999,6 +5172,147 @@ impl<'c> Fleet<'c> {
         let serving = live[at].as_mut().expect("the recovered tenure");
         serving.client.session(serving.turn * ROUND_US);
         true
+    }
+
+    /// The holder's owner process supplies the store client for a bring-up that ends with `Rising::Short(exit)`.
+    /// The store's committed history decides whether the drop happened. A committed drop is the version directly
+    /// after the record the shard held at the call: it clears that record's checkpoint, cut and ancestry, keeps
+    /// every other field and names the refusing tenure. A `Dropped` reply leaves that version, and so does a
+    /// `Refused` reply whose write committed.
+    fn fall_back(&mut self, live: &mut Live<'_>, at: usize, exit: &crate::host::Exit) {
+        use crate::host::fallback::{Fallback, fall_back_owner};
+        let member = self.cells[at].holder;
+        let gate = crate::host::HostGate::qualified();
+        let serving = live[at].as_mut().expect("the recovered tenure");
+        let cause = serving.owner.recovery_report().warm.cause;
+        let target = serving.owner.tenure().target();
+        let owner = &mut serving.owner;
+        let before = self.cells[at].history(&self.store);
+        let planted = (self.clock_clear == Some(at)).then_some(self.cells[at].placement.shard);
+        let decided = crate::host::fallback::decided(owner, exit);
+        let host = self.topology.members[member].host;
+        let mut recovery = self.cells[at].marked(host);
+        let first = self.store.0.borrow().received() + 1;
+        let fallback = match self.hosts.is_empty() {
+            true => {
+                let mut client = crate::storage::store_tests::client(&self.store);
+                let fallen = (&mut client, &mut recovery);
+                let fallback = fall_back_owner(&gate, owner, exit, decided, fallen);
+                clear_behind_hold(fallback, &mut client, planted, target)
+            }
+            false => {
+                let arm = self.faults.restart_arms.remove(&member);
+                let mut client = self.owner_client(member, at);
+                self.faults
+                    .restart_arms
+                    .extend(arm.map(|arm| (member, arm)));
+                let fallen = (&mut client, &mut recovery);
+                let fallback = fall_back_owner(&gate, owner, exit, decided, fallen);
+                clear_behind_hold(fallback, &mut client, planted, target)
+            }
+        };
+        self.cells[at].mark(host, recovery);
+        let sent = first..=self.store.0.borrow().received();
+        if !matches!(fallback, Fallback::Dropped(_) | Fallback::Refused(_)) {
+            return;
+        }
+        let Some(named) = before.last().copied() else {
+            assert!(
+                !matches!(fallback, Fallback::Dropped(_)),
+                "a drop committed for a shard whose store history held no record at the call"
+            );
+            return;
+        };
+        let attempt = Attempt {
+            at,
+            member,
+            base: before.len(),
+            named,
+            tenure: serving.tenure,
+            restores: serving.restores,
+            cause,
+            sent,
+        };
+        let settled = self.settle_drop(&attempt);
+        if let Fallback::Dropped(read) = &fallback {
+            let committed = (self.drops.last()).map(|drop| (drop.shard, drop.version));
+            let cleared = self.cells[at]
+                .history(&self.store)
+                .get(attempt.base)
+                .copied();
+            assert_eq!(
+                (settled, committed, cleared.as_ref()),
+                (
+                    Some(true),
+                    Some((named.shard, read.version().get())),
+                    Some(read.value())
+                ),
+                "a drop the store answered left its version"
+            );
+        }
+        if settled.is_none() {
+            self.attempts.push(attempt);
+        }
+    }
+
+    /// Credits the version at the attempt's position only when a write the store received during that attempt's
+    /// call committed it.
+    fn settle_drop(&mut self, attempt: &Attempt) -> Option<bool> {
+        let Attempt { at, member, .. } = *attempt;
+        let cell = &mut self.cells[at];
+        let after = cell.history(&self.store);
+        let record = after.get(attempt.base)?;
+        let named = &attempt.named;
+        let key = Key::Shard(cell.placement.shard);
+        let writer = self.store.0.borrow().writer(&key, attempt.base);
+        let committed = writer.is_some_and(|serial| attempt.sent.contains(&serial))
+            && named.checkpoint.is_some()
+            && named.checkpoint == attempt.restores
+            && *record == hosts::emptied(named);
+        if !committed {
+            return Some(false);
+        }
+        let version = cell.history_versions(&self.store)[attempt.base];
+        let tenure = owners::tenure_at(crate::failover::retire::Target::of(record));
+        assert_eq!(
+            (tenure, record.owner),
+            (attempt.tenure, self.topology.members[member].host),
+            "the drop cleared a record of the issuing owner's tenure"
+        );
+        let checkpoint = attempt
+            .restores
+            .expect("a warm source named the dropped checkpoint");
+        let cause = match attempt.cause.expect("a dropped load recorded its cause") {
+            crate::storage::LoadCause::Saved => crate::oracle::LoadCause::Saved,
+            crate::storage::LoadCause::Limit => crate::oracle::LoadCause::Limit,
+            crate::storage::LoadCause::Clock => crate::oracle::LoadCause::Clock,
+        };
+        cell.world.record_drop(tenure, checkpoint, cause);
+        cell.dropped = true;
+        self.drops.push(Dropped {
+            shard: record.shard,
+            tenure,
+            checkpoint,
+            version,
+            cause,
+        });
+        self.refuse_first((at, member), (self.round, false));
+        Some(true)
+    }
+
+    pub(super) fn settle_attempts(&mut self) {
+        let attempts = std::mem::take(&mut self.attempts);
+        for attempt in attempts {
+            if self.settle_drop(&attempt).is_none() {
+                self.attempts.push(attempt);
+            }
+        }
+    }
+
+    fn refuse_first(&mut self, process: (usize, usize), ended: (u64, bool)) {
+        self.refused.insert(process, ended);
+        self.recurred.remove(&process);
+        self.rerun_starts.remove(&process);
     }
 
     /// The volumes whose record reads `Active` while no shard record names them active or spare, read without a store
@@ -5685,6 +5999,7 @@ impl<'c> Fleet<'c> {
             retention,
             settle,
             host_use,
+            drops: self.drops.clone(),
         };
         // The read log is copied after the last `volume_now` call of the report, the reads above included.
         evidence.pair_reads = self.volume_reads.borrow().clone();
