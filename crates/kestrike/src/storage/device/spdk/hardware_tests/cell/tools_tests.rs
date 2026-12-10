@@ -1673,23 +1673,40 @@ fn a_line_outside_the_judges_form_is_refused() {
     assert_eq!(relayed(&two, "made"), Ok(vec![valid, other]));
 }
 
+/// Both tools inherit the calling thread's seccomp filter, under which `socket` and `socketpair` return `EPERM`, and each tool sees descriptors 0, 1 and 2 alone. The sealed image's descriptor carries `FD_CLOEXEC` ahead of both starts. After both starts the parent holds the planted descriptor with `FD_CLOEXEC` set.
 #[test]
-fn a_sealed_tool_starts_with_only_standard_descriptors() {
-    let id = "storage::device::spdk::hardware_tests::cell::tools_tests::a_sealed_tool_starts_with_only_standard_descriptors";
+fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
+    let id = "storage::device::spdk::hardware_tests::cell::tools_tests::a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors";
     in_a_child_this_process_reaps(id, || {
         let scratch = Scratch::new();
         let mut inputs = inputs(scratch.path());
         inputs.top = "-c".into();
         let inherited = File::open("/dev/null").unwrap();
-        // SAFETY: inherited is open. F_DUPFD returns a fresh descriptor without FD_CLOEXEC.
+        // SAFETY: inherited is open. F_DUPFD returns a fresh descriptor with its flags at 0.
         let fd = unsafe { libc::fcntl(inherited.as_raw_fd(), libc::F_DUPFD, 100) };
         assert!(fd >= 100, "{}", io::Error::last_os_error());
         // SAFETY: F_DUPFD gave the caller sole ownership of fd; OwnedFd::from_raw_fd takes that ownership.
         let inherited = unsafe { OwnedFd::from_raw_fd(fd) };
+        // SAFETY: each descriptor read stays open across its flag read.
+        let flags = |fd: libc::c_int| unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert_eq!(
+            flags(inherited.as_raw_fd()),
+            0,
+            "premise: the planted descriptor"
+        );
         let census = r#"for fd in /proc/$$/fd/*; do
             if [ -L "$fd" ]; then printf '%s\n' "${fd##*/}"; fi
         done"#;
         let shell = sh();
+        let image = flags(shell.image().as_raw_fd());
+        assert_eq!(image, libc::FD_CLOEXEC, "the sealed image's descriptor");
+        refuse_sockets();
+        let paired = std::os::unix::net::UnixStream::pair().map_err(|error| error.kind());
+        assert_eq!(
+            paired.err(),
+            Some(io::ErrorKind::PermissionDenied),
+            "premise: the filter"
+        );
         for name in ["measure-tape", "measure-judge"] {
             let words = [OsStr::new(census), OsStr::new(name)];
             let (code, text) = tool(
@@ -1702,12 +1719,34 @@ fn a_sealed_tool_starts_with_only_standard_descriptors() {
             assert_eq!(code, 0, "{name}");
             assert_eq!(text, "0\n1\n2\n", "{name}: child descriptors");
         }
-        // SAFETY: inherited stays open in the parent through this flag read.
         assert_eq!(
-            unsafe { libc::fcntl(inherited.as_raw_fd(), libc::F_GETFD) },
-            0
+            flags(inherited.as_raw_fd()),
+            libc::FD_CLOEXEC,
+            "the planted descriptor"
         );
     });
+}
+
+/// Installs on the calling thread a seccomp filter that answers `socket` and `socketpair` with `EPERM` and admits every other call. The filter holds for the thread, each thread it starts afterwards and each process those threads start.
+fn refuse_sockets() {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt,
+        jf: 0,
+        k,
+    };
+    let number = |call: libc::c_long| u32::try_from(call).expect("a system call number");
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).expect("an errno");
+    // The system call's number is the first word of `seccomp_data`.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(equal, 2, number(libc::SYS_socket)),
+        statement(equal, 1, number(libc::SYS_socketpair)),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, refused),
+    ];
+    crate::seccomp::install(&filter, 0);
 }
 
 fn digest_of(path: &str) -> String {
