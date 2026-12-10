@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or step 1 reads a shard record stored in format 4 while that format lies outside that range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave an earlier send of the rollback installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -399,8 +399,10 @@ generations only rise across it.
   these checks withheld the `Resume`. Ahead of a `Resume` of this wave,
   read both lists of step 1 again and apply its two history-list stops to the earlier artifact, as
   [RB-wave](RB-wave.md) step 6 states, and with that read, under the hold of step 2's action, step 1's read of
-  every shard row's shard record and its stored-format stop for the earlier artifact; where a list or a
-  record cannot be read or a stop holds, send no `Resume`, leave
+  every shard row's shard record and its stored-format stop for the earlier artifact, where a record that
+  cannot be read, or a shard row of the current directory that read did not reach, counts as a list that
+  cannot be read and a change of the directory's shard list behind that read takes it again before the
+  `Resume`; where a list cannot be read or a stop holds, send no `Resume`, leave
   the halt latched and escalate to `{escalation_owner}`.
   The stop below applies in two cases and in no other: that read could not read a list or met a stop, or an
   abandoned restart of the wave holds none of the proofs of [RB-emergency-stop](RB-emergency-stop.md) step 4. In
@@ -416,8 +418,9 @@ generations only rise across it.
   again and apply its two history-list stops to the earlier artifact, with the hold of step 2's action standing from
   before that read until the move has ended; where a list cannot be read, a stop holds or the hold is not shown
   to stand, the host is not moved. That read takes with it, under the same hold, step 1's read of every shard
-  row's shard record and its stored-format stop for the earlier artifact; where a record cannot be read or
-  that stop holds, the host is not moved. Behind that read and under the same hold, each such move has four more
+  row's shard record and its stored-format stop for the earlier artifact; where a record cannot be read, a
+  shard row of the current directory is not reached or that stop holds, the host is not moved, and a change
+  of the directory's shard list behind that read takes it again before the move. Behind that read and under the same hold, each such move has four more
   preconditions, taken in this order: step 1's format comparison record check passes for this rollback's
   release; the host's report is fresh and the record holds a verified set for the digest the host reports now
   and for every digest a fresh host of the zone reports now; step 1's comparison of each of those sets with
