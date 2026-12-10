@@ -15,8 +15,13 @@ pub(in crate::tla_check) fn java(path: &Path, script: &str) -> Environ {
     java_fixture(path, script).unwrap_or_else(|error| panic!("java fixture: {error}"))
 }
 
-#[path = "../../tests/chaos_receipt_replay/watch.rs"]
-mod watch;
+fn marked_parent(path: &Path) -> File {
+    let directory = File::open(path).unwrap();
+    directory
+        .set_times(fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+        .unwrap();
+    directory
+}
 
 const FIXTURE_ROLE: &str = "KESTRIKE_TLC_FIXTURE_ROLE";
 
@@ -51,14 +56,18 @@ fn java_fixture(path: &Path, script: &str) -> io::Result<Environ> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     let mut child = writer.spawn()?;
-    let Some(status) = process::exited_within(&mut child, Duration::from_secs(10), None)? else {
-        child.kill()?;
-        process::exited_within(&mut child, Duration::from_secs(2), None)?;
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "the stand-in's writer timed out",
-        ));
+    let pinned = crate::process_support::Pinned::child(&child);
+    let status = match process::exited_within(&mut child, Duration::from_secs(10), None) {
+        Ok(Some(status)) => status,
+        failure => {
+            pinned.signal(libc::SIGKILL)?;
+            let _ = process::exited_within(&mut child, Duration::from_secs(2), None);
+            return Err(failure.err().unwrap_or_else(|| {
+                io::Error::new(io::ErrorKind::TimedOut, "the stand-in's writer timed out")
+            }));
+        }
     };
+    pinned.released();
     let output = child.wait_with_output()?;
     if !status.success() {
         return Err(io::Error::other(format!(
@@ -101,10 +110,11 @@ fn the_java_fixture_refuses_invalid_path_entries_before_writing() {
         ] {
             let parent = cwd.join(&path);
             let before = names_in(&parent);
-            let watch = watch::Watch::of(&parent);
+            let marked = marked_parent(&parent);
             let result = java_fixture(&path, SCRIPT);
-            assert!(
-                watch.made().is_empty(),
+            assert_eq!(
+                marked.metadata().unwrap().modified().unwrap(),
+                std::time::UNIX_EPOCH,
                 "{label}: fixture wrote before validation"
             );
             assert_eq!(
@@ -160,13 +170,14 @@ fn java_fixture_refuses_automatic_reaping_before_staging() {
     const ROLE: &str = "KESTRIKE_TLC_FIXTURE_REAP_ROLE";
     if crate::restart::started_again(ROLE).is_some() {
         let cwd = std::env::current_dir().unwrap();
-        let watch = watch::Watch::of(&cwd);
+        let marked = marked_parent(&cwd);
         let error = java_fixture(&cwd, "#!/bin/sh\nexit 99\n").unwrap_err();
-        assert_eq!(error.to_string(), process::SIGCHLD_IGNORED);
-        assert!(
-            watch.made().is_empty(),
+        assert_eq!(
+            marked.metadata().unwrap().modified().unwrap(),
+            std::time::UNIX_EPOCH,
             "automatic reaping: fixture started setup"
         );
+        assert_eq!(error.to_string(), process::SIGCHLD_IGNORED);
         return;
     }
     let scratch = Scratch::new("tlc-java-reap");
