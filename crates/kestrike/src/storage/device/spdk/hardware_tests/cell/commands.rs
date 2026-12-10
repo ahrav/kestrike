@@ -1808,6 +1808,11 @@ pub(crate) fn readied(base: &Base, ordinal: u64, workload_sha256: &str) -> std::
     state::publish(&base.state, &ready_name(ordinal), record.as_bytes())
 }
 
+/// `announced` returns `true` where the open record's publication succeeds and `base.state` holds the final ready
+/// line: either the publication of that line succeeds, or `announced` reads that exact line from `base.state`
+/// after the publication returns an error. After that error `announced` only reads `base.state`. It returns
+/// `false` where the read returns the pending line, other text or an absent entry, and where the read fails.
+/// If publishing the pending line fails, `announced` tries to remove the ready name and returns `false`.
 pub(crate) fn announced(
     base: &Base,
     ordinal: u64,
@@ -1830,8 +1835,7 @@ pub(crate) fn announced(
         return false;
     }
     let line = ready_record(base, ordinal, workload_sha256);
-    let read = confirmed(dir, &name, (&pending, &line), &mut state::publish);
-    matches!(read, Held::Confirmed | Held::Unread(_))
+    confirmed(dir, &name, (&pending, &line), &mut state::publish) == Held::Confirmed
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {

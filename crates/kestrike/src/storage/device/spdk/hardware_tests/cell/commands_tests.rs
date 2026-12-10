@@ -6005,8 +6005,10 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
     }
 }
 
-/// Behind a failed confirmation the owner ends over the pending text or no record, and serves over the confirmed text
-/// or a record it cannot read.
+/// After the final ready publication fails, the owner serves only if `cell-ready.1` holds the final line. It ends
+/// if `cell-ready.1` holds the pending line or other text, if the entry is absent, or if the read fails. In each
+/// row the owner preserves the state directory's settled entries as they were at read time and attempts zero
+/// unlinks.
 #[test]
 fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_text_may_stand() {
     use super::binding::{RecordStep, Scripted};
@@ -6039,27 +6041,32 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         assert_eq!(ready_digest(dir, 1, base), Ok(digest));
     }
 
-    let effects: [(&str, Effect, bool); 5] = [
-        ("no record", |_| {}, false),
+    let effects: [(&str, Effect, Option<&str>); 6] = [
+        ("no record", |_| {}, None),
         (
             "other text",
             |path| std::fs::write(path, b"1\n").unwrap(),
-            false,
+            None,
         ),
         (
             "a directory",
             |path| std::fs::create_dir(path).unwrap(),
-            true,
+            Some("InvalidData"),
         ),
         (
             "bytes of no text",
             |path| std::fs::write(path, b"\xff\n").unwrap(),
-            true,
+            Some("InvalidData"),
         ),
         (
             "a read that cannot be made",
             |path| std::os::unix::fs::symlink("cell-open.1", path).unwrap(),
-            true,
+            Some("FilesystemLoop"),
+        ),
+        (
+            "text one byte past the limit",
+            |path| super::owner_tests::put(path, &vec![b'a'; state::TEXT_LIMIT + 1]).unwrap(),
+            Some("InvalidData"),
         ),
     ];
     fn settled(dir: &Path) -> Tree {
@@ -6069,7 +6076,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
             .filter(|(path, ..)| !staged(path))
             .collect()
     }
-    for (what, effect, serves) in effects {
+    for (what, effect, unread) in effects {
         let cell = Cell::new(Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
         let left = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -6086,7 +6093,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         let outcomes = vec![pass(rename), pass(rename), fail(rename)];
         let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
         let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
-        assert_eq!(announced, serves, "{what}: {reached:?}");
+        assert!(!announced, "{what}: {reached:?}");
         assert_eq!(
             reached.iter().filter(failed).count(),
             1,
@@ -6094,6 +6101,15 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         );
         let after = Some(settled(dir));
         assert_eq!(*left.borrow(), after, "{what}: no write behind the read");
+        let unlinks = reached.iter().filter(|(at, _)| *at == RecordStep::Unlink);
+        assert_eq!(
+            unlinks.count(),
+            0,
+            "{what}: no unlink is attempted: {reached:?}"
+        );
+        let refused = state::read(dir, "cell-ready.1").err();
+        let refused = refused.map(|error| format!("{:?}", error.kind()));
+        assert_eq!(refused.as_deref(), unread, "{what}: the read of the entry");
     }
 }
 
