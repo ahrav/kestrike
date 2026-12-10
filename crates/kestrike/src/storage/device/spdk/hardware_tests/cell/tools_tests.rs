@@ -181,12 +181,13 @@ const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding:
 const UNFINISHED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_is_reaped";
 const FILTERED_MERGE: &str = super::merge_tests::FILTERED;
 const RESTORED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::the_owner_of_a_one_case_child_leaves_sigchld_as_it_found_it";
+const STARTED_MERGE: &str = super::merge_tests::STARTED;
 const LINGERING: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself";
 const STAYS: &str = "cell launcher fixture: stays alive as process ";
 const ENDS: &str = "cell launcher fixture: ends by itself";
 const LINGER: Duration = Duration::from_secs(3);
 
-/// `OWNING` stores the active `in_a_child_this_process_reaps` call count and the `SIGCHLD` disposition the first active call found.
+/// `OWNING` stores the active `reaping` call count and the `SIGCHLD` disposition the first active call found.
 static OWNING: std::sync::Mutex<(usize, Option<libc::sigaction>)> =
     std::sync::Mutex::new((0, None));
 
@@ -203,8 +204,8 @@ fn sigchld(next: Option<&libc::sigaction>) -> io::Result<libc::sigaction> {
     }
 }
 
-/// `in_a_child_this_process_reaps` runs `body` as case `id` in a one-case child of the test executable. The first active call saves the `SIGCHLD` disposition and sets the default so the owner can wait for the child even if the owner inherited `SIG_IGN`. The last active call restores the saved disposition.
-pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
+/// `reaping` runs `body` with `SIGCHLD` at its default. The first active call saves the `SIGCHLD` disposition and sets the default so the caller can wait for a child even if the process inherited `SIG_IGN`. The last active call restores the saved disposition.
+pub(crate) fn reaping<T>(body: impl FnOnce() -> T) -> T {
     let owning = || {
         OWNING
             .lock()
@@ -218,20 +219,28 @@ pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
         }
         owning.0 += 1;
     }
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        assert!(!ignored(libc::SIGCHLD));
-        crate::exact_child::run(id, Duration::from_secs(60), body);
-    }));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
     let restored = {
         let mut owning = owning();
         owning.0 -= 1;
         let found = (owning.0 == 0).then(|| owning.1.take()).flatten();
         found.map_or(Ok(()), |found| sigchld(Some(&found)).map(drop))
     };
-    if let Err(panic) = ran {
-        std::panic::resume_unwind(panic);
+    match ran {
+        Ok(value) => {
+            restored.expect("the disposition of SIGCHLD is restored");
+            value
+        }
+        Err(panic) => std::panic::resume_unwind(panic),
     }
-    restored.expect("the disposition of SIGCHLD is restored");
+}
+
+/// `in_a_child_this_process_reaps` runs `body` as case `id` in a one-case child of the test executable, under `reaping`.
+pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
+    reaping(|| {
+        assert!(!ignored(libc::SIGCHLD));
+        crate::exact_child::run(id, Duration::from_secs(60), body);
+    });
 }
 
 /// Sets the signal state of a test executable between its fork and its exec: `SIGCHLD` and `SIGXFSZ` ignored, `SIGUSR1` and `SIGXFSZ` blocked.
@@ -342,6 +351,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (UNFINISHED, 2),
         (FILTERED_MERGE, 1),
         (RESTORED, 1),
+        (STARTED_MERGE, 2),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let other_kinds = [(UNRECORDED_START, 6), (ENTRY_EXITS, 5)]

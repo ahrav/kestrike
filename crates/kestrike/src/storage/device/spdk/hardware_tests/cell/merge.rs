@@ -145,6 +145,7 @@ its removal failed behind the unlink; the samples file stays, and the
 command ends with exit 1 and names the record's failed removal on standard error; where the record that then
 stands is the exit 1 line the merge last sent, whose write failed behind its rename, the merge tries the
 samples file's removal as well. Exit 2: this text, for a
+standard output that is closed or open for reading alone, which the merge checks ahead of every other step, a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
 missing directory, two units of one directory, the run's owner lock or the removal of an earlier file.";
 
@@ -1429,11 +1430,28 @@ pub(crate) fn command(
     i32::from(closing.written["exit"] != 0)
 }
 
+/// `writable` returns `Err` for a descriptor that is closed or open for reading alone. Rust's standard output reports a write that the kernel refuses with `EBADF` as written, so the merge checks descriptor 1 ahead of its first step.
+pub(crate) fn writable(descriptor: libc::c_int) -> Result<(), String> {
+    // SAFETY: `F_GETFL` reads the status flags of `descriptor` and takes no memory.
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+    match flags {
+        -1 => Err(format!(
+            "standard output is unread: {}",
+            io::Error::last_os_error()
+        )),
+        flags if flags & libc::O_ACCMODE == libc::O_RDONLY => {
+            Err("standard output is open for reading alone".to_owned())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The merge of one run's units; it ends the process with the command's status, since libtest's own failure status is 101.
 #[test]
 #[ignore = "needs a cell's run: the state directories of its measure units and the KESTRIKE_CELL_* variables of the merge's usage text"]
 fn merge() {
-    if let Err(why) = super::tools::limits_as_errors() {
+    let ready = writable(libc::STDOUT_FILENO).and_then(|()| super::tools::limits_as_errors());
+    if let Err(why) = ready {
         std::process::exit(usage(&why));
     }
     std::process::exit(command(

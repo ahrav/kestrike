@@ -1159,7 +1159,8 @@ fn units_compare_by_the_six_members_of_their_shape_and_each_keeps_its_file_s_dig
 
 #[test]
 fn the_merge_s_entry_turns_the_file_size_signal_into_an_error_ahead_of_the_command() {
-    let entry = "fn merge() {\n    if let Err(why) = super::tools::limits_as_errors() {\n        \
+    let entry = "fn merge() {\n    let ready = writable(libc::STDOUT_FILENO).and_then(|()| \
+                 super::tools::limits_as_errors());\n    if let Err(why) = ready {\n        \
                  std::process::exit(usage(&why));\n    }\n    std::process::exit(command(";
     assert_eq!(include_str!("merge.rs").matches(entry).count(), 1);
 }
@@ -1604,6 +1605,109 @@ fn the_merge_s_digest_of_its_executable_is_the_sha_256_of_the_test_executable_s_
     let built = super::merge::built().unwrap();
     let read = std::fs::read(std::env::current_exe().unwrap()).unwrap();
     assert_eq!(built, sha256_of(&read));
+}
+
+#[test]
+fn a_descriptor_that_is_closed_or_open_for_reading_alone_is_no_standard_output_of_the_merge() {
+    use std::os::fd::AsRawFd;
+    let opened = |read: bool, write: bool| {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(read).write(write).open("/dev/null").unwrap()
+    };
+    let checked = |file: &std::fs::File| super::merge::writable(file.as_raw_fd());
+    let reading = "standard output is open for reading alone".to_owned();
+    assert_eq!(checked(&opened(true, false)), Err(reading));
+    assert_eq!(checked(&opened(false, true)), Ok(()));
+    assert_eq!(checked(&opened(true, true)), Ok(()));
+    // The test assumes `libc::c_int::MAX` is an invalid descriptor.
+    let closed = super::merge::writable(libc::c_int::MAX).unwrap_err();
+    assert!(
+        closed.starts_with("standard output is unread: "),
+        "{closed}"
+    );
+}
+
+pub(crate) const STARTED: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::a_merge_started_with_its_standard_output_open_for_reading_alone_is_refused_ahead_of_its_first_write";
+
+fn merge_started(
+    run: &Path,
+    units: [&Path; 2],
+    said: &Path,
+    out: std::fs::File,
+) -> (Option<i32>, String) {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let joined = units.map(|unit| unit.to_str().unwrap()).join(":");
+    let words = [
+        "--exact",
+        "storage::device::spdk::hardware_tests::cell::merge::merge",
+        "--test-threads=1",
+        "--ignored",
+        "--nocapture",
+    ];
+    let quiet = super::binding::spawn_quiet();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(words)
+        .env("KESTRIKE_CELL_STATE", run)
+        .env("KESTRIKE_CELL_UNITS", joined)
+        .env_remove("KESTRIKE_CELL_GENERATOR_PPM")
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(std::fs::File::create_new(said).unwrap())
+        .spawn();
+    drop(quiet);
+    let mut child = child.unwrap();
+    let (began, limit) = (Instant::now(), Duration::from_secs(120));
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if began.elapsed() > limit {
+            let ended = child.kill().and_then(|()| child.wait());
+            panic!("the merge is unfinished at {limit:?}: {ended:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    (status.code(), std::fs::read_to_string(said).unwrap())
+}
+
+#[test]
+fn a_merge_started_with_its_standard_output_open_for_reading_alone_is_refused_ahead_of_its_first_write()
+ {
+    let mut pair = Pair::golden();
+    let built = super::merge::built().unwrap();
+    for at in 0..2 {
+        set(&mut pair, at, "executable_sha256", built.as_str().into());
+    }
+    let Pair {
+        run, units, _quiet, ..
+    } = pair;
+    drop(_quiet);
+    let (run, units) = (run.path(), [units[0].path(), units[1].path()]);
+    let scratch = Scratch::new();
+    let at = |name: &str| scratch.path().join(name);
+    super::tools_tests::reaping(|| {
+        let reading = std::fs::File::open("/dev/null").unwrap();
+        let (exit, said) = merge_started(run, units, &at("refused"), reading);
+        assert_eq!(exit, Some(2), "{said}");
+        let named = said.starts_with("merge: standard output is open for reading alone\n");
+        assert!(named, "{said}");
+        assert_eq!(read(run, RECORD), None);
+        assert_eq!(read(run, CELL_SAMPLES), None);
+
+        let printed = at("printed");
+        let writing = std::fs::File::create_new(&printed).unwrap();
+        let (exit, said) = merge_started(run, units, &at("merged"), writing);
+        assert_eq!(exit, Some(0), "{said}");
+        let printed = std::fs::read_to_string(&printed).unwrap();
+        let mut lines = printed.lines();
+        let line = lines.find_map(|line| line.strip_prefix("RECORD ")).unwrap();
+        let record: Value = serde_json::from_str(line).unwrap();
+        let read_back = (&record["exit"], &record["refusal"]);
+        assert_eq!(read_back, (&json!(0), &Value::Null), "{record}");
+        assert_eq!(read(run, RECORD), Some(format!("{line}\n")));
+        assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
+    });
 }
 
 #[test]
