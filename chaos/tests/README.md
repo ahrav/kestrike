@@ -137,7 +137,8 @@ push that changes the Rust harness or either entry point, or a path under `chaos
 `summary.rs` under `crates/campaign-supervisor/src/`. At a tip holding this self-test,
 the hook also selects it for shared inputs: the tools crate's sources and build inputs, the files in the harness digest,
 the launcher, manifests, lockfile, Cargo configuration, toolchain file and workflow pin, the checked
-claim `chaos/READINESS.md`, and every path covered by `frozen_paths` of the pushed project.
+claim `chaos/READINESS.md`, the ledger, project, receipts and run evidence under `chaos/runs/`,
+and every path covered by `frozen_paths` of the pushed project.
 Receipt replay keeps its separate trigger under `chaos/`. In a clone without the hook, run
 `test_judges.py` by hand after such a change, as `AGENTS.md` says.
 

@@ -53,6 +53,9 @@ pub const TOOLS_TARGET: &str = "target/tools";
 pub const LAUNCHER: [&str; 2] = ["bash", "scripts/tool.sh"];
 
 const CONTRACT: &str = "chaos/ledger.json";
+const PROJECT: &str = "chaos/project.yaml";
+const RECEIPTS: &str = "chaos/receipts";
+const CLAIM: &str = "chaos/READINESS.md";
 const JUDGES: &str = "chaos/tests/test_judges.py";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
@@ -134,11 +137,11 @@ pub const ORDER: [Row; 12] = [
             "--root",
             ".",
             "--project",
-            "chaos/project.yaml",
+            PROJECT,
             "--receipts",
-            "chaos/receipts",
+            RECEIPTS,
             "--check-claim",
-            "chaos/READINESS.md",
+            CLAIM,
         ],
         held: Some(CONTRACT),
         tools_target: true,
@@ -369,7 +372,7 @@ const JUDGES_DIRS: [&str; 6] = [
 const VALIDATOR: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
 const JUDGES_FILES: [&str; 6] = [
     CONTRACT,
-    "chaos/project.yaml",
+    PROJECT,
     "chaos/approval-policy.md",
     VALIDATOR,
     "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
@@ -601,9 +604,15 @@ pub fn validator_change<S: AsRef<str>>(paths: &[S], frozen: &[Text]) -> Result<b
     if frozen.iter().any(|entry| entry.as_bytes() == b".") {
         return Ok(!paths.is_empty());
     }
+    let evidence =
+        crate::chaos_contract::receipt_files::evidence_root(std::path::Path::new(RECEIPTS));
     Ok(paths.iter().any(|path| {
         let path = path.as_ref();
-        if path == "chaos/READINESS.md" || under(&Text::from(path), frozen) {
+        if [CONTRACT, PROJECT, CLAIM].contains(&path)
+            || std::path::Path::new(path).starts_with(RECEIPTS)
+            || std::path::Path::new(path).starts_with(&evidence)
+            || under(&Text::from(path), frozen)
+        {
             return true;
         }
         let mut prefix = Some(path);

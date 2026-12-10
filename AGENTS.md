@@ -71,7 +71,8 @@ block device.
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
   A pass prints nothing and exits 0. At a tip with a contract, shared inputs are the
   tools crate's sources and build inputs and the files in the harness digest, including the launcher, manifests, lockfile,
-  Cargo configuration, toolchain file and workflow pin, the checked claim `chaos/READINESS.md`, and
+  Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked
+  claim `chaos/READINESS.md`, the receipts and their run evidence under `chaos/runs/`, and
   every path covered by `frozen_paths` in that tip's `chaos/project.yaml`. After a change to
   any shared input, run the validator where the tip holds the ledger and
   `python3 -I chaos/tests/test_judges.py` where it holds that self-test.
