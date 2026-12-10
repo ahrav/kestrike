@@ -38,8 +38,11 @@ impl Scratch {
         self.0.anchored()
     }
 
-    pub(crate) fn state(&self) -> std::path::PathBuf {
-        self.0.state()
+    pub(crate) fn with_state<T>(
+        &self,
+        write: impl FnOnce(&std::path::Path) -> T,
+    ) -> std::io::Result<T> {
+        self.0.with_state(write)
     }
 }
 
@@ -4365,7 +4368,8 @@ fn a_store_cleanup_refuses_a_state_directory_behind_a_symbolic_link_or_of_anothe
     private(&store);
     put(&store.join("watermark"), b"kept").unwrap();
     let line = "a standing owner file\n";
-    state::publish(&scratch.state(), state::OWNER, line.as_bytes()).unwrap();
+    let published = scratch.with_state(|dir| state::publish(dir, state::OWNER, line.as_bytes()));
+    published.unwrap().unwrap();
     let link = scratch.path().join("link");
     std::os::unix::fs::symlink(&dir, &link).unwrap();
     let user = std::fs::metadata("/proc/self").unwrap().uid();

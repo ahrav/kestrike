@@ -42,7 +42,6 @@ use crate::storage::{BufferArena, CpuSet, ServingAuthority};
 pub(crate) struct BuildScratch {
     path: PathBuf,
     root: std::fs::File,
-    state: std::sync::OnceLock<std::fs::File>,
     device: u64,
     inode: u64,
 }
@@ -98,7 +97,6 @@ impl BuildScratch {
         let scratch = Self {
             path,
             root,
-            state: Default::default(),
             device,
             inode,
         };
@@ -116,10 +114,10 @@ impl BuildScratch {
         within(&self.root)
     }
 
-    /// Fixture writers use the anchored `state` path so writes reach the held root's `state` directory even after another directory replaces the root path.
-    pub(crate) fn state(&self) -> PathBuf {
-        let state = || Self::directory(&within(&self.root).join("state")).unwrap();
-        within(self.state.get_or_init(state))
+    /// During `write`, the supplied path resolves to the held `state` directory on threads that share the caller's descriptor table, even if another directory replaces the root path.
+    pub(crate) fn with_state<T>(&self, write: impl FnOnce(&Path) -> T) -> std::io::Result<T> {
+        let state = Self::directory(&within(&self.root).join("state"))?;
+        Ok(write(&within(&state)))
     }
 
     /// `cleared` returns one line for each path where the walk stops, among them a directory deeper than `Walk::LEVELS` and a directory whose listing exceeds the remaining `Walk::ENTRIES` budget. The entry budget applies to the root too. The walk leaves an over-budget listing intact.
@@ -348,35 +346,90 @@ fn a_build_scratch_whose_name_holds_another_directory_empties_the_directory_it_h
         let moved = aside.path().join("moved");
         let substituted = Substituted::new(&root, &moved, other.path());
         let left = scratch.cleared();
-        let kept = root.join("sentinel").is_file();
-        assert_eq!(kept, holding, "the substitute's file");
-        let named = || std::fs::symlink_metadata(&root).map(|meta| (meta.dev(), meta.ino()));
-        let substitute = Some((other.device, other.inode));
-        assert_eq!(named().ok(), substitute, "the substitute, {holding}");
         let stays = format!(
             "{}: the name holds another entry, which stays",
             root.display()
         );
         assert_eq!(left, [stays], "the substitute, {holding}");
+        put(&moved.join("later"), b"made").unwrap();
+        let own = Some((scratch.device, scratch.inode));
+        drop(scratch);
+        let kept = root.join("sentinel").is_file();
+        assert_eq!(kept, holding, "the substitute's file");
+        let named = || std::fs::symlink_metadata(&root).map(|meta| (meta.dev(), meta.ino()));
+        let substitute = Some((other.device, other.inode));
+        assert_eq!(named().ok(), substitute, "the substitute, {holding}");
         let held = std::fs::read_dir(&moved).map(|entries| entries.count());
         assert_eq!(held.ok(), Some(0), "the entries of the held directory");
         drop(substituted);
-        let own = Some((scratch.device, scratch.inode));
         assert_eq!(named().ok(), own, "the held directory, back at its name");
-        drop(scratch);
-        assert!(absent(&root), "the fixture's name behind the drop");
+        std::fs::remove_dir(&root).unwrap();
     }
 }
 
 #[test]
 fn a_link_planted_at_state_is_refused_and_its_target_receives_no_byte() {
     let (scratch, outside) = (Scratch::new(), Scratch::new());
-    std::os::unix::fs::symlink(outside.path(), scratch.path().join("state")).unwrap();
-    let write = || Record::sample().write(&scratch.state());
-    let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write));
-    assert!(written.is_err(), "the link at the state name");
+    let link = scratch.path().join("state");
+    std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+    assert!(link.is_dir(), "premise: the link resolves");
+    let written = scratch.with_state(|dir| Record::sample().write(dir));
+    let refused = written.map_err(|error| error.raw_os_error());
+    assert_eq!(
+        refused,
+        Err(Some(libc::ENOTDIR)),
+        "the link at the state name"
+    );
     let entries = std::fs::read_dir(outside.path()).map(|entries| entries.count());
     assert_eq!(entries.ok(), Some(0), "the link's target");
+}
+
+/// The child runs this test alone, so the descriptor table the thread copies and the table `dup3` changes belong to this test's process.
+#[test]
+fn a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child",
+        std::time::Duration::from_secs(60),
+        written_on_each_side_of_a_split_descriptor_table,
+    );
+}
+
+fn written_on_each_side_of_a_split_descriptor_table() {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let written = |name: &str| {
+        let put = |dir: &Path| put(&dir.join(name), b"made").map(|()| dir.to_owned());
+        let put = scratch.with_state(put).and_then(|put| put);
+        put.map_err(|error| error.kind())
+    };
+    let unshared = || {
+        let _quiet = super::binding::spawn_quiet();
+        // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
+        let alone = unsafe { libc::unshare(libc::CLONE_FILES) } == 0;
+        alone.then(|| written("split"))
+    };
+    let Some(split) = std::thread::scope(|scope| scope.spawn(unshared).join().unwrap()) else {
+        return eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
+    };
+    let split = split.unwrap();
+    let number = split.file_name().and_then(|number| number.to_str());
+    let number: libc::c_int = number.unwrap().parse().unwrap();
+    // SAFETY: `dup3` takes its descriptors and its flag by value. The thread's table held `number`, and this function owns the descriptor `dup3` places at that number of the leader's table.
+    let leader = unsafe { libc::dup3(other.root.as_raw_fd(), number, libc::O_CLOEXEC) };
+    assert_eq!(leader, number);
+    // SAFETY: `dup3` returned `number`, an open descriptor of the leader's table, and `_leader` is the one owner of that descriptor.
+    let _leader = unsafe { std::fs::File::from_raw_fd(leader) };
+    assert_ne!(written("leader"), Ok(split), "the leader's own descriptor");
+    assert_eq!(listed(&state), ["leader", "split"], "the state child");
+    drop(scratch);
+    let named = std::fs::metadata(format!("/proc/self/fd/{number}"));
+    let named = named.map(|meta| (meta.dev(), meta.ino())).ok();
+    let kept = "the leader's descriptor of the thread's number";
+    assert_eq!(named, Some((other.device, other.inode)), "{kept}");
+    let nothing = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(other.path()), nothing, "the leader's directory");
 }
 
 #[test]
@@ -387,10 +440,12 @@ fn the_fixture_writers_on_the_anchored_path_reach_the_held_directory_and_leave_t
     let moved = aside.path().join("moved");
     let substituted = Substituted::new(&root, &moved, other.path());
     std::fs::create_dir(held.join("state")).unwrap();
-    for dir in [held.clone(), scratch.state()] {
-        Record::sample().write(&dir);
-        state::publish(&dir, state::OWNER, b"an owner file\n").unwrap();
-    }
+    let write = |dir: &Path| {
+        Record::sample().write(dir);
+        state::publish(dir, state::OWNER, b"an owner file\n").unwrap();
+    };
+    write(&held);
+    scratch.with_state(write).unwrap();
     let staging = moved.join(format!("{}.tmp", state::OWNER));
     let staged = Rc::new(Cell::new(false));
     let seen = staged.clone();
@@ -762,7 +817,7 @@ fn the_check_ahead_of_the_tenures_holds_the_mappings_file_to_the_admitted_bindin
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    mappings.write(&scratch.state());
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
@@ -797,7 +852,7 @@ fn a_stop_mark_planted_behind_the_admission_refuses_the_tenure_under_its_lock_wi
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    mappings.write(&scratch.state());
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
@@ -879,7 +934,7 @@ fn a_tenure_of_a_shape_with_no_cpu_pair_is_refused_ahead_of_the_environment() {
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    mappings.write(&scratch.state());
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
@@ -896,7 +951,7 @@ fn a_tenure_whose_owner_cpu_the_environment_refuses_ends_under_environment() {
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    mappings.write(&scratch.state());
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
@@ -1441,8 +1496,10 @@ fn a_linked_ancestor_retargeted_behind_the_admission_leaves_the_run_in_the_lock_
         let alias = links.path().join("alias");
         std::os::unix::fs::symlink(ours.path(), &alias).unwrap();
         let given = alias.join("state");
-        let (_held, _) = stored_at(&elsewhere, &other.state());
-        let (mut lock, earlier) = stored_at(&given, &ours.state());
+        let stored = other.with_state(|held| stored_at(&elsewhere, held));
+        let (_held, _) = stored.unwrap();
+        let stored = ours.with_state(|held| stored_at(&given, held));
+        let (mut lock, earlier) = stored.unwrap();
         let standing = || {
             let root = std::fs::File::open(elsewhere.join("soak-store")).ok();
             let born = root.map(|root| identity(&root).unwrap().1);
@@ -1507,7 +1564,7 @@ fn the_tenure_reads_its_stop_mark_in_the_directory_its_lock_holds() {
     std::os::unix::fs::symlink(scratch.path(), &alias).unwrap();
     let given = alias.join("state");
     let mappings = Record::sample();
-    mappings.write(&scratch.state());
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
@@ -2228,7 +2285,7 @@ fn a_release_behind_a_refused_bind_is_held_to_the_stale_record_for_a_reuse_alone
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    mappings.write(&scratch.state());
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let pair = mappings.pair();
     let _host = made_host(scratch.path(), pair.0, pair.1);
     let lock = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
