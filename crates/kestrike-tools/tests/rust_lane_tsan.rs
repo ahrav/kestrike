@@ -449,6 +449,11 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
         swaps.push((phase, "deadline 1"));
     }
     lane_copy(&root, &swaps);
+    let launcher = format!(
+        "#!/usr/bin/env bash\nset -eu\ntop=$(CDPATH= cd -P -- \"${{BASH_SOURCE[0]%/*}}/..\" && pwd -P)\nexec {} \"$top\" \"$@\"\n",
+        shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
+    );
+    new_file(&root.join("scripts/tool.sh"), launcher.as_bytes());
     for (name, text) in &options.stale {
         let path = evidence.join(name);
         let parent = path.parent().expect("a stale file lies in a directory");
@@ -1074,6 +1079,9 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
          test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.30s\n\n"
     );
     let twice = format!("{alone}{}{TSAN_MOVED_RESULT}\n", moved_passed());
+    let uncut = format!(
+        "{alone}{STORAGE_UNIT}\nrunning 1 test\ntest {TSAN_MOVED} ... ok\n\n{TSAN_MOVED_RESULT}"
+    );
     let cut_result = format!(
         "{alone}{STORAGE_UNIT}\nrunning 1 test\ntest {TSAN_MOVED} ... ok\n\ntest result: ok. 1 passed; 0 fai"
     );
@@ -1195,12 +1203,12 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
         (
             "a run that executed the control",
             fed(executed.clone()),
-            format!("the sanitized run executed {TSAN_CONTROL}"),
+            format!("the run executed {TSAN_CONTROL}"),
         ),
         (
             "a run that executed the control naming the stand-in",
             named(executed),
-            format!("the sanitized run executed {TSAN_CONTROL}"),
+            format!("the run executed {TSAN_CONTROL}"),
         ),
         (
             "a filter whose tests were all ignored",
@@ -1252,6 +1260,22 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
             },
             "reported several test results in one section of storage_unit, and one is required"
                 .to_owned(),
+        ),
+        (
+            "a run that holds a NUL byte",
+            Tsan {
+                run: Some(format!("{}\0\n", uncut)),
+                ..Tsan::default()
+            },
+            "the run holds a NUL byte".to_owned(),
+        ),
+        (
+            "a storage_unit whose last result line has no line feed behind it",
+            Tsan {
+                run: Some(uncut.trim_end_matches('\n').to_owned()),
+                ..Tsan::default()
+            },
+            unrun.clone(),
         ),
         (
             "a storage_unit whose result line is cut",

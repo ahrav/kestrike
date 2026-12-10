@@ -139,7 +139,14 @@ fn load(top: &Path) -> Result<Loaded<'_>, Error> {
 
 fn document(path: &Path) -> Result<Value, Error> {
     let text = source(path)?;
-    json::parse(&text).map_err(|error| fault(format!("{}: {}", path.display(), error.reason())))
+    json::parse_unique(&text).map_err(|error| match error {
+        json::UniqueError::Syntax(error) => {
+            fault(format!("{}: {}", path.display(), error.reason()))
+        }
+        repeated @ json::UniqueError::Repeated(..) => {
+            fault(format!("{}: {repeated}", path.display()))
+        }
+    })
 }
 
 pub(super) fn fault(words: String) -> Error {
@@ -827,6 +834,17 @@ fn loom_keys(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             continue;
         };
         let krate = krate.to_str().unwrap_or_default().to_owned();
+        if target != krate.replace('-', "_") {
+            problems.push(text!(
+                "loom module ",
+                module,
+                "'s target ",
+                target,
+                " is another target than the library's of crate ",
+                krate.as_str(),
+                ", which the Loom lane runs alone"
+            ));
+        }
         if !held.contains_key(&krate) {
             held.insert(krate.clone(), names_of(loaded.top, &krate)?);
         }
@@ -1113,22 +1131,16 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets",
         ));
     }
-    let mut kestrike = names(declared, &["ordinary", "kestrike", "ignored", "kestrike"]);
-    kestrike.extend(
-        rows(loaded)
-            .into_iter()
-            .filter(|(cfg, target, ..)| *cfg == "asan" && *target == "kestrike")
-            .map(|(_, _, id, _)| id.to_owned()),
-    );
-    let search = names(declared, &["ordinary", "kestrike", "ignored", "net_unit"]);
     let mut ignored = crate::json::Object::new();
-    for (target, tests) in [
-        ("spdk_sys", Vec::new()),
-        ("kestrike", kestrike),
-        ("net_unit", search),
-        ("failover_unit", Vec::new()),
-        ("storage_unit", Vec::new()),
-    ] {
+    ignored.insert("spdk_sys", strings_value(&[]));
+    for target in ["kestrike", "net_unit", "failover_unit", "storage_unit"] {
+        let mut tests = names(declared, &["ordinary", "kestrike", "ignored", target]);
+        tests.extend(
+            rows(loaded)
+                .into_iter()
+                .filter(|(cfg, of, ..)| *cfg == "asan" && *of == target)
+                .map(|(_, _, id, _)| id.to_owned()),
+        );
         let tests: Vec<&str> = tests.iter().map(String::as_str).collect();
         ignored.insert(target, strings_value(&tests));
     }
@@ -1357,6 +1369,72 @@ fn outer(text: &str, entries: &[(usize, &Entry)], mut end: usize) -> Vec<String>
     }
 }
 
+fn spelled(tokens: &Tokens, text: &str, group: usize) -> String {
+    let all = tokens.entries();
+    let end = all[group].range().end;
+    let mut pieces = Vec::new();
+    for entry in all[group + 1..]
+        .iter()
+        .take_while(|entry| entry.range().start < end)
+    {
+        match entry.kind() {
+            Token::Group { open, close, .. } => {
+                pieces.push((*open, &text[*open..open + 1]));
+                pieces.push((*close, &text[*close..close + 1]));
+            }
+            _ => pieces.push((entry.range().start, &text[entry.range()])),
+        }
+    }
+    pieces.sort_by_key(|(at, _)| *at);
+    pieces.into_iter().map(|(_, piece)| piece).collect()
+}
+
+fn declared(path: &Path, text: &str) -> Result<Vec<(String, Vec<String>)>, Error> {
+    let tokens = rust_tokens::read(text).map_err(|refusal| {
+        fault(format!(
+            "{}: line {}: {}",
+            path.display(),
+            refusal.line(),
+            refusal.reason()
+        ))
+    })?;
+    let entries = siblings(&tokens, None);
+    let is = |place: usize, expected: &str| {
+        entries
+            .get(place)
+            .is_some_and(|(_, entry)| word(text, entry) == expected)
+    };
+    let mut found = Vec::new();
+    for place in 0..entries.len() {
+        if is(place, "mod")
+            && let Some((_, name)) = entries.get(place + 1)
+            && matches!(name.kind(), Token::Ident { .. })
+        {
+            let visible = if place >= 2
+                && is(place - 2, "pub")
+                && bracketed(&entries, place - 1, Bracket::Parenthesis).is_some()
+            {
+                place - 2
+            } else if place >= 1 && is(place - 1, "pub") {
+                place - 1
+            } else {
+                place
+            };
+            found.push((word(text, name).to_owned(), outer(text, &entries, visible)));
+        }
+    }
+    Ok(found)
+}
+
+const KEEPER_MODULES: [&str; 6] = [
+    "cfg(all(test,target_os=\"linux\",target_pointer_width=\"64\"))",
+    "cfg(all(test,not(loom),target_os=\"linux\",target_pointer_width=\"64\"))",
+    "cfg(all(test,loom,target_os=\"linux\",target_pointer_width=\"64\"))",
+    "cfg(all(test,loom))",
+    "cfg(all(target_os=\"linux\",target_pointer_width=\"64\"))",
+    "cfg(all(test,target_arch=\"aarch64\",target_os=\"linux\",not(miri),not(loom)))",
+];
+
 fn inner_cfg(text: &str, entries: &[(usize, &Entry)]) -> bool {
     (0..entries.len()).any(|place| {
         word(text, entries[place].1) == "#"
@@ -1407,8 +1485,9 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
             if is(place, "macro_rules")
                 && is(place + 1, "!")
                 && (raw || is(place + 2, "unit_test"))
-                && let Some((_, body)) = entries.get(place + 3)
-                && let Token::Group { open, close, .. } = body.kind()
+                && let Some((body, _)) = entries
+                    .get(place + 3)
+                    .filter(|(_, body)| matches!(body.kind(), Token::Group { .. }))
             {
                 let attributes = outer(text, &entries, place);
                 let bare = attributes.is_empty();
@@ -1429,7 +1508,7 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
                     form,
                     after_module,
                     after_test,
-                    rules: text[open + 1..*close].split_whitespace().collect(),
+                    rules: spelled(&tokens, text, *body),
                 });
             } else if is(place, "mod")
                 && let Some((_, name)) = entries.get(place + 1)
@@ -1605,6 +1684,15 @@ impl Routing {
     fn builds(&self, name: &Text) -> bool {
         name.starts_with(&self.module) && !self.library.iter().any(|kept| name.starts_with(kept))
     }
+
+    fn library_lacks(&self, module: &Text) -> bool {
+        let below = text!(module, "::");
+        below.starts_with(&self.module)
+            && !self
+                .library
+                .iter()
+                .any(|kept| kept.starts_with(&below) || below.starts_with(kept))
+    }
 }
 
 impl Split {
@@ -1639,7 +1727,8 @@ impl Split {
     ) -> Result<Result<Routing, Text>, Error> {
         let directory = loaded.top.join("crates/kestrike/src").join(self.module);
         let root = directory.join("mod.rs");
-        let definitions = unit_tests(&root, &rust_source(&root)?)?;
+        let text = rust_source(&root)?;
+        let definitions = unit_tests(&root, &text)?;
         let marker = match &definitions[..] {
             [] => return Ok(Err(self.unmarked())),
             [marker] => marker,
@@ -1669,6 +1758,21 @@ impl Split {
         }
         if marker.after_test {
             problems.push(self.misplaced(" stands behind a test of its module"));
+        }
+        for (name, attributes) in declared(&root, &text)? {
+            let keeper = self
+                .library
+                .iter()
+                .any(|(file, _)| file.strip_suffix(".rs") == Some(name.as_str()));
+            let read = matches!(&attributes[..], [one] if KEEPER_MODULES.contains(&one.as_str()));
+            if keeper && !read {
+                problems.push(text!(
+                    self.root(),
+                    " declares the keeper ",
+                    name,
+                    " under attributes outside the forms this check reads"
+                ));
+            }
         }
         let own = own_unit_tests(&directory)?;
         let files: Vec<&str> = own.iter().map(|(file, _)| file.as_str()).collect();
@@ -1713,8 +1817,13 @@ impl Split {
                     " hands its tests to another macro than library_unit_test!",
                 ));
             }
+            let own = file
+                .strip_suffix(".rs")
+                .unwrap_or(file)
+                .trim_end_matches("/mod")
+                .replace('/', "::");
             if let Some(name) = &item.module
-                && !prefix.ends_with(&format!("::{name}::"))
+                && *prefix != format!("{module}::{own}::{name}::")
             {
                 problems.push(of_file(
                     " stands in another module than the one whose tests it keeps",
@@ -1937,7 +2046,6 @@ fn library_named(loaded: &Loaded) -> BTreeSet<Text> {
 fn loom_named(loaded: &Loaded) -> BTreeSet<Text> {
     entries(&loaded.committed, &["loom"])
         .into_iter()
-        .filter(|(_, entry)| at(entry, &["target"]).and_then(string).as_deref() == Some("kestrike"))
         .flat_map(|(_, entry)| text_list(at(entry, &["tests"])))
         .collect()
 }
@@ -2004,6 +2112,9 @@ fn hardware_cases(top: &Path) -> Result<(Vec<Text>, Vec<Text>), Error> {
                 problems.push(text!(of_role(), " holds no list of cases"));
                 continue;
             };
+            if listed.is_empty() {
+                problems.push(text!(of_role(), " holds an empty list of cases"));
+            }
             for case in listed {
                 match at(case, &["id"]) {
                     Some(Value::String(id)) => cases.push(id.clone()),
@@ -2045,6 +2156,28 @@ static STORAGE_TEST: LazyLock<Regex> = LazyLock::new(|| {
         r"(?:^|[^:\p{{L}}\p{{N}}_])(storage::{WORD}+(?:::{WORD}+)+)"
     ))
 });
+
+fn keeper_test(top: &Path, caller: &Text) -> Result<bool, Error> {
+    let Some(caller) = caller.to_str() else {
+        return Ok(false);
+    };
+    let Some((file, prefix)) = STORAGE_LIBRARY
+        .iter()
+        .find(|(_, prefix)| caller.starts_with(prefix))
+    else {
+        return Ok(false);
+    };
+    let name = &caller[prefix.len()..];
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return Ok(false);
+    }
+    let text = rust_source(&top.join("crates/kestrike/src/storage").join(file))?;
+    Ok(compiled(&format!(r"\bfn {name}{SPACE}*\(")).is_match(&text))
+}
 
 fn script_names(top: &Path) -> Result<Vec<Text>, Error> {
     let found = |text: &str| -> Vec<Text> {
@@ -2125,13 +2258,13 @@ fn ordering_tests(record: &Value) -> Option<Vec<Text>> {
                 let Value::Object(entry) = entry else {
                     return None;
                 };
-                match entry.get("test") {
-                    None => {}
-                    Some(Value::String(test)) => tests.push(test.clone()),
-                    Some(_) => return None,
-                }
-                if let Some(listed) = entry.get("tests") {
-                    tests.extend(texts(Some(listed))?);
+                if disposition == "twin" {
+                    match entry.get("test") {
+                        Some(Value::String(test)) => tests.push(test.clone()),
+                        _ => return None,
+                    }
+                } else {
+                    tests.extend(texts(entry.get("tests"))?);
                 }
             }
         }
@@ -2149,18 +2282,23 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let inventory = &loaded.committed;
     let mut named = library_named(loaded);
     let mut shapes = Vec::new();
-    let mut elsewhere = Vec::new();
-    for (model, entry) in entries(inventory, &["loom"]) {
-        let tests = text_list(at(entry, &["tests"]));
-        match at(entry, &["target"]).and_then(string) {
-            Some(target) if target == "kestrike" => named.extend(tests),
-            target => elsewhere.push((model, target, tests)),
-        }
+    for (_, entry) in entries(inventory, &["loom"]) {
+        named.extend(text_list(at(entry, &["tests"])));
     }
     named.extend(text_list(at(inventory, &["miri", "tests"])));
     match at(inventory, &["miri", "controls"]) {
         Some(Value::Array(controls)) => {
+            if controls.is_empty() {
+                shapes.push(Text::from(
+                    "miri in scripts/test-inventory.json holds an empty list of controls",
+                ));
+            }
             for control in controls {
+                if !matches!(at(control, &["diagnostic"]), Some(Value::String(_))) {
+                    shapes.push(Text::from(
+                        "a control of miri in scripts/test-inventory.json names a diagnostic that is no text",
+                    ));
+                }
                 match at(control, &["test"]) {
                     Some(Value::String(test)) => {
                         named.insert(test.clone());
@@ -2180,7 +2318,19 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     named.extend(cases);
     shapes.extend(misshaped);
     match texts(at(&document(&loaded.top.join(BARRIERS))?, &["callers"])) {
-        Some(callers) => named.extend(callers),
+        Some(callers) => {
+            for caller in &callers {
+                if !keeper_test(loaded.top, caller)? {
+                    shapes.push(text!(
+                        BARRIERS,
+                        " names the caller ",
+                        caller.repr(),
+                        ", which is no test of a module that keeps its tests in the library's target"
+                    ));
+                }
+            }
+            named.extend(callers);
+        }
         None => shapes.push(text!(BARRIERS, " holds no list of callers that are text")),
     }
     match ordering_tests(&document(&loaded.top.join(ORDERINGS))?) {
@@ -2196,21 +2346,6 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         Err(problem) => return Ok(vec![problem]),
     };
     let mut problems = Vec::new();
-    for (model, target, tests) in &elsewhere {
-        if tests.iter().any(|test| test.starts_with(&routing.module)) {
-            let declared = match target {
-                Some(target) => text!("the target ", target.as_str()),
-                None => Text::from("no target"),
-            };
-            problems.push(text!(
-                "the loom entry ",
-                *model,
-                " of scripts/test-inventory.json names ",
-                declared,
-                "; the Loom lane runs the library's target alone"
-            ));
-        }
-    }
     for key in loaded.registry.rows().iter().map(|row| row.key()) {
         if key.cfg != "ordinary" && key.target == "kestrike" && routing.builds(&key.id) {
             problems.push(text!(
@@ -2275,7 +2410,12 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             inventory
         };
         for name in text_list(at(holder, path)) {
-            if routing.builds(&text!(name, "::")) {
+            let moved = if path.last() == Some(&"modules") {
+                routing.library_lacks(&name)
+            } else {
+                routing.builds(&text!(name, "::"))
+            };
+            if moved {
                 problems.push(text!(
                     list,
                     " in scripts/test-inventory.json name ",
@@ -2351,13 +2491,28 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     }
     let mut net = false;
     for path in &records {
-        let plant = document(path)?;
         let name = path
             .parent()
             .and_then(Path::file_name)
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        let plant = match json::parse_unique(&source(path)?) {
+            Ok(plant) => plant,
+            Err(json::UniqueError::Repeated(member, _)) => {
+                problems.push(text!(
+                    "the plant ",
+                    name,
+                    " holds the member ",
+                    member,
+                    " twice"
+                ));
+                continue;
+            }
+            Err(json::UniqueError::Syntax(error)) => {
+                return Err(fault(format!("{}: {}", path.display(), error.reason())));
+            }
+        };
         let (Value::Object(_), Some(proof)) = (&plant, at(&plant, &["proof"]).and_then(string))
         else {
             problems.push(text!("the plant ", name, " holds no proof"));

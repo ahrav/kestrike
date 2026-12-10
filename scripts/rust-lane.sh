@@ -1055,32 +1055,7 @@ TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_gua
 # The production gate under the control's contention workload; its passing
 # line ties the control's report to the control's Relaxed take.
 TSAN_POSITIVE=storage::gate::tests::contending_takers_and_waiters_never_overlap_and_see_each_other
-# The executables the selection runs, each as its name and the pattern of the words between `Running` and the
-# path on Cargo's status line: the library's test executable and `storage_unit`'s. The step reads each one's
-# result from its own section of the run, from its status line to the next, so one executable's passed tests
-# are no evidence that the other ran any.
-TSAN_EXECUTABLES=(
-  'kestrike unittests src\/lib\.rs'
-  'storage_unit src\/storage_unit\.rs'
-)
-TSAN_PASSED='^test result: ok\. [1-9][0-9]* passed; 0 failed; [0-9]+ ignored; [0-9]+ measured; [0-9]+ filtered out; finished in [0-9]+\.[0-9]+s$'
-TSAN_SCAN='
-  function ended() {
-    if (!inside) return
-    sections++
-    if (lines > 1) several = 1
-    else if (lines == 0 || result !~ ENVIRON["PASSED"]) unpassed = 1
-    else printf "%s %s; ", ENVIRON["NAME"], result
-  }
-  /^ *(Running|Doc-tests) / {
-    ended()
-    inside = ($0 ~ ("^ *Running " ENVIRON["EXECUTABLE"] " \\("))
-    lines = 0
-    result = ""
-    next
-  }
-  inside && /^test result:/ { lines++; result = $0 }
-  END { ended(); exit several ? 4 : (unpassed || !sections) ? 3 : 0 }'
+TSAN_EXECUTABLES=(--lib --test storage_unit)
 TSAN_RACE="ThreadSanitizer: data race"
 TSAN_FRAME=storage::gate::tests::contend
 TSAN_ACCESS="^SUMMARY: $TSAN_RACE .*/storage/gate\.rs:[0-9]+:[0-9]+ "
@@ -1108,7 +1083,7 @@ TSAN_CONTROL_MINUTES=3
 # appends to the step summary.
 tsan() {
   local symbolizer version filter listed passed exe code found reports report run_reports control_reports
-  local executable
+  local verdict kind name rest results='' exes=()
   run_reports=$EVIDENCE/tsan-run control_reports=$EVIDENCE/tsan-control
   rm -rf -- "$run_reports" "$control_reports"
   rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,build,list,run,exit,control,controls,failure}.txt
@@ -1134,7 +1109,7 @@ tsan() {
   printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; TSAN_OPTIONS=$TSAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
   local sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$TSAN_TARGET" -p kestrike)
-  local build=("${sanitized[@]}" --lib --test storage_unit)
+  local build=("${sanitized[@]}" "${TSAN_EXECUTABLES[@]}")
   local run=("${build[@]}" -- "${TSAN_FILTERS[@]}" --skip "$TSAN_CONTROL")
   { printf '%q ' env -u CARGO_ENCODED_RUSTFLAGS CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
       CARGO_TERM_COLOR=never CARGO_TERM_QUIET=false CARGO_TERM_VERBOSE=false \
@@ -1157,32 +1132,20 @@ tsan() {
     || fail "the sanitized run reached its ${TSAN_RUN_MINUTES}-minute deadline${reports:+ after writing reports$reports}; see run.txt${reports:+ and tsan-run/}"
   [ -z "$reports" ] || fail "the sanitized run wrote reports$reports; see tsan-run/"
   [ "$code" -eq 0 ] || fail "the sanitized run exited $code; see run.txt"
-  for executable in "${TSAN_EXECUTABLES[@]}"; do
-    code=0
-    NAME=${executable%% *} EXECUTABLE=${executable#* } PASSED=$TSAN_PASSED \
-      awk "$TSAN_SCAN" "$EVIDENCE/run.txt" > /dev/null || code=$?
-    [ "$code" -ne 4 ] \
-      || fail "the sanitized run reported several test results in one section of ${executable%% *}, and one is required; see run.txt"
-    [ "$code" -eq 0 ] || fail "the sanitized run reported no passing test result of ${executable%% *}; see run.txt"
-  done
-  grep -qxF "test $TSAN_POSITIVE ... ok" "$EVIDENCE/run.txt" \
-    || fail "the sanitized run holds no passing line for $TSAN_POSITIVE"
-  ! grep -qF "$TSAN_CONTROL" "$EVIDENCE/run.txt" || fail "the sanitized run executed $TSAN_CONTROL"
-  for filter in "${TSAN_FILTERS[@]}"; do
-    passed=$(grep -c -- "^test ${filter}.* \.\.\. ok$" "$EVIDENCE/run.txt" || true)
-    [ "$passed" -gt 0 ] || fail "the sanitized run passed no test that starts with the filter $filter"
-    summary "- ThreadSanitizer filter $filter passed $passed tests"
-  done
-  exe=$(sed -n 's/^ *Running unittests src\/lib\.rs (\(.*\))$/\1/p' "$EVIDENCE/run.txt")
-  # Two Running lines make a two-line path, which -x refuses.
-  [ -n "$exe" ] && [ -x "$exe" ] || fail "the sanitized run names no one library-test executable"
-  {
-    printf -- '- ThreadSanitizer run: '
-    for executable in "${TSAN_EXECUTABLES[@]}"; do
-      NAME=${executable%% *} EXECUTABLE=${executable#* } PASSED=$TSAN_PASSED awk "$TSAN_SCAN" "$EVIDENCE/run.txt"
-    done
-    printf 'no report.\n'
-  } >> "$GITHUB_STEP_SUMMARY"
+  verdict=$(bash scripts/tool.sh select-tests sections --output "$EVIDENCE/run.txt" \
+    "${TSAN_EXECUTABLES[@]}" --positive "$TSAN_POSITIVE" --skipped "$TSAN_CONTROL" \
+    "${TSAN_FILTERS[@]/#/--filter=}" 2>&1) \
+    || fail "the scan refused the sanitized run: $verdict; see run.txt"
+  while read -r kind name rest; do
+    case $kind in
+      result) results+="$name $rest; " ;;
+      library) exes+=("$name${rest:+ $rest}") ;;
+      filter) summary "- ThreadSanitizer filter $name passed $rest tests" ;;
+    esac
+  done <<< "$verdict"
+  [ "${#exes[@]}" -eq 1 ] && [ -x "${exes[0]}" ] || fail "the sanitized run names no one library-test executable"
+  exe=${exes[0]}
+  summary "- ThreadSanitizer run: ${results}no report."
   local control=("$exe" --exact "$TSAN_CONTROL")
   { printf '%q ' env "TSAN_OPTIONS=$control_options" "${control[@]}"; printf '\n'; } >> "$EVIDENCE/replay.txt"
   code=0

@@ -1324,11 +1324,16 @@ The step holds two rules:
   and passes only
   with no failed test, a passed test for each filter, the production gate's
   contention test among them, a passing result of at least one test from
-  each of the two executables, and no report file. The step reads an
-  executable's result from that executable's own section of the run, from
-  its `Running` line to the next, so the library's passed tests of
-  `storage` do not stand in for a `storage_unit` that ran none. An ignored
-  test stays ignored and does not run.
+  each of the two executables, and no report file.
+  `bash scripts/tool.sh select-tests sections` judges the whole run: it
+  takes the step's selection, `--lib --test storage_unit`, reads each
+  executable's result from that executable's own sections of the run, each
+  from its `Running` line to the next `Running` or `Doc-tests` line, and
+  requires exactly one complete passing result line in each, so the
+  library's passed tests of `storage` do not stand in for a `storage_unit`
+  that ran none. The same scan holds the gate's passing line, the absent
+  control and each filter's passed test. An ignored test stays ignored and
+  does not run.
 - The planted race, `storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter`,
   runs alone in the library's executable and must report `ThreadSanitizer: data race`
   with a frame in `storage::gate::tests::contend` and a data-race summary line

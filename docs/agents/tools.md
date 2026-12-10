@@ -1662,6 +1662,16 @@ controls from `verification/obligations.json`.
   row and the workflow's step run it. It runs no case of the selector library: after a change under
   `crates/kestrike-tools/src/selector/` or to the inventory, also run
   `cargo test -p kestrike-tools --lib -- selector::`.
+- `sections --output FILE [--lib] [--test NAME] [--positive ID] [--skipped TEXT] [--filter PREFIX]`, with
+  `--test` and `--filter` given once for each name, judges a libtest run by the sections of the executables
+  that Cargo selection builds: the library's, by its line `Running unittests src/lib.rs (...)`, and each
+  NAME's, by the target its `Running` line names. It refuses a run that holds a NUL byte. It exits 0 where
+  each executable has a section, each section holds exactly one complete passing result line with a count
+  above zero and its line feed, ID has a passing line, TEXT occurs nowhere in the run and each PREFIX
+  starts a passed test. It then prints one line `result NAME LINE` a section, one line `library PATH` for
+  each section of the library and one line `filter PREFIX COUNT` a filter; every other run is exit 2 with
+  one line `select-tests: <words>`. The ThreadSanitizer step of `scripts/rust-lane.sh` judges its run with
+  it and gives it the step's own selection, `TSAN_EXECUTABLES`.
 - `samples` prints each qualified test row's sample lines by row id; with `--lane LANE` it prints that
   lane's sample run, of its selection or of each test `--ran` names. A writer who adds or changes a
   qualified row edits its lines in `crates/kestrike-tools/src/selector/samples.json`.
