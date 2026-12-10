@@ -290,8 +290,7 @@ fn named_model_and_registry_opens_reject_unusable_entries() {
         );
         return;
     }
-    let scratch = Scratch::new("links-unusable");
-    let root = &scratch.0;
+    let root = &Scratch::new("links-unusable").0;
     let model = std::path::Path::new("Model.tla");
     let path = root.join(model);
     std::os::unix::fs::symlink(root.with_extension("outside"), &path).unwrap();
