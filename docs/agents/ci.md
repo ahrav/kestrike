@@ -1781,7 +1781,7 @@ whose receipt names the judged revision through the tool `verify-receipts` of th
 campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
 receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`. `judge` checks the
 manifest's registry rows in its own process, through `registry_rows` of
-`crates/kestrike-tools/src/hardware_host/registry.rs` and the loaders of
+`crates/kestrike-tools/src/hardware_lane/registry.rs` and the loaders of
 `crates/kestrike-tools/src/selector/`, at the first judgment that reaches the manifest, and keeps a
 manifest the check admits; behind a
 refusal or a fault of that check the next judgment that reaches the manifest runs the check again.
