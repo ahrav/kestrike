@@ -123,7 +123,7 @@ use std::path::PathBuf;
 pub use self::dir::Dir;
 pub use self::error::{Error, Refusal, Unreadable};
 pub(crate) use self::evidence::retained_entries;
-pub use self::file::{Identity, Opened};
+pub use self::file::{Held, Identity, Opened};
 pub use self::holders::Holder;
 pub(crate) use self::host::HardwareCustody;
 pub use self::host::PrivateDir;

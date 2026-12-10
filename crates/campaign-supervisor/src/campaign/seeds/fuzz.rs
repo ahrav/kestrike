@@ -1309,11 +1309,12 @@ pub(in crate::campaign) fn fuzz(plan: &Plan) -> Result<Value, Error> {
     let (build, provenance) = (archive.pins().build, archive.record().provenance.clone());
     let approved = archive.verify().map_err(invalid)?;
     let template = approved.command();
-    // The worker starts from the archive's canonical path, which reaches
-    // the merge's shell line.
-    accepted(&plan.root, Path::new(template.get_program()))?;
+    // The worker reads the archive's canonical path as its own, and that
+    // path reaches the merge's shell line.
+    let executable = approved.executable();
+    accepted(&plan.root, &executable)?;
     let root = crate::store::canonical_host(&plan.root).map_err(held)?;
-    if Path::new(template.get_program()).starts_with(root) {
+    if executable.starts_with(root) {
         return Err(Error::Rejected(
             "the archive lies inside the fuzz root".into(),
         ));

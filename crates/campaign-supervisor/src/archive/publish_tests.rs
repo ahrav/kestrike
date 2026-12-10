@@ -6,6 +6,7 @@
 use std::fs::{self, File, FileTimes};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use super::verify::resolves_into;
 use super::{Archive, Built, Error, Invalid, Unfinished, publish};
@@ -212,7 +213,9 @@ fn a_published_record_names_every_file_and_the_archive_verifies() {
     let approved = archive.verify().expect("it verifies");
     let canonical = output.canonicalize().expect("it resolves");
     let mut command = approved.command();
-    assert_eq!(command.get_program(), canonical.join("worker"));
+    assert_eq!(approved.executable(), canonical.join("worker"));
+    let held = fs::canonicalize(command.get_program()).expect("the program resolves");
+    assert_eq!(held, canonical.join("worker"), "the held executable");
     let envs: Vec<_> = command.get_envs().collect();
     let library_path = canonical.join("lib");
     assert!(envs.contains(&("LD_LIBRARY_PATH".as_ref(), Some(library_path.as_os_str()))));
@@ -636,6 +639,54 @@ fn an_archive_swapped_during_a_use_and_restored_fails_the_finish() {
         matches!(refused, Err(Unfinished(Invalid::Changed))),
         "{refused:?}"
     );
+}
+
+/// The approved command starts the executable the verification read. When
+/// another executable takes the worker's name behind the verification, the
+/// command still starts the verified file, and so does a process that the
+/// test starts and that then starts the command's program, as a gate
+/// does. The check after the use refuses a substitute that stays by its
+/// digest. A worker moved back to its name passes its digest again, and
+/// its identity differs only when the filesystem's clock ticked between
+/// the verification and the move, so that check passes or reports a
+/// change.
+#[test]
+fn a_worker_replaced_behind_its_verification_starts_as_the_verified_file() {
+    let _processes = processes();
+    let case = Case::new();
+    let output = published(&case);
+    let (worker, aside) = (output.join("worker"), case.root.join("aside"));
+    let mut archive = Archive::load(&output).expect("it loads");
+    for restored in [false, true] {
+        let approved = archive.verify().expect("it verifies");
+        fs::rename(&worker, &aside).expect("the verified worker moves aside");
+        fs::copy("/usr/bin/false", &worker).expect("another executable takes its name");
+        let named = Command::new(&worker)
+            .status()
+            .expect("the substitute starts");
+        assert!(!named.success(), "premise: the substitute fails, {named}");
+        let ran = approved.command().status().expect("the command starts");
+        assert!(ran.success(), "the command ran the substitute: {ran}");
+        let behind = Command::new("/bin/sh")
+            .args(["-c", "exec \"$0\""])
+            .arg(approved.command().get_program())
+            .status()
+            .expect("the shell starts");
+        assert!(behind.success(), "a start behind another process: {behind}");
+        if restored {
+            fs::rename(&aside, &worker).expect("the verified worker moves back");
+        }
+        let finished = approved.finish();
+        let expected = match &finished {
+            Ok(()) | Err(Unfinished(Invalid::Changed)) => restored,
+            Err(Unfinished(Invalid::Digest(entry))) => !restored && entry == "worker",
+            _ => false,
+        };
+        assert!(expected, "restored: {restored}, {finished:?}");
+        if !restored {
+            fs::rename(&aside, &worker).expect("the verified worker moves back");
+        }
+    }
 }
 
 /// A library altered after the build record's publication and before the

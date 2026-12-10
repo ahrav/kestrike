@@ -226,6 +226,15 @@ pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     result(unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) })
 }
 
+/// Clears the close-on-exec flag of `file`'s descriptor, so the descriptor
+/// stays open, at the same number, across an `exec` in this process and in
+/// a process that inherits it.
+pub(crate) fn inheritable(file: &impl AsRawFd) -> io::Result<()> {
+    // SAFETY: F_SETFD takes integer flags and touches no memory, and the
+    // descriptor reference remains borrowed throughout the call.
+    result(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) })
+}
+
 /// Renames `from` in `from_dir` to `to` in `to_dir`. With `noreplace`, an
 /// existing `to` fails the rename with `EEXIST` and stays as it was.
 pub(crate) fn rename(

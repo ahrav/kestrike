@@ -396,6 +396,90 @@ fn every_verification_reads_the_files_and_refuses_a_changed_interpreter() {
     assert!(!rewrite.rerun, "the rewritten interpreter does not run");
 }
 
+/// Verifies `archive` with `act` run at the verification's last read. That
+/// read ends the interpreter's digest, so `act` falls behind the digests
+/// of the executable and the interpreter and ahead of the listing.
+fn verified_with_at_the_last_read(
+    archive: &mut Archive,
+    act: impl FnOnce() + 'static,
+) -> Result<(), Invalid> {
+    let (first, reached) = traced(|| archive.verify().map(drop));
+    first.expect("it verifies");
+    let last = reached
+        .iter()
+        .rposition(|&step| step == Step::Read)
+        .expect("it reads");
+    let (mut index, mut act) = (0, Some(act));
+    observed(
+        move |_| {
+            if index == last {
+                act.take().expect("the last read is reached once")();
+            }
+            index += 1;
+        },
+        || archive.verify().map(drop),
+    )
+}
+
+/// The listing starts the interpreter the verification read. When another
+/// file takes the interpreter's name behind its digest, the listing runs
+/// the file that was read and the substitute never runs. The verification
+/// then refuses the changed entry.
+#[test]
+fn an_interpreter_replaced_behind_its_digest_does_not_run() {
+    let _processes = processes();
+    let case = Case::new();
+    let (read, substituted) = (case.root.join("read"), case.root.join("substituted"));
+    let script = format!("#!/bin/sh\n{}\nexit 0\n", count(&read));
+    let (loader, worker) = scripted_worker(&case, &script);
+    let output = case.root.join("archive");
+    publish(&output, &built_from(&worker)).expect("it publishes");
+    let mut archive = Archive::load(&output).expect("it loads");
+    let substitute = case.root.join("substitute");
+    let script = format!("#!/bin/sh\n{}\nexit 0\n", count(&substituted));
+    fs::write(&substitute, script).expect("it is written");
+    fs::set_permissions(&substitute, fs::Permissions::from_mode(0o700)).expect("it is chmodded");
+    let before = runs(&read);
+    let refused = verified_with_at_the_last_read(&mut archive, move || {
+        fs::rename(&substitute, &loader).expect("the substitute takes the name");
+    });
+    assert_eq!(runs(&substituted), 0, "the listing ran the substitute");
+    assert_eq!(runs(&read), before + 2, "the interpreter that was read");
+    assert!(matches!(refused, Err(Invalid::Changed)), "{refused:?}");
+}
+
+/// The listing lists the executable the verification read. When another
+/// executable takes the worker's name behind its digest, the interpreter
+/// is given the file that was read, and the verification then refuses the
+/// changed entry. The test interpreter counts each listing of a file
+/// whose bytes differ from the published executable's.
+#[test]
+fn an_executable_replaced_behind_its_digest_is_not_listed() {
+    let _processes = processes();
+    let case = Case::new();
+    let (kept, other) = (case.root.join("kept"), case.root.join("other"));
+    let script = format!(
+        "#!/bin/sh\ncmp -s \"$2\" {kept:?} || {}\nexit 0\n",
+        count(&other)
+    );
+    let (_, worker) = scripted_worker(&case, &script);
+    fs::copy(&worker, &kept).expect("the executable is copied");
+    let output = case.root.join("archive");
+    publish(&output, &built_from(&worker)).expect("it publishes");
+    let mut archive = Archive::load(&output).expect("it loads");
+    let substitute = case.root.join("substitute");
+    let mut bytes = fs::read(&kept).expect("it reads");
+    bytes.push(0);
+    fs::write(&substitute, bytes).expect("it is written");
+    fs::set_permissions(&substitute, fs::Permissions::from_mode(0o500)).expect("it is chmodded");
+    let archived = output.join("worker");
+    let refused = verified_with_at_the_last_read(&mut archive, move || {
+        fs::rename(&substitute, &archived).expect("the substitute takes the name");
+    });
+    assert_eq!(runs(&other), 0, "the listing read another executable");
+    assert!(matches!(refused, Err(Invalid::Changed)), "{refused:?}");
+}
+
 /// `count` returns a shell line that appends one byte to `marker`, so
 /// `marker`'s length counts the interpreter's runs.
 fn count(marker: &Path) -> String {

@@ -38,6 +38,11 @@
 //! use of an archive reads only the archive and the host interpreter and
 //! never builds. [`Archive::verify`] runs before each use and
 //! [`Approved::finish`] after it; a failed finish is [`Unfinished`].
+//! A use starts the executable through the descriptor its verification
+//! read the executable's digest through, so the program of
+//! [`Approved::command`] is that descriptor's path, `/proc/self/fd/<n>`,
+//! and the processes a use starts inherit the descriptor, and the
+//! interpreter's, read-only.
 //!
 //! # SIGCHLD
 //!

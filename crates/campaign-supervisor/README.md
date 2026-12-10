@@ -583,6 +583,15 @@ command: the `sweep` process's variables except every `LD_*` variable and
 `LD_LIBRARY_PATH`. `sweep` adds three glibc allocator settings,
 `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` and `MALLOC_TOP_PAD_`.
 
+`sweep`, `fuzz` and the `sim` commands start the worker through the
+descriptor the archive's verification read the executable's digest through,
+so the worker that runs is the file whose bytes matched the build record
+even when another file has taken its name since. A worker's command line
+therefore begins with `/proc/self/fd/<n>` and `ps` shows `<n>` as its
+process name; `/proc/<pid>/exe` names the archive's `worker`. The worker and
+the processes it starts inherit that descriptor and the interpreter's, both
+read-only.
+
 ### Histories in a sweep
 
 A scripted history is a profile of class `history`: a script that drives

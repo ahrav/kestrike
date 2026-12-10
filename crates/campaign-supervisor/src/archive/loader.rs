@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -19,33 +20,41 @@ use super::{Invalid, LIBRARY_BOUND};
 /// milliseconds.
 const DEADLINE: Duration = Duration::from_secs(60);
 
-/// The libraries `loader` resolves for `executable`, by name, each with the
-/// path the loader found it at. `library_path` is the loader's library
-/// search path, `LD_LIBRARY_PATH`; `None` lists under no search path of
-/// the caller's.
+/// The libraries the interpreter resolves for `executable`, by name, each
+/// with the path the interpreter found it at. The interpreter is the file
+/// at `start`, and its `argv[0]` is `loader`, the path `executable`
+/// requests it by. An interpreter prints `argv[0]` as its own name in its
+/// listing, so the listing of one started at another path reads as that
+/// of one started at `loader`. `library_path` is its library search path,
+/// `LD_LIBRARY_PATH`; `None` lists under no search path of the caller's.
 ///
 /// # Errors
 ///
-/// [`Invalid::Io`] when the loader cannot run or its listing passes its
-/// deadline, [`Invalid::Unreadable`] when `/etc/ld.so.preload` cannot be
-/// read, and [`Invalid::Resolution`] for an active system preload, a
+/// [`Invalid::Io`] when the interpreter cannot run or its listing passes
+/// its deadline, [`Invalid::Unreadable`] when `/etc/ld.so.preload` cannot
+/// be read, and [`Invalid::Resolution`] for an active system preload, a
 /// listing that exits nonzero, writes to standard error or passes its
 /// output bound, or one [`libraries`] refuses.
 pub(super) fn resolve(
+    start: &Path,
     loader: &str,
     executable: &Path,
     library_path: Option<&OsStr>,
 ) -> Result<BTreeMap<String, String>, Invalid> {
-    resolve_before(loader, executable, library_path, DEADLINE)
+    resolve_scoped(start, loader, executable, library_path, DEADLINE, None)
 }
 
+/// [`resolve`] with the interpreter started at `loader`, its own path,
+/// and `deadline` as the longest the listing may run.
+#[cfg(test)]
 pub(super) fn resolve_before(
     loader: &str,
     executable: &Path,
     library_path: Option<&OsStr>,
     deadline: Duration,
 ) -> Result<BTreeMap<String, String>, Invalid> {
-    resolve_scoped(loader, executable, library_path, deadline, None)
+    let start = Path::new(loader);
+    resolve_scoped(start, loader, executable, library_path, deadline, None)
 }
 
 pub(super) fn resolve_publishing(
@@ -54,10 +63,12 @@ pub(super) fn resolve_publishing(
     library_path: Option<&OsStr>,
     context: Option<&super::command::Context>,
 ) -> Result<BTreeMap<String, String>, Invalid> {
-    resolve_scoped(loader, executable, library_path, DEADLINE, context)
+    let start = Path::new(loader);
+    resolve_scoped(start, loader, executable, library_path, DEADLINE, context)
 }
 
 fn resolve_scoped(
+    start: &Path,
     loader: &str,
     executable: &Path,
     library_path: Option<&OsStr>,
@@ -67,8 +78,8 @@ fn resolve_scoped(
     let preload = crate::store::read_host(Path::new("/etc/ld.so.preload"), 1 << 20)
         .map_err(|why| Invalid::Unreadable("/etc/ld.so.preload".to_owned(), why))?;
     system_preload(preload.as_deref().unwrap_or_default())?;
-    let mut command = command(Path::new(loader), library_path, std::env::vars_os());
-    command.arg("--list").arg(executable);
+    let mut command = command(start, library_path, std::env::vars_os());
+    command.arg0(loader).arg("--list").arg(executable);
     let result = super::run::execute(command, Stderr::Capture, Some(deadline), context);
     let listed = match result {
         Ok(listed) => listed,
