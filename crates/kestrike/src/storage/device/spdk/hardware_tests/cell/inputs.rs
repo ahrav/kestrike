@@ -196,8 +196,8 @@ driver's stop unproven, or found the stop mark of such a run of this boot, and t
 the host before the next bind. Under that mark every tenure and every release of the boot is refused.
 Where the stop mark cannot be written behind an unproven stop, the command does not end: it keeps the owner
 lock and writes the mark again each second, and ending it there is a killed owner.
-The command installs the stop mark by a link and keeps a second link to it at cell-unstopped.tmp. A file that
-another writer puts at cell-unstopped stays: a tenure that finds one at its install is refused, a clean end
+The command installs the stop mark by a link of a file it wrote with no name and holds that file open. A file
+that another writer puts at cell-unstopped stays: a tenure that finds one at its install is refused, a clean end
 removes the mark only where the name still holds the file the command installed, and the write behind an
 unproven stop takes a file that holds this boot's id as the mark and fails on any other. One file is excepted:
 a stale mark, the well-formed id of another boot, is removed ahead of a tenure's install and ahead of the

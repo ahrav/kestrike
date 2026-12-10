@@ -52,12 +52,11 @@ Required variables:
                              the entries and the command's reserve (64 for start, 8 for fill, 8 for
                              check) pass 16384, and start's refusal may leave its lifecycle lock
                              file; the owner refuses its entry with the code history
-                             where the entries and its reserve of 13 (the tenure, took, open, ready
-                             and end records, the custody mark and the staging name that holds its
-                             second link through the tenure, the owner socket, the owner file,
+                             where the entries and its reserve of 12 (the tenure, took, open, ready
+                             and end records, the custody mark, the owner socket, the owner file,
                              its scope record and the release's handoff directory, with a staging
                              name for the tenure record and one for the publishes behind it) pass
-                             16384, and refuses behind its attach where the entries and the 11 of
+                             16384, and refuses behind its attach where the entries and the 10 of
                              that reserve it has yet to write pass 16384; its
                              check at its handback that its start is still the last reads the start
                              records with no such bound, so that an owner that stopped cleanly past
@@ -146,8 +145,8 @@ owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
 writes the mark again each second, and ending it there is a killed owner. The owner installs the mark by a
-link and keeps a second link to it at cell-unstopped.tmp. A file that another writer puts at cell-unstopped
-stays: an owner that finds one at its install refuses its tenure, a proven stop removes the mark only where
+link of a file it wrote with no name and holds that file open. A file that another writer puts at
+cell-unstopped stays: an owner that finds one at its install refuses its tenure, a proven stop removes the mark only where
 the name still holds the file the owner installed, and the write behind an unproven stop takes a file that
 holds this boot's id as the mark and fails on any other. One file is excepted: a stale mark, the well-formed
 id of another boot, is removed ahead of an owner's install and ahead of the write behind an unproven stop,
@@ -363,10 +362,10 @@ pub(crate) const START_RESERVE: usize = 64;
 pub(crate) const FILL_RESERVE: usize = 8;
 /// `CHECK_RESERVE` budgets 8 state-directory entries for `check`.
 pub(crate) const CHECK_RESERVE: usize = 8;
-/// `OWNER_RESERVE` budgets 13 state-directory entries for an owner's tenure: eleven names (the tenure, took, open,
-/// ready and end records, the custody mark and the staging name that holds its second link, the owner socket, the
-/// owner file, its scope record and the release's handoff directory) and two staging names.
-pub(crate) const OWNER_RESERVE: usize = 13;
+/// `OWNER_RESERVE` budgets 12 state-directory entries for an owner's tenure: ten names (the tenure, took, open,
+/// ready and end records, the custody mark, the owner socket, the owner file, its scope record and the release's
+/// handoff directory) and two staging names.
+pub(crate) const OWNER_RESERVE: usize = 12;
 /// `OWNER_REMAINDER` budgets the entries of `OWNER_RESERVE` that an owner has yet to write behind its attach:
 /// the reserve less the tenure record and its staging name.
 pub(crate) const OWNER_REMAINDER: usize = OWNER_RESERVE - 2;

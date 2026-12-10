@@ -1318,7 +1318,7 @@ fn a_clean_end_whose_confirmation_finds_no_record_attempts_its_failed_line() {
             }
             std::fs::remove_file(dir.join(name)).unwrap();
             if row == Unrecorded::Refused {
-                std::fs::create_dir(dir.join(format!("{name}.tmp"))).unwrap();
+                super::state::REFUSED.set(Some(libc::EIO));
             }
             Err(std::io::Error::other("the clean line"))
         };

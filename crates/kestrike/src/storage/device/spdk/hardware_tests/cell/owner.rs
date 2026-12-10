@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use super::ops::{Class, SHARDS};
 use super::shape::{Dry, Planner, Record, Values, planned};
-use super::state;
+use super::state::{self, aside};
 use super::tools::sha256_of;
 use crate::failover::records::{
     Ancestry, Layout, MAX_ROOT_UNIT, MIN_SLOTS, ShardRecord, prefix_floor, slot_units,
@@ -1470,17 +1470,6 @@ fn clear(root: &File, names: Vec<std::ffi::CString>) -> Result<(), Cut> {
         }
     }
     Ok(())
-}
-
-fn aside(from: &Path, to: &Path) -> std::io::Result<()> {
-    let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
-    let (from, to) = (name(from)?, name(to)?);
-    let (cwd, flags) = (libc::AT_FDCWD, libc::RENAME_NOREPLACE);
-    // SAFETY: `from` and `to` are `CString`s owned by this function, so both pointers name readable NUL-terminated strings until `renameat2` returns.
-    match unsafe { libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), flags) } {
-        0 => Ok(()),
-        _ => Err(std::io::Error::last_os_error()),
-    }
 }
 
 pub(super) fn identity(root: &File) -> std::io::Result<(u64, String)> {

@@ -2001,7 +2001,7 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
     assert!(!dir.join("cell-unstopped").exists());
 }
 
-/// An early tenure installs its custody mark by a link, which keeps an entry that stands at the name. A mark that another writer puts at the name between the owner's read of the name and its install stays by its inode and its bytes, whether it holds this boot's id, an earlier boot's or no boot's, the owner's staged file is removed, and the tenure is refused as unmarked.
+/// An early tenure installs its custody mark by a link, which keeps an entry that stands at the name. A mark that another writer puts at the name between the owner's read of the name and its install stays by its inode and its bytes, whether it holds this boot's id, an earlier boot's or no boot's, the owner adds no entry of its own, and the tenure is refused as unmarked.
 #[test]
 fn a_custody_mark_that_arrives_between_the_read_and_the_install_is_kept_and_the_tenure_refused() {
     use super::binding::RecordStep;
@@ -2024,7 +2024,7 @@ fn a_custody_mark_that_arrives_between_the_read_and_the_install_is_kept_and_the_
                 held.set(Some(identity_of(&arrival)));
             }
         });
-        // The install's step behind the read: the hook ahead of the link, or a staged file's sync.
+        // The install's step behind the read: the hook ahead of the link, or a file sync of a record write.
         let (placing, synced) = (std::rc::Rc::clone(&arrive), arrive);
         state::PLACING.set(Some(Box::new(move || placing())));
         let observe = Box::new(move |at| {
@@ -2043,7 +2043,7 @@ fn a_custody_mark_that_arrives_between_the_read_and_the_install_is_kept_and_the_
         assert_eq!(kept.as_deref(), Some(bytes), "the other file is kept");
         let entry = Some(identity_of(&marker));
         assert_eq!(entry, planted.get(), "{bytes:?}: by its inode");
-        assert!(!staged.exists(), "{bytes:?}: the owner's staged file");
+        assert!(!staged.exists(), "{bytes:?}: no entry of the owner");
         match (marked(&dir, boot), read) {
             (Err(blocked), Some(read)) => assert!(blocked.contains(read), "{blocked}"),
             (Ok(()), None) => {}
@@ -2052,7 +2052,7 @@ fn a_custody_mark_that_arrives_between_the_read_and_the_install_is_kept_and_the_
     }
 }
 
-/// A clean end removes the custody mark only where it is the file this owner installed. A mark that another writer put at the name during the tenure, by a rename over the owner's or behind an unlink of it, stays by its inode and its bytes, and the end reads unfinished. An unproven stop behind such a mark of this boot leaves it too, and the mark the owner installed is removed by a clean end with its staging link.
+/// A clean end removes the custody mark only where it is the file this owner installed. A mark that another writer put at the name during the tenure, by a rename over the owner's or behind an unlink of it, stays by its inode and its bytes, and the end reads unfinished. An unproven stop behind such a mark of this boot leaves it too, and the mark the owner installed is removed by a clean end, which leaves the directory empty.
 #[test]
 fn a_clean_end_removes_the_owner_s_own_custody_mark_and_leaves_another_writer_s() {
     let boot = super::binding::BOOT;
@@ -2089,7 +2089,7 @@ fn a_clean_end_removes_the_owner_s_own_custody_mark_and_leaves_another_writer_s(
         );
         assert_eq!(identity_of(&marker), another, "{renamed}: by its inode");
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), boot);
-        assert!(!staged.exists(), "{renamed}: the owner's staging link");
+        assert!(!staged.exists(), "{renamed}: no entry of the owner");
         assert!(
             marked(dir, boot).is_err(),
             "{renamed}: the mark still holds"
@@ -3213,7 +3213,8 @@ fn the_stop_mark_of_a_clean_tenure_is_removed_under_the_tenure_s_lock() {
 
     let seen = seen.borrow();
     let refused = Err(ErrorKind::WouldBlock);
-    assert!(seen.contains(&(RecordStep::Unlink, true, refused)));
+    // The mark has left its name by the removal's rename when the unlink runs.
+    assert!(seen.contains(&(RecordStep::Unlink, false, refused)));
     assert!(seen.contains(&(RecordStep::DirectorySync, false, refused)));
     assert!(seen.iter().all(|(_, _, second)| *second == refused));
     assert!(!marker.exists());

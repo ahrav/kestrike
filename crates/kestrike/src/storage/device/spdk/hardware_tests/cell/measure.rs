@@ -208,7 +208,7 @@ pub(crate) struct Device {
 
 /// `mark` returns `Ok` where a custody mark that holds `boot` stands behind the call. An entry that already holds
 /// `boot` stays as it is, this owner's and another writer's alike. An owner's mark of other bytes and a stale
-/// mark are removed first, and the mark is then installed by [`state::lodged_beside`], which keeps an entry that
+/// mark are removed first, and the mark is then installed by [`state::lodged_held`], which keeps an entry that
 /// stands at the name. Another writer's entry of other bytes stays and the call returns the error that
 /// [`state::replaced`] reads true for.
 pub(crate) fn mark(state: &Path, boot: &str) -> io::Result<()> {
@@ -224,7 +224,7 @@ pub(crate) fn mark(state: &Path, boot: &str) -> io::Result<()> {
         return state::sync_directory(state);
     }
     unstale(state, boot)?;
-    match state::lodged_beside(state, UNSTOPPED, bytes)? {
+    match state::lodged_held(state, UNSTOPPED, bytes)? {
         true => Ok(()),
         false if holds()? => Ok(()),
         false => Err(state::another(state, UNSTOPPED)),
@@ -823,7 +823,7 @@ fn standing_of(step: Binding) -> Standing {
     }
 }
 
-/// An early tenure begins under a mark that this owner installs by [`state::lodged_beside`]. A stale mark read
+/// An early tenure begins under a mark that this owner installs by [`state::lodged_held`]. A stale mark read
 /// ahead of the install is unlinked first. An entry that stands at the name when the link is made stays, whatever
 /// it holds, and the tenure is refused.
 pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(), Untenured> {
@@ -832,7 +832,7 @@ pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(),
         return Ok(());
     }
     let lodged = unstale(state, boot)
-        .and_then(|()| state::lodged_beside(state, UNSTOPPED, boot.as_bytes()))
+        .and_then(|()| state::lodged_held(state, UNSTOPPED, boot.as_bytes()))
         .and_then(|own| match own {
             true => Ok(()),
             false => Err(state::another(state, UNSTOPPED)),
