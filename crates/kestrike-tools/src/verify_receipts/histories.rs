@@ -13,7 +13,7 @@ use regex::Regex;
 
 use super::fault::Fault;
 use super::module_walk::{ModuleWalk, Read};
-use super::world_tests::{WORLD_TESTS, array_bodies, fn_body, starts_word};
+use super::world_rules::{WORLD_TESTS, array_bodies, fn_body, starts_word};
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::control_text::word_of;
 use crate::json::Text;

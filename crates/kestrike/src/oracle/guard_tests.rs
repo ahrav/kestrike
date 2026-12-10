@@ -1,5 +1,9 @@
 //! The import guard keeps every oracle source file on the standard library
 //! and the oracle's own submodules.
+//!
+//! [`lexeme`] reads Rust lexemes for the guards' [`tokens`] and for the
+//! rule-catalog scan, so a literal or a comment has the same extent for
+//! both.
 
 use std::fs;
 use std::path::Path;
@@ -40,115 +44,212 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Splits `source` into identifier, `::` and single-character tokens,
-/// dropping whitespace and comments. Each closed string literal becomes
-/// `""` and each char literal `''`, so text inside a literal yields no
-/// token; an unclosed string becomes `UNTERMINATED`. Raw identifiers
-/// lose their `r#` prefix.
-pub(crate) fn tokens(source: &str) -> Vec<&str> {
-    let (mut offsets, chars): (Vec<usize>, Vec<char>) = source.char_indices().unzip();
-    offsets.push(source.len());
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
-        if c.is_whitespace() {
-            i += 1;
-        } else if c == '/' && next == Some('/') {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-        } else if c == '/' && next == Some('*') {
-            let mut level = 0;
-            while i < chars.len() {
-                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                    level += 1;
-                    i += 2;
-                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    level -= 1;
-                    i += 2;
-                    if level == 0 {
-                        break;
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-        } else if c == '"' {
-            i += 1;
-            while i < chars.len() && chars[i] != '"' {
-                i += if chars[i] == '\\' { 2 } else { 1 };
-            }
-            out.push(if i < chars.len() {
-                "\"\""
-            } else {
-                UNTERMINATED
-            });
-            i += 1;
-        } else if c == '\'' {
-            let close = if next == Some('\\') {
-                (i + 3..chars.len()).find(|&j| chars[j] == '\'')
-            } else if chars.get(i + 2) == Some(&'\'') {
-                Some(i + 2)
-            } else {
-                None
-            };
-            match close {
-                Some(end) => {
-                    i = end + 1;
-                    out.push("''");
-                }
-                None => {
-                    i += 1;
-                    out.push("'");
-                }
-            }
-        } else if is_ident(c) {
-            let start = i;
-            while i < chars.len() && is_ident(chars[i]) {
-                i += 1;
-            }
-            let word = &source[offsets[start]..offsets[i]];
-            let raw = matches!(word, "r" | "br" | "cr");
-            let hashes = chars[i..].iter().take_while(|&&h| h == '#').count();
-            let quoted = chars.get(i + hashes) == Some(&'"');
-            if word == "r" && hashes == 1 && chars.get(i + 1).is_some_and(|&n| is_ident(n)) {
-                i += 1;
-                let start = i;
-                while i < chars.len() && is_ident(chars[i]) {
-                    i += 1;
-                }
-                out.push(&source[offsets[start]..offsets[i]]);
-            } else if raw && quoted {
-                i += hashes + 1;
-                let mut closed = false;
-                while i < chars.len() {
-                    let closing = chars[i] == '"'
-                        && chars[i + 1..]
-                            .iter()
-                            .take(hashes)
-                            .filter(|&&h| h == '#')
-                            .count()
-                            == hashes;
-                    i += 1;
-                    if closing {
-                        i += hashes;
-                        closed = true;
-                        break;
-                    }
-                }
-                out.push(if closed { "\"\"" } else { UNTERMINATED });
-            } else {
-                out.push(word);
-            }
-        } else if c == ':' && next == Some(':') {
-            out.push("::");
-            i += 2;
-        } else {
-            out.push(&source[offsets[i]..offsets[i + 1]]);
-            i += 1;
+/// Raw string lexemes include their `r`, `br` or `cr` prefix. Closed string
+/// and character lexemes include their suffix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lexeme {
+    /// A whitespace run ends after its first newline, so a line's first
+    /// byte starts a lexeme unless a comment or string spans the line
+    /// break.
+    Space,
+    /// A line comment up to its newline, or a block comment with the
+    /// comments nested in it. A block comment that stays open ends at the
+    /// source's end.
+    Comment,
+    /// A closed string. A raw string starts at its prefix, any other
+    /// string at its quote.
+    Str,
+    /// A character literal from its first tick.
+    Char,
+    /// A string that stays open at the source's end.
+    Unclosed,
+    /// A run of identifier characters: an identifier, a keyword or a
+    /// number. A raw identifier holds its `r#`.
+    Word,
+    /// A lifetime lexeme includes the leading tick and any `r#` prefix.
+    Lifetime,
+    /// `::`, or one character of any other kind.
+    Punct,
+}
+
+/// Returns the lexeme kind and the byte offset immediately after the
+/// lexeme. `at` is offset 0 or an offset an earlier call returned, so the
+/// walk reads each prefix, suffix and name inside its own lexeme: the `r`
+/// of a literal's suffix or of a lifetime's name belongs to that lexeme,
+/// and a double quote immediately following that lexeme starts a cooked
+/// string.
+///
+/// # Panics
+///
+/// `lexeme` panics if `at >= source.len()` or `at` falls inside a UTF-8
+/// code point.
+pub(crate) fn lexeme(source: &str, at: usize) -> (Lexeme, usize) {
+    let first = char_at(source, at).expect("a lexeme starts inside the source");
+    let second = || source.as_bytes().get(at + 1);
+    match first {
+        c if c.is_whitespace() => (Lexeme::Space, space_end(source, at)),
+        c if is_ident(c) => word(source, at),
+        '"' => cooked(source, at),
+        '\'' => ticked(source, at),
+        '/' if second() == Some(&b'/') => {
+            let line = source[at..].find('\n');
+            (Lexeme::Comment, line.map_or(source.len(), |len| at + len))
         }
+        '/' if second() == Some(&b'*') => (Lexeme::Comment, block_comment_end(source, at)),
+        ':' if second() == Some(&b':') => (Lexeme::Punct, at + 2),
+        c => (Lexeme::Punct, at + c.len_utf8()),
+    }
+}
+
+fn char_at(source: &str, at: usize) -> Option<char> {
+    match source.as_bytes().get(at) {
+        Some(&byte) if byte.is_ascii() => Some(char::from(byte)),
+        Some(_) => source[at..].chars().next(),
+        None => None,
+    }
+}
+
+fn space_end(source: &str, mut at: usize) -> usize {
+    loop {
+        match char_at(source, at) {
+            Some('\n') => return at + 1,
+            Some(c) if c.is_whitespace() => at += c.len_utf8(),
+            _ => return at,
+        }
+    }
+}
+
+fn ident_end(source: &str, mut at: usize) -> usize {
+    loop {
+        match char_at(source, at) {
+            Some(c) if is_ident(c) => at += c.len_utf8(),
+            _ => return at,
+        }
+    }
+}
+
+/// Returns the end of the name at `at`: a run of identifier characters, or
+/// the raw form `r#name`.
+fn name_end(source: &str, at: usize) -> usize {
+    let (bytes, end) = (source.as_bytes(), ident_end(source, at));
+    if bytes[at..end] == *b"r" && bytes.get(end) == Some(&b'#') {
+        let name = ident_end(source, end + 1);
+        if name > end + 1 {
+            return name;
+        }
+    }
+    end
+}
+
+fn word(source: &str, at: usize) -> (Lexeme, usize) {
+    let (bytes, end) = (source.as_bytes(), ident_end(source, at));
+    if !matches!(&bytes[at..end], b"r" | b"br" | b"cr") {
+        return (Lexeme::Word, end);
+    }
+    let mut open = end;
+    while bytes.get(open) == Some(&b'#') {
+        open += 1;
+    }
+    if bytes.get(open) == Some(&b'"') {
+        raw(source, open + 1, open - end)
+    } else {
+        (Lexeme::Word, name_end(source, at))
+    }
+}
+
+/// A raw string's content starts at `from` and ends at the first quote
+/// followed by `marks` consecutive `#` bytes. Backslashes are literal
+/// throughout the content. Identifier characters after the close are the
+/// literal's suffix.
+fn raw(source: &str, from: usize, marks: usize) -> (Lexeme, usize) {
+    let closes = |end: &[u8]| end[0] == b'"' && end[1..].iter().all(|&byte| byte == b'#');
+    match source.as_bytes()[from..]
+        .windows(marks + 1)
+        .position(closes)
+    {
+        Some(quote) => (Lexeme::Str, ident_end(source, from + quote + marks + 1)),
+        None => (Lexeme::Unclosed, source.len()),
+    }
+}
+
+/// A backslash escapes the byte after it, so an escaped quote stays
+/// inside the string.
+fn cooked(source: &str, at: usize) -> (Lexeme, usize) {
+    let bytes = source.as_bytes();
+    let mut end = at + 1;
+    while end < bytes.len() && bytes[end] != b'"' {
+        end += if bytes[end] == b'\\' { 2 } else { 1 };
+    }
+    if end < bytes.len() {
+        (Lexeme::Str, ident_end(source, end + 1))
+    } else {
+        (Lexeme::Unclosed, bytes.len())
+    }
+}
+
+/// A character literal holds one character, or a backslash escape that
+/// ends at the first tick after the escaped character. Character literals
+/// take precedence over lifetimes. Otherwise, a tick followed by a name
+/// starts a lifetime.
+fn ticked(source: &str, at: usize) -> (Lexeme, usize) {
+    let mut chars = source[at + 1..].chars();
+    let close = match (chars.next(), chars.next()) {
+        (Some('\\'), Some(escaped)) => {
+            let from = at + 2 + escaped.len_utf8();
+            source[from..].find('\'').map(|tick| from + tick + 1)
+        }
+        (Some(only), Some('\'')) => Some(at + only.len_utf8() + 2),
+        _ => None,
+    };
+    match close {
+        Some(end) => (Lexeme::Char, ident_end(source, end)),
+        None => match name_end(source, at + 1) {
+            end if end == at + 1 => (Lexeme::Punct, end),
+            end => (Lexeme::Lifetime, end),
+        },
+    }
+}
+
+/// Block comments nest. An open comment runs to the end of `source`.
+fn block_comment_end(source: &str, mut at: usize) -> usize {
+    let bytes = source.as_bytes();
+    let mut depth = 0usize;
+    while let Some(pair) = bytes.get(at..at + 2) {
+        match pair {
+            b"/*" => (depth, at) = (depth + 1, at + 2),
+            b"*/" if depth == 1 => return at + 2,
+            b"*/" => (depth, at) = (depth - 1, at + 2),
+            _ => at += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Splits `source` into identifier, `::` and single-character tokens,
+/// dropping whitespace and comments. Each closed string or char literal,
+/// including its suffix, yields one token: `""` for strings and `''` for
+/// chars. An unclosed string becomes `UNTERMINATED`. A lifetime yields its
+/// tick and its name. Raw identifiers and raw lifetimes lose their `r#`
+/// prefix.
+pub(crate) fn tokens(source: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < source.len() {
+        let (kind, end) = lexeme(source, at);
+        let text = &source[at..end];
+        match kind {
+            Lexeme::Space | Lexeme::Comment => {}
+            Lexeme::Str => out.push("\"\""),
+            Lexeme::Char => out.push("''"),
+            Lexeme::Unclosed => out.push(UNTERMINATED),
+            Lexeme::Word => out.push(text.strip_prefix("r#").unwrap_or(text)),
+            Lexeme::Lifetime => {
+                let name = &text[1..];
+                out.extend([&text[..1], name.strip_prefix("r#").unwrap_or(name)]);
+            }
+            Lexeme::Punct => out.push(text),
+        }
+        at = end;
     }
     out
 }
@@ -513,6 +614,30 @@ extra = ["dep:plain"]
             "table_form",
         ]
     );
+}
+
+/// `tokens` consumes a literal's suffix with the literal and a lifetime's
+/// name with its tick. An `r`, `br` or `cr` in either position belongs to
+/// that token, and the quote behind it starts an ordinary string.
+#[test]
+fn a_quote_behind_a_suffix_or_a_lifetimes_name_starts_an_ordinary_string() {
+    for (source, expected) in [
+        (r##"r#"a"#r"\"" x"##, vec!["\"\"", "\"\"", "x"]),
+        (r#""a"br"\"" x"#, vec!["\"\"", "\"\"", "x"]),
+        (r#"'a'r"\"" x"#, vec!["''", "\"\"", "x"]),
+        (r#"'r"a\"b" x"#, vec!["'", "r", "\"\"", "x"]),
+        (r##"r#r#r"\" x"##, vec!["r", "#", "\"\"", "x"]),
+        (
+            "'r#x: &'static r#type",
+            vec!["'", "x", ":", "&", "'", "static", "type"],
+        ),
+        (
+            r#"b"a" b'"' c"x" 1u8"#,
+            vec!["b", "\"\"", "b", "''", "c", "\"\"", "1u8"],
+        ),
+    ] {
+        assert_eq!(tokens(source), expected, "{source}");
+    }
 }
 
 #[test]

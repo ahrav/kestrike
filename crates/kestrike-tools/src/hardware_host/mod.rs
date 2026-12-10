@@ -27,9 +27,9 @@
 //!   child started with the reservation, a descendant that inherited the reservation descriptor, or
 //!   another thread of the caller.
 //! - [`held_custody`] removes a marker only when it names another boot, or a group none of whose
-//!   processes reads as holding memory: a zombie or a dead task counts as ended, a thread group
-//!   leader whose other threads run included, and a `stat` record that cannot be read counts as no
-//!   process.
+//!   processes reads as holding memory: a process counts as ended once its leader and each task
+//!   listed under its `task` directory read as a zombie or a dead task, and a `stat` record that
+//!   cannot be read counts as no process.
 //!   When the marker records members and no recorded member survives, [`held_custody`] removes the
 //!   marker if the live group leader's PID and start time match no recorded pair.
 //! - [`write_custody_marker`] writes one marker in place at its name and refuses an entry there that
@@ -73,6 +73,8 @@ mod observer;
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod probe;
+#[cfg(test)]
+#[path = "registry_tests.rs"]
 mod registry;
 mod reservation;
 mod start;
@@ -91,7 +93,6 @@ pub use marker::{
 };
 pub(crate) use observer::past;
 pub use observer::{EventError, NODE, Observer, ObserverError, POLL};
-pub use registry::registry_rows;
 pub use reservation::{Reservation, reserve_host};
 pub(crate) use stop::send;
 pub use stop::{

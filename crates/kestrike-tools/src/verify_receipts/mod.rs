@@ -79,7 +79,7 @@ mod values;
 mod views;
 mod witnesses;
 mod workspace;
-mod world_tests;
+mod world_rules;
 
 #[cfg(target_os = "linux")]
 pub use aggregate::{AGGREGATE, Children, Entry, Held, Report, Verdict, aggregate};
@@ -156,7 +156,7 @@ pub use starts::{Ended, Limit, REJUDGE, SLACK, Starts, Variable};
 pub use views::{Views, rust_views};
 pub use witnesses::{LibtestRoot, compiled_ignores, libtest_root, tree_targets, witness_sources};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
-pub use world_tests::rule_texts;
+pub use world_rules::rule_texts;
 
 #[cfg(all(test, target_os = "linux"))]
 mod catalog_tests;

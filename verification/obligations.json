@@ -3751,6 +3751,101 @@
         }
       ],
       "reference": "the model's count of handles dropped unjoined, each job's run count and the orphans' list; no thread panics in the kernel, so the path of a worker whose thread has ended is outside it, and two kernels run under preemption bounds of 5 and 4"
+    },
+    {
+      "id": "bind-unbind-follows-the-kernels-count-of-the-namespaces-open-files",
+      "property": "#2977 unbind-only-behind-a-count-of-no-open-file",
+      "transition": "Binder::move_recorded between the controller's second check and its first driver write: count::recount over the claim the check took and the node path the check opened (the geometry and the size as found, the canary's set, the control open, the close of the claim, the second claim and the sync), over the fixture kernel's block devices, with an open file of the namespace or of a partition that no descriptor table of the fixture's process table shows (a fork child's copied table, a descriptor queued on a socket, a ring's registered file, a mapping), a failure at each device call and at each set of the size as found, another file put at the node's path before the control open and before the second claim, a kernel that sets the size at every open, a file opened afresh between the binder's two claims, and a binder killed at each call of the count with and without such an open file",
+      "invariant": "the binder writes unbind for a namespace's controller only behind a claim of the namespace that read the size a first open sets, the binder's last open before the write: but for a file opened afresh between the binder's two claims and a set of that size by another process there, that claim's open found 0 open files of the block device and of its partitions outside the binder, judged by the kernel at that open; an open file that stands from the canary's set to that open refuses the bind with Identity(OpenFile) before any driver write, with no record left and the size as found, wherever its one reference stands, and the bind moves once the file is released; a count with no answer (a call that fails, a logical block size that is no power of two, a refused canary, a control open that reads another size than the canary, a second claim that reads a third size, another file at the node's path) refuses the same way, the size as found wherever the binder still holds a descriptor of the device and the kernel takes the set, the canary otherwise until the next open that finds no open file; the canary is the logical block size where a first open sets a larger size and twice it where a first open sets the logical block size, so the two sizes differ; a bind that moves makes the count's eight calls in order ahead of the override, the unbind and the bind; a binder killed at any call of the count wrote no driver attribute, and the bind behind a release of its record moves where nothing holds the namespace and refuses where an open file stands until it is released; a file opened afresh between the binder's close of its first claim and the second claim's open is not counted, an open file that stood throughout reads as none where another process sets the device's block size between those two to the size a first open sets, which no case holds, and the namespace's two character nodes are no open files of the block device",
+      "job": "workspace",
+      "tests": [
+        "bind::count::tests::a_first_open_sets_the_greatest_block_size_that_divides_the_device_up_to_a_page",
+        "bind::count::tests::a_bind_of_an_unused_namespace_counts_no_open_file_and_moves",
+        "bind::count::tests::an_open_file_no_table_shows_refuses_the_bind_before_any_driver_write",
+        "bind::count::tests::the_count_s_refusal_prints_what_stands_and_that_the_check_did_not_show_it",
+        "bind::count::tests::a_bind_moves_once_the_open_file_is_released",
+        "bind::count::tests::a_namespace_whose_first_open_sets_its_logical_block_size_takes_a_canary_twice_it",
+        "bind::count::tests::a_kernel_that_sets_the_size_at_every_open_gets_no_answer",
+        "bind::count::tests::a_second_claim_that_reads_a_third_size_gets_no_answer",
+        "bind::count::tests::a_logical_block_size_that_is_no_power_of_two_gets_no_answer",
+        "bind::count::tests::a_binder_the_kernel_refuses_the_canary_gets_no_answer",
+        "bind::count::tests::another_file_at_the_node_s_path_refuses_as_substituted",
+        "bind::count::tests::a_failure_at_each_call_of_the_count_refuses_before_any_driver_write",
+        "bind::count::tests::a_file_opened_afresh_between_the_binder_s_two_claims_is_not_counted",
+        "bind::count_cut_tests::a_bind_killed_at_each_call_of_the_count_leaves_the_next_bind_an_unused_device",
+        "bind::count_cut_tests::a_bind_killed_at_each_call_of_the_count_beside_an_open_file_moves_only_once_it_is_released"
+      ],
+      "controls": [
+        {
+          "test": "bind::count::tests::an_open_file_no_table_shows_refuses_the_bind_before_any_driver_write",
+          "violation": "bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap_err()"
+        },
+        {
+          "test": "bind::count::tests::a_binder_the_kernel_refuses_the_canary_gets_no_answer",
+          "violation": "BindError::Identity(IdentityError::Unverifiable(\"canary\"))"
+        },
+        {
+          "test": "bind::count::tests::a_kernel_that_sets_the_size_at_every_open_gets_no_answer",
+          "violation": "BindError::Identity(IdentityError::Unverifiable(\"control\"))"
+        },
+        {
+          "test": "bind::count::tests::another_file_at_the_node_s_path_refuses_as_substituted",
+          "violation": "(3, 4096)"
+        },
+        {
+          "test": "bind::count::tests::another_file_at_the_node_s_path_refuses_as_substituted",
+          "violation": "(5, 512)"
+        },
+        {
+          "test": "bind::count::tests::a_bind_of_an_unused_namespace_counts_no_open_file_and_moves",
+          "violation": "bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap()"
+        },
+        {
+          "test": "bind::count::tests::a_failure_at_each_call_of_the_count_refuses_before_any_driver_write",
+          "violation": "row(&[5], false, IdentityError::InUse(NAMESPACE.into()), 512)"
+        },
+        {
+          "test": "bind::count::tests::a_second_claim_that_reads_a_third_size_gets_no_answer",
+          "violation": "BindError::Identity(IdentityError::Unverifiable(\"blocksize\"))"
+        },
+        {
+          "test": "bind::count::tests::a_failure_at_each_call_of_the_count_refuses_before_any_driver_write",
+          "violation": "row(&[7], true, IdentityError::OpenFile(NAMESPACE.into()), 512)"
+        },
+        {
+          "test": "bind::count::tests::a_failure_at_each_call_of_the_count_refuses_before_any_driver_write",
+          "violation": "row(&[3], false, unverifiable(\"control\"), 4096)"
+        },
+        {
+          "test": "bind::count::tests::a_failure_at_each_call_of_the_count_refuses_before_any_driver_write",
+          "violation": "row(&[7], false, unverifiable(\"sync\"), 4096)"
+        },
+        {
+          "test": "bind::count::tests::a_logical_block_size_that_is_no_power_of_two_gets_no_answer",
+          "violation": "for logical in [768, 0]"
+        },
+        {
+          "test": "bind::count::tests::a_namespace_whose_first_open_sets_its_logical_block_size_takes_a_canary_twice_it",
+          "violation": "\"set nvme1n1 8192\""
+        },
+        {
+          "test": "bind::count_cut_tests::a_bind_killed_at_each_call_of_the_count_leaves_the_next_bind_an_unused_device",
+          "violation": "left_by_the_kill(&fixture, cut, &CALLS, &log, size)"
+        },
+        {
+          "test": "bind::count::tests::a_first_open_sets_the_greatest_block_size_that_divides_the_device_up_to_a_page",
+          "violation": "(512, 64 << 30, 4096, 4096)"
+        },
+        {
+          "test": "bind::count::tests::a_first_open_sets_the_greatest_block_size_that_divides_the_device_up_to_a_page",
+          "violation": "(512, 3 * 512, 4096, 512)"
+        },
+        {
+          "test": "bind::count::tests::the_count_s_refusal_prints_what_stands_and_that_the_check_did_not_show_it",
+          "violation": "of its partitions that the check's readings did not show"
+        }
+      ],
+      "reference": "the fixture kernel's own count (bind/fake_disk.rs): the open files a case stands outside the binder as entries of the tree, the binder's descriptors while they stay open, the soft block size it sets at an open that finds none and at no other, and its note at each unbind write of the nvme driver of the open files that stood outside the binder; the device calls in order (Disks::calls) and the log a killed child leaves; first_open_size against a table of geometries on 4,096-, 16,384- and 65,536-byte pages; each control names a case and the text of its body whose assertion fails with one clause taken out of recount, of first_open_size, of the call in Binder::move_recorded or of the refusal's Display arm, seventeen clauses, each by a run of that one weakened tree outside the repository; the fixture states the kernel's rule and is no kernel, so the rule on a device (a first open alone sets the size, a set needs CAP_SYS_ADMIN) rests on the run on one loop device that RB-bind-volume states under What has been run, whose sets went through the count's own claim, and a set through a descriptor without the claim, which answers EBUSY while another holder claims the device, rests on a reading of the kernel's blkdev_bszset; no such run is part of this record, and neither is an NVMe namespace, a device of 4,096-byte logical blocks or a multipath head"
     }
   ]
 }
