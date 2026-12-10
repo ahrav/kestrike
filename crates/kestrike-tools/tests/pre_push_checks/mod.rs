@@ -6,7 +6,6 @@
 mod admit_base;
 mod cancelled;
 pub(crate) mod chaos_checks;
-#[cfg(target_os = "linux")]
 mod comparisons;
 mod exits;
 pub(crate) mod file_size;

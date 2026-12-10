@@ -1,5 +1,11 @@
+//! The hook compares each chaos row at the tip with its result at the selecting ref's base. The
+//! contract row runs on every host, so the cases that select it alone do too. The judges' row runs
+//! on Linux, with the cases that start it.
+
 use super::chaos_checks::{CONTROLS, JUDGES, contract};
-use super::push::{Fixture, ROW_LOCK, ZERO, finished};
+use super::push::{Fixture, finished};
+#[cfg(target_os = "linux")]
+use super::push::{ROW_LOCK, ZERO};
 
 const REPORT: &str = "cat findings; exit \"$(cat validator-exit)\"\n";
 
@@ -43,6 +49,7 @@ fn each_destination_compares_complete_findings_with_its_own_base() {
     ]);
     let run = fx.push(&[(&removed, &tip)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
+    #[cfg(target_os = "linux")]
     assert!(
         !fx.top.join(ROW_LOCK).exists(),
         "the contract alone takes no shared lock"
@@ -50,6 +57,47 @@ fn each_destination_compares_complete_findings_with_its_own_base() {
     assert_eq!(fx.worktrees(), 1);
 }
 
+/// The contract row requires each base finding to match `row: rule: detail`. The hook also rejects
+/// an unavailable base commit or a partial final line. After each failure, only the fixture's
+/// original worktree remains.
+#[test]
+fn a_contract_only_push_refuses_a_base_without_a_complete_report() {
+    let fx = Fixture::new();
+    contract(&fx);
+    fx.git(&["rm", "-q", "--", JUDGES]);
+    let bad = validator(&fx, "no row or rule\n");
+    let cut = validator(&fx, "row: stale-receipt: run: old\nrow: stale-rec");
+    // When the remote base is unavailable, the fallback diff starts at `origin/main`. The
+    // fixture points `origin/main` at `bad`, which already contains the contract files.
+    fx.git(&["update-ref", "refs/remotes/origin/main", &bad]);
+    let tip = fx.commit(&[
+        ("findings", ""),
+        ("validator-exit", "0"),
+        (CONTROLS, "changed\n"),
+    ]);
+    let missing = "0123456789abcdef0123456789abcdef01234567";
+    for (base, reason) in [
+        (bad.as_str(), "expected row: rule: detail"),
+        (
+            cut.as_str(),
+            "incomplete validator output or unexpected exit Some(1)",
+        ),
+        (missing, "remote base 0123456789ab: checkout failed"),
+    ] {
+        let run = fx.push(&[(&tip, base)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        let failures = run.failures();
+        assert_eq!(failures.len(), 1, "{}", run.stderr);
+        assert!(
+            failures[0].contains("chaos-validate-contract") && failures[0].contains(reason),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(fx.worktrees(), 1);
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn an_unavailable_old_tip_refuses_even_when_origin_main_equals_the_tip() {
     let fx = Fixture::new();
@@ -68,6 +116,7 @@ fn an_unavailable_old_tip_refuses_even_when_origin_main_equals_the_tip() {
     assert_eq!(fx.worktrees(), 1);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_new_ref_names_its_origin_main_merge_base() {
     let mut fx = Fixture::new();
@@ -90,6 +139,7 @@ fn a_new_ref_names_its_origin_main_merge_base() {
     assert_eq!(fx.worktrees(), 1);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_malformed_base_or_tip_and_a_base_build_failure_refuse_the_row() {
     let fx = Fixture::new();
@@ -117,6 +167,7 @@ fn a_malformed_base_or_tip_and_a_base_build_failure_refuse_the_row() {
     assert_eq!(fx.worktrees(), 1);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn only_newly_failing_named_cases_refuse_the_judges_row() {
     let fx = Fixture::new();
@@ -131,6 +182,169 @@ fn only_newly_failing_named_cases_refuse_the_judges_row() {
     assert!(new.failures()[0].ends_with("new: chaos_case"));
 }
 
+#[cfg(target_os = "linux")]
+fn summary(passed: u8, failed: u8, ignored: u8) -> String {
+    let status = if failed == 0 { "ok" } else { "FAILED" };
+    format!(
+        "test result: {status}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+    )
+}
+
+/// Classifying a tip failure requires a pass or failure for the same named case at the base: a
+/// base pass makes the failure new, a base failure lets the push through, and an ignored or absent
+/// base case leaves the comparison incomplete. The judges' row accepts a passing tip case for all
+/// four base outcomes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failing_case_is_new_against_a_base_pass_alone_and_incomplete_against_an_ignored_or_absent_one()
+{
+    let fx = Fixture::new();
+    let green = contract(&fx);
+    let report = |line: &str, counts: String, exit: &str, mark: &str| {
+        fx.commit(&[
+            ("case-results", &format!("running 1 test\n{line}\n{counts}")),
+            ("case-exit", exit),
+            (CONTROLS, mark),
+        ])
+    };
+    let failed = "test chaos_case ... FAILED";
+    let red = report(failed, summary(0, 1, 0), "101", "red\n");
+    let ignored = report(
+        "test chaos_case ... ignored",
+        summary(0, 0, 1),
+        "0",
+        "ignored\n",
+    );
+    let absent = report("test other_case ... ok", summary(1, 0, 0), "0", "absent\n");
+    let tip = report(failed, summary(0, 1, 0), "101", "tip\n");
+    let passing = report("test chaos_case ... ok", summary(1, 0, 0), "0", "passing\n");
+    let judges =
+        "cargo test --locked --package kestrike-tools --lib -- chaos_: refs/heads/x: remote base";
+    for (base, refusal) in [
+        (&red, None),
+        (&green, Some("new: chaos_case")),
+        (
+            &ignored,
+            Some("incomplete comparison: the base ignored chaos_case, which fails at the tip"),
+        ),
+        (
+            &absent,
+            Some("incomplete comparison: the base ran no case chaos_case, which fails at the tip"),
+        ),
+    ] {
+        let run = fx.push(&[(&tip, base)]);
+        let expected: Vec<String> = refusal
+            .iter()
+            .map(|reason| format!("{judges} {}: {reason}", &base[..12]))
+            .collect();
+        assert_eq!(run.failures(), expected, "{}", run.stderr);
+        assert_eq!(
+            run.code,
+            Some(i32::from(refusal.is_some())),
+            "{}",
+            run.stderr
+        );
+        let held = format!("failing cases: tip 1, base {}", u8::from(*base == red));
+        assert!(run.stderr.contains(&held), "{}", run.stderr);
+        assert_eq!(fx.worktrees(), 1);
+        let run = fx.push(&[(&passing, base)]);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+    }
+}
+
+/// When the base's judges' report ends before the summary is complete, the hook rejects the row:
+/// the push exits with status 1, and the failure names the base by its 12-character commit prefix.
+/// Only the fixture's original worktree remains, and the row's lock is free.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_truncated_base_case_report_refuses_the_row_and_leaves_no_worktree_or_held_lock() {
+    let fx = Fixture::new();
+    contract(&fx);
+    let whole = format!(
+        "\nrunning 2 tests\ntest chaos_case ... ok\n\
+         test chaos_other has been running for over 60 seconds\ntest chaos_other ... ok\n\n{}",
+        summary(2, 0, 0)
+    );
+    let judges =
+        "cargo test --locked --package kestrike-tools --lib -- chaos_: refs/heads/x: remote base";
+    let tip = fx.commit(&[
+        ("case-results", whole.as_str()),
+        ("case-exit", "0"),
+        (CONTROLS, "tip\n"),
+    ]);
+    for (at, reason) in [
+        (
+            whole
+                .find("test result:")
+                .expect("the report has a summary"),
+            "incomplete case results or unexpected cargo exit Some(0)",
+        ),
+        (
+            whole
+                .find("test chaos_other ... ok")
+                .expect("the slow case has an outcome"),
+            "incomplete case results or unexpected cargo exit Some(0)",
+        ),
+        (
+            whole.len() - 1,
+            "incomplete case results or unexpected cargo exit Some(0)",
+        ),
+        ("\nrunning 2 tests\n".len(), "expected one libtest target"),
+    ] {
+        let base = fx.commit(&[("case-results", &whole[..at]), (CONTROLS, "base\n")]);
+        let run = fx.push(&[(&tip, &base)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(
+            run.failures(),
+            [format!("{judges} {}: {reason}", &base[..12])],
+            "{}",
+            run.stderr
+        );
+        assert_eq!(fx.worktrees(), 1);
+        assert!(
+            std::fs::read_dir(fx.top.join("target/pre-push.d"))
+                .expect("the tool's directory lists")
+                .next()
+                .is_none(),
+            "both arms' worktrees are removed"
+        );
+        let lock = std::fs::File::open(fx.top.join(ROW_LOCK)).expect("the row's lock opens");
+        // SAFETY: `flock` takes the descriptor of the open `lock` and touches no memory.
+        let taken = unsafe {
+            libc::flock(
+                std::os::fd::AsRawFd::as_raw_fd(&lock),
+                libc::LOCK_EX | libc::LOCK_NB,
+            )
+        };
+        assert_eq!(taken, 0, "the row's lock is free once the push has ended");
+        assert!(!run.stderr.contains("may still run"), "{}", run.stderr);
+    }
+    let base = fx.commit(&[("case-results", whole.as_str()), (CONTROLS, "whole\n")]);
+    let run = fx.push(&[(&tip, &base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+}
+
+/// The tip's judges' Cargo stays the hook's unreaped child through the base arm, so its process id
+/// names it until the row's group probe: the base arm's stand-in reads that process as a zombie.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_tips_case_leader_stays_unreaped_while_the_base_arm_runs() {
+    let fx = Fixture::new();
+    let base = contract(&fx);
+    let tip = fx.commit(&[(CONTROLS, "changed\n")]);
+    let run = fx.push(&[(&tip, &base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let states = fx.lines(".first");
+    assert_eq!(states.len(), 2, "{states:?}");
+    assert!(
+        matches!(states[0].as_str(), "R" | "S"),
+        "the tip's stand-in reads itself as running: {states:?}"
+    );
+    assert_eq!(states[1], "Z", "{states:?}");
+    assert!(!run.stderr.contains("may still run"), "{}", run.stderr);
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn cancelling_the_base_validator_removes_both_worktrees_and_ends_its_child() {
     use super::push::{group_ended, process_id, signal};
@@ -155,6 +369,7 @@ fn cancelling_the_base_validator_removes_both_worktrees_and_ends_its_child() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_contract_runs_under_the_tips_lock_only_on_a_mixed_push() {
     let fx = Fixture::new();
