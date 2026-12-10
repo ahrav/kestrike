@@ -12,7 +12,7 @@ use crate::json::{self, Object, Text, UniqueError, Value};
 use crate::python;
 use crate::python_errors::unicode_decode_text;
 use crate::stream::Unbuffered;
-use crate::text::{no_memory, try_text};
+use crate::text::{no_memory, try_format, try_text};
 use crate::tools::chaos_validate_contract::fallible;
 
 use super::decode::{self, Fault};
@@ -355,6 +355,20 @@ impl ParseError {
         }
     }
 
+    /// `try_words` formats the diagnostic. For `Repeated`, it quotes a prefix of the parsed name.
+    pub(crate) fn try_words(&self) -> Result<String, TryReserveError> {
+        match self {
+            Self::Unicode(at) => {
+                try_format(format_args!("the bytes are no UTF-8 from offset {at}"))
+            }
+            Self::Syntax(error) | Self::Digits(error) => try_format(format_args!("{error}")),
+            Self::Repeated(name) => decode::repeated_words(name),
+            Self::Deep => decode::words("", &Fault::Deep),
+            Self::Memory(_) => Ok(String::new()),
+            Self::Raised(_, words) => try_format(format_args!("{words}")),
+        }
+    }
+
     /// `memory` holds for a failed memory reservation: the reader's, or one of the nesting check or
     /// of the scan for the interpreter's first error. Both the nesting check and the scan report
     /// reservation failures as `Raised` with the class `MemoryError` and empty words.
@@ -367,14 +381,7 @@ const MEMORY: &str = "MemoryError";
 
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unicode(at) => write!(f, "the bytes are no UTF-8 from offset {at}"),
-            Self::Syntax(error) | Self::Digits(error) => error.fmt(f),
-            Self::Repeated(name) => f.write_str(&decode::words("", &Fault::Repeated(name.clone()))),
-            Self::Deep => f.write_str(&decode::words("", &Fault::Deep)),
-            Self::Memory(_) => Ok(()),
-            Self::Raised(_, words) => f.write_str(words),
-        }
+        f.write_str(&self.try_words().unwrap_or_else(no_memory))
     }
 }
 
@@ -438,12 +445,16 @@ pub(super) fn utf8(data: &[u8]) -> Result<&str, ParseError> {
 }
 
 pub(super) fn scanned(text: &str, fault: Fault) -> ParseError {
-    match fault {
-        Fault::Memory => ParseError::Raised(MEMORY, String::new()),
-        Fault::Deep => ParseError::Deep,
-        Fault::Repeated(name) => ParseError::Repeated(name),
-        Fault::Decode(..) => ParseError::Raised("JSONDecodeError", decode::words(text, &fault)),
-        Fault::Digits(_) => ParseError::Raised("ValueError", decode::words(text, &fault)),
+    let class = match fault {
+        Fault::Memory => return ParseError::Raised(MEMORY, String::new()),
+        Fault::Deep => return ParseError::Deep,
+        Fault::Repeated(name) => return ParseError::Repeated(name),
+        Fault::Decode(..) => "JSONDecodeError",
+        Fault::Digits(_) => "ValueError",
+    };
+    match fallible(|| decode::words(text, &fault)) {
+        Ok(words) => ParseError::Raised(class, words),
+        Err(_) => ParseError::Raised(MEMORY, String::new()),
     }
 }
 

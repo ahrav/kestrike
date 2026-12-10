@@ -44,9 +44,14 @@ fn parse_refuses_a_member_named_twice_with_the_first_80_code_points_of_its_name(
     let name = "n".repeat(100);
     let document = format!(r#"{{"a": {{"{name}": 1, "{name}": 2}}}}"#);
     let refused = parse(document.as_bytes()).expect_err("a repeated member");
+    let ParseError::Repeated(stored) = &refused else {
+        panic!("a repeated name")
+    };
+    assert_eq!(stored, &Text::from(name));
+    assert_eq!(refused.to_string(), refused.try_words().unwrap());
     assert_eq!(refused.class(), "ValueError");
     assert_eq!(
-        refused.to_string(),
+        refused.try_words().unwrap(),
         format!("the member '{}' stands twice in one object", "n".repeat(80))
     );
 }
