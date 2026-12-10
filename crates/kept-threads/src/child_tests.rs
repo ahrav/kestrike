@@ -2374,6 +2374,14 @@ fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
     }
 }
 
+/// A response that lets the kernel run the reported call as it was made.
+fn continued() -> libc::seccomp_notif_resp {
+    libc::seccomp_notif_resp {
+        flags: u32::try_from(libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE).unwrap(),
+        ..value(0)
+    }
+}
+
 /// `answering` starts a thread that receives, one at a time, the next
 /// `times` calls that `listener` reports. Each must be a call of number
 /// `call`; the thread sends the response `answer` gives for it. At a
@@ -2585,6 +2593,60 @@ fn a_pipe_whose_answer_names_one_descriptor_twice_owns_neither() {
             }
         }
         assert!(!closed(held), "the refused pipe closed descriptor {held}");
+    });
+}
+
+/// Another thread's launch creates a child, which a listener holds at its
+/// `execve`, while this thread's launch is inside its creation. This
+/// launch's child executes at once, and the launch returns it inside its
+/// bound: the other child inherited none of this launch's pipe ends.
+#[test]
+fn a_launch_waits_for_no_child_that_another_launch_created() {
+    let id = "child::tests::a_launch_waits_for_no_child_that_another_launch_created";
+    run(id, DEADLINE, || {
+        let (go, went) = std::sync::mpsc::channel::<()>();
+        let (held, holds) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || {
+            let (done, ended) = std::sync::mpsc::channel::<()>();
+            let holder = answering(listened(libc::SYS_execve), libc::SYS_execve, 1, move |_| {
+                let _ = held.send(());
+                let _ = ended.recv_timeout(REAP);
+                Ok(None)
+            });
+            went.recv().expect("premise: this thread's creation starts");
+            let launched = Launch::of("/bin/sh").spawn_within(Duration::from_secs(3));
+            drop(done);
+            let launched = launched.map(|_| ()).map_err(|error| error.kind());
+            (launched, holder.join().unwrap())
+        });
+        let block = u32::try_from(CREATION_BLOCK).unwrap();
+        let mut filter = comparison(
+            libc::SYS_clone3,
+            1,
+            (libc::BPF_JEQ, block),
+            libc::SECCOMP_RET_USER_NOTIF,
+            libc::SECCOMP_RET_ALLOW,
+        );
+        let creation = answering(listener(&mut filter), libc::SYS_clone3, 1, move |_| {
+            go.send(()).map_err(|error| error.to_string())?;
+            let _ = holds.recv_timeout(Duration::from_millis(500));
+            Ok(Some(continued()))
+        });
+        let bound = Duration::from_secs(1);
+        let launched = Launch::of("true").spawn_within(bound);
+        assert_eq!(creation.join().unwrap(), Ok(()));
+        let mut launched = launched
+            .unwrap_or_else(|error| panic!("a launch waits for another launch's child: {error}"));
+        let status = launched.wait().expect("premise: the case waits for `true`");
+        assert!(status.success(), "{status}");
+        let (other, holder) = other.join().unwrap();
+        assert_eq!(
+            other,
+            Err(io::ErrorKind::TimedOut),
+            "premise: the listener holds the other child"
+        );
+        assert_eq!(holder, Ok(()));
+        assert!(childless(), "a launch left a child unreaped");
     });
 }
 

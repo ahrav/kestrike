@@ -23,6 +23,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::ptr;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const SETUP: Duration = Duration::from_secs(60);
@@ -30,6 +31,11 @@ const SETUP: Duration = Duration::from_secs(60);
 const DEFAULT_PATH: &str = "/bin:/usr/bin";
 
 const UNEXECUTED: libc::c_int = 127;
+
+/// Each launch holds `CREATING` from its first pipe until it has closed
+/// its child's ends, so a child of another launch in this process inherits
+/// none of them.
+static CREATING: Mutex<()> = Mutex::new(());
 
 thread_local! {
     static SIGNALS: Cell<u64> = const { Cell::new(0) };
@@ -367,6 +373,7 @@ impl Launch {
     pub(super) fn spawn_within(&mut self, bound: Duration) -> io::Result<Launched> {
         let image = Image::of(self)?;
         let (argv, envp) = (terminated(&image.args), terminated(&image.env));
+        let creating = CREATING.lock().unwrap_or_else(PoisonError::into_inner);
         let input = match self.stdin.take() {
             Some(input) => input,
             // Dropping the write end gives the child end-of-file on its
@@ -393,6 +400,7 @@ impl Launch {
         };
         let created = create(&stage);
         drop((input, output, error, reports));
+        drop(creating);
         let (pid, descriptor) = created?;
         let until = Instant::now() + bound;
         let mut report = File::from(report);
