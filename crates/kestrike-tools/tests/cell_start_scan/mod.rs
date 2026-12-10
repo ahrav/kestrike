@@ -9,12 +9,13 @@ mod scan;
 
 use std::ffi::{CString, OsStr};
 use std::fs::{self, DirBuilder};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::Path;
 
 use scan::Start;
+use syn::visit::{self, Visit};
 
 const LIMIT: usize = 4 << 20;
 
@@ -107,18 +108,73 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
     verdict(&found, &CREDITED).unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The directory scan credits the spawner by path, so this test checks the guard in
-/// `exact_child.rs` directly.
+/// `paths` lists each expression path that holds a `child` segment as `FUNCTION PATH`, followed
+/// by ` quiet` where the path is called with `quiet` as its first argument.
+#[derive(Default)]
+struct Through {
+    function: String,
+    quiet: bool,
+    paths: Vec<String>,
+}
+
+impl<'ast> Visit<'ast> for Through {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.function = item.sig.ident.to_string();
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.function = item.sig.ident.to_string();
+        visit::visit_impl_item_fn(self, item);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        let quiet = |first: &syn::Expr| matches!(first, syn::Expr::Path(first) if first.path.is_ident("quiet"));
+        let called = matches!(&*call.func, syn::Expr::Path(_));
+        self.quiet = called && call.args.first().is_some_and(quiet);
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        let quiet = std::mem::take(&mut self.quiet);
+        let steps = path.path.segments.iter().map(|step| step.ident.to_string());
+        let steps: Vec<String> = steps.collect();
+        if steps
+            .split_last()
+            .is_some_and(|(_, module)| module.iter().any(|step| step == "child"))
+        {
+            let quiet = if quiet { " quiet" } else { "" };
+            let path = format!("{} {}{quiet}", self.function, steps.join("::"));
+            self.paths.push(path);
+        }
+        visit::visit_expr_path(self, path);
+    }
+}
+
+/// The directory scan credits the spawner by path, so this test checks `exact_child.rs` directly.
 #[test]
 fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_guard() {
     let spawner = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/exact_child.rs");
     let text = fs::read_to_string(&spawner).unwrap_or_else(|error| panic!("{error}"));
     let read = scan::starts(&text).unwrap_or_else(|error| panic!("{error}"));
-    let starts = read.iter().filter(|start| start.token != "kept_threads");
-    let starts: Vec<String> = starts
+    let starts: Vec<String> = read
+        .iter()
         .map(|start| format!("{} {} {:?}", start.function, start.token, start.credit))
         .collect();
-    assert_eq!(starts, ["quiet .spawn() Some(Guard(\"quiet\"))"]);
+    let expected = [
+        " kept_threads None",
+        " kept_threads None",
+        "quiet .spawn() Some(Guard(\"quiet\"))",
+    ];
+    assert_eq!(starts, expected);
+    let mut through = Through::default();
+    through.visit_file(&syn::parse_file(&text).unwrap_or_else(|error| panic!("{error}")));
+    let expected = [
+        "run child::run_through quiet",
+        "spawn child::ExactChild::spawn_through quiet",
+        "spawn_under child::ExactChild::spawn_under_through quiet",
+    ];
+    assert_eq!(through.paths, expected);
 }
 
 type Plant = fn(&Path) -> std::io::Result<String>;
@@ -159,6 +215,13 @@ fn unnamed(case: &Path) -> std::io::Result<String> {
     Ok(format!("{}: the name is not UTF-8", path.display()))
 }
 
+fn unnamed_directory(case: &Path) -> std::io::Result<String> {
+    let path = case.join(OsStr::from_bytes(b"b\xff"));
+    DirBuilder::new().mode(0o700).create(&path)?;
+    fs::write(case.join("c.rs"), "fn c() {}\n")?;
+    Ok(format!("{}: the name is not UTF-8", path.display()))
+}
+
 fn long(case: &Path, split: usize) -> std::io::Result<String> {
     fs::write(case.join("at.rs"), " ".repeat(4 << 20))?;
     let over = " ".repeat((4 << 20) - 1 + split) + "é";
@@ -189,7 +252,7 @@ fn nested(case: &Path) -> std::io::Result<String> {
 pub fn planted_trees() -> Vec<String> {
     let root = crate::scratch_support::scratch_root();
     let top = crate::pre_push_checks::push::fresh(root, "cell-start-scan-");
-    let plants: [(&str, Plant); 10] = [
+    let plants: [(&str, Plant); 11] = [
         ("bytes", bytes),
         ("link", link),
         ("pipe", pipe),
@@ -198,23 +261,35 @@ pub fn planted_trees() -> Vec<String> {
         ("shut", shut),
         ("sealed", sealed),
         ("unnamed", unnamed),
+        ("unnamed_directory", unnamed_directory),
         ("long", |case| long(case, 0)),
         ("split", |case| long(case, 1)),
     ];
     let mut failed = Vec::new();
-    // SAFETY: `geteuid` takes no argument and always succeeds.
-    // `shut` and `sealed` run only for nonzero effective UIDs because UID 0 can bypass read permissions.
-    let listed_anyway = unsafe { libc::geteuid() } == 0;
-    for (named, plant) in plants
-        .into_iter()
-        .filter(|(named, _)| !listed_anyway || !matches!(*named, "shut" | "sealed"))
-    {
+    for (named, plant) in plants {
         let case = top.join(named);
         let made = DirBuilder::new().mode(0o700).create(&case);
         let written = made.and_then(|()| fs::write(case.join("a.rs"), "fn a() {}\n"));
         let expected = written.and_then(|()| plant(&case));
+        // Each permission row runs where this process's own read of its fixture is denied.
+        let probe = match named {
+            "shut" => Some(fs::read_dir(case.join("shut")).map(drop)),
+            "sealed" => Some(fs::File::open(case.join("sealed.rs")).map(drop)),
+            _ => None,
+        };
         let read = scanned(&case).err();
         fs::set_permissions(case.join("shut"), fs::Permissions::from_mode(0o700)).ok();
+        match probe {
+            Some(Ok(())) => {
+                eprintln!("the {named} row did not run: this process reads its fixture");
+                continue;
+            }
+            Some(Err(error)) if error.kind() != ErrorKind::PermissionDenied => {
+                failed.push(format!("refused entry {named}: the probe read {error}"));
+                continue;
+            }
+            _ => {}
+        }
         let refused = |error: &String| {
             expected
                 .as_ref()
@@ -227,10 +302,25 @@ pub fn planted_trees() -> Vec<String> {
         }
     }
     failed.extend(verdict_tree(&top.join("verdict")));
+    failed.extend(limit_tree(&top.join("limit")));
     if let Err(error) = fs::remove_dir_all(&top) {
         failed.push(format!("{}: {error}", top.display()));
     }
     failed
+}
+
+/// The scan's size limit is inclusive: a source of exactly [`LIMIT`] bytes yields its guarded start.
+fn limit_tree(case: &Path) -> Vec<String> {
+    let guarded = "fn f() {\n    let g = spawn_quiet();\n    c.status();\n}\n";
+    let text = format!("{guarded}{}", " ".repeat(LIMIT - guarded.len()));
+    let made = DirBuilder::new().mode(0o700).create(case);
+    let written = made.and_then(|()| fs::write(case.join("at.rs"), text));
+    let read = written
+        .map_err(|error| error.to_string())
+        .and_then(|()| verdict(&scanned(case)?, &["at.rs f .status() g"]));
+    let failed = read.err();
+    let failed = failed.map(|error| format!("a source of exactly the limit: {error}"));
+    failed.into_iter().collect()
 }
 
 fn verdict_tree(case: &Path) -> Vec<String> {
@@ -247,10 +337,13 @@ fn verdict_tree(case: &Path) -> Vec<String> {
     let guarded = "fn f() {\n    let g = spawn_quiet();\n    c.status();\n}\n";
     let before = check(made.and_then(|()| write("inner/a\u{FFFD}.rs", guarded)));
     let mut failed = Vec::new();
-    let other: [&[&str]; 3] = [
+    let other: [&[&str]; 6] = [
         &[],
         &[credited[0], "inner/b.rs f .status() g"],
         &["inner/a\u{FFFD}.rs f .status() h"],
+        &["inner/b\u{FFFD}.rs f .status() g"],
+        &["inner/a\u{FFFD}.rs h .status() g"],
+        &["inner/a\u{FFFD}.rs f .output() g"],
     ];
     for list in other {
         let read = scanned(case).and_then(|found| verdict(&found, list));
