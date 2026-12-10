@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -13,8 +13,10 @@ use crate::classes;
 use crate::paths;
 use crate::python;
 use crate::quint_check::case::property_repr;
+use crate::quint_check::dispatch::read_opened;
+use crate::quint_check::forms::mutated;
 use crate::quint_check::{Case, Command, Refusal};
-use crate::text::{newlines, strip_str};
+use crate::text::strip_str;
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(&format!(
@@ -304,43 +306,31 @@ pub(in crate::quint_check) fn prune(
         .join("\n"))
 }
 
-pub(in crate::quint_check) fn mutated<'m>(
-    text: &str,
-    mutations: impl IntoIterator<Item = &'m (String, String)>,
-    case: &str,
-) -> Result<String, Refusal> {
-    let mut text = text.to_owned();
-    for (old, new) in mutations {
-        if text.matches(old.as_str()).count() != 1 {
-            return Err(Refusal(format!("{case}: mutation target is not unique")));
-        }
-        text = text.replace(old.as_str(), new);
-    }
-    Ok(text)
-}
-
 /// `model` reports a close error in preference to a read error when both occur.
 pub(in crate::quint_check) fn model(source: &Path, file: &str) -> Result<String, Refusal> {
     let whole = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
     let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&whole)));
     let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut opened = OpenOptions::new()
+    let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(&path)
         .map_err(failed)?;
-    let mut text = String::new();
-    let read = opened.metadata().and_then(|status| {
-        if !status.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a regular file",
-            ));
+    let regular = opened.metadata().and_then(|status| {
+        if status.is_file() {
+            Ok(())
+        } else {
+            let kind = io::ErrorKind::InvalidInput;
+            Err(io::Error::new(kind, "not a regular file"))
         }
-        opened.read_to_string(&mut text).map(|_| ())
     });
-    crate::fixtures::close(opened).map_err(failed)?;
-    read.map(|()| newlines(text)).map_err(failed)
+    match regular {
+        Ok(()) => read_opened(opened, crate::fixtures::close).map_err(failed),
+        Err(error) => {
+            crate::fixtures::close(opened).map_err(failed)?;
+            Err(failed(error))
+        }
+    }
 }
 
 /// `instance` returns the whole mutated text for `Command::Typecheck` and `Command::Replay`, and otherwise the
@@ -353,7 +343,7 @@ pub(in crate::quint_check) fn instance(
     names: Names,
 ) -> Result<String, Refusal> {
     let f = case.fields();
-    let mut text = mutated(original, &f.mutations, &f.name)?;
+    let mut text = mutated(&f.name, original.to_owned(), &f.mutations)?;
     if matches!(f.command, Command::Typecheck | Command::Replay) {
         return Ok(text);
     }
@@ -361,7 +351,7 @@ pub(in crate::quint_check) fn instance(
     text = prune(&text, &keep, &f.name, names)?;
     for at in 0..f.mutations.len() {
         let others = f.mutations.iter().take(at).chain(&f.mutations[at + 1..]);
-        let others = mutated(original, others, &f.name).map_err(|_| {
+        let others = mutated(&f.name, original.to_owned(), others).map_err(|_| {
             Refusal(format!(
                 "{}: mutation {} cannot be left out: a later mutation needs it",
                 f.name,
