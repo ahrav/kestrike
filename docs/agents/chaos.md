@@ -128,9 +128,9 @@ no digest of the probe's sources: `scripts/tool.sh` builds the whole tools crate
 and runs the probe from that build, so a change to any of those files or to a fence row is
 reviewed first. Then every fence's probe runs
 again at the reviewed commit, and the new receipts land in a commit that leaves
-`crates/kestrike-tools/src/chaos_harness/` and the probe strings as
-reviewed. Between the two commits the validator also reports `stale-probe` for each
-fence whose strings changed.
+the probe strings and every path in the `git diff` command above as reviewed.
+Between the two commits the validator reports `stale-probe` when a fence receipt
+records different command or identity strings from its ledger row.
 
 ## The readiness claim
 
