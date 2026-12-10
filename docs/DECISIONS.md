@@ -97,6 +97,8 @@ Decisions that change what this repository holds, each with its reason. A new de
 
 ## Judges and receipts
 
+- **2026-12-10. Hardware receipts read both memlock limits with Linux's 64-bit getter.** The receipt keeps soft before hard and interprets each 64-bit value as signed, with `-1` for infinity. Reason: a native-width read on 32-bit Linux can report infinity for a finite limit that exceeds its range.
+
 - **2026-11-28. A tool acts with the authority of the process that starts it, and a record that a gate credits is computed over the bytes it names, in one read.** Reason: a path that is tested by name and then read again can change between the two.
 - **2026-12-01. A receipt names a compiled judge by a digest that the build computes over that judge's source files, and names a script that still judges by the digest of its file.** Reason: a key of a receipt names what judged.
 - **2026-12-01. The plant runner counts no plant as caught by a confirmed panic whose location is a test source, a file `tests.rs` or ending `_tests.rs` or a file under a directory `tests` or ending `_tests` (`crates/kestrike-tools/src/plants/judgment.rs`, `crates/kestrike-tools/src/plants/suspects.rs`); a confirmed suspect catches its plant only where the sweep neither lists nor may hide its replay as differing and its seed passes on the unpatched head.** Reason: a fixture that panics stops a run without any check having refused the planted defect, so its count would credit a check that never failed.
