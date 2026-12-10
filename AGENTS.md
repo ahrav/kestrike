@@ -65,9 +65,19 @@ block device.
   [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
   not Linux the hook prints the row's line and runs no reconcile, so run the
   command on a Linux host before the push.
-- Before pushing a change under `chaos/`, run
-  `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
-  It must print nothing. Then run `bash scripts/tool.sh chaos-receipt-replay`,
+- Before pushing a change under `chaos/`, the validator, harness or judge libraries
+  (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
+  `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
+  `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
+  A pass prints nothing and exits 0. At a tip with a contract, shared inputs are the
+  tools crate's sources and build inputs and the files in the harness and judge digests, including the launcher, manifests, lockfile,
+  Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
+  run, receipt and fixture data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`,
+  `crates/kestrike-tools/tests/chaos_recorded/` and `crates/kestrike-tools/tests/chaos_contract_streams/`,
+  the four supervisor tables below, and all paths covered by `frozen_paths` in that tip's `chaos/project.yaml`. After a change to
+  any shared input, run the validator where the tip holds the ledger and
+  `cargo test -p kestrike-tools --lib -- chaos_` where it holds the judges' library.
+  For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence, compares the
   receipt it writes with the stored one and must exit 0. It runs on Linux
   alone; from another host, run it on a Linux host on the same tree.
@@ -76,16 +86,18 @@ block device.
   [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows: into a
   new file that `mktemp` makes in `chaos/`, which `chmod 644` and
   `mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
-  After a change under `chaos/harness/`, `chaos/judges/`, `chaos/tests/`,
-  `chaos/tools/` or `chaos/receipts/`, or to the ledger, `chaos/project.yaml`
-  or `chaos/approval-policy.md`, also run `python3 -I chaos/tests/test_judges.py`.
-  Run it too after a change to
+  After a change under `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/`,
+  `crates/kestrike-tools/src/chaos_judges/` or `chaos/receipts/`, to
+  `chaos/ledger.json`, `chaos/project.yaml`, `chaos/approval-policy.md` or
+  `chaos/READINESS.md`, the validator, scenario or probe tool root, or to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
   `crates/campaign-supervisor/src/campaign/seeds/required.rs`,
   `crates/campaign-supervisor/src/campaign/seeds.rs` or
-  `crates/campaign-supervisor/src/protocol/summary.rs`. That run checks each
-  of those files only where a test under `chaos/tests/` reads it; where none
-  does, a pass says nothing about it.
+  `crates/campaign-supervisor/src/protocol/summary.rs`, also run
+  `cargo test -p kestrike-tools --lib -- chaos_`, the cases of the chaos
+  libraries, which hold the judges' copies of the supervisor's tables to those
+  four files. The hook runs those cases on Linux alone.
   With `git config --local core.hooksPath .githooks`, the pre-push hook runs
   each of them on the pushed tips that need it; no CI job runs them. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
@@ -280,7 +292,7 @@ End each run with a short report for a reader who saw none of your work: what
 changed, what you decided and why, what you tried that failed, and what comes
 next. List every behavior change, including small ones.
 
-**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason. A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here. This repository is public, so no spend figure, account number, host name or credential is written into it; `docs/SPEND.md` says where the spend record is kept and who holds the sum. The roadmap is kept in the tracker, as the parent specifications and their tickets. Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` lists, which the chaos contract freezes, and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it. A run or a step that a safety classifier stops is blocked on purpose: it stays stopped, you report it as stopped with the path of its record, and you go on with other work.
+**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason. A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here. This repository is public, so no spend figure, account number, host name or credential is written into it; `docs/SPEND.md` says where the spend record is kept and who holds the sum. The roadmap is kept in the tracker, as the parent specifications and their tickets. Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` covers, each file it lists and each file under a directory it lists, which the chaos contract freezes and which changes by one route, the one that the entry of 2026-12-10 under "Guidance" in `docs/DECISIONS.md` states (a sitting of three judges, of two model families or more, approves the change's exact diff by name under that entry's vote rule, the lead of its ticket marks its pull request ready, and the driver of the campaign that works the ticket merges it by hand, behind the driver's gate on `main`'s tip and a passing secret scan of the pull request's exact head; the full commit id of that merge is the freeze), and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it. A run or a step that a safety classifier stops is blocked on purpose: it stays stopped, you report it as stopped with the path of its record, and you go on with other work.
 
 Beside the section, three rules hold:
 
