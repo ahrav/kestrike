@@ -185,7 +185,7 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
     /// `holds` refuses `layout`: `Layout::check_floor` refuses it, its
     /// prefix fills or exceeds a volume of the adapter's `VolumeSpec`, or
     /// its checkpoint slots leave zero delta blocks, the layout
-    /// `ConfigRefusal::DeltaRegion` refuses.
+    /// `LayoutRefusal::NoDeltaBlock` refuses.
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
         let sendable = (1..=64).contains(&token.len()) && token.is_ascii();
         if !sendable || !self.spec.holds(&layout) {

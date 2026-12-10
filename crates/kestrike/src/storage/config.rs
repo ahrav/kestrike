@@ -100,6 +100,9 @@ const _: () = assert!(
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 const VOLUME_UNIT_LIMIT: u64 = super::extent::LOCATOR_START_LIMIT;
 
+/// The widest prefix, in units, a validated volume holds. A volume holds at most [`VOLUME_UNIT_LIMIT`] units, and
+/// validation requires a payload of the clean reserve plus the largest object's charged units, each one unit or
+/// more, so a prefix above this value leaves a payload that [`ConfigError::ReserveExceedsPayload`] refuses.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) const PREFIX_UNIT_MAX: u64 = VOLUME_UNIT_LIMIT - 2;
 

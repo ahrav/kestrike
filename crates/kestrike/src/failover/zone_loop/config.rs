@@ -6,7 +6,8 @@
 //!
 //! - ZONE-BOUNDS: a [`ZoneBounds`] exists only as the result of [`ZoneConfig::validate`]. Every timer, count and
 //!   limit of its configuration is nonzero, and so is every owners' bound except the clock error. The replacement
-//!   layout meets [`Layout::check_floor`], whose entry cap may be zero. The configuration meets every relation a
+//!   layout meets [`Layout::check_created`] (LAYOUT-CREATED in `failover::records`), whose entry cap may be zero,
+//!   so every step that creates a volume of it admits it. The configuration meets every relation a
 //!   [`ConfigRefusal`] names, and each derived window fits `u64`.
 //! - A population cap below the zone's shard count passes validation; [`ZoneBounds::cap_below_shards`] reports it.
 
@@ -14,7 +15,7 @@ use std::path::PathBuf;
 
 use crate::failover::bounds::{Bounds, BoundsError};
 use crate::failover::identity::is_az;
-use crate::failover::records::{Layout, LayoutRefusal, delta_blocks};
+use crate::failover::records::{Layout, LayoutRefusal};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::Directory;
 
@@ -219,12 +220,10 @@ pub enum ConfigRefusal {
     /// Validation requires [`Bounds::pair_cap`] of 3 or more, so the replacement can pair while the owner and a lost
     /// named standby still hold two recorded pairs.
     PairCap,
-    /// The replacement layout fails [`Layout::check_floor`]: too few slots, a slot size other than its entry cap
-    /// requires, or a prefix below the slots' floor.
+    /// The replacement layout fails [`Layout::check_created`]: too few slots, a slot size other than its entry cap
+    /// requires, a prefix below the slots' floor, a prefix the checkpoint slots take whole, leaving zero delta
+    /// blocks for a mutation suffix, or a prefix wider than a validated volume holds.
     Layout(LayoutRefusal),
-    /// The checkpoint slots take the replacement layout's whole prefix, leaving zero delta blocks for a mutation
-    /// suffix.
-    DeltaRegion,
     /// `fresh_periods` is below 2, so one late report would read as not reporting.
     FreshPeriods,
     /// `silent_periods` is not above `fresh_periods`.
@@ -412,7 +411,7 @@ impl ZoneConfig {
     ///
     /// The first failed check, in order: [`ConfigRefusal::Name`], [`ConfigRefusal::Directory`], a zero value in
     /// [`Field`] order, the owners' [`ConfigRefusal::Bounds`], [`ConfigRefusal::PairCap`], the replacement
-    /// [`ConfigRefusal::Layout`], [`ConfigRefusal::DeltaRegion`], then [`ConfigRefusal::FreshPeriods`],
+    /// [`ConfigRefusal::Layout`], then [`ConfigRefusal::FreshPeriods`],
     /// [`ConfigRefusal::SilentPeriods`], [`ConfigRefusal::LossTicks`], [`ConfigRefusal::Tick`],
     /// [`ConfigRefusal::Dwell`] when any dwell (checked in stopped, impaired, absence, loss order) is at or above
     /// `standby_target_us`, [`ConfigRefusal::AttachStuck`], [`ConfigRefusal::DetachSettle`],
@@ -460,10 +459,7 @@ impl ZoneConfig {
             return Err(ConfigRefusal::PairCap);
         }
         let r = self.replacement;
-        r.check_floor().map_err(ConfigRefusal::Layout)?;
-        if delta_blocks(&r) == 0 {
-            return Err(ConfigRefusal::DeltaRegion);
-        }
+        r.check_created().map_err(ConfigRefusal::Layout)?;
         if self.fresh_periods < 2 {
             return Err(ConfigRefusal::FreshPeriods);
         }

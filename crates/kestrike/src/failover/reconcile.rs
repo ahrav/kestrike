@@ -214,7 +214,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
-use crate::failover::flip::flipped;
+use crate::failover::flip::{flipped, follows};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::loss::{
     CreateError, Decision, Evidence, Health, Phase, Provider, Receipt, Request, decide,
@@ -225,7 +225,7 @@ use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     AttachmentEvent, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
     LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, SuccessorRule, VolumeId,
-    VolumeRecord, VolumeState, attachment_key, delta_blocks,
+    VolumeRecord, VolumeState, attachment_key,
 };
 use crate::failover::report::HostReport;
 use crate::failover::retire::{Retirement, Role, Target};
@@ -589,7 +589,9 @@ pub enum ReconcileError {
     /// finds the shard record absent, a coverage page past `Version::FIRST`, one that fails decoding, or one holding a
     /// nonzero fence, `saturated: true` or entries; a spare's removal requested for the active role; a designation
     /// whose census slot, standby tenure, serving volume or enrolled pair [`Reconciler::designate`] refuses; a
-    /// replacement receipt of another layout than the caller's ([`Reconciler::replacement`]); an attempt counter at
+    /// replacement receipt of another layout than the caller's ([`Reconciler::replacement`]); a successor volume's
+    /// record of another layout than the successor's or naming another shard, or a successor era below [`MIN_ERA`]
+    /// ([`Reconciler::supersede`]); an attempt counter at
     /// `u32::MAX`; or, for a retirement of a volume short of active that the shard record names in no role, a
     /// replacement receipt of the shard that reads issued (RETIRE-AFTER-ISSUED-CREATE).
     Conflict,
@@ -604,7 +606,9 @@ pub enum ReconcileError {
     /// The shard record to create names a spare, a checkpoint, a cut, an ancestry, an attempt, a label or a binding.
     Unclean,
     /// `Layout::check_floor` rejects the layout `provision` was asked to record, or the layout of a replacement
-    /// receipt to start or to create.
+    /// receipt to start or to create; or [`Layout::check_created`] rejects the layout of the successor
+    /// [`Reconciler::supersede`] was given. The refusal judges the caller's layout and no stored record, so the same
+    /// call refuses again.
     Layout(LayoutRefusal),
     /// The standby population refuses the candidate or the slot.
     Population(PopulationRefusal),
@@ -651,9 +655,13 @@ pub struct Successor {
 }
 
 impl Successor {
-    /// `started` recognizes the designated tenure by its identity and initial record state.
+    /// `started` recognizes the designated tenure by its identity and initial record state. Among this build's
+    /// writers the successor write alone makes a clean single-reach record at a generation [`follows`] admits:
+    /// [`Reconciler::create_shard`] writes no single-reach record (CREATE-WITHIN-WRITES in `failover::records`).
+    /// The recognition rests on that rule: a record that a create of a build declaring writes of shard format 4
+    /// made at such a generation equals the successor write's in every field this predicate reads.
     fn started(&self, record: &ShardRecord) -> bool {
-        let written = (2..u64::from(u32::MAX)).contains(&self.generation.get());
+        let written = follows(self.generation);
         let named = self.names(record) && record.attempts == 0;
         let cleared = record.label.is_none()
             && record.binding.is_none()
@@ -668,11 +676,15 @@ impl Successor {
             == (self.generation, self.volume, self.host)
     }
 
+    /// Refuses a successor whose creation could not complete, before the successor write and before a resumed
+    /// creation: [`ReconcileError::Layout`] for a layout [`Layout::check_created`] refuses, which no rerun with
+    /// this successor passes, then [`ReconcileError::Conflict`] for an era below [`MIN_ERA`], which
+    /// [`Reconciler::record_attach`] refuses the same way.
     fn check(&self) -> Result<(), ReconcileError> {
-        self.layout.check_floor().map_err(ReconcileError::Layout)?;
-        let placed = self.layout.units <= crate::storage::PREFIX_UNIT_MAX;
-        let logged = delta_blocks(&self.layout) > 0;
-        (placed && logged && self.era >= MIN_ERA)
+        self.layout
+            .check_created()
+            .map_err(ReconcileError::Layout)?;
+        (self.era >= MIN_ERA)
             .then_some(())
             .ok_or(ReconcileError::Conflict)
     }
@@ -1941,10 +1953,20 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Conflict`] when `successor.host` differs from the host the evidence names. On
     /// `Decision::Provision`, an existing record at `Key::Volume(successor.volume)` yields
     /// [`ReconcileError::Conflict`]. `Decision::Hold` yields [`ReconcileError::Exhausted`].
-    /// `successor.check()` returns [`ReconcileError::Layout`] or [`ReconcileError::Conflict`] before the successor
-    /// write and before a resumed creation. `create_successor` returns [`ReconcileError::Stale`] when its shard read
-    /// after the attach event names another generation, volume or owner.
-    /// Other errors come from the store client, [`Reconciler::provision`] and [`Reconciler::record_attach`].
+    /// Before the successor write and before a resumed creation, `successor.check()` returns
+    /// [`ReconcileError::Layout`] for a layout [`Layout::check_created`] refuses and [`ReconcileError::Conflict`]
+    /// for an era below [`MIN_ERA`]. `create_successor` returns [`ReconcileError::Conflict`] for a stored record of
+    /// the successor volume that holds another layout or names another shard than `shard`, at the provisioning and
+    /// at the enrolled record alike; a record that names no shard passes, and the read of an absent volume record
+    /// ahead of the successor write and the attach's own read compare no shard. It returns
+    /// [`ReconcileError::Stale`] when its shard read after the attach event names another generation, volume or
+    /// owner.
+    /// Other errors come from the store client, [`Reconciler::provision`] and [`Reconciler::record_attach`]. Two
+    /// results read [`StoreError::Unknown`] in place of their own kind: an unavailable reread behind a refused
+    /// write-back, and a write-back the store rejects or denies, after which the successor write can still commit.
+    /// A `Store` error can accompany a committed successor write: the creation's errors follow that write, and
+    /// the settle of an unknown reply can end in one while the write commits. A rerun of the step, and not the
+    /// error's kind, settles the outcome.
     ///
     /// The caller must keep `successor.volume` exclusive to this shard: between the step's read of
     /// `Key::Volume(successor.volume)` and the creation, two shards' steps or a concurrent create can name one volume.
@@ -2059,9 +2081,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let held = read.value();
         let attach = first_attach(successor.host, successor.era);
         let keyed = attachment_key(attach.seq);
-        let own = matches!(held.pairs.as_slice(), [enrolled] if Some(enrolled.pair.key) == keyed);
+        let paired =
+            matches!(held.pairs.as_slice(), [enrolled] if Some(enrolled.pair.key) == keyed);
         let attached = held.state == VolumeState::Fresh && held.events.as_slice() == [attach];
-        let own = own && !foreign(held, shard);
+        let own = paired && !foreign(held, shard);
         (attached && own && unfenced(held) && held.layout == successor.layout)
             .then_some(AttachRecorded {
                 volume: successor.volume,
@@ -2408,6 +2431,9 @@ fn outrun(moved: &ShardRecord, evidence: &Evidence) -> Result<Supersession, Reco
     }
 }
 
+/// Whether `held` names another shard than `shard`. A record that names no shard is not foreign: the successor
+/// step completes over the record its own `provision` made, which names none (SHARD-FROM-RECORDS), while
+/// [`belongs`] refuses such a record because a retirement needs the name.
 fn foreign(held: &VolumeRecord, shard: Shard) -> bool {
     held.shard.is_some_and(|named| named != shard)
 }
