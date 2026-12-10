@@ -609,10 +609,8 @@ and those of `net` in `net_unit`, but for the modules
 `net/mod.rs` keeps in the library's target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
 (exit 2), which leaves the plant with no verdict;
-`bash scripts/tool.sh select-tests check` and the case
-`unit_test_targets::each_stored_plant_names_the_test_target_that_builds_its_proof`
-of `crates/kestrike-tools/tests/unit_test_targets.rs` hold each stored plant to the target its
-proof builds in. On the plant it must exit 1 through the
+`bash scripts/tool.sh select-tests check` holds each stored plant to the
+target its proof builds in. On the plant it must exit 1 through the
 regression's own assertion: name that assertion from the planted attempt's
 output, since a fixture panic or an earlier guard also exits 1. The runner
 reruns that command at the scored head, on the head and on each plant that
@@ -1121,14 +1119,14 @@ The unit tests of `storage` build in a fourth unit-test target,
 `unit_test!`: the SPDK hardware tests with the measurement cell and
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
-`crates/kestrike-tools/tests/unit_test_targets.rs` lists. After a change
+`STORAGE_LIBRARY` of `crates/kestrike-tools/src/selector/check.rs` lists. After a change
 under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
 builds the target in its step `build-storage`, with a deadline of 11
 minutes, twice the 325 s the step took behind the steps ahead of it; the
-lane's deadlines sum to 213.5 minutes in the workflow's 221-minute step. In
+lane's deadlines sum to 215.5 minutes in the workflow's 223-minute step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and

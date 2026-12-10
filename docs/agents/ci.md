@@ -106,10 +106,11 @@ Pull requests and pushes to `main` run, in dependency order:
    modules whose tests the Miri lane, the Miri sweep, the ISA lanes, the
    ThreadSanitizer step, the litmus lane, the barrier scan, the Quint replay,
    the registry's `ordinary` rows and the inventory's `loom` entries name
-   in the library's target. The case
-   `unit_test_targets::the_modules_of_storage_that_keep_their_tests_in_the_library_are_the_ones_a_lane_names_there`
-   of `crates/kestrike-tools/tests/unit_test_targets.rs` holds that list to
-   those lanes and records.
+   in the library's target. `bash scripts/tool.sh select-tests check` holds
+   that list, `STORAGE_LIBRARY` of
+   `crates/kestrike-tools/src/selector/check.rs`, to the sources and to
+   those lanes and records, the `id` of each case of
+   `scripts/hardware-profiles.json` among them.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
@@ -149,10 +150,7 @@ Pull requests and pushes to `main` run, in dependency order:
    the job, less those another target of the crate lists. A change that
    has a record of that job cite a test of one of the three adds the test's
    name to the entry. `bash scripts/tool.sh select-tests check` fails for a
-   missing name of `net_unit` or `failover_unit`, and the Rust case
-   `unit_test_targets::the_modules_of_storage_that_keep_their_tests_in_the_library_are_the_ones_a_lane_names_there`,
-   run by `cargo test -p kestrike-tools --test tools -- unit_test_targets::`,
-   fails for one of `storage_unit`.
+   missing name of each of the three.
 
    Check and clippy link no test binary, so the lane's six build steps,
    `cargo test --locked --workspace --no-run` with `--test sim_worker`, with
@@ -168,7 +166,7 @@ Pull requests and pushes to `main` run, in dependency order:
    `build.txt` in the evidence. `build-storage`'s 11 minutes are twice
    the 325 s that step took behind the steps ahead of it in one target
    directory, rounded up to whole minutes; the lane's deadlines sum to
-   213.5 minutes, and the workflow's step holds 221 and the job 241. The two listings behind them name
+   215.5 minutes, and the workflow's step holds 223 and the job 243. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -1320,8 +1318,12 @@ The step holds two rules:
   `index::` and `net::client::route`, runs with the planted race skipped
   and passes only
   with no failed test, a passed test for each filter, the production gate's
-  contention test among them, and no report file. An ignored test stays
-  ignored and does not run.
+  contention test among them, a passing result of at least one test from
+  each of the two executables, and no report file. The step reads an
+  executable's result from that executable's own section of the run, from
+  its `Running` line to the next, so the library's passed tests of
+  `storage` do not stand in for a `storage_unit` that ran none. An ignored
+  test stays ignored and does not run.
 - The planted race, `storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter`,
   runs alone in the library's executable and must report `ThreadSanitizer: data race`
   with a frame in `storage::gate::tests::contend` and a data-race summary line
@@ -3385,7 +3387,7 @@ require:
   failed step of the tip's checks, as a check or an add that could not start
   or be waited on, the line of an add that Git refused and of a
   directory that could not be removed, the two lines of a kept worktree, the
-  lines below on a reap and on a group, and the line of an unlock that
+  lines below on a reap and on a group, and the line of an unlocking that
   failed, `pre-push-checks: PATH: ERROR` with the lock file's path. So the
   writes of those lines do not hold the lock: a push that waits
   for it can take it while they are still unwritten,
@@ -3419,7 +3421,7 @@ require:
   that `cargo` ends inside the probe, its group is gone and no other group of
   the row still answers, the tool unlocks
   as for a row that ended; otherwise it closes the
-  lock's descriptor without an unlock, so the lock stays held while that
+  lock's descriptor without an unlocking, so the lock stays held while that
   `cargo` or a process it started holds the descriptor. The tool ends the same way, with the error's text in the first
   line, where the SIGKILL or a poll behind it fails. It keeps the
   worktree where the stop of `git worktree add` fails too: the first line
@@ -3432,7 +3434,7 @@ require:
   signal is recorded, and `128 + n` on a record. Where the reap of a
   `cargo` fails at the probe, that `cargo` may no longer be the tool's
   child: the tool sends its group no probe, closes the lock's descriptor
-  without an unlock, then prints
+  without an unlocking, then prints
   `pre-push-checks: the reap of the row's process PID failed: ERROR`,
   one such line for each `cargo` whose reap failed, and, unless a signal is
   recorded, the line below of a group that may still run. That line names
@@ -3451,8 +3453,8 @@ require:
   the number stays taken while another member of the group stands; where the
   last one goes within the probe's second and another group takes the
   number, the probe reads that group as the row's and the tool closes
-  without an unlock. Where a group
-  still answers then, the tool closes its own descriptor without an unlock
+  without an unlocking. Where a group
+  still answers then, the tool closes its own descriptor without an unlocking
   and then prints, unless a signal is recorded,
   `pre-push: TIP: a process of the row's process group PGID may still run, and the lock PATH stays held while it or a process it started holds the lock's descriptor; a later push that builds into that directory waits for it`
   and exits as the checks' results ask. A member that has ended and waits
@@ -3460,7 +3462,7 @@ require:
   whose last member has ended; an ended process holds no descriptor, so the
   lock is then free for the next push once the tool has exited, if no other
   copy of the descriptor remains open. Where the tool closed without an
-  unlock, the lock is free once the last process that holds the descriptor
+  unlocking, the lock is free once the last process that holds the descriptor
   has ended, a process outside the group included, and a later push waits
   for such a process up to the lock's 600 seconds and then fails the row
   with the line below. Where the tool unlocked, a process that left the
@@ -4187,7 +4189,7 @@ removal that
 Git refuses is a warning. 120 is a failed write to standard error. Where a
 row that holds the lock of `target/tools` has ended its checks or its
 worktree's removal with exit 1 or 2 behind a written line, that exit stands
-though a line the tool writes behind it on a reap, an unlock or a group
+though a line the tool writes behind it on a reap, an unlocking or a group
 cannot be written; and where the line of each failed reap was written, its
 exit 1 stands though the group's line cannot be. A panic in
 either scan ends the tool with 101.
@@ -4235,7 +4237,7 @@ run on; Linux reports success in both cases. It removes the worktree once, and t
 its end, since a signal to the tool's process group does not reach it. It
 prints only a failed removal, a check or an add that could not be stopped,
 with the line of its kept worktree, a row's leader whose reap failed, and an
-unlock of a row's lock that failed
+unlocking of a row's lock that failed
 (`pre-push-checks: PATH: ERROR`, with the lock file's path), and
 exits `128 + n`. Where a check's SIGKILL or the wait behind it failed, or the
 `cargo` of a row had not ended ten seconds after its SIGKILL, a process of

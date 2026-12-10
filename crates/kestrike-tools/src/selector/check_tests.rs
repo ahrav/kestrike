@@ -14,8 +14,9 @@ fn top() -> PathBuf {
         .expect("the checkout resolves")
 }
 
-/// `Top` is a scratch top whose inventory, registry and catalog are copies of the checkout's, which a
-/// case may edit, and whose `crates` and `verification/plants` are links to the checkout's.
+/// `Top` is a scratch top whose inventory, registry, catalog, hardware profiles and lane script are
+/// copies of the checkout's, which a case may edit, and whose `crates`, `quint` and three directories of
+/// `verification` are links to the checkout's.
 struct Top {
     scratch: Scratch,
 }
@@ -30,10 +31,18 @@ impl Top {
             "scripts/test-inventory.json",
             "scripts/test-registry.json",
             "verification/obligations.json",
+            "scripts/hardware-profiles.json",
+            "scripts/rust-lane.sh",
         ] {
             fs::copy(top().join(file), scratch.0.join(file)).expect("the file is copied");
         }
-        for linked in ["crates", "verification/plants"] {
+        for linked in [
+            "crates",
+            "quint",
+            "verification/barriers",
+            "verification/orderings",
+            "verification/plants",
+        ] {
             symlink(top().join(linked), scratch.0.join(linked)).expect("the link is made");
         }
         Self { scratch }
@@ -662,6 +671,61 @@ fn a_cited_test_of_net_unit_missing_from_its_entry_is_a_problem() {
     );
 }
 
+const STORAGE_UNIT_TESTS: [&str; 5] = ["ordinary", "kestrike", "required", "storage_unit", "tests"];
+
+/// A test of `storage` that `storage_unit` builds.
+const MOVED: &str = "storage::hit_tests::a_lost_volume_refuses_a_ready_fills_publication";
+
+/// A scratch top is no Git checkout, so the check of one holds the measure tick rule's fault beside
+/// the problems of the other rules.
+fn checked_problems(scratch: &Top) -> Vec<String> {
+    shown(&problems(&scratch.scratch.0))
+}
+
+#[test]
+fn a_cited_test_of_storage_unit_missing_from_its_entry_is_a_problem_of_the_check() {
+    let scratch = Top::new();
+    let cited = super::cited(&scratch.loaded());
+    let dropped = committed_names(&STORAGE_UNIT_TESTS)
+        .into_iter()
+        .find(|test| cited.contains(&Text::from(test.as_str())))
+        .expect("a cited storage_unit test");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        if let Value::Array(tests) = at_mut(inventory, &STORAGE_UNIT_TESTS) {
+            tests.retain(|test| !matches!(test, Value::String(name) if *name == dropped.as_str()));
+        }
+    });
+    let found = checked_problems(&scratch);
+    let missing = format!(
+        "the cited test {dropped} of storage_unit is missing from storage_unit's tests in scripts/test-inventory.json"
+    );
+    assert!(found.contains(&missing), "{found:?}");
+}
+
+/// The hardware runner starts each `id` of a role's `cases` in the library's test executable, so a
+/// profile that names a test `storage_unit` builds names a test that executable does not list.
+#[test]
+fn a_hardware_case_that_storage_unit_builds_is_a_problem_of_the_check() {
+    let scratch = Top::new();
+    let kept = "storage::portable::segment_v2_tests::the_host_daemon_segment_reads_trusted_within_its_bound";
+    scratch.edit("scripts/hardware-profiles.json", |profiles| {
+        let cases = at_mut(
+            profiles,
+            &["profiles", "clockbound-host", "roles", "host", "cases"],
+        );
+        let Value::Array(cases) = cases else {
+            panic!("the role holds its cases");
+        };
+        assert_eq!(field(&cases[0], "id"), kept);
+        set(&mut cases[0], "id", MOVED);
+    });
+    let found = checked_problems(&scratch);
+    let stray = format!(
+        "the test {MOVED} of storage that a lane runs in the library's target by name builds in storage_unit"
+    );
+    assert!(found.contains(&stray), "{found:?}");
+}
+
 #[test]
 fn an_uncited_test_in_failover_unit_s_entry_is_a_problem() {
     let scratch = Top::new();
@@ -724,27 +788,185 @@ fn a_plant_that_names_another_target_than_its_proof_s_is_a_problem() {
     );
 }
 
-/// The library's target keeps the tests of a file module, of an inline module and of a file whose
-/// marker covers its child modules. The library prefix for `storage::readiness` covers only the
-/// `authority_model` subtree.
-#[test]
-fn the_modules_of_storage_that_define_their_own_unit_test_keep_their_tests_in_the_library() {
-    let library = super::storage_library(&top()).expect("the storage sources read");
-    for kept in [
-        "storage::credit_model::",
-        "storage::gate::tests::",
-        "storage::readiness::authority_model::",
-        "storage::device::spdk::hardware_tests::",
-        "storage::device::spdk::statistics::statistics_model::",
-    ] {
-        assert!(library.contains(kept), "{kept} in {library:?}");
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir(to).expect("the directory is made");
+    for entry in fs::read_dir(from).expect("the directory lists") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("the entry's type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("the file is copied");
+        }
     }
-    assert!(!library.contains("storage::readiness::"), "{library:?}");
+}
+
+/// `with_storage` replaces the scratch top's link to `crates` with a directory that holds a copy of
+/// the kernel crate's `storage` sources, the one directory [`super::storage_unit_cited`] reads there,
+/// and returns the copy's path.
+fn with_storage(scratch: &Top) -> PathBuf {
+    let crates = scratch.scratch.0.join("crates");
+    fs::remove_file(&crates).expect("the link is removed");
+    let source = crates.join("kestrike/src");
+    fs::create_dir_all(&source).expect("the source directory is made");
+    let storage = source.join("storage");
+    copy_tree(&top().join("crates/kestrike/src/storage"), &storage);
+    storage
+}
+
+fn replace_in(path: &Path, text: &str, by: &str) {
+    let source = fs::read_to_string(path).expect("the source reads");
+    assert_eq!(source.matches(text).count(), 1, "{}", path.display());
+    fs::write(path, source.replace(text, by)).expect("the source is written");
+}
+
+#[test]
+fn a_module_of_storage_that_loses_its_unit_test_or_hands_it_elsewhere_is_a_problem() {
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+    replace_in(
+        &storage.join("lookup_tests.rs"),
+        super::UNIT_TEST,
+        "macro_rules! other_test {",
+    );
+    replace_in(
+        &storage.join("gate.rs"),
+        "$crate::library_unit_test! {",
+        "$crate::storage_unit_test! {",
+    );
+    let found = rule(&scratch, super::storage_unit_cited);
+    assert_eq!(found.len(), 2, "{found:?}");
     assert!(
-        library
-            .iter()
-            .all(|prefix| !prefix.starts_with("storage::hit_tests::")),
-        "{library:?}"
+        found[0].starts_with(
+            "the modules of storage that define their own unit_test! are ['barrier_tests.rs', "
+        ) && found[0].contains("'litmus_tests.rs', 'lookup_model.rs', 'parked_model.rs'")
+            && found[0].contains(", not ['barrier_tests.rs', ")
+            && found[0].contains("'lookup_model.rs', 'lookup_tests.rs', 'parked_model.rs'"),
+        "{found:?}"
+    );
+    assert_eq!(
+        found[1],
+        "the unit_test! of crates/kestrike/src/storage/gate.rs hands its tests to another macro than library_unit_test!"
+    );
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    replace_in(
+        &storage.join("mod.rs"),
+        "$crate::storage_unit_test! {",
+        "$crate::library_unit_test! {",
+    );
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [
+            "the unit_test! of crates/kestrike/src/storage/mod.rs hands its tests to another macro than storage_unit_test!"
+        ]
+    );
+    replace_in(
+        &storage.join("mod.rs"),
+        super::UNIT_TEST,
+        "macro_rules! other_test {",
+    );
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [
+            "crates/kestrike/src/storage/mod.rs defines no unit_test! of the modules declared below it"
+        ]
+    );
+}
+
+/// A test of `storage` that the library's target keeps and no record names.
+const KEPT: &str = "storage::gate::tests::a_case_no_record_names";
+
+#[test]
+fn a_name_that_reaches_a_test_of_storage_in_another_target_than_its_own_is_a_problem() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    type Change = fn(&mut Value);
+    let rows: [(&str, Change, String); 6] = [
+        (
+            "scripts/test-registry.json",
+            |registry| {
+                let mut row = first_row(registry, "miri", "kestrike").clone();
+                set(&mut row, "id", MOVED);
+                rows(registry).push(row);
+            },
+            format!(
+                "the registry's miri row of {MOVED} binds a test of storage_unit to the library's target"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &STORAGE_UNIT_TESTS, KEPT),
+            format!(
+                "storage_unit's tests in scripts/test-inventory.json name {KEPT}, which the target does not build"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "kestrike", "tests"];
+                push_name(inventory, &path, MOVED);
+            },
+            format!(
+                "the library's tests in scripts/test-inventory.json name {MOVED}, which storage_unit builds"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "kestrike", "modules"];
+                push_name(inventory, &path, "storage::oracle_custody_tests");
+            },
+            "the library's modules in scripts/test-inventory.json name storage::oracle_custody_tests, which storage_unit builds".to_owned(),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "storage_unit", "modules"];
+                push_name(inventory, &path, "storage::hit_tests");
+            },
+            "storage_unit's modules in scripts/test-inventory.json are ['storage', 'storage::oracle_custody_tests', 'storage::hit_tests'], not ['storage', 'storage::oracle_custody_tests']".to_owned(),
+        ),
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &["miri_sweep", "tests"], MOVED),
+            format!(
+                "the test {MOVED} of storage that a lane runs in the library's target by name builds in storage_unit"
+            ),
+        ),
+    ];
+    for (file, change, problem) in rows {
+        let scratch = Top::new();
+        scratch.edit(file, change);
+        assert_eq!(rule(&scratch, super::storage_unit_cited), [problem]);
+    }
+}
+
+#[test]
+fn a_storage_unit_entry_of_cited_tests_alone_and_a_keeper_no_lane_names_are_problems() {
+    let scratch = Top::new();
+    let cited = super::cited(&scratch.loaded());
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        if let Value::Array(tests) = at_mut(inventory, &STORAGE_UNIT_TESTS) {
+            tests.retain(|test| matches!(test, Value::String(name) if cited.contains(name)));
+        }
+    });
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [
+            "storage_unit's tests in scripts/test-inventory.json hold no test beside the ones a record of the workspace job cites"
+        ]
+    );
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
+    });
+    let found = rule(&scratch, super::storage_unit_cited);
+    assert_eq!(
+        found,
+        [
+            "the module storage::churn_tests:: of storage keeps its tests in the library's target and no lane names one there"
+        ]
     );
 }
 
@@ -1097,12 +1319,12 @@ fn a_linked_directory_is_no_failover_module() {
     fs::write(directory.join("mod.rs"), super::UNIT_TEST).expect("written");
     fs::write(directory.join("sub/own.rs"), super::UNIT_TEST).expect("written");
     assert_eq!(
-        super::failover_files(&directory).expect("the walk reads"),
+        super::own_unit_tests(&directory).expect("the walk reads"),
         ["sub/own.rs"]
     );
     symlink(directory.join("sub"), directory.join("alias")).expect("the link is made");
     assert_eq!(
-        super::failover_files(&directory).expect("the walk reads"),
+        super::own_unit_tests(&directory).expect("the walk reads"),
         ["sub/own.rs"]
     );
 }

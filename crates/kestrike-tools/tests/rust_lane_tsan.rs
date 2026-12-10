@@ -50,6 +50,14 @@ const TSAN_POSITIVE: &str =
 
 const TSAN_RESULT: &str = "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 6100 filtered out; finished in 9.10s\n";
 
+/// A test of `storage` that `storage_unit` builds, and the result line of that executable's run.
+const TSAN_MOVED: &str = "storage::hit_tests::a_lost_volume_refuses_a_ready_fills_publication";
+const TSAN_MOVED_RESULT: &str = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.20s\n";
+
+/// Cargo's status line ahead of `storage_unit`'s section in a listing and in a run.
+const STORAGE_UNIT: &str =
+    "     Running src/storage_unit.rs (/target/tsan/debug/deps/storage_unit-0000000000000004)\n";
+
 /// The creation stack of the racing thread, which names the gate's contention workload.
 const TSAN_CREATED: &str = concat!(
     "  Thread T3 (tid=4246, running) created by main thread at:\n",
@@ -75,11 +83,14 @@ const TSAN_RECORDS: [&str; 10] = [
     "failure",
 ];
 
+/// The listing of the library's executable, then of `storage_unit`'s.
 fn tsan_list() -> String {
     format!(
-        "storage::gate::tests::gate_is_exclusive_and_reopens_on_release: test\n{TSAN_POSITIVE}: test\n{TSAN_CONTROL}: test\n\
+        "     Running unittests src/lib.rs (/target/tsan/debug/deps/kestrike-0000000000000003)\n\
+         storage::gate::tests::gate_is_exclusive_and_reopens_on_release: test\n{TSAN_POSITIVE}: test\n{TSAN_CONTROL}: test\n\
          index::bucket::tests::a_bucket_holds_its_chains: test\n\
-         net::client::route_tests::a_route_reaches_its_peer: test\n\n5 tests, 0 benchmarks\n"
+         net::client::route_tests::a_route_reaches_its_peer: test\n\n5 tests, 0 benchmarks\n\
+         {STORAGE_UNIT}{TSAN_MOVED}: test\n\n1 test, 0 benchmarks\n"
     )
 }
 
@@ -89,6 +100,11 @@ fn tsan_passed() -> String {
         "test {TSAN_POSITIVE} ... ok\ntest index::bucket::tests::a_bucket_holds_its_chains ... ok\n\
          test net::client::route_tests::a_route_reaches_its_peer ... ok\n"
     )
+}
+
+/// The section of `storage_unit` in a run that passed its one test.
+fn moved_passed() -> String {
+    format!("{STORAGE_UNIT}\nrunning 1 test\ntest {TSAN_MOVED} ... ok\n\n{TSAN_MOVED_RESULT}\n")
 }
 
 fn tsan_race_frames() -> String {
@@ -154,6 +170,8 @@ impl Report {
 #[derive(Clone, Copy, PartialEq)]
 enum Cut {
     Build,
+    /// The listing, which builds `storage_unit` under the build's deadline.
+    List,
     Run,
     Control,
 }
@@ -161,7 +179,7 @@ enum Cut {
 impl Cut {
     fn minutes(self) -> &'static str {
         match self {
-            Self::Build => "TSAN_BUILD_MINUTES",
+            Self::Build | Self::List => "TSAN_BUILD_MINUTES",
             Self::Run => "TSAN_RUN_MINUTES",
             Self::Control => "TSAN_CONTROL_MINUTES",
         }
@@ -321,9 +339,9 @@ fn symbolizer_stub(usable: bool, directory: &Path) {
 
 /// The generated Cargo script logs each call with nine environment variables to `calls`, shows the
 /// run text that the three `CARGO_TERM_*` values select and exits 101 where quiet and verbose are
-/// both `true`. It works in `crates/kestrike`, answers `fuzz --version`, the listing and the
-/// selection run, and exits 97 for any other call. In a cut phase it touches `ready` and sleeps 5
-/// seconds.
+/// both `true`. It works in `crates/kestrike`, answers `fuzz --version`, the build, the listing and
+/// the selection run, and exits 97 for any other call. In a cut phase it touches `ready` and sleeps
+/// 5 seconds.
 fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> String {
     let cut = |phase| u8::from(options.cut == Some(phase));
     format!(
@@ -342,7 +360,7 @@ fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> 
             "    [ {build} = 0 ] || {{ touch {ready}; sleep 5; }}\n",
             "    exit 0 ;;\n",
             "  *\" --list \"*)\n",
-            "    [ {build} = 0 ] || {{ touch {ready}; sleep 5; }}\n",
+            "    [ {listing} = 0 ] || {{ touch {ready}; sleep 5; }}\n",
             "    cat {list}; exit {list_exit} ;;\n",
             "  *\" --skip \"*)\n",
             "    [ {run_report} = 0 ] || printf 'WARNING: ThreadSanitizer: data race\\n' > \"${{TSAN_OPTIONS##*log_path=}}.4242\"\n",
@@ -354,6 +372,7 @@ fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> 
         ),
         calls = shell_word(calls),
         build = cut(Cut::Build),
+        listing = cut(Cut::List),
         ready = ready,
         list = shell_word(&run_dir.join("list.txt")),
         list_exit = options.list_exit,
@@ -472,8 +491,9 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
     );
     let run = options.run.clone().unwrap_or_else(|| {
         format!(
-            "     Running unittests src/lib.rs (@EXE@)\n\nrunning 3 tests\n{}\n{TSAN_RESULT}\n",
-            tsan_passed()
+            "     Running unittests src/lib.rs (@EXE@)\n\nrunning 3 tests\n{}\n{TSAN_RESULT}\n{}",
+            tsan_passed(),
+            moved_passed()
         )
     });
     let listing = options.listing.clone().unwrap_or_else(tsan_list);
@@ -683,12 +703,12 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     );
     assert!(pins.contains(&symbolizer), "{pins}");
     let summary = ran.summary();
-    for (filter, listed) in [("storage::", 3), ("index::", 1), ("net::client::route", 1)] {
+    for (filter, listed) in [("storage::", 4), ("index::", 1), ("net::client::route", 1)] {
         let line = format!("- ThreadSanitizer filter {filter} lists {listed} tests by prefix\n");
         assert!(summary.contains(&line), "{summary}");
     }
-    for filter in ["storage::", "index::", "net::client::route"] {
-        let line = format!("- ThreadSanitizer filter {filter} passed 1 tests\n");
+    for (filter, passed) in [("storage::", 2), ("index::", 1), ("net::client::route", 1)] {
+        let line = format!("- ThreadSanitizer filter {filter} passed {passed} tests\n");
         assert!(summary.contains(&line), "{summary}");
     }
     let credit = concat!(
@@ -697,8 +717,9 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     );
     assert!(summary.contains(credit), "{summary}");
     let result = format!(
-        "- ThreadSanitizer run: {} No report.\n",
-        TSAN_RESULT.trim_end()
+        "- ThreadSanitizer run: kestrike {}; storage_unit {}; no report.\n",
+        TSAN_RESULT.trim_end(),
+        TSAN_MOVED_RESULT.trim_end()
     );
     assert!(summary.contains(&result), "{summary}");
     let raced = format!(
@@ -769,9 +790,10 @@ const RUN_VERDICT: &str = "- ThreadSanitizer run: ";
 
 const CONTROL_VERDICT: &str = " and reported its race in ";
 
-const AT_LISTING: [&str; 4] = [
+const AT_LISTING: [&str; 5] = [
     "a failed listing",
     "a cut build",
+    "a cut listing",
     "an empty filter",
     "a listing without the control",
 ];
@@ -981,7 +1003,12 @@ fn the_tsan_step_refuses_another_host_or_a_missing_symbolizer_before_building() 
     assert!(!ran.calls.is_empty() && !ran.executions.is_empty());
 }
 
+/// A run whose library section holds `body` and whose `storage_unit` section passed its test.
 fn clean(body: &str, exe: &str) -> String {
+    library(body, exe) + &moved_passed()
+}
+
+fn library(body: &str, exe: &str) -> String {
     format!("     Running unittests src/lib.rs ({exe})\n\nrunning 3 tests\n{body}\n")
 }
 
@@ -989,7 +1016,9 @@ fn clean(body: &str, exe: &str) -> String {
 /// the row of a failed listing in the listing's exit alone. A row named `<row> naming the stand-in`
 /// gives the run of `<row>` the runnable stand-in executable, so its empty control log shows the
 /// step refused that run before starting the control. A row named `<row> printing the stand-in`
-/// makes the cut run name the runnable stand-in in its output before its deadline.
+/// makes the cut run name the runnable stand-in in its output before its deadline. In each row whose
+/// name holds `storage_unit`, the library's section passes every check the step makes of it, so the
+/// refusal rests on `storage_unit`'s section alone.
 #[test]
 fn the_tsan_step_fails_each_unclean_run_before_the_control() {
     let first = Lane::new();
@@ -1029,6 +1058,14 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
     let all_ignored = format!("{ignored}{TSAN_RESULT}");
     let two = clean(&format!("{passed}{TSAN_RESULT}"), "@EXE@")
         + "     Running unittests src/lib.rs (@EXE@)\n";
+    let alone = library(&format!("{passed}{TSAN_RESULT}"), "@EXE@");
+    let none_ran = format!(
+        "{alone}{STORAGE_UNIT}\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n"
+    );
+    let all_skipped = format!(
+        "{alone}{STORAGE_UNIT}\nrunning 1 test\ntest {TSAN_MOVED} ... ignored\n\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
+    );
+    let unrun = "reported no passing test result of storage_unit".to_owned();
     let rows = [
         (
             "a failed listing",
@@ -1045,6 +1082,14 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
                 ..Tsan::default()
             },
             "build failed".to_owned(),
+        ),
+        (
+            "a cut listing",
+            Tsan {
+                cut: Some(Cut::List),
+                ..Tsan::default()
+            },
+            "list failed".to_owned(),
         ),
         (
             "an empty filter",
@@ -1155,6 +1200,30 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
             "a filter whose tests were all ignored naming the stand-in",
             named(all_ignored),
             "passed no test that starts with the filter index::".to_owned(),
+        ),
+        (
+            "a run without storage_unit's section",
+            Tsan {
+                run: Some(alone),
+                ..Tsan::default()
+            },
+            unrun.clone(),
+        ),
+        (
+            "a storage_unit that ran no test",
+            Tsan {
+                run: Some(none_ran),
+                ..Tsan::default()
+            },
+            unrun.clone(),
+        ),
+        (
+            "a storage_unit whose tests were all ignored",
+            Tsan {
+                run: Some(all_skipped),
+                ..Tsan::default()
+            },
+            unrun,
         ),
         (
             "an executable that does not exist",

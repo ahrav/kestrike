@@ -964,9 +964,10 @@ ASAN_BUILD_JOBS=2
 # `build-failover`, has no constant here: the lane reads that step's
 # deadline from the record, as `asan` states, four times the 312 s of a
 # second run that built `failover_unit` behind the other two steps, 21
-# minutes. The lane's self-test holds the workflow's step to five minutes
-# beyond the six deadlines, 270 in sum, so a step that runs out of time
-# ends at its own deadline.
+# minutes. The fourth build step, `build-storage`, runs under
+# ASAN_BUILD_MINUTES. The lane's self-test holds the workflow's step to five
+# minutes beyond the seven deadlines, 333 in sum, so a step that runs out of
+# time ends at its own deadline.
 ASAN_BUILD_MINUTES=63
 ASAN_LIST_MINUTES=2
 ASAN_RUN_MINUTES=119
@@ -1055,6 +1056,14 @@ TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_gua
 # The production gate under the control's contention workload; its passing
 # line ties the control's report to the control's Relaxed take.
 TSAN_POSITIVE=storage::gate::tests::contending_takers_and_waiters_never_overlap_and_see_each_other
+# The executables the selection runs, each as its name and the pattern of the words between `Running` and the
+# path on Cargo's status line: the library's test executable and `storage_unit`'s. The step reads each one's
+# result from its own section of the run, from its status line to the next, so one executable's passed tests
+# are no evidence that the other ran any.
+TSAN_EXECUTABLES=(
+  'kestrike unittests src\/lib\.rs'
+  'storage_unit src\/storage_unit\.rs'
+)
 TSAN_RACE="ThreadSanitizer: data race"
 TSAN_FRAME=storage::gate::tests::contend
 TSAN_ACCESS="^SUMMARY: $TSAN_RACE .*/storage/gate\.rs:[0-9]+:[0-9]+ "
@@ -1070,16 +1079,19 @@ TSAN_RUN_MINUTES=16
 TSAN_CONTROL_MINUTES=3
 
 # The thread-sanitized step of the AArch64 job: the kestrike library tests
-# built with the pinned nightly's -Zbuild-std under ThreadSanitizer, the
-# selection run with the control skipped and no report allowed, then the
-# control alone in the same executable, which must report its race. The
-# runtime writes each process's reports to log_path.PID. Any regular file
-# matching report.* under tsan-run/ fails the step, and one report.PID under
+# and `storage_unit` built with the pinned nightly's -Zbuild-std under
+# ThreadSanitizer, the selection run with the control skipped and no report
+# allowed, then the control alone in the library's executable, which must
+# report its race. The selection passes only where each executable of
+# TSAN_EXECUTABLES reports a passing result of at least one test. The runtime
+# writes each process's reports to log_path.PID. Any regular file matching
+# report.* under tsan-run/ fails the step, and one report.PID under
 # tsan-control/ must hold both TSAN_FRAME and a TSAN_ACCESS line. The step
 # clears both report directories and its record files before testing and
 # appends to the step summary.
 tsan() {
   local symbolizer version filter listed passed exe code found reports report run_reports control_reports
+  local executable result results=()
   run_reports=$EVIDENCE/tsan-run control_reports=$EVIDENCE/tsan-control
   rm -rf -- "$run_reports" "$control_reports"
   rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,build,list,run,exit,control,controls,failure}.txt
@@ -1128,8 +1140,11 @@ tsan() {
     || fail "the sanitized run reached its ${TSAN_RUN_MINUTES}-minute deadline${reports:+ after writing reports$reports}; see run.txt${reports:+ and tsan-run/}"
   [ -z "$reports" ] || fail "the sanitized run wrote reports$reports; see tsan-run/"
   [ "$code" -eq 0 ] || fail "the sanitized run exited $code; see run.txt"
-  grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$EVIDENCE/run.txt" \
-    || fail "the sanitized run reported no passing test result; see run.txt"
+  for executable in "${TSAN_EXECUTABLES[@]}"; do
+    result=$(sed -n "/^ *Running ${executable#* } (/,/^ *Running /{/^test result: ok\. [1-9][0-9]* passed;/p}" "$EVIDENCE/run.txt")
+    [ -n "$result" ] || fail "the sanitized run reported no passing test result of ${executable%% *}; see run.txt"
+    results+=("${executable%% *} $result")
+  done
   grep -qxF "test $TSAN_POSITIVE ... ok" "$EVIDENCE/run.txt" \
     || fail "the sanitized run holds no passing line for $TSAN_POSITIVE"
   ! grep -qF "$TSAN_CONTROL" "$EVIDENCE/run.txt" || fail "the sanitized run executed $TSAN_CONTROL"
@@ -1141,7 +1156,7 @@ tsan() {
   exe=$(sed -n 's/^ *Running unittests src\/lib\.rs (\(.*\))$/\1/p' "$EVIDENCE/run.txt")
   # Two Running lines make a two-line path, which -x refuses.
   [ -n "$exe" ] && [ -x "$exe" ] || fail "the sanitized run names no one library-test executable"
-  summary "- ThreadSanitizer run: $(grep -m1 '^test result:' "$EVIDENCE/run.txt") No report."
+  summary "- ThreadSanitizer run: $(printf '%s; ' "${results[@]}")no report."
   local control=("$exe" --exact "$TSAN_CONTROL")
   { printf '%q ' env "TSAN_OPTIONS=$control_options" "${control[@]}"; printf '\n'; } >> "$EVIDENCE/replay.txt"
   code=0
