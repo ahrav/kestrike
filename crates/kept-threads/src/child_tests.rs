@@ -3676,6 +3676,54 @@ fn unnamed(id: &'static str, verdict: u32, answers: (libc::c_long, Option<i32>))
 }
 
 #[test]
+fn a_finish_whose_wait_writes_nothing_keeps_its_child() {
+    let id = "child::tests::a_finish_whose_wait_writes_nothing_keeps_its_child";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        let (pid, number) = (stalled.id(), descriptor(&stalled).as_raw_fd());
+        let sent = signals_sent();
+        answered(&[libc::SYS_waitid], libc::SECCOMP_RET_ERRNO);
+        let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stalled.finish(Instant::now() + DEADLINE)
+        }));
+        let told = finished
+            .err()
+            .and_then(|payload| payload.downcast_ref::<String>().cloned());
+        assert_eq!(
+            told,
+            Some(format!(
+                "wait for child {pid}: `waitid` returned 0 and wrote no state"
+            ))
+        );
+        assert_eq!(signals_sent(), sent, "the failed finish sent a signal");
+        let kept = UNREAPED.lock().unwrap().pop();
+        let kept = kept.expect("the finish dropped the child whose wait wrote nothing");
+        assert_eq!(
+            (kept.id(), kept.descriptor().as_raw_fd()),
+            (pid, number),
+            "the list holds another child or another descriptor"
+        );
+        assert!(
+            state_of(pid).is_some_and(|state| state != 'Z'),
+            "premise: the child still runs behind the failed finish"
+        );
+        kept.kill().expect("premise: the case kills the kept child");
+        let mut killed = Unreaped {
+            case: id,
+            pid: libc::pid_t::try_from(pid).unwrap(),
+            status: None,
+        };
+        let status = killed
+            .reap()
+            .unwrap_or_else(|outstanding| panic!("{outstanding}"));
+        assert!(
+            libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL,
+            "the case's `SIGKILL` did not end child {pid}: wait status {status:#x}"
+        );
+    });
+}
+
+#[test]
 fn a_launch_whose_identity_request_is_refused_owns_the_child_that_reported() {
     unnamed(
         "child::tests::a_launch_whose_identity_request_is_refused_owns_the_child_that_reported",

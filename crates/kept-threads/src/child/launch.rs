@@ -18,7 +18,7 @@
 //! The report check accepts any writer's thread ID if it matches the
 //! `clone3` result.
 //!
-//! The module builds for x86-64, x32 included, and for AArch64 with
+//! The module builds for x86-64 and for AArch64 with
 //! 64-bit pointers alone. [`Signals`] and [`Action`] encode the kernel's
 //! data layouts on those targets, and [`acted`] uses their `rt_sigaction`
 //! argument order.
@@ -36,13 +36,15 @@ use std::ptr;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-#[cfg(not(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_pointer_width = "64")
+// `raw` requires a 64-bit `c_long` because it passes `c_long` words to
+// the variadic `syscall`; on x32 `c_long` holds 32 bits.
+#[cfg(not(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_pointer_width = "64"
 )))]
 compile_error!(
     "the launch states the kernel's signal set, `sigaction` record and `rt_sigaction` words for \
-     x86-64 and 64-bit AArch64 alone"
+     x86-64 and AArch64 with 64-bit pointers alone, and passes 64-bit words to `syscall`"
 );
 
 /// Bounds the wait of [`Launch::spawn`] for its child to execute the
@@ -322,7 +324,7 @@ fn masked(set: Signals) -> Result<Signals, libc::c_int> {
 
 /// The kernel's `sigaction` record on x86-64 and AArch64 in `usize`
 /// words: the handler, the flags and the restorer, then the mask's 8
-/// bytes, which fill one word, or two on x32.
+/// bytes, which fill one word.
 type Action = [usize; MASK + size_of::<Signals>() / size_of::<usize>()];
 
 /// The index of the first mask word of an [`Action`].

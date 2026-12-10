@@ -474,6 +474,9 @@ impl ExactChild {
                 }
                 Err(error) => {
                     self.settled = true;
+                    if let Some(launched) = self.started.take() {
+                        keep(launched);
+                    }
                     panic!("wait for child {}: {error}", self.pid)
                 }
             }
