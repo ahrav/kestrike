@@ -3771,9 +3771,8 @@ struct Fleet<'c> {
     /// a checkpoint of its own at its open, a tenure that loaded a named checkpoint included, and its World records
     /// that capture as a cut of its own ([`World::note_capture`]). Empty unless a case sets it.
     capturing: Vec<usize>,
-    /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
-    /// host has: such a tenure publishes no checkpoint and starts no roll at its bound. Empty unless a case that
-    /// needs such an owner names its cell.
+    /// Cells in `plain` use the base serving duties for each tenure.
+    /// `Fleet::new` selects [`hosts::FAULTED`] for [`Scenario::ColdFallback`]; cases can set `plain` directly.
     plain: Vec<usize>,
     /// The objects the boot workload of each cell of [`Fleet::capturing`] invalidates after its own INVALIDATE
     /// ([`Fleet::invalidate_each`]), so that a capture pass of the boot tenure walks a resident set that lacks them.
