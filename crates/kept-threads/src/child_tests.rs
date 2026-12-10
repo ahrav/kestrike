@@ -17,11 +17,13 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
-    CUT, DRAINS, ExactChild, FDINFO_LIMIT, GRACE, KEPT_BYTES, Outcome, READERS, ROOT_FLAGS,
-    STATUS_LIMIT, UNREAPED, UNWRITTEN, Word, Written, bounded, child_of, credited, entered, enters,
-    in_own_namespace, in_proc, is_child, kind, names_pid, names_process, open_descriptor, opened,
-    proc_numbers_caller, proc_root, raw, reap_unreaped, record, regular, report, returned, run,
-    send, signals_sent, waits,
+    CUT, DRAINS, ExactChild, GRACE, KEPT_BYTES, Outcome, READERS, UNREAPED, credited, entered,
+    enters, is_child, reap_unreaped, report, run, send, signals_sent,
+};
+use crate::descriptor::{
+    FDINFO_LIMIT, ROOT_FLAGS, STATUS_LIMIT, UNWRITTEN, Word, Written, bounded, child_of,
+    in_own_namespace, in_proc, kind, names_pid, names_process, of_child, of_process,
+    open_descriptor, opened, proc_numbers_caller, proc_root, raw, record, regular, returned, waits,
 };
 use crate::detaches::detaches;
 use crate::forget_payload;
@@ -3325,6 +3327,84 @@ struct Marked {
 #[inline(never)]
 fn stained() {
     std::hint::black_box([libc::PROC_SUPER_MAGIC; 512]);
+}
+
+/// [`of_child`] owns a process descriptor of a child of the caller and
+/// refuses the caller's own process, which no wait finds. [`of_process`]
+/// owns a process descriptor of the caller's own process. Behind a filter
+/// that answers `pidfd_open` with 0, each refuses the value and descriptor
+/// 0 stays the file it was. An error of the read of `/proc` carries no OS
+/// error code, so a caller reads `ESRCH` as `pidfd_open`'s own answer.
+/// The refused open of the caller's own process
+/// leaves its descriptor open and unowned, and the filter binds the case's
+/// thread, so the case runs alone in a child process.
+#[test]
+fn each_open_owns_a_value_only_once_it_names_its_process() {
+    let id = "child::tests::each_open_owns_a_value_only_once_it_names_its_process";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        let child = stalled.id();
+        let own = std::process::id();
+        let root = proc();
+        let numbered = proc_numbers_caller(&root).expect("premise: `/proc` numbers the case");
+        let names = |held: &OwnedFd, process: u32| {
+            let pid = libc::pid_t::try_from(process).unwrap();
+            names_process(&root, held.as_raw_fd(), pid, numbered)
+        };
+
+        let held = of_child(child).expect("a child's process descriptor is owned");
+        names(&held, child).expect("the descriptor names the child");
+        waits(held.as_raw_fd()).expect("a wait finds the child through the descriptor");
+        let named = of_process(own).expect("a process descriptor of this process is owned");
+        names(&named, own).expect("the descriptor names this process");
+        let no_child = of_child(own).expect_err("this process is a child of itself");
+        assert!(
+            no_child
+                .to_string()
+                .contains(&format!("through which no wait finds process {own}")),
+            "{no_child}"
+        );
+
+        let before = descriptor_zero();
+        answered(&[libc::SYS_pidfd_open], libc::SECCOMP_RET_ERRNO);
+        for refused in [of_child(child), of_process(child), of_process(own)] {
+            let refused = refused.expect_err("a `pidfd_open` that returns 0 is owned");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+            assert_eq!(
+                refused.to_string(),
+                "`pidfd_open` returned 0, which is refused as a descriptor number"
+            );
+        }
+        assert_eq!(
+            descriptor_zero(),
+            before,
+            "a refused open closed or replaced descriptor 0"
+        );
+
+        let unread = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ESRCH).unwrap();
+        answered(&[libc::SYS_openat2], unread);
+        for refused in [of_child(child), of_process(own)] {
+            let refused = refused.expect_err("an unread `/proc` gives a descriptor");
+            assert_eq!(refused.raw_os_error(), None, "{refused}");
+            assert!(
+                refused.to_string().starts_with("check `/proc`: "),
+                "{refused}"
+            );
+        }
+
+        drop((held, named));
+        let outcome = stalled.kill();
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Crashed {
+                    signal: libc::SIGKILL,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    });
 }
 
 /// The seccomp filter returns 0 for `fstatfs` and leaves the output buffer

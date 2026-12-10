@@ -143,7 +143,15 @@ pub(crate) struct Pinned {
     armed: bool,
 }
 
-fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
+/// `opened` opens a pidfd for the process that holds `pid` and owns the value `pidfd_open` returns
+/// once `/proc/thread-self/fdinfo` shows `pid` for it. A seccomp filter's error answer can return 0
+/// for `pidfd_open`, and descriptor 0 is one the process already holds, so `opened` refuses 0.
+///
+/// # Errors
+///
+/// The `pidfd_open` error, the error of the fdinfo read, and `InvalidData` for a value of 0 or one
+/// whose fdinfo names another id or none. A refused value stays open and unowned.
+pub(crate) fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
     // SAFETY: `pidfd_open` takes both `pid` and its flags by value.
     let opened = unsafe {
         libc::syscall(
@@ -155,8 +163,26 @@ fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
     if opened < 0 {
         return Err(io::Error::last_os_error());
     }
-    let opened = libc::c_int::try_from(opened).expect("a descriptor fits an int");
-    // SAFETY: `opened` is a new descriptor that `pidfd_open` returned, and the result alone owns it.
+    let refused = |what: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("`pidfd_open` returned {opened} for the process {pid}, {what}"),
+        )
+    };
+    let opened = libc::c_int::try_from(opened).map_err(io::Error::other)?;
+    if opened == 0 {
+        return Err(refused("which is refused as a descriptor number"));
+    }
+    let info = fs::read_to_string(format!("/proc/thread-self/fdinfo/{opened}"))?;
+    let mut shown = info.lines().filter_map(|line| line.strip_prefix("Pid:\t"));
+    if shown.next() != Some(pid.to_string().as_str()) || shown.next().is_some() {
+        return Err(refused(
+            "which /proc does not show as a pidfd of that process",
+        ));
+    }
+    // SAFETY: `opened` is a descriptor of this thread's table that `/proc` shows as a pidfd of the
+    // process that holds `pid`. Where the kernel answered the `pidfd_open` above, it is the new
+    // descriptor of that call, and the result alone owns it.
     Ok(unsafe { OwnedFd::from_raw_fd(opened) })
 }
 
@@ -189,8 +215,8 @@ impl Pinned {
         }
     }
 
-    /// `carrying` opens a pidfd for `pid` and requires that `/proc/self/fdinfo` shows `pid` for it, so
-    /// the pidfd and `/proc/<pid>` name one process. It then reads `/proc/<pid>/environ` and returns
+    /// `carrying` opens a pidfd for `pid` through [`opened`], which requires that `/proc` shows `pid`
+    /// for it, so the pidfd and `/proc/<pid>` name one process. It then reads `/proc/<pid>/environ` and returns
     /// the `Pinned` handle if an entry equals `name=value` and the pidfd then shows a process that has
     /// not exited. A process that lived across the read kept its id, so the environment read was its
     /// own. A living process inside `execve` shows an empty environment, so `carrying` reads again for
@@ -198,10 +224,10 @@ impl Pinned {
     ///
     /// # Errors
     ///
-    /// `carrying` propagates pidfd-open and fdinfo-read errors. It returns `InvalidData` if the fdinfo
-    /// shows another id, the process has exited, or the environment lacks `name=value` at the bound.
-    /// On refusal, `carrying` drops only the `OwnedFd`. Only a successful `carrying` call returns a
-    /// `Pinned` whose destructor sends `SIGKILL`.
+    /// `carrying` propagates the errors of [`opened`]. It returns `InvalidData` if the process has
+    /// exited or the environment lacks `name=value` at the bound. On such a refusal, `carrying` drops
+    /// only the `OwnedFd`. Only a successful `carrying` call returns a `Pinned` whose destructor
+    /// sends `SIGKILL`.
     pub(crate) fn carrying(pid: libc::pid_t, name: &str, value: &OsStr) -> io::Result<Self> {
         let held = opened(pid)?;
         let refused = |what: &str| {
@@ -210,14 +236,6 @@ impl Pinned {
                 format!("the process {pid} {what}"),
             )
         };
-        let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd()))?;
-        let shown = info
-            .lines()
-            .find_map(|line| line.strip_prefix("Pid:"))
-            .and_then(|id| id.trim().parse::<libc::pid_t>().ok());
-        if shown != Some(pid) {
-            return Err(refused("is not the process /proc shows under that id"));
-        }
         let token = [name.as_bytes(), b"=", value.as_bytes()].concat();
         let begun = Instant::now();
         loop {

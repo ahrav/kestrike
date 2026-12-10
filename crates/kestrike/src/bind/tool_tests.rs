@@ -5,6 +5,7 @@
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -215,6 +216,48 @@ fn a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no
             assert_eq!(tool::acts(), [BY_DESCRIPTOR], "the stop");
             drop(stopping);
             assert_eq!(tool::acts(), [], "the drop acted on a stopped tool");
+        },
+    );
+}
+
+/// A seccomp filter's error answer can return 0 for `pidfd_open`, and
+/// descriptor 0 is the process's standard input. The runner refuses that
+/// value before it owns a descriptor: the open fails with `InvalidData`,
+/// descriptor 0 stays the open file it was, and the tool is stopped by
+/// PID behind a wait.
+#[test]
+fn a_pidfd_open_answered_with_zero_is_refused_and_leaves_descriptor_zero_open() {
+    exact_child::run(
+        "bind::tool_tests::a_pidfd_open_answered_with_zero_is_refused_and_leaves_descriptor_zero_open",
+        CHILD_DEADLINE,
+        || {
+            let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+            let before = zero().expect("premise: descriptor 0 is open");
+            let child = Reaped(spawn_sh("read line"));
+            refuse(libc::SYS_pidfd_open, 0);
+            let error = tool::pidfd(&child.0).expect_err("a `pidfd_open` that returns 0");
+            assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
+            assert_eq!(error.raw_os_error(), None, "{error}");
+            assert_eq!(tool::acts(), [UNOPENED], "the open's record");
+            assert_eq!(
+                zero().ok(),
+                Some(before),
+                "the refused open closed or replaced descriptor 0"
+            );
+            drop(child);
+
+            let tool = spawn_sh("exec sleep 60");
+            let pid = tool.id();
+            let running = Running::new(tool);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
+            drop(running);
+            assert_eq!(tool::acts(), KILLED_AND_REAPED, "the drop");
+            assert!(!is_child(pid), "the drop left {pid} unreaped");
+            assert_eq!(
+                zero().ok(),
+                Some(before),
+                "the runner closed or replaced descriptor 0"
+            );
         },
     );
 }

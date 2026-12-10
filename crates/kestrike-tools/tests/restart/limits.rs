@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -174,15 +174,11 @@ pub(super) fn marks_its_start(command: &mut Command, marker: &Path) {
 struct Watched(OwnedFd);
 
 impl Watched {
+    /// The value `pidfd_open` returns is owned once `/proc` shows it as a pidfd of the process
+    /// that holds `id`.
     fn of(id: libc::pid_t) -> Self {
-        // SAFETY: `pidfd_open` takes a process id and a flags word and touches no memory.
-        let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
-        let descriptor = i32::try_from(opened)
-            .ok()
-            .filter(|&descriptor| descriptor >= 0)
-            .unwrap_or_else(|| panic!("pidfd_open({id}): {}", io::Error::last_os_error()));
-        // SAFETY: the call returned a descriptor that this value alone owns.
-        Self(unsafe { OwnedFd::from_raw_fd(descriptor) })
+        let opened = crate::process_support::opened(id);
+        Self(opened.unwrap_or_else(|error| panic!("pidfd_open({id}): {error}")))
     }
 
     /// `ended_within` polls the pidfd until it is readable or `limit` has passed since the call,

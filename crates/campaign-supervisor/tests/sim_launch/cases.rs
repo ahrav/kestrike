@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -82,14 +82,12 @@ impl Drop for Case {
         if pid <= 1 {
             return;
         }
-        // SAFETY: pidfd_open takes integers and returns a new descriptor.
-        let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-        if descriptor < 0 {
+        // The value `pidfd_open` returns is owned once `/proc` shows it as a
+        // process descriptor of the process that holds `pid`.
+        let opened = u32::try_from(pid).map(kept_threads::descriptor::of_process);
+        let Ok(Ok(process)) = opened else {
             return;
-        }
-        // SAFETY: the successful syscall returned a fresh owned descriptor.
-        let process =
-            unsafe { OwnedFd::from_raw_fd(i32::try_from(descriptor).expect("descriptor")) };
+        };
         let expected = format!("{PLAN}={}", self.dir.display());
         if fs::read(format!("/proc/{pid}/environ")).is_ok_and(|bytes| {
             bytes

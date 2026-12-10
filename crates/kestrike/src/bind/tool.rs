@@ -17,7 +17,16 @@
 //!
 //! A wait that finds the tool running confirms the PID file descriptor
 //! opened for the tool's PID before the wait: the tool held its PID from
-//! the spawn to that wait, so the descriptor opened in between names it. A
+//! the spawn to that wait, so the descriptor opened in between names it.
+//! The runner owns the value `pidfd_open` returns only once `/proc` shows
+//! it as a process descriptor of that PID's process; 0 and a value that
+//! fails that check read as a refused open and stay as they are. A seccomp
+//! filter's error answer can return 0 for `pidfd_open`, and a runner that
+//! owned it would poll, signal through and close the process's standard
+//! input. The check reads the value's `fdinfo` beneath `/proc` through
+//! `openat2`, which sets the module's kernel floor at Linux 5.6; on an
+//! earlier kernel, and where `/proc` numbers another PID namespace than
+//! the runner's, every open reads as refused. A
 //! wait that returns the tool's status settles the tool as reaped. A wait
 //! that fails with `ECHILD`, or an open or a signal that fails with
 //! `ESRCH`, settles it as released, as the kernel releases every exited
@@ -35,8 +44,8 @@
 //! sleep in `poll(2)` on the confirmed descriptor, which the kernel reports
 //! readable once the tool has exited, so each ends at the exit or at its
 //! bound. Each wait for a tool with a confirmed descriptor goes through it
-//! (`waitid` with `P_PIDFD`, which sets the module's kernel floor at Linux
-//! 5.4), and only an exit or a death report settles the tool. The drop's
+//! (`waitid` with `P_PIDFD`, which needs Linux 5.4), and only an exit or a
+//! death report settles the tool. The drop's
 //! reap of a killed tool blocks in `waitid` until the exit. After a wait
 //! error other than `ECHILD`, the runner stops signaling and waiting for
 //! the tool. Subsequent wait calls return that error.
@@ -54,7 +63,7 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::process::{Child, ChildStdin, ExitStatus};
 use std::time::{Duration, Instant};
 
@@ -714,33 +723,28 @@ pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 }
 
 /// A descriptor of the process that holds `child`'s PID at the call, which
-/// `poll` reports readable once that process has exited. `pidfd_open` needs
-/// Linux 5.3 or later.
+/// `poll` reports readable once that process has exited. The descriptor
+/// comes from [`kept_threads::descriptor::of_process`], which owns the
+/// value `pidfd_open` returns once `/proc` shows it as a process descriptor
+/// of that process. [`confirm`]'s wait then shows that the PID named the
+/// tool at the open. That module passes its raw calls six words each, as
+/// [`raw`] does. `pidfd_open` needs Linux 5.3 or later and the check's
+/// `openat2` Linux 5.6.
 ///
 /// # Errors
 ///
 /// `pidfd` returns `pidfd_open` errors unchanged, including `ESRCH` when no
-/// process holds the PID. If the PID does not fit in `pid_t` or the
-/// descriptor does not fit in `RawFd`, `pidfd` returns an error with no OS
-/// error code.
+/// process holds the PID. A value of 0, a value that fails the check, a
+/// failed read of `/proc` and a PID that does not fit in `pid_t` each give
+/// an error with no OS error code; a value that fails the check stays open
+/// and unowned.
 pub(super) fn pidfd(child: &Child) -> io::Result<OwnedFd> {
-    let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
-    // SAFETY: `pidfd_open` takes both arguments by value: the PID and zero
-    // flags. On success, `pidfd_open` returns a new descriptor that this
-    // function owns.
-    let fd = unsafe { raw(libc::SYS_pidfd_open, [Word::from(pid), 0, 0, 0, 0, 0]) };
-    let refused = (fd < 0).then(io::Error::last_os_error);
+    let opened = kept_threads::descriptor::of_process(child.id());
     #[cfg(test)]
     record(Act::Open {
-        opened: refused.is_none(),
+        opened: opened.is_ok(),
     });
-    if let Some(error) = refused {
-        return Err(error);
-    }
-    let fd = RawFd::try_from(fd).map_err(io::Error::other)?;
-    // SAFETY: `fd` is the open descriptor `pidfd_open` just returned, which
-    // nothing else owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    opened
 }
 
 /// `signal` sends `SIGKILL` to the process that `descriptor` names. Success

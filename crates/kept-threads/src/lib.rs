@@ -15,6 +15,11 @@
 //! one such list: its drop joins the workers that are idle and leaves the
 //! ones inside a job to the list.
 //!
+//! [`descriptor`] opens a process descriptor for a process and owns the
+//! value `pidfd_open` returns only once `/proc` shows it as a process
+//! descriptor of that process. The supervisors of this workspace that hold
+//! a child by a process descriptor open it there.
+//!
 //! Two features give the tests of the crates that keep threads here what
 //! they share. `child` runs one case alone in a child process under a
 //! deadline and defines no symbol of the C library. `test-support` adds
@@ -31,6 +36,8 @@
     any(test, feature = "child")
 ))]
 pub mod child;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod descriptor;
 #[cfg(all(not(all(test, loom)), any(test, feature = "test-support")))]
 pub mod detaches;
 mod kept;

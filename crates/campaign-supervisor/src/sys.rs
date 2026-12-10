@@ -2,7 +2,9 @@
 //! expose. Every `unsafe` block of the crate is in this module. Each wrapper
 //! passes only NUL-terminated names and buffers that outlive its call, and
 //! takes sole ownership of each descriptor the kernel returns, so every
-//! descriptor closes exactly once.
+//! descriptor closes exactly once. A child's process descriptor comes from
+//! [`kept_threads::descriptor`], which owns the value `pidfd_open` returns
+//! only once `/proc` shows it as a process descriptor of that child.
 
 use std::ffi::CStr;
 use std::fs::File;
@@ -618,11 +620,20 @@ pub(crate) fn reap_group(group: u32) -> io::Result<bool> {
 pub(crate) struct Process(File);
 
 impl Process {
+    /// Opens a process descriptor for `child`, which the caller has not
+    /// waited for, through [`kept_threads::descriptor::of_child`]: the
+    /// value `pidfd_open` returns is owned once `/proc` shows it as a
+    /// process descriptor of `child`, a wait through it finds a process
+    /// this process may wait on, and that process names this one as its
+    /// parent.
+    ///
+    /// # Errors
+    ///
+    /// The `pidfd_open` error, `InvalidData` for a value of 0 or one that
+    /// fails a check, which stays open and unowned, and the error of a
+    /// failed read of `/proc`.
     pub(crate) fn open(child: &std::process::Child) -> io::Result<Self> {
-        // SAFETY: pidfd_open takes integers and returns a fresh descriptor.
-        let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) };
-        // SAFETY: a successful pidfd_open returns a fresh descriptor.
-        unsafe { owned(descriptor) }.map(Self)
+        kept_threads::descriptor::of_child(child.id()).map(|descriptor| Self(descriptor.into()))
     }
 
     pub(crate) fn reap(&self) -> io::Result<Option<std::process::ExitStatus>> {
@@ -1285,6 +1296,71 @@ mod tests {
         .unwrap_err();
         assert!(entered);
         assert_eq!(failed.raw_os_error(), Some(libc::EPERM));
+    }
+
+    /// Makes `pidfd_open` return 0 on this thread from here on: a seccomp
+    /// filter answers the call with an error action whose error number is
+    /// 0 and allows every other call.
+    fn pidfd_open_returns_zero() {
+        let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf: 0,
+            k,
+        };
+        let call = u32::try_from(libc::SYS_pidfd_open).unwrap();
+        let mut filter = [
+            statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+            statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
+            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO),
+        ];
+        let program = libc::sock_fprog {
+            len: u16::try_from(filter.len()).unwrap(),
+            filter: filter.as_mut_ptr(),
+        };
+        let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+        // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
+        let unprivileged =
+            unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+        assert_eq!(unprivileged, 0, "{}", io::Error::last_os_error());
+        let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+        // SAFETY: `seccomp` reads `program` and the statements of `filter`,
+        // which both live through the call.
+        let installed =
+            unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, &raw const program) };
+        assert_eq!(installed, 0, "{}", io::Error::last_os_error());
+    }
+
+    /// A process descriptor opens for a running child and reads it as
+    /// unended. Where a filter answers `pidfd_open` with 0, the number of
+    /// the process's standard input, the open fails with `InvalidData` and
+    /// descriptor 0 stays the open file it was.
+    #[test]
+    fn a_process_descriptor_is_owned_only_once_it_names_the_child() {
+        use std::os::unix::fs::MetadataExt;
+        const ID: &str = "sys::tests::a_process_descriptor_is_owned_only_once_it_names_the_child";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+        let before = zero().expect("premise: descriptor 0 is open");
+        let mut held = quiet("/bin/sleep").arg("60").spawn().unwrap();
+        let process = super::Process::open(&held).expect("the kernel's own answer is owned");
+        assert!(process.reap().unwrap().is_none(), "the child runs");
+        pidfd_open_returns_zero();
+        let refused = super::Process::open(&held).map(drop);
+        let after = zero().ok();
+        held.kill().unwrap();
+        held.wait().unwrap();
+        let refused = refused.expect_err("a `pidfd_open` that returns 0 is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        assert_eq!(
+            after,
+            Some(before),
+            "the refused open closed or replaced descriptor 0"
+        );
     }
 
     #[test]

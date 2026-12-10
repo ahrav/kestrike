@@ -1078,9 +1078,11 @@ as no pair.
   each by a whole-line, fixed-text filter of its own:
   `unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)` and
   `kept-threads v0.1.0 (crates/kept-threads) child`. They are the two lines a later tree may hold beyond the
-  first build's listing. The first crate is the `#[test]` attribute of the library's unit-test targets. The
-  second is the supervisor that runs one case alone in a child process, taken with the feature `child` alone.
-  Both are dev-dependencies of the library's test targets, which the start commit's manifest does not name.
+  first build's listing. The first crate is the `#[test]` attribute of the library's unit-test targets, a
+  dev-dependency of those targets. The second holds the supervisor that runs one case alone in a child
+  process, which the test targets take with the feature `child` alone, and the checks under which the
+  binder's tool runner owns a process descriptor, which the library takes with no feature, so the listing
+  names the crate once, with that one feature. The start commit's manifest names neither crate.
   The two lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
   compares every other line of the listing. Another version, path or feature of either crate leaves a line
   that neither filter takes, and so does a third crate's line, so the `cmp` ends the build there. A

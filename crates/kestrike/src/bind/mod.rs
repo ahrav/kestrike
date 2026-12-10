@@ -139,6 +139,16 @@
 //!   by: a table that is itself another file system's text takes
 //!   `CAP_SYS_ADMIN` in the tool's mount namespace to place, which is the
 //!   privilege to unbind the device directly, and is outside this guard.
+//! - A tool the binder starts is polled and signaled through a process
+//!   descriptor only once `/proc` shows the value `pidfd_open` returned as
+//!   a process descriptor of the tool's PID and a wait by PID behind the
+//!   open finds the tool running (`tool`). The read of that record goes
+//!   through `openat2`, so a tool run needs Linux 5.6 or later, below the
+//!   5.14 that the ENI's capture needs, and a `/proc` that numbers the
+//!   binder's PID namespace; where either is missing the open is refused
+//!   and the run returns that error. The check keeps a value that is no
+//!   new descriptor of the tool, such as the 0 a seccomp filter's error
+//!   answer returns, from being signaled through or closed.
 
 mod authority;
 #[cfg(test)]

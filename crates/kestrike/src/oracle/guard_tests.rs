@@ -586,11 +586,15 @@ fn oracle_sources_import_only_std_and_oracle_submodules() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Each crate of the list stands in one dependency table of the manifest,
+/// but `kept_threads`, which stands in two: the library takes it with no
+/// feature, and the test targets add the feature `child`.
 #[test]
 fn external_crates_list_every_manifest_dependency() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let manifest = fs::read_to_string(path).unwrap();
     let mut expected = EXTERNAL_CRATES.map(str::to_string).to_vec();
+    expected.push("kept_threads".to_owned());
     expected.sort();
     assert_eq!(manifest_crates(&manifest), expected);
 }
