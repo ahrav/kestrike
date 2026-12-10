@@ -374,15 +374,16 @@ impl Launch {
         let image = Image::of(self)?;
         let (argv, envp) = (terminated(&image.args), terminated(&image.env));
         let creating = CREATING.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut standard = Vec::new();
         let input = match self.stdin.take() {
             Some(input) => input,
             // Dropping the write end gives the child end-of-file on its
             // standard input.
-            None => piped()?.0,
+            None => piped(&mut standard)?.0,
         };
-        let (stdout, output) = piped()?;
-        let (stderr, error) = piped()?;
-        let (report, reports) = piped()?;
+        let (stdout, output) = piped(&mut standard)?;
+        let (stderr, error) = piped(&mut standard)?;
+        let (report, reports) = piped(&mut standard)?;
         // SAFETY: all-zero bytes are a value of `sigset_t`.
         let mut unblocked: libc::sigset_t = unsafe { std::mem::zeroed() };
         // SAFETY: `sigemptyset` writes `unblocked`, storage for one
@@ -399,7 +400,7 @@ impl Launch {
             reports: reports.as_raw_fd(),
         };
         let created = create(&stage);
-        drop((input, output, error, reports));
+        drop((input, output, error, reports, standard));
         drop(creating);
         let (pid, descriptor) = created?;
         let until = Instant::now() + bound;
@@ -547,10 +548,10 @@ unsafe fn placed(source: RawFd, target: RawFd) -> bool {
     }
 }
 
-/// `piped` holds each pipe that took a standard descriptor number until
-/// it returns, so both returned descriptors exceed 2.
-pub(super) fn piped() -> io::Result<(OwnedFd, OwnedFd)> {
-    let mut standard = Vec::new();
+/// `piped` keeps in `standard` each pipe that took a standard descriptor
+/// number, so both returned descriptors exceed 2, and so does each
+/// descriptor the caller opens while it holds `standard`.
+pub(super) fn piped(standard: &mut Vec<(OwnedFd, OwnedFd)>) -> io::Result<(OwnedFd, OwnedFd)> {
     for _ in 0..4 {
         let ends = pipe()?;
         if ends.0.as_raw_fd() > libc::STDERR_FILENO && ends.1.as_raw_fd() > libc::STDERR_FILENO {

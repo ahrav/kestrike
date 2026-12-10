@@ -2340,14 +2340,24 @@ fn a_launchs_pipes_take_no_standard_descriptors_number() {
         // the case owns descriptor 0, the child's standard input.
         let freed = unsafe { libc::close(libc::STDIN_FILENO) };
         assert_eq!(freed, 0, "premise: the case closes its standard input");
-        let (read, write) = piped().expect("premise: the case makes a pipe");
+        let mut standard = Vec::new();
+        let (read, write) = piped(&mut standard).expect("premise: the case makes a pipe");
         assert!(
             read.as_raw_fd() > libc::STDERR_FILENO && write.as_raw_fd() > libc::STDERR_FILENO,
             "{read:?} {write:?}"
         );
+        assert!(
+            !closed(libc::STDIN_FILENO),
+            "the pipe's making holds 0 for its caller"
+        );
+        drop((read, write, standard));
         assert!(closed(libc::STDIN_FILENO), "a pipe's making left 0 open");
-        drop((read, write));
-        let outcome = control("release").finish(Instant::now() + DEADLINE);
+        let child = control("release");
+        assert!(
+            descriptor(&child).as_raw_fd() > libc::STDERR_FILENO && closed(libc::STDIN_FILENO),
+            "a live supervisor holds 0"
+        );
+        let outcome = child.finish(Instant::now() + DEADLINE);
         assert!(credited(CONTROL, &outcome), "{outcome:?}");
         assert!(closed(libc::STDIN_FILENO), "a start left 0 open");
     });
@@ -2574,7 +2584,7 @@ fn a_pipe_whose_answer_names_one_descriptor_twice_owns_neither() {
                 Ok(Some(value(0)))
             },
         );
-        let made = piped();
+        let made = piped(&mut Vec::new());
         assert_eq!(doubler.join().unwrap(), Ok(()));
         match made {
             Err(error) => assert_eq!(
