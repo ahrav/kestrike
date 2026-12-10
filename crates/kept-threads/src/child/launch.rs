@@ -83,7 +83,6 @@ struct Stage<'i> {
     output: RawFd,
     error: RawFd,
     reports: RawFd,
-    unblocked: libc::sigset_t,
 }
 
 #[repr(C)]
@@ -163,7 +162,7 @@ fn create(stage: &Stage<'_>) -> io::Result<(u32, RawFd)> {
     if created == 0 && in_child != 0 {
         // SAFETY: the kernel writes `in_child` in a created child alone,
         // and a created child holds one thread.
-        unsafe { executes(stage, in_child) }
+        unsafe { executes(stage, in_child, &saved) }
     }
     // SAFETY: `pthread_sigmask` reads `saved`, which the call above wrote
     // and which lives through this call.
@@ -247,7 +246,8 @@ unsafe fn defaults() -> libc::c_int {
 
 /// `executes` runs in the child created by `clone3`. Before `execve` it
 /// gives `SIGPIPE` and each signal the parent handles the default action
-/// and unblocks all signals. A child whose setup
+/// and sets the mask of the thread that launched it, `mask`. A child whose
+/// setup
 /// fails writes the error number to `stage.reports` and exits with
 /// [`UNEXECUTED`].
 ///
@@ -258,7 +258,7 @@ unsafe fn defaults() -> libc::c_int {
 /// blocked. `executes` allocates
 /// nothing and takes no lock, since a lock that another thread of the
 /// parent held at the creation stays held in the child.
-unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t) -> ! {
+unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t, mask: &libc::sigset_t) -> ! {
     let thread = thread.to_ne_bytes();
     // SAFETY: `thread.as_ptr()` remains valid for reads of `thread.len()`
     // bytes throughout `write`.
@@ -285,15 +285,9 @@ unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t) -> ! {
         ready = errno == 0;
     }
     if ready {
-        // SAFETY: `pthread_sigmask` reads `stage.unblocked`, which lives
-        // through the call, and changes the child's own mask.
-        errno = unsafe {
-            libc::pthread_sigmask(
-                libc::SIG_SETMASK,
-                &raw const stage.unblocked,
-                ptr::null_mut(),
-            )
-        };
+        // SAFETY: `pthread_sigmask` reads `mask`, which lives through the
+        // call, and changes the child's own mask.
+        errno = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, mask, ptr::null_mut()) };
         ready = errno == 0;
     }
     if ready {
@@ -392,13 +386,7 @@ impl Launch {
         let (stdout, output) = piped(&mut standard)?;
         let (stderr, error) = piped(&mut standard)?;
         let (report, reports) = piped(&mut standard)?;
-        // SAFETY: all-zero bytes are a value of `sigset_t`.
-        let mut unblocked: libc::sigset_t = unsafe { std::mem::zeroed() };
-        // SAFETY: `sigemptyset` writes `unblocked`, storage for one
-        // `sigset_t`.
-        unsafe { libc::sigemptyset(&raw mut unblocked) };
         let stage = Stage {
-            unblocked,
             image: &image,
             argv: &argv,
             envp: &envp,

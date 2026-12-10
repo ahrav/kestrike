@@ -2189,13 +2189,14 @@ fn blocked_signals() -> Vec<libc::c_int> {
 }
 
 #[test]
-fn a_launchs_program_starts_with_no_signal_blocked_and_the_launcher_keeps_its_mask() {
-    let id = "child::tests::a_launchs_program_starts_with_no_signal_blocked_and_the_launcher_keeps_its_mask";
+fn a_launchs_program_starts_with_its_launchers_mask_and_the_launcher_keeps_it() {
+    let id =
+        "child::tests::a_launchs_program_starts_with_its_launchers_mask_and_the_launcher_keeps_it";
     run(id, DEADLINE, || {
         assert_eq!(
             blocked_signals(),
             [],
-            "the case's process, a launched program, starts with signals blocked"
+            "the case's process starts with its launcher's empty mask"
         );
         // SAFETY: all-zero bytes are a value of `sigset_t`.
         let mut usr2: libc::sigset_t = unsafe { std::mem::zeroed() };
@@ -2213,7 +2214,8 @@ fn a_launchs_program_starts_with_no_signal_blocked_and_the_launcher_keeps_its_ma
         );
         let mut launch = Launch::of("sh");
         launch.args(["-c", "grep '^SigBlk:' /proc/self/status"]);
-        assert_eq!(output_of(&mut launch), "SigBlk:\t0000000000000000\n");
+        let usr2 = 1_u64 << (libc::SIGUSR2 - 1);
+        assert_eq!(output_of(&mut launch), format!("SigBlk:\t{usr2:016x}\n"));
         assert_eq!(blocked_signals(), before);
     });
 }
