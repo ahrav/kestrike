@@ -113,7 +113,7 @@ pub fn controls(
     for name in &names {
         let (entry, line) = (
             held(entries, name),
-            member(held(evidence.run(), "listing"), name),
+            member(evidence.field("listing")?, name),
         );
         if object(entry).is_none() {
             let head = "the status holds no entry for the scenario's control ";
@@ -241,7 +241,6 @@ fn range(first: &Count, next: &Count) -> Object {
 /// passes on the verdict of [`Evidence::history`].
 pub fn ranges(evidence: &mut Evidence, status: &Object) -> Result<(), Verdict> {
     let history = evidence.history()?;
-    let run = evidence.run();
     let entries = entries(status)?;
     let mut differs: Option<Text> = None;
     let mut hold = |field: &dyn Fn() -> Text, seen: &Value, recorded: &Value| {
@@ -253,8 +252,8 @@ pub fn ranges(evidence: &mut Evidence, status: &Object) -> Result<(), Verdict> {
     };
     hold(
         &|| Text::from("root build"),
-        held(run, "root_build"),
-        held(run, "system_build"),
+        evidence.field("root_build")?,
+        evidence.field("system_build")?,
     );
     // A weighted scenario repeats a name, and each repeat holds the same fields.
     for profile in distinct(&evidence.profiles()) {
@@ -264,7 +263,7 @@ pub fn ranges(evidence: &mut Evidence, status: &Object) -> Result<(), Verdict> {
         let entry = held(entries, &profile);
         let what = text!("profile ", profile);
         let next = count(entry, "next", &what)?;
-        let recorded = member(held(run, "runs"), &profile);
+        let recorded = member(evidence.field("runs")?, &profile);
         let recorded = span(recorded, &text!("run.json's run range of ", profile))?;
         let listed = span(
             held(line, "runs"),
@@ -291,7 +290,7 @@ pub fn ranges(evidence: &mut Evidence, status: &Object) -> Result<(), Verdict> {
             ("counts", "counts"),
         ] {
             let name = || text!("history line's ", key, " of ", profile);
-            hold(&name, held(line, key), held(run, member));
+            hold(&name, held(line, key), evidence.field(member)?);
         }
     }
     differs.map_or(Ok(()), |detail| Err(invalid(detail)))

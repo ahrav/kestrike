@@ -465,7 +465,7 @@ pub fn sound(scenario: &Object, evidence: &mut Evidence) -> Result<Sweep, Verdic
     let lines = evidence.suspects()?;
     missed_runs(&status, entries, &lines)?;
     let (unreached, no_pass) = reach_entries(&status, entries, code)?;
-    let (mut run, mut unjudged) = (evidence.run().clone(), status.clone());
+    let (mut run, mut unjudged) = (evidence.full_run()?.into_owned(), status.clone());
     for key in reach_keys(&status) {
         unjudged.remove(key);
         run.insert("sweep_exit", Value::Integer(0_u64.into()));

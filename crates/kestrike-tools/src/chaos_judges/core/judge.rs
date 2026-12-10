@@ -343,7 +343,7 @@ fn decided(
         .evidence
         .insert(Evidence::open_under(directory, descriptors.1)?);
     evidence.read_as(family.frames());
-    let names = held(evidence.run(), "scenario").clone();
+    let names = evidence.header("scenario").clone();
     let unhashable = match &names {
         Value::Array(_) => Some("list"),
         Value::Object(_) => Some("dict"),

@@ -202,18 +202,31 @@ pub(super) fn environment(row: &Object) -> BTreeMap<OsString, OsString> {
     environ
 }
 
-/// `started` runs the built binary for `row` from the tree's top under the row's address space
-/// limit, which a shell sets ahead of the binary, with the null device as standard input and
+/// The same-limit replay uses the limit of the input row. A separate completion check
+/// starts the same input with an unlimited address space.
+#[derive(Clone, Copy)]
+pub(super) enum AddressSpace {
+    Recorded,
+    Unlimited,
+}
+
+/// `started` runs the built binary for `row` from the tree's top under `address_space`,
+/// which a shell sets ahead of the binary, with the null device as standard input and
 /// each output stream as the row's `start` names it: a file beside the tree, a `broken` or a
 /// `full` stream, or a `closed` one, which the shell closes ahead of the binary. `started`
-/// kills a tool that runs past [`LIMIT`], waits for it and panics, and panics where a signal
-/// ends the tool.
-fn started(tree: &Tree, row: &Object) -> Outcome {
+/// kills a tool that runs past [`LIMIT`], waits for it and panics. `started` records signal
+/// termination as 128 plus the signal number.
+fn started(tree: &Tree, row: &Object, address_space: AddressSpace) -> Outcome {
     assert_eq!(row.get("cwd").and_then(string), Some("<scratch>"));
     let search = std::env::var_os("PATH").expect("the test process has a search path");
     let kept = tree.root.parent().expect("a tree stands in its scratch");
     let ((stdout, out), (stderr, err)) = (stream(row, kept, "stdout"), stream(row, kept, "stderr"));
-    let limit = whole(row, "address_space").expect("a row names its address space limit");
+    let limit = match address_space {
+        AddressSpace::Recorded => whole(row, "address_space")
+            .expect("a row names its address space limit")
+            .to_string(),
+        AddressSpace::Unlimited => "unlimited".to_owned(),
+    };
     let mut script = format!("ulimit -v {limit} && exec \"$@\"");
     for (number, name) in [(1, "stdout"), (2, "stderr")] {
         if end(row, name) == "closed" {
@@ -306,16 +319,18 @@ fn unframed(recorded: &str) -> String {
 }
 
 pub(super) fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
-    compare(document, row, row, since)
+    compare(document, row, row, since, AddressSpace::Recorded)
 }
 
-/// Start `row` on its own tree with its own limits and streams. `recording` supplies only
-/// the expected status, streams and changed files. The same-limit replay passes `row` for both.
+/// `compare` starts `row` on its own tree with its own stream dispositions, under `address_space`.
+/// `recording` supplies the expected status, streams and changed files. The same-limit replay
+/// passes `row` for both and selects `AddressSpace::Recorded`.
 pub(super) fn compare(
     document: &Document,
     row: &Object,
     recording: &Object,
     since: &str,
+    address_space: AddressSpace,
 ) -> Vec<String> {
     let tree = Tree::build(document, row);
     tree.sources("chaos_judges");
@@ -326,7 +341,7 @@ pub(super) fn compare(
         Part::Stderr => Ok(unframed(&recorded)),
         Part::Stdout => Ok(recorded),
     };
-    started(&tree, row).differs(&tree, &before, recording, &adapt)
+    started(&tree, row, address_space).differs(&tree, &before, recording, &adapt)
 }
 
 /// `replay` takes the rows for which [`conditional`] gives `conditional_rows`, starts each

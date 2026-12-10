@@ -8,9 +8,9 @@ use crate::json::Object;
 
 fn judged(record: &str, status: &str) -> (super::Code, String) {
     let (_run, mut evidence) = sweep(record, status, "");
-    let read = evidence.run().clone();
+    let read = evidence.full_run().unwrap().into_owned();
     let decided = Validity.decide(&Object::new(), &scenario(), &mut evidence);
-    assert_eq!(*evidence.run(), read);
+    assert_eq!(*evidence.full_run().unwrap(), read);
     match decided {
         Ok((code, detail)) => (code, detail.to_string()),
         Err(verdict) => told(&verdict),
@@ -119,7 +119,7 @@ fn a_record_that_an_ordering_check_refuses_makes_the_run_invalid() {
 fn a_status_given_by_an_enclosing_judgement_is_the_one_judged_and_stays_given() {
     let (_run, mut evidence) = sweep("{}", "{}", "");
     let read = evidence.status().expect("the status reads");
-    let record = evidence.run().clone();
+    let record = evidence.full_run().unwrap().into_owned();
     let mut given = |changes: &str| {
         let given = merged(&read, &object(changes));
         let inside = evidence.judged_as(record.clone(), Some(given.clone()), |evidence| {

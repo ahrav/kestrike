@@ -112,11 +112,10 @@ pub fn sweep_options(argv: &Value) -> Result<(BTreeMap<&'static str, Text>, Sets
 /// depth ([`same_within`]) causes `swept_setup` to return an `INVALID` judge fault before
 /// reporting any field mismatch.
 pub fn swept_setup(scenario: &Object, evidence: &Evidence) -> Result<(), Verdict> {
-    let run = evidence.run();
     let load = held(scenario, "load");
     let counts = Value::Object(scenario_counts(scenario)?);
     let profiles = scenario_profiles(scenario)?;
-    let (options, sets) = sweep_options(member(held(run, "commands"), "sweep"))?;
+    let (options, sets) = sweep_options(member(evidence.field("commands")?, "sweep"))?;
     // The script's `swept_setup` runs one call below `recorded`, its `agrees` one below that, and
     // `same` encodes 995 nested arrays and objects less the depth of its caller.
     let levels = 994usize.saturating_sub(evidence.frames.recorded);
@@ -125,15 +124,15 @@ pub fn swept_setup(scenario: &Object, evidence: &Evidence) -> Result<(), Verdict
     };
     let option = |flag: &str| options.get(flag);
     let agrees = |key: &str, flag: &str| -> Result<bool, Verdict> {
-        let value = held(run, key);
+        let value = evidence.field(key)?;
         let written = whole(value).map(|number| Text::from(number.to_string()));
         Ok(written.is_some()
             && alike(value, member(load, key), levels.saturating_sub(1))?
             && option(flag) == written.as_ref())
     };
-    let names = |key: &str, flag: &str| {
-        let value = string(held(run, key)).filter(|value| !value.is_empty());
-        value.is_some() && option(flag) == value
+    let names = |key: &str, flag: &str| -> Result<bool, Verdict> {
+        let value = string(evidence.field(key)?).filter(|value| !value.is_empty());
+        Ok(value.is_some() && option(flag) == value)
     };
     let set = |(key, count): &(Text, Value)| {
         let number = key.to_str().and_then(|key| sets.get(key));
@@ -143,7 +142,7 @@ pub fn swept_setup(scenario: &Object, evidence: &Evidence) -> Result<(), Verdict
         object(&counts).is_some_and(|row| row.len() == sets.len() && row.iter().all(set));
     let swept = evidence.profiles();
     let named =
-        matches!(held(run, "profiles"), Value::Array(listed) if listed.len() == swept.len());
+        matches!(evidence.field("profiles")?, Value::Array(listed) if listed.len() == swept.len());
     let mut with_defect = profiles.clone();
     with_defect.extend(evidence.defect().to_str().map(str::to_owned));
     let allowed = named && (swept == profiles || (!evidence.live() && swept == with_defect));
@@ -155,22 +154,22 @@ pub fn swept_setup(scenario: &Object, evidence: &Evidence) -> Result<(), Verdict
         (
             "deadline_s",
             alike(
-                held(run, "deadline_s"),
+                evidence.field("deadline_s")?,
                 held(scenario, "deadline_s"),
                 levels,
             )?,
         ),
         (
             "counts",
-            alike(held(run, "counts"), &counts, levels)? && set_alike,
+            alike(evidence.field("counts")?, &counts, levels)? && set_alike,
         ),
         ("profiles", allowed && option("--profiles") == Some(&joined)),
         (
             "campaign",
-            option("--campaign") == string(held(run, "campaign")),
+            option("--campaign") == string(evidence.field("campaign")?),
         ),
-        ("root", names("root", "--root")),
-        ("archive", names("archive", "--archive")),
+        ("root", names("root", "--root")?),
+        ("archive", names("archive", "--archive")?),
     ];
     match fields.iter().find(|(_, agreed)| !agreed) {
         None => Ok(()),
@@ -384,12 +383,12 @@ impl<'a> Entries<'a> {
 /// The root holds the archive's build, the run left no process and verified its archive, whose build
 /// after the last run is the system build, and the sweep's final elapsed time is finite and at least
 /// `--for`. A sweep that an outside signal stopped within its last drain reports such a time too.
-fn restored(run: &Object) -> Result<(), Verdict> {
-    let get = |key: &str| held(run, key);
+fn restored(evidence: &Evidence) -> Result<(), Verdict> {
+    let get = |key: &str| evidence.field(key);
     let build =
-        string(get("system_build")).ok_or_else(|| fault("the run record lost its build"))?;
-    if string(get("root_build")) != Some(build) {
-        let root = shown(get("root_build"));
+        string(get("system_build")?).ok_or_else(|| fault("the run record lost its build"))?;
+    if string(get("root_build")?) != Some(build) {
+        let root = shown(get("root_build")?);
         let detail = text!(
             "the root names build ",
             root,
@@ -398,9 +397,9 @@ fn restored(run: &Object) -> Result<(), Verdict> {
         );
         return Err(Verdict::new(INVALID, detail));
     }
-    let host = get("restored");
+    let host = get("restored")?;
     let verified = *member(host, "archive_verified") == Value::Bool(true);
-    let unchanged = string(get("archive_build_after")) == Some(build);
+    let unchanged = string(get("archive_build_after")?) == Some(build);
     if !equals(member(host, "left_a_process"), 0) || !verified || !unchanged {
         let detail = text!(
             "restoration not shown: run.json records ",
@@ -410,7 +409,7 @@ fn restored(run: &Object) -> Result<(), Verdict> {
         );
         return Err(Verdict::new(INVALID, detail));
     }
-    let (elapsed, asked) = (get("sweep_elapsed_s"), get("for_s"));
+    let (elapsed, asked) = (get("sweep_elapsed_s")?, get("for_s")?);
     if !(finite(elapsed) && whole(asked).is_some() && less(elapsed, asked) == Some(false)) {
         let detail = text!(
             "run.json marks the run complete and the sweep's status records ",
@@ -454,14 +453,14 @@ fn restored(run: &Object) -> Result<(), Verdict> {
 /// `recorded` returns the verdict of the first of those rules that fails.
 pub fn recorded(scenario: &Object, evidence: &mut Evidence) -> Result<Object, Verdict> {
     recorded_exit(evidence)?;
-    restored(evidence.run())?;
+    restored(evidence)?;
     swept_setup(scenario, evidence)?;
     let status = evidence.status()?;
     let entries = Entries::read(&status)?;
     controls(&status, &entries)?;
     ranges(&entries, evidence)?;
     let lines = evidence.suspects()?;
-    suspects(evidence.run(), &entries, &lines)?;
+    suspects(evidence, &entries, &lines)?;
     evidence.findings()?;
     drop(entries);
     Ok(status)
@@ -531,9 +530,9 @@ fn controls(status: &Object, entries: &Entries<'_>) -> Result<(), Verdict> {
 /// each swept profile, and the range keys of `run.json` are exactly the history's profile names.
 fn ranges(entries: &Entries<'_>, evidence: &mut Evidence) -> Result<(), Verdict> {
     let history = evidence.history()?;
-    let run = evidence.run();
+
     let known = |profile: &str| history.contains_key(profile);
-    let written = object(held(run, "runs")).filter(|ranges| ranges.len() == history.len());
+    let written = object(evidence.field("runs")?).filter(|ranges| ranges.len() == history.len());
     let written: Option<BTreeMap<&str, &Value>> = written.and_then(|ranges| {
         let named = ranges.iter().map(|(profile, span)| {
             let name = profile.to_str().filter(|name| known(name));
@@ -570,12 +569,15 @@ fn ranges(entries: &Entries<'_>, evidence: &mut Evidence) -> Result<(), Verdict>
         let fields = [
             (
                 "campaign",
-                string(held(line, "campaign")) == string(held(run, "campaign")),
+                string(held(line, "campaign")) == string(evidence.field("campaign")?),
             ),
-            ("counts", same(held(line, "counts"), held(run, "counts"))),
+            (
+                "counts",
+                same(held(line, "counts"), evidence.field("counts")?),
+            ),
             (
                 "build",
-                string(held(line, "build")) == string(held(run, "system_build")),
+                string(held(line, "build")) == string(evidence.field("system_build")?),
             ),
             ("first run", first),
             ("next run", next),
@@ -595,7 +597,7 @@ fn ranges(entries: &Entries<'_>, evidence: &mut Evidence) -> Result<(), Verdict>
 /// entry counts that key at least as often as the list holds it. The class `replay differs` in a
 /// suspect key of any entry or in any listed line causes validation to fail. Each profile lists at
 /// least as many distinct lines under `other`, compared as whole records, as its entry counts there.
-fn suspects(run: &Object, entries: &Entries<'_>, lines: &[Value]) -> Result<(), Verdict> {
+fn suspects(evidence: &Evidence, entries: &Entries<'_>, lines: &[Value]) -> Result<(), Verdict> {
     let mut listed: BTreeMap<(&Text, &Text), u64> = BTreeMap::new();
     let mut others: BTreeMap<&Text, BTreeSet<String>> = BTreeMap::new();
     let mut cursors: BTreeMap<&Text, Count> = BTreeMap::new();
@@ -611,9 +613,9 @@ fn suspects(run: &Object, entries: &Entries<'_>, lines: &[Value]) -> Result<(), 
             let detail = text!("suspects.jsonl lists run ", number, " of ", profile, rule);
             Verdict::new(INVALID, detail)
         };
-        let agrees = string(member(line, "campaign")) == string(held(run, "campaign"))
-            && string(member(line, "build")) == string(held(run, "system_build"))
-            && same(member(line, "counts"), held(run, "counts"));
+        let agrees = string(member(line, "campaign")) == string(evidence.field("campaign")?)
+            && string(member(line, "build")) == string(evidence.field("system_build")?)
+            && same(member(line, "counts"), evidence.field("counts")?);
         let entry = entries.of(profile).filter(|_| agrees).ok_or_else(outside)?;
         let cursor = match cursors.entry(profile) {
             Slot::Occupied(slot) => slot.into_mut(),

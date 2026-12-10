@@ -105,7 +105,12 @@ fn caught_under<'a>(
 /// suspects `lines`: the run's campaign, the suspect's profile, run number, build and seed, each count
 /// the run overrides at the run's value, and an observed identity that is the suspect's key. The lines
 /// form an index keyed by profile and run number; each finding reads the lines for its pair.
-fn reproduced(run: &Object, lines: &[&Value], findings: &[Value]) -> Vec<Text> {
+fn reproduced(
+    campaign_name: &Value,
+    run_counts: &Value,
+    lines: &[&Value],
+    findings: &[Value],
+) -> Vec<Text> {
     let mut by_run: BTreeMap<(&Text, &Integer), Vec<&Value>> = BTreeMap::new();
     for line in lines {
         let job = string(member(line, "profile")).zip(whole(member(line, "run")));
@@ -139,10 +144,10 @@ fn reproduced(run: &Object, lines: &[&Value], findings: &[Value]) -> Vec<Text> {
         };
         let campaign = string(member(experiment, "campaign"));
         let violation = string(member(verified, "kind")).is_some_and(|kind| *kind == "violation");
-        if !violation || campaign.is_none() || campaign != string(held(run, "campaign")) {
+        if !violation || campaign.is_none() || campaign != string(campaign_name) {
             continue;
         }
-        let overridden = object(held(run, "counts")).is_some_and(|set| {
+        let overridden = object(run_counts).is_some_and(|set| {
             let same = |(key, value): &(Text, Value)| {
                 let held = counts.get_text(key).filter(|held| whole(held).is_some());
                 held.is_some_and(|held| python::equal(held, value))
@@ -225,10 +230,7 @@ impl Family for Invariant {
                 .to_str()
                 .ok_or_else(|| fault("the control's name is no name"))?;
             let declared = declaration(evidence, name)?;
-            let fails = string(member(
-                member(held(evidence.run(), "listing"), name),
-                "fails",
-            ));
+            let fails = string(member(member(evidence.field("listing")?, name), "fails"));
             if let Some(fails) = fails.filter(|_| declared != expected) {
                 let fails = values::quoted(&cut(fails, 300));
                 let head = text!("the control ", defect, " declares ", fails);
@@ -298,7 +300,12 @@ impl Family for Invariant {
             };
             let lines: Vec<&Value> = listed.iter().filter(of_key).collect();
             let findings = evidence.findings()?;
-            let found = reproduced(evidence.run(), &lines, &findings);
+            let found = reproduced(
+                evidence.field("campaign")?,
+                evidence.field("counts")?,
+                &lines,
+                &findings,
+            );
             let names: BTreeSet<&str> = matched
                 .iter()
                 .map(|(profile, _)| profile.as_str())

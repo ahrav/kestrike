@@ -9,6 +9,10 @@
 //! A step past `levels` is the interpreter's `RecursionError`.
 
 use std::collections::HashSet;
+use std::ops::Range;
+
+/// Byte ranges of a top-level member's quoted name and value in the validated UTF-8 input.
+pub(super) type MemberSpan = (Range<usize>, Range<usize>);
 
 use crate::json::Text;
 use crate::python;
@@ -38,7 +42,7 @@ pub(super) enum Fault {
     Digits(usize),
     /// The hook's `ValueError` for the member name that stands twice.
     Repeated(Text),
-    /// A `MemoryError`: the scan failed to reserve memory for a member's name.
+    /// A `MemoryError`: a reservation for a name, the name set or a field span failed.
     Memory,
 }
 
@@ -117,7 +121,7 @@ impl Scan<'_> {
             None => return Err(Fault::Decode(VALUE, at)),
             Some(b'"') => return self.string(at + 1, open, None),
             Some(b'{' | b'[') if open + 1 > self.levels => return Err(Fault::Deep),
-            Some(b'{') => return self.object(at + 1, open + 1),
+            Some(b'{') => return self.members(at + 1, open + 1, None),
             Some(b'[') => return self.array(at + 1, open + 1),
             Some(b'n') => constant(b"null"),
             Some(b't') => constant(b"true"),
@@ -247,7 +251,12 @@ impl Scan<'_> {
         }
     }
 
-    fn object(&self, begin: usize, open: usize) -> Result<usize, Fault> {
+    fn members(
+        &self,
+        begin: usize,
+        open: usize,
+        mut spans: Option<&mut Vec<MemberSpan>>,
+    ) -> Result<usize, Fault> {
         let s = self.s;
         let mut at = self.skip(begin);
         let mut names = HashSet::new();
@@ -259,7 +268,9 @@ impl Scan<'_> {
                 }
                 let mut name = Vec::new();
                 let wanted = twice.is_none().then_some(&mut name);
-                at = self.skip(self.string(at + 1, open, wanted)?);
+                let start = at;
+                let end = self.string(at + 1, open, wanted)?;
+                at = self.skip(end);
                 if twice.is_none() && names.contains(&name) {
                     twice = Some(name);
                 } else {
@@ -269,7 +280,13 @@ impl Scan<'_> {
                 if s.get(at) != Some(&b':') {
                     return Err(self.raised(COLON, at, open));
                 }
-                at = self.skip(self.term(self.skip(at + 1), open)?);
+                let first = self.skip(at + 1);
+                let last = self.term(first, open)?;
+                if let Some(spans) = spans.as_deref_mut() {
+                    fallible(|| spans.try_reserve(1)).map_err(|_| Fault::Memory)?;
+                    spans.push((start..end, first..last));
+                }
+                at = self.skip(last);
                 match s.get(at) {
                     Some(b'}') => break,
                     Some(b',') => at = self.skip(at + 1),
@@ -307,21 +324,37 @@ impl Scan<'_> {
 /// `fault` gives what the interpreter raises on `text` with `levels` call levels left, or `None` for a
 /// text it reads.
 pub(super) fn fault(text: &str, levels: usize) -> Option<Fault> {
+    scan(text, levels, None).err()
+}
+
+/// Validate the whole text with the same error order as `fault`. For an object, return
+/// each member's spans in document order; a valid scalar or array gives `None`.
+pub(super) fn members(text: &str, levels: usize) -> Result<Option<Vec<MemberSpan>>, Fault> {
+    let mut spans = Vec::new();
+    Ok(scan(text, levels, Some(&mut spans))?.then_some(spans))
+}
+
+fn scan(text: &str, levels: usize, spans: Option<&mut Vec<MemberSpan>>) -> Result<bool, Fault> {
     if text.starts_with('\u{feff}') {
         let message = "Unexpected UTF-8 BOM (decode using utf-8-sig)";
-        return Some(Fault::Decode(message, 0));
+        return Err(Fault::Decode(message, 0));
     }
     let scan = Scan {
         s: text.as_bytes(),
         levels,
     };
-    match scan.term(scan.skip(0), 0) {
-        Err(fault) => Some(fault),
-        Ok(end) => {
-            let end = scan.skip(end);
-            (end != text.len()).then_some(Fault::Decode("Extra data", end))
-        }
+    let at = scan.skip(0);
+    let object = scan.s.get(at) == Some(&b'{');
+    let next = if object && spans.is_some() && levels > 0 {
+        scan.members(at + 1, 1, spans)?
+    } else {
+        scan.term(at, 0)?
+    };
+    let end = scan.skip(next);
+    if end != text.len() {
+        return Err(Fault::Decode("Extra data", end));
     }
+    Ok(object)
 }
 
 #[cfg(test)]

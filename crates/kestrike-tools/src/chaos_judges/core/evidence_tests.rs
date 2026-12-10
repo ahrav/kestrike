@@ -5,7 +5,6 @@ use std::io;
 use std::os::unix::fs::symlink;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use super::super::evidence_support::{Run, object, told, value};
 use super::super::{INCOMPLETE, INVALID};
@@ -36,12 +35,9 @@ fn a_record_that_turns_into_a_directory_behind_the_listing_names_the_script_s_de
             None => Evidence::open(&directory).expect("the directory opens"),
             Some(number) => Evidence::listed_as(&directory, number).expect("the listing"),
         };
-        if opens.is_none() {
-            evidence.objects.clear();
-        }
         fs::remove_file(directory.join("run.json")).expect("the record leaves");
         fs::create_dir(directory.join("run.json")).expect("a directory takes its name");
-        let read = evidence.json("run.json", INCOMPLETE, &Text::from(NO_RECORD));
+        let read = evidence.load_record();
         let line = format!(
             "run.json is unreadable: IsADirectoryError: [Errno 21] Is a directory: {descriptor}"
         );
@@ -51,7 +47,7 @@ fn a_record_that_turns_into_a_directory_behind_the_listing_names_the_script_s_de
     let run = Run::new("r-one");
     run.write("run.json", br#"{"k": 1}"#);
     let under = Evidence::open_under(&run.directory(), 5).expect("the directory opens");
-    assert_eq!(*under.run(), object(r#"{"k": 1}"#));
+    assert_eq!(*under.full_run().unwrap(), object(r#"{"k": 1}"#));
     assert_eq!(under.file_descriptor, 5);
 }
 
@@ -85,8 +81,7 @@ fn the_run_s_name_is_the_last_name_of_the_normalized_path() {
     let spelled = run.directory().join("..").join("r-one").join("");
     let evidence = Evidence::open(&spelled).expect("the directory opens");
     assert_eq!(*evidence.name(), "r-one");
-    assert_eq!(*evidence.run(), object(r#"{"k": 1}"#));
-    assert!(Rc::ptr_eq(&evidence.run, &evidence.objects["run.json"]));
+    assert_eq!(*evidence.full_run().unwrap(), object(r#"{"k": 1}"#));
     assert!(evidence.problem().is_none());
     let far = run.beside("far");
     fs::create_dir_all(far.join("deep")).expect("two directories");
@@ -94,7 +89,37 @@ fn the_run_s_name_is_the_last_name_of_the_normalized_path() {
     symlink(far.join("deep"), run.directory().join("hop")).expect("a link");
     let through = Evidence::open(&run.directory().join("hop").join("..")).expect("it opens");
     assert_eq!(*through.name(), "r-one");
-    assert_eq!(*through.run(), object(r#"{"from": "far"}"#));
+    assert_eq!(*through.full_run().unwrap(), object(r#"{"from": "far"}"#));
+}
+
+#[test]
+fn indexed_fields_and_the_complete_record_share_the_first_reads_bytes_and_digest() {
+    let run = Run::new("r-one");
+    let first = br#"{"extra":{"extension":1},"mode":"live"}"#;
+    run.write("run.json", first);
+    let mut evidence = run.open().unwrap();
+    fs::remove_file(run.directory().join("run.json")).unwrap();
+    run.write("run.json", b"{}");
+    let key = Text::from("extra");
+    let value = evidence.run_member(&key).unwrap().unwrap();
+    assert!(std::ptr::eq(
+        value,
+        evidence.run_member(&key).unwrap().unwrap()
+    ));
+    assert_eq!(evidence.full_run().unwrap().get_text(&key), Some(value));
+    let view = object(r#"{"mode":"control","other":1}"#);
+    evidence.judged_as(view.clone(), None, |e| {
+        assert_eq!(*e.full_run().unwrap(), view);
+        assert_eq!(e.run_member(&key).unwrap(), None);
+        assert_eq!(e.run_member(&"other".into()).unwrap(), view.get("other"));
+    });
+    assert!(evidence.live());
+    assert_eq!(
+        *evidence.full_run().unwrap(),
+        object(std::str::from_utf8(first).unwrap())
+    );
+    let expected = Value::String(crate::python::hexdigest(first).into());
+    assert_eq!(evidence.digests().unwrap().get("run.json"), Some(&expected));
 }
 
 #[test]
@@ -109,7 +134,8 @@ fn an_absolute_path_opens_under_a_working_directory_that_left() {
     fs::create_dir(&gone).expect("a directory");
     let (absolute, relative) = in_directory(&gone, || {
         fs::remove_dir(&gone).expect("the working directory leaves");
-        let absolute = Evidence::open(&run.directory()).map(|evidence| evidence.run().clone());
+        let absolute = Evidence::open(&run.directory())
+            .and_then(|evidence| evidence.full_run().map(|run| run.into_owned()));
         (absolute, Evidence::open(Path::new("r-one")).map(drop))
     });
     assert_eq!(absolute, Ok(object(r#"{"k": 1}"#)));
@@ -528,7 +554,7 @@ fn judged_as_puts_the_read_record_back_and_drops_the_given_status() {
         |held| (held.live(), held.status()),
     );
     assert_eq!(inside, (false, Ok(given)));
-    assert_eq!(*evidence.run(), record);
+    assert_eq!(*evidence.full_run().unwrap(), record);
     let read = evidence.status().expect_err("the copy on file is a list");
     assert_eq!(
         told(&read),
@@ -567,7 +593,7 @@ fn judged_as_restores_the_view_of_its_caller_behind_a_nested_call_and_an_unwind(
         evidence.judged_as(control, Some(object("{}")), |_| panic!("the body unwinds"))
     }));
     assert!(unwound.is_err());
-    assert_eq!(*evidence.run(), record);
+    assert_eq!(*evidence.full_run().unwrap(), record);
     let read = evidence.status().expect_err("the copy on file is a list");
     assert_eq!(
         told(&read),
