@@ -2588,15 +2588,14 @@ fn a_pipe_whose_answer_names_one_descriptor_twice_owns_neither() {
     });
 }
 
-/// A user-notification listener answers the start's `clone3` with the
+/// `forged_start` answers a start's `clone3` through a listener with the
 /// process ID of another supervised child and writes that child's
-/// descriptor number into the call's descriptor word. The answer writes no
-/// thread ID word, so the start owns nothing: the descriptor table is
-/// unchanged, and the other supervisor still kills and reaps its child
-/// through its own descriptor.
-#[test]
-fn a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id() {
-    let id = "child::tests::a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id";
+/// descriptor number into the call's descriptor word, and with `thread`
+/// the ID into the parent's thread ID word. The start fails with
+/// `InvalidData` and the text `told` gives for the ID and the number. The
+/// descriptor table and the signal count are unchanged, and the other
+/// supervisor still kills and reaps its child through its own descriptor.
+fn forged_start(id: &str, thread: bool, told: fn(u32, RawFd) -> String) {
     run(id, DEADLINE, || {
         let stalled = control("stall");
         let (pid, held) = (stalled.id(), descriptor(&stalled).as_raw_fd());
@@ -2613,7 +2612,7 @@ fn a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id(
             listener(&mut filter),
             libc::SYS_clone3,
             1,
-            forging(caller(), pid, held, false),
+            forging(caller(), pid, held, thread),
         );
 
         let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
@@ -2625,13 +2624,7 @@ fn a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id(
         let after = (open_descriptors(), signals_sent());
         assert_eq!(
             (error.kind(), error.to_string()),
-            (
-                io::ErrorKind::InvalidData,
-                format!(
-                    "`clone3` returned {pid} and left the descriptor word at {held} and the \
-                     thread ID words at 0 and 0"
-                )
-            )
+            (io::ErrorKind::InvalidData, told(pid, held))
         );
         assert_eq!(after, before, "{error}");
         let outcome = stalled.kill();
@@ -2646,6 +2639,37 @@ fn a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id(
             "{outcome:?}"
         );
     });
+}
+
+#[test]
+fn a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id() {
+    forged_start(
+        "child::tests::a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id",
+        false,
+        |pid, held| {
+            format!(
+                "`clone3` returned {pid} and left the descriptor word at {held} and the thread \
+                 ID words at 0 and 0"
+            )
+        },
+    );
+}
+
+/// The answer writes both the descriptor word and the parent's thread ID
+/// word. No child of the creation exists to report its thread ID, so the
+/// start still owns nothing.
+#[test]
+fn a_start_owns_no_descriptor_that_an_answer_wrote_with_the_childs_thread_id() {
+    forged_start(
+        "child::tests::a_start_owns_no_descriptor_that_an_answer_wrote_with_the_childs_thread_id",
+        true,
+        |pid, held| {
+            format!(
+                "the creation of child {pid} wrote the descriptor {held}, and no child of it \
+                 reported its thread ID: the report ended after 0 bytes"
+            )
+        },
+    );
 }
 
 /// The filter ends the process at each signal call that takes a process or
