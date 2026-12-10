@@ -7,9 +7,10 @@ set -Eeuo pipefail
 # refuses a path that holds a `..` step, so the leading `..` steps of a relative
 # EVIDENCE are folded here against the physical starting directory, which is
 # where the kernel takes them, and a run of slashes behind a step goes with it,
-# since the run parts two steps as one slash does. Every later component stays
-# as it is named: an evidence directory that is a link stays a link, and that
-# writer refuses it.
+# since the run parts two steps as one slash does. `rust-lane.sh` strips each
+# trailing `/` and `/.` from `EVIDENCE` and preserves every other component as
+# named: an evidence directory that is a link stays a link, and that writer
+# refuses it.
 case $EVIDENCE in
   /*) ;;
   .. | ../*)
@@ -2038,13 +2039,40 @@ quint_judge() {
   [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
 
+# Ends the Quint lane where one of its builds would read an input that no record of the lane names. The lane builds
+# the tools, whose binary writes the replay's traces, and its runner builds the replay's library tests, so the
+# sources are the launcher and the crates those two builds compile. The identity names each file Git tracks under
+# them by the digest of its bytes and credits the commit, so the lane ends at a file there that differs from the
+# commit, that Git does not track, an ignored one included, or whose index entry Git is told to skip. Cargo merges
+# the configuration files of its home directory and of every directory above the checkout into the checkout's own.
+# The lane records the merged file configuration with the pinned nightly, and the GenMC judge's rule for a recorded
+# configuration ends the lane at an entry that shapes a build. A root `.cargo/config` ends the lane by its name, a
+# link without a target included. `quint` runs these checks ahead of the tools' build and again behind the runner,
+# ahead of `quint.exit`, so a source that changed while the runner ran leaves no exit record.
+quint_sources() {
+  local changed hidden
+  local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local -a sources=(crates/kestrike crates/spdk-sys crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh)
+  [ ! -e .cargo/config ] && [ ! -L .cargo/config ] \
+    || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
+  cargo "+$NIGHTLY" -Zunstable-options config get --format json > "$EVIDENCE/cargo-config.json" \
+    || fail "cargo could not print the configuration the Quint lane's builds read"
+  step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
+  changed=$("${own[@]}" git -c core.fsmonitor=false status --porcelain -z --untracked-files=all --ignored=matching -- "${sources[@]}" \
+    | tr '\0' '\n') || fail "git status could not list the sources the Quint lane builds"
+  [ -z "$changed" ] || fail "the sources the Quint lane builds differ from the commit: ${changed%%$'\n'*}"
+  hidden=$("${own[@]}" git -c core.fsmonitor=false ls-files -v -- "${sources[@]}" | sed -n '/^H /!p') \
+    || fail "git ls-files could not list the sources the Quint lane builds"
+  [ -z "$hidden" ] || fail "the sources the Quint lane builds hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
+}
+
 # `quint` runs model cases with pinned tools; `judge-quint` evaluates the evidence. Given a shard index, `quint` runs
 # that shard's cases under the run the environment names, GitHub's run and attempt or a host run's name, and
 # leaves the judgment to the join. With `join` it runs no case: EVIDENCE/shards holds a copy of each shard's
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested refusal= held summary made
+  local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made
   local -a argv identity=() artifact=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
   export GIT_NO_REPLACE_OBJECTS=1
@@ -2135,13 +2163,7 @@ quint() {
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
-  [ ! -e .cargo/config ] || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
-  changed=$("${own[@]}" git -c core.fsmonitor=false status --porcelain -z --untracked-files=all --ignored=matching -- crates/kestrike-tools \
-    crates/kept-threads crates/unit-test-attribute scripts/tool.sh | tr '\0' '\n') || fail "git status could not list the trace writer's sources"
-  [ -z "$changed" ] || fail "the trace writer's sources differ from the commit: ${changed%%$'\n'*}"
-  hidden=$("${own[@]}" git -c core.fsmonitor=false ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
-    | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
-  [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
+  quint_sources
   unset -v QUINT_TOOLS
   trap '[ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS"' EXIT
   mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"
@@ -2161,6 +2183,7 @@ quint() {
   deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
+  quint_sources
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
