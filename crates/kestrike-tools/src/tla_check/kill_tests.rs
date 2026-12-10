@@ -1,9 +1,9 @@
-use std::fs;
-
 use super::{definitions, kill_basis, module_lines};
 use crate::json::Value;
 use crate::paths::tests::Scratch;
-use crate::tla_check::recorded_support::{replay, rows, text_of, value};
+use crate::tla_check::recorded_support::{
+    assert_refused, replay, rows, text_of, value, write_fixture,
+};
 use crate::tla_check::{Case, violation};
 
 #[test]
@@ -31,19 +31,13 @@ fn module_lines_match_the_recorded_spans() {
 #[test]
 fn a_made_mutation_needs_a_unique_anchor_outside_init_and_an_unambiguous_graph() {
     let scratch = Scratch::new("kill-basis-made");
-    fs::write(
-        scratch.0.join("Small.cfg"),
-        "SPECIFICATION Spec\nINVARIANT Safe\n",
-    )
-    .unwrap();
-    fs::write(
-        scratch.0.join("Small.tla"),
-        concat!(
-            "---- MODULE Small ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\n",
-            "Act == x' = 1\nNext == Act\nSpec == Init /\\ [][Next]_vars\nSafe == x <= 1\n====\n"
-        ),
-    )
-    .unwrap();
+    let cfg = b"SPECIFICATION Spec\nINVARIANT Safe\n";
+    let model = concat!(
+        "---- MODULE Small ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\n",
+        "Act == x' = 1\nNext == Act\nSpec == Init /\\ [][Next]_vars\nSafe == x <= 1\n====\n"
+    );
+    write_fixture(&scratch.0.join("Small.cfg"), cfg);
+    write_fixture(&scratch.0.join("Small.tla"), model.as_bytes());
     let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
     case.expected = violation("Safe");
     case.mutation = Some(("x' = 1".into(), "x' = 2".into()));
@@ -106,55 +100,58 @@ fn a_made_mutation_needs_a_unique_anchor_outside_init_and_an_unambiguous_graph()
     ] {
         let mut changed = case.clone();
         changed.mutation = Some((anchor.into(), replacement.into()));
-        assert_eq!(
-            kill_basis(&changed, &scratch.0).unwrap_err().to_string(),
-            expected
+        assert_refused(
+            format!("{anchor:?} -> {replacement:?}"),
+            kill_basis(&changed, &scratch.0),
+            expected,
         );
     }
     let mut changed = case.clone();
     changed.extra = "CONSTANT Act <- Safe\n".into();
-    assert_eq!(
-        kill_basis(&changed, &scratch.0).unwrap_err().to_string(),
-        "made: the configuration overrides ['Act'], which Small.tla defines"
+    assert_refused(
+        "configuration override",
+        kill_basis(&changed, &scratch.0),
+        "made: the configuration overrides ['Act'], which Small.tla defines",
     );
     changed.extra.clear();
     changed.spec = "Other".into();
-    assert_eq!(
-        kill_basis(&changed, &scratch.0).unwrap_err().to_string(),
-        r"made: the specification Other is not Init /\ [][Next]_vars of Small.tla"
+    assert_refused(
+        "other specification",
+        kill_basis(&changed, &scratch.0),
+        r"made: the specification Other is not Init /\ [][Next]_vars of Small.tla",
     );
     changed.spec = "Spec".into();
     changed.expected = violation("Missing");
-    assert_eq!(
-        kill_basis(&changed, &scratch.0).unwrap_err().to_string(),
-        "made: Small.tla does not define Missing"
+    assert_refused(
+        "missing property",
+        kill_basis(&changed, &scratch.0),
+        "made: Small.tla does not define Missing",
     );
-    let path = scratch.0.join("Small.tla");
-    let source = fs::read_to_string(&path).expect("the made model reads");
-    fs::write(
-        &path,
-        source.replace(r"Spec == Init /\ [][Next]_vars", "Spec == Init"),
-    )
-    .expect("the alternate specification is written");
-    assert_eq!(
-        kill_basis(&case, &scratch.0).unwrap_err().to_string(),
-        r"made: the specification Spec is not Init /\ [][Next]_vars of Small.tla"
+    let alternate = Scratch::under(&scratch.0, "alternate-spec");
+    write_fixture(&alternate.0.join("Small.cfg"), cfg);
+    write_fixture(
+        &alternate.0.join("Small.tla"),
+        model
+            .replace(r"Spec == Init /\ [][Next]_vars", "Spec == Init")
+            .as_bytes(),
+    );
+    assert_refused(
+        "specification without a next relation",
+        kill_basis(&case, &alternate.0),
+        r"made: the specification Spec is not Init /\ [][Next]_vars of Small.tla",
     );
 }
 
 #[test]
 fn made_identity_edits_match_the_recorded_span_and_confinement_refusals() {
-    use std::io::Write;
-
     let scratch = Scratch::new("kill-basis-identity");
-    fs::File::create_new(scratch.0.join("Identity.cfg"))
-        .unwrap()
-        .write_all(b"SPECIFICATION Spec\nINVARIANT Safe\n")
-        .unwrap();
-    fs::File::create_new(scratch.0.join("Identity.tla"))
-        .unwrap()
-        .write_all(
-            br"---- MODULE Identity ----
+    write_fixture(
+        &scratch.0.join("Identity.cfg"),
+        b"SPECIFICATION Spec\nINVARIANT Safe\n",
+    );
+    write_fixture(
+        &scratch.0.join("Identity.tla"),
+        br"---- MODULE Identity ----
 Free == 0
 VARIABLE x
 vars == <<x>>
@@ -168,8 +165,7 @@ Spec == Init /\ [][Next]_vars
 Safe == x \in {0, 1}
 ====
 ",
-        )
-        .unwrap();
+    );
     let mut case = Case::new(
         "admit-over-share",
         "Identity.cfg",
@@ -230,13 +226,10 @@ Safe == x \in {0, 1}
         ),
     ] {
         case.mutation = Some((anchor.into(), replacement.into()));
-        assert_eq!(
-            kill_basis(&case, &scratch.0).map_err(|error| match error {
-                crate::tla_check::Error::Refused(reason) => reason.to_string(),
-                other => panic!("expected an edit refusal, got {other:?}"),
-            }),
-            Err(format!("admit-over-share: {reason}")),
-            "{anchor:?} -> {replacement:?}"
+        assert_refused(
+            format!("{anchor:?} -> {replacement:?}"),
+            kill_basis(&case, &scratch.0),
+            format!("admit-over-share: {reason}"),
         );
     }
 }
