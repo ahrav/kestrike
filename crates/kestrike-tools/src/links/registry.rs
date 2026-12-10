@@ -333,6 +333,7 @@ fn walk(root: &File, spelling: &Path, name: &CStr) -> io::Result<File> {
         let current = dir.as_ref().unwrap_or(root);
         let part = pending.pop().unwrap_or_else(|| b".".to_vec());
         if part == b".." {
+            confined(current, c".", libc::O_PATH, NO_LINKS)?;
             route
                 .pop()
                 .ok_or_else(|| io::Error::from_raw_os_error(libc::EXDEV))?;
