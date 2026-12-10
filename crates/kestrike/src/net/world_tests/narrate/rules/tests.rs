@@ -1365,6 +1365,11 @@ fn an_unsupported_rule_expression_fails_the_catalog() {
                 Obligation::Bytes, r\"x\"));\n}\n",
             "unsupported expression",
         ),
+        (
+            "const RAW: &str = r\"x\";\nfn f(first: &FirstFailure) {\n    first.record(\
+                Failure::Violation(Obligation::Bytes, RAW));\n}\n",
+            "no string constant RAW",
+        ),
     ] {
         let source = Source {
             path: "net/world_tests/added.rs".into(),
@@ -1432,12 +1437,17 @@ fn test_items_leave_the_scan_and_harness_code_stays() {
 /// the item after it stays.
 #[test]
 fn a_brace_in_a_test_attributes_string_opens_no_body() {
-    let text = "#[test]\n#[should_panic(expected = \"a list: [Item { field\")]\n\
-        fn t() {\n    plant();\n}\nfn harness() {\n    \"kept\";\n}\n";
-    let blanked = blank_tests(text);
-    let kept = text.find("fn harness").unwrap();
-    assert_eq!(&blanked[kept..], &text[kept..]);
-    assert!(blanked[..kept].trim().is_empty(), "{blanked}");
+    for text in [
+        "#[test]\n#[should_panic(expected = \"a list: [Item { field\")]\n\
+            fn t() {\n    plant();\n}\nfn harness() {\n    \"kept\";\n}\n",
+        "#[test]\n#[should_panic(expected = r#\"an \"Item {\" field\"#)]\n\
+            fn t() {\n    plant();\n}\nfn harness() {\n    \"kept\";\n}\n",
+    ] {
+        let blanked = blank_tests(text);
+        let kept = text.find("fn harness").unwrap();
+        assert_eq!(&blanked[kept..], &text[kept..]);
+        assert!(blanked[..kept].trim().is_empty(), "{blanked}");
+    }
 }
 
 /// `blank_tests` treats a raw string with an odd number of inner quotes as
@@ -1532,6 +1542,13 @@ fn a_raw_string_is_one_literal() {
         (r#"(cr"a\", x)"#, vec![(1, 6)], 10),
         (r#"(/*/ x */)"#, vec![(1, 8)], 9),
         (r#"(/* /*/ */ */)"#, vec![(1, 12)], 13),
+        (r###"f(r##"a "x# "b"##, c)"###, vec![(2, 16)], 20),
+        (r#"('\"', '"', "x")"#, vec![(1, 4), (7, 9), (12, 14)], 15),
+        (
+            r##"(r#"a"#r#"b"#r"\" "c", '"')"##,
+            vec![(1, 6), (9, 11), (13, 16), (18, 20), (23, 25)],
+            26,
+        ),
     ] {
         assert_eq!(passed(text), literals, "{text}");
         let open = text.find(['(', '[', '{']).unwrap();
@@ -1558,6 +1575,21 @@ fn a_raw_string_is_one_literal() {
         .flat_map(|group| [(group * 9, group * 9 + 2), (group * 9 + 4, group * 9 + 7)])
         .collect();
     assert_eq!(passed(&groups), literals);
+}
+
+#[test]
+fn a_raw_strings_content_is_no_code_to_a_walker() {
+    let text = "fn a() {\n    r#\"\"}\"\"#;\n}\nfn b() {}\n";
+    let names: Vec<String> = items(text).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(
+        split(r##"a, r#"",""#, b"##, false),
+        ["a", r##"r#"",""#"##, "b"]
+    );
+    assert!(in_scope(r##"r#""}""#; x"##, 0, 11));
+    assert_eq!(arrow(r##"r#""=>""# => x"##), Some(10));
+    assert_eq!(item_end_at(r##"r#"";""#; x"##, 0, b';'), 8);
+    assert!(!raises_by_name(r##"mark(r#""K_RULE""#)"##, "K_RULE"));
 }
 
 /// A file a `#[path]` attribute declares is its declarer's child module,
