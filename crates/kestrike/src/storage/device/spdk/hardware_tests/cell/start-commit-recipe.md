@@ -149,7 +149,9 @@ that build's directory: it takes the program from the command that Cargo states 
 `cargo --explain E0000`, a code rustc refuses, and ends the block where the statement has another form, where
 the program or its resolved path, each read whole with its trailing line ends, holds a control byte (a value
 of 1 to 31, or 127), or where that text resolves to no one program, as where Cargo names a wrapper ahead of
-the compiler. `units` ends the block where a line that holds ` --crate-name kestrike ` opens as no running
+the compiler. Behind that Cargo command the substitution holds `|| :`, so the command's expected failure ends
+no substitution that keeps `set -e`, as one does under `inherit_errexit` and in POSIX mode, ahead of the read
+of the statement. `units` ends the block where a line that holds ` --crate-name kestrike ` opens as no running
 line, where a running line holds a control byte, or where the library test target's line does not open with
 the program `compiler` checked; these refusals read what Cargo prints and authenticate neither the compiler
 nor the executable. The check reads
@@ -178,13 +180,14 @@ the digest and no count. A digest alone is no proof of the count.
 
 Each block also ends, ahead of its first build and beside its check of the measure variable, where its
 environment holds `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_INCREMENTAL`,
-`CARGO_BUILD_INCREMENTAL`, a variable whose name starts with `CARGO_PROFILE_` or a variable
+`CARGO_BUILD_INCREMENTAL`, `CARGO_BUILD_TARGET`, a variable whose name starts with `CARGO_PROFILE_` or a variable
 `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, `CARGO_TARGET_<TRIPLE>_LINKER` or `CARGO_TARGET_<TRIPLE>_RUNNER` for any
 target triple, and it names the variable. Each block refuses either incremental variable at any value; under
 a true value Cargo adds `-C incremental` to the release compiler line, which still names one codegen unit
-once. A target's linker variable names the
+once. Each block refuses `CARGO_BUILD_TARGET` at any value too: its Cargo commands name no target, so under
+that variable Cargo builds the measure executable for the triple the variable names. A target's linker variable names the
 program that links the measured executable, and a target's runner variable names a program under which Cargo
-runs the block's cases. It reads the two incremental names and the names of the four patterns from the list of exported
+runs the block's cases. It reads the two incremental names, `CARGO_BUILD_TARGET` and the names of the four patterns from the list of exported
 names that `compgen -e` prints, and it ends with an error where that list cannot be read, so a failed listing
 never reads as an empty one.
 It excepts the names it sets itself as command prefixes, whose
@@ -253,7 +256,7 @@ exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&
 while IFS= read -r name; do
   case "$name" in
     CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG | CARGO_PROFILE_RELEASE_CODEGEN_UNITS) ;;
-    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_TARGET_*_RUNNER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL)
+    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_TARGET_*_RUNNER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL | CARGO_BUILD_TARGET)
       printf 'the environment sets %s\n' "$name" >&2; false ;;
   esac
 done <<<"$exported"
@@ -304,7 +307,7 @@ units() {
 }
 compiler() {
   local said found
-  said="$(cargo --locked --explain E0000 2>&1; printf x)"
+  said="$(cargo --locked --explain E0000 2>&1 || :; printf x)"
   program="${said#*"error: process didn't exit successfully: \`"}"
   found="${program%" --explain E0000\` (exit status: 1)"$'\n'x}"
   test "$program" != "$said" && test "$found" != "$program" || {
@@ -580,7 +583,7 @@ exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&
 while IFS= read -r name; do
   case "$name" in
     CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG) ;;
-    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_TARGET_*_RUNNER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL)
+    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_TARGET_*_RUNNER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL | CARGO_BUILD_TARGET)
       printf 'the environment sets %s\n' "$name" >&2; false ;;
   esac
 done <<<"$exported"
@@ -621,7 +624,7 @@ units() {
 }
 compiler() {
   local said found
-  said="$(cargo --locked --explain E0000 2>&1; printf x)"
+  said="$(cargo --locked --explain E0000 2>&1 || :; printf x)"
   program="${said#*"error: process didn't exit successfully: \`"}"
   found="${program%" --explain E0000\` (exit status: 1)"$'\n'x}"
   test "$program" != "$said" && test "$found" != "$program" || {

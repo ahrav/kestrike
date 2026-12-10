@@ -1365,7 +1365,7 @@ const REPLACING: &str = r#"test -z "$(declare -p GIT_NO_REPLACE_OBJECTS 2>/dev/n
 const AMBIENT: &str = "for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do";
 const NAMES: &str = r#"exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&2; false; }"#;
 const EXCEPTED: &str = "    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG";
-const PATTERNS: &str = "    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_TARGET_*_RUNNER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL)";
+const PATTERNS: &str = "    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_TARGET_*_RUNNER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL | CARGO_BUILD_TARGET)";
 const REFUSED: &str = r#"      printf 'the environment sets %s\n' "$name" >&2; false ;;"#;
 const SCANNED: &str = r#"done <<<"$exported""#;
 const COUNTED: &str = r#"printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted""#;
@@ -2582,7 +2582,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         &[
             "compiler() {",
             "  local said found",
-            r#"  said="$(cargo --locked --explain E0000 2>&1; printf x)""#,
+            r#"  said="$(cargo --locked --explain E0000 2>&1 || :; printf x)""#,
             "  program=\"${said#*\"error: process didn't exit successfully: \\`\"}\"",
             "  found=\"${program%\" --explain E0000\\` (exit status: 1)\"$'\\n'x}\"",
             r#"  test "$program" != "$said" && test "$found" != "$program" || {"#,
@@ -2747,6 +2747,7 @@ fn ran(
             "CARGO_BUILD_RUSTFLAGS",
             "CARGO_INCREMENTAL",
             "CARGO_BUILD_INCREMENTAL",
+            "CARGO_BUILD_TARGET",
         ];
         let targeted = inherited.starts_with("CARGO_TARGET_")
             && ["_RUSTFLAGS", "_LINKER", "_RUNNER"]
@@ -3141,6 +3142,7 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             ("CARGO_BUILD_RUSTFLAGS", false),
             ("CARGO_INCREMENTAL", false),
             ("CARGO_BUILD_INCREMENTAL", false),
+            ("CARGO_BUILD_TARGET", false),
             ("CARGO_PROFILE_RELEASE_LTO", false),
             ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS", false),
             ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", false),
@@ -3160,8 +3162,13 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             };
             assert_eq!(planted, named, "{name}, the first block: {own}");
         }
-        for name in ["CARGO_INCREMENTAL", "CARGO_BUILD_INCREMENTAL"] {
-            for value in ["0", "false", ""] {
+        let triples = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", ""];
+        for (name, values) in [
+            ("CARGO_INCREMENTAL", ["0", "false", ""]),
+            ("CARGO_BUILD_INCREMENTAL", ["0", "false", ""]),
+            ("CARGO_BUILD_TARGET", triples),
+        ] {
+            for value in values {
                 let planted = ran(dir, &script, &[(name, os(value))]);
                 let refused = (Some(1), format!("the environment sets {name}\n"));
                 assert_eq!(
@@ -3684,31 +3691,51 @@ fn each_block_checks_the_program_that_cargo_runs_as_its_compiler_whole_directly_
     };
     let mut observed = Vec::new();
     let mut expected = Vec::new();
+    let kept = ["", "shopt -s inherit_errexit\n", "set -o posix\n"];
     for (block, own) in [(first, true), (later, false)] {
-        let placed = place(&guarded(block));
-        for ((name, code, logged, output), row) in placed.into_iter().zip(&rows) {
-            let (program, verdict) = (&row.2, &row.4);
-            let (ended, told) = match verdict {
-                Ok(resolved) => {
-                    let told =
-                        format!("compiler: Cargo runs {program}, which resolves to {resolved}\n");
-                    let read = output.starts_with(&format!("measured {path}\n"));
-                    ((Some(0), "stated\nbuilt\n"), read && output.contains(&told))
-                }
-                Err([refusal, named]) => {
-                    let told =
-                        (output.split_once(refusal)).is_some_and(|(_, rest)| rest.contains(named));
-                    ((Some(1), "stated\n"), told && !output.contains("measured "))
-                }
-            };
-            observed.push((own, name, code, logged, told));
-            expected.push((own, name, ended.0, ended.1.to_owned(), true));
+        for option in kept {
+            let placed = place(&[option, &guarded(block)].concat());
+            for ((name, code, logged, output), row) in placed.into_iter().zip(&rows) {
+                let (program, verdict) = (&row.2, &row.4);
+                let (ended, told) = match verdict {
+                    Ok(resolved) => {
+                        let told = format!(
+                            "compiler: Cargo runs {program}, which resolves to {resolved}\n"
+                        );
+                        let read = output.starts_with(&format!("measured {path}\n"));
+                        ((Some(0), "stated\nbuilt\n"), read && output.contains(&told))
+                    }
+                    Err([refusal, named]) => {
+                        let told = (output.split_once(refusal))
+                            .is_some_and(|(_, rest)| rest.contains(named));
+                        ((Some(1), "stated\n"), told && !output.contains("measured "))
+                    }
+                };
+                observed.push((own, option, name, code, logged, told));
+                expected.push((own, option, name, ended.0, ended.1.to_owned(), true));
+            }
         }
     }
     assert_eq!(
         observed, expected,
-        "for each block, the first one marked true: each row's exit, the stand-in Cargo's starts, and the guard's word"
+        "for each block, the first one marked true, and each option that keeps set -e in a substitution: each row's exit, the stand-in Cargo's starts, and the guard's word"
     );
+    let swallowed = "  said=\"$(cargo --locked --explain E0000 2>&1 || :; printf x)\"\n";
+    let bare = "  said=\"$(cargo --locked --explain E0000 2>&1; printf x)\"\n";
+    for (block, own) in [(first, true), (later, false)] {
+        for option in &kept[1..] {
+            let script = [*option, &guarded(block)].concat();
+            let ended = script.replacen(swallowed, bare, 1);
+            assert_ne!(ended, script, "{option}, the first block: {own}");
+            for (name, code, logged, output) in place(&ended) {
+                assert_eq!(
+                    (code, logged.as_str(), output.as_str()),
+                    (Some(101), "stated\n", ""),
+                    "{name}, under {option:?} with the substitution's `|| :` taken out, the first block: {own}"
+                );
+            }
+        }
+    }
     for (block, own) in [(first, true), (later, false)] {
         let script = guarded(block);
         let open = script.replacen("\ncompiler\nmeasured=", "\nmeasured=", 1);
