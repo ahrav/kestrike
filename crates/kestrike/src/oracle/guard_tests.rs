@@ -388,7 +388,7 @@ fn violations(file: &str, source: &str) -> Vec<String> {
                 found.push(format!("{file}: absolute path `::{next}`"));
             }
         }
-        if next == "::" && EXTERNAL_CRATES.contains(&token) {
+        if next == "::" && EXTERNAL_CRATES.contains(&token) && ends_in_name(&tokens[..=i]) {
             found.push(format!("{file}: external crate `{token}`"));
         }
         if token == "super" {
@@ -746,6 +746,11 @@ fn an_unclosed_string_produces_only_the_unterminated_finding() {
 #[test]
 fn a_label_or_number_supplies_no_path_prefix() {
     assert!(violations("row.rs", "let _ = a\u{301}::Thing;").is_empty());
+    assert!(violations("row.rs", "break 'libc ::std::mem::drop(value);").is_empty());
+    assert_eq!(
+        violations("row.rs", "let _ = libc::Thing;"),
+        ["row.rs: external crate `libc`"]
+    );
     for text in [
         "marker!(1 ::fixture::Thing);",
         "break 'a\u{301} ::fixture::Thing;",
