@@ -1037,9 +1037,8 @@ fn a_signal_recorded_while_a_probe_s_standard_error_is_forwarded_ends_the_run_ah
 fn a_signal_recorded_by_the_end_of_the_bound_s_cleanup_outranks_the_timeout_sentence() {
     let (interrupt, bound) = (Interrupt::new(), Duration::from_secs(1));
     let unsignalled = overdue(&interrupt, "java".as_ref(), bound);
-    assert!(
-        matches!(&unsignalled, Stop::Failed(line) if *line == Text::from("java did not end within 1 seconds"))
-    );
+    let sentence = "java did not end within 1 seconds";
+    assert!(matches!(&unsignalled, Stop::Failed(line) if *line == sentence));
     interrupt.record(libc::SIGHUP);
     let signalled = overdue(&interrupt, "java".as_ref(), bound);
     assert!(matches!(signalled, Stop::Signal(129)));
