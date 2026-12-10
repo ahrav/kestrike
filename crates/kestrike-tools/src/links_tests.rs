@@ -371,7 +371,7 @@ fn named_model_and_registry_opens_reject_unusable_entries() {
             false
         };
         let Ok(Ok(Some(file))) =
-            super::registry::settled::<_, Text>(&mut retry, crate::process::POLL, || {
+            super::registry::lease::settled::<_, Text>(&mut retry, crate::process::POLL, || {
                 super::registry::open_model(root, model)
             })
         else {
