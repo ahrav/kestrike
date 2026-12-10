@@ -1044,8 +1044,9 @@ fn awaited_reads_the_ready_record_again_when_the_unit_ends() {
             None => "{\n".to_owned(),
         };
         let mut records = vec![("ready", ready)];
-        if let Some(open) = open {
-            records.push(("open", open_record(&base, 1, &record(open))));
+        let line = open.map(|open| open_record(&base, 1, &record(open)));
+        if let Some(line) = &line {
+            records.push(("open", line.clone()));
         }
         let mut units = ListedOnce(Fake {
             live: vec![unit_name(&base, 1)],
@@ -1066,6 +1067,12 @@ fn awaited_reads_the_ready_record_again_when_the_unit_ends() {
             &mut |_| panic!("a pause after the unit ended"),
         );
         let row = format!("{open:?} beside a ready record of digest and confirmation {digest:?}");
+        if let Ok(Some((opening, read))) = &waited {
+            let published = line.as_ref().expect("an open record the census published");
+            assert_eq!(read, published, "{row}: the published line");
+            let parsed = super::rules::Opening::parse(published).unwrap();
+            assert_eq!(opening, &parsed, "{row}: the published record");
+        }
         let waited = waited.map(|found| found.map(|(opening, _)| opening.open));
         assert_eq!(waited, expected, "{row}");
         assert_eq!(reads, expected_reads, "{row}: clock reads");

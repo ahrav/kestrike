@@ -96,7 +96,7 @@ Set by start for the owner alone:
                              not 64 lowercase hexadecimal digits or differs from the SHA-256 of the workload
                              file the owner read. It refuses ahead of its entry, so it writes no record of
                              the start, binds and attaches nothing, opens nothing and leaves the owner file
-                             as it stood; start then finds a unit that ended with no open record
+                             as it stood; start's wait then ends on a unit with no open record or at its limit
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
 passes through an entry of it is refused with exit 2 by each command that reads it.

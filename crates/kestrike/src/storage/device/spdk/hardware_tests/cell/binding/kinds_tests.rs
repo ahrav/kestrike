@@ -1046,23 +1046,18 @@ struct Cycle {
     guarded: bool,
 }
 
-/// The temporary candidate stands where the commands admit it as a state path's root with room for the longest
-/// socket of their matrix; else the scratch stands beside the test executable.
-fn private_scratch() -> Scratch {
-    use super::super::super::commands_tests::scratch_admitted;
-    let scratch = Scratch::new();
-    if scratch_admitted(scratch.path()).is_ok() {
-        return scratch;
-    }
-    let executable = std::env::current_exe().unwrap();
-    Scratch::under(executable.parent().unwrap())
-}
-
 impl Cycle {
     fn of(word: &str, pairs: &[(&str, &str)], serial: &str) -> Self {
+        use super::super::super::commands_tests::{launch_data, private_scratch};
         use super::super::super::exercise::{record_name, start_record};
         use super::super::super::{record, state as files};
-        let scratch = private_scratch();
+        // The rows through the commands' guard run in the host's PID namespace alone, on a scratch the commands
+        // admit; outside it no such scratch is selected.
+        let in_host = Host::system().in_initial_pid_namespace().ok() == Some(true);
+        let scratch = match in_host {
+            true => private_scratch(),
+            false => Scratch::new(),
+        };
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();
         let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
@@ -1083,9 +1078,7 @@ impl Cycle {
         let mut vars = variables(&state);
         let named = |short: &str| Reader::name(short);
         vars.insert(named("WORKLOAD"), path.to_str().unwrap().to_owned());
-        vars.insert(named("ORDINAL"), "1".to_owned());
-        let chosen = super::super::super::tools::sha256_of(workload.as_bytes());
-        vars.insert(named("WORKLOAD_SHA256"), chosen);
+        launch_data(&mut vars, workload.as_bytes());
         vars.extend(
             pairs
                 .iter()
@@ -1094,7 +1087,6 @@ impl Cycle {
         let base = Reader(&|name| vars.get(name).map(std::ffi::OsString::from))
             .base()
             .unwrap();
-        let in_host = Host::system().in_initial_pid_namespace().ok() == Some(true);
         let ruled = ruled_by(&base, euid());
         let guarded = in_host && ruled.is_ok();
         if !guarded {

@@ -265,8 +265,10 @@ impl Owner for Binder {
     }
 }
 
-/// `unit_env` is the owner unit's launch data: the starter's variables, the start's ordinal and `workload_sha256`,
-/// the digest of the workload snapshot `start` chose the owner by.
+/// `unit_env` is the launch data `start` gives every kind's owner unit: each variable of `PASSED` that the starter
+/// holds as UTF-8 text, then the start's ordinal and `workload_sha256`, the digest of the workload snapshot `start`
+/// chose the owner by. The starter's event and peer variables are not among them. `submitted` adds the kind's own
+/// variables behind these.
 pub(crate) fn unit_env(var: Var<'_>, ordinal: u64, workload_sha256: &str) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = (PASSED.iter())
         .filter_map(|short| Some((Reader::name(short), Reader(var).set(short).ok()??)))
@@ -274,6 +276,20 @@ pub(crate) fn unit_env(var: Var<'_>, ordinal: u64, workload_sha256: &str) -> Vec
     env.push((Reader::name(ORDINAL), ordinal.to_string()));
     env.push((Reader::name(CHOSEN), workload_sha256.to_owned()));
     env
+}
+
+/// `kind_env` is the part of `passed`, a kind's own variables, that the unit takes behind the launch data `launch`:
+/// each pair whose name `launch` does not hold, in its order. A name is read up to its first `=`, where the service
+/// manager splits an assignment. The unit's ordinal and workload digest are therefore the ones `start` set.
+pub(crate) fn kind_env(
+    launch: &[(String, String)],
+    passed: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let set = |name: &str| {
+        let key = name.split('=').next().unwrap_or(name);
+        launch.iter().any(|(held, _)| held == key)
+    };
+    passed.into_iter().filter(|(name, _)| !set(name)).collect()
 }
 
 /// `chosen` holds the owner to the workload `start` chose it by: `loaded`, the SHA-256 of the bytes the owner
@@ -1825,7 +1841,8 @@ pub(crate) fn submitted(
 ) -> Result<(), Vec<String>> {
     let dir = base.state.as_path();
     let mut env = unit_env(var, ordinal, workload_sha256);
-    env.extend(binder.passed());
+    let kind = kind_env(&env, binder.passed());
+    env.extend(kind);
     if no_iommu_allowed() {
         env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
     }
