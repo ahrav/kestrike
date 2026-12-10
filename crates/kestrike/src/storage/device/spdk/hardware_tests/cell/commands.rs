@@ -817,8 +817,8 @@ pub(crate) struct Hand<'a> {
 }
 
 impl Hand<'_> {
-    /// `whole` carries the admission record when the owner has one. The node wait's window opens at the clock's
-    /// first reading after `release_under` returns.
+    /// `whole` carries the admission record when the owner has one. The release's wait behind its own bind takes one
+    /// whole limit, and the node wait's window opens at the clock's first reading after `release_under` returns.
     pub(crate) fn back(&self, lock: OwnerLock, whole: Option<&Recorded>, took: bool) {
         let (dir, host) = (self.base.state.as_path(), self.binder.host());
         let held = || {
