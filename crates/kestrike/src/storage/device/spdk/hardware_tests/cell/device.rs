@@ -498,7 +498,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
     pub(crate) authorities: VecDeque<Result<super::binding::Draw, Refused>>,
-    /// The reservation pair `Spdk::start` passes to `binding::attach`. A rig whose `authorities` field holds sessions from `device::authorities` sets `pair` to their reservation pair, `gate_fixture::own()`. `try_attach` attaches under the pair it compared: `admitted` reads `pair` once and returns that value where `binding::authority_pair(&authority)` equals it, `Refused::new("pair")` otherwise, and `try_attach` passes the returned value to `start`, which reads the field nowhere.
+    /// The reservation pair the rig passes to `binding::attach`. Rigs whose `authorities` field holds sessions from `device::authorities` set `pair` to `gate_fixture::own()`. `try_attach` admits an authority whose `binding::authority_pair` equals `pair` and attaches under that value; a mismatch returns `Refused::new("pair")`.
     pub(crate) pair: Pair,
     pub(crate) records: Option<super::binding::Records>,
     pub(crate) failed: Option<String>,
@@ -556,6 +556,27 @@ impl<'a, 'l> Spdk<'a, 'l> {
         self.start_by(pair, ArenaRegistration::register, attach)
     }
 
+    pub(super) fn start_under(
+        &mut self,
+        authority: &ServingAuthority,
+        register: impl FnOnce(
+            &'a Environment,
+            &'a BufferArena<TestPlatform>,
+            DmaPolicy,
+        ) -> Result<ArenaRegistration<'a>, RegistrationError>,
+        bind: impl FnOnce(
+            &Host,
+            &'l OwnerLock,
+            &mut ArenaRegistration<'a>,
+            SpdkConfig,
+            Pair,
+            ReservationLimits,
+        ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
+    ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        let pair = self.admitted(authority)?;
+        self.start_by(pair, register, bind)
+    }
+
     pub(super) fn start_by(
         &mut self,
         pair: Pair,
@@ -579,6 +600,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let limits = limits()?;
         let mut registration = register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
+            .inspect_err(|error| self.unstopped |= error.retained)
             .map_err(|_| Refused::new("registration"))?;
         let attached = bind(
             &self.host,
@@ -722,8 +744,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
-        let pair = self.admitted(&authority)?;
-        let disk = self.start(pair)?;
+        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());

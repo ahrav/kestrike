@@ -38,12 +38,12 @@ Required variables:
                              and at least 4096 below the device's size
   KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run and
                              /var/run as spelled and as resolved;
-                             its path spelled as its components, with no parent step, no final link
-                             and no white space;
+                             its path spelled as its components, with no parent step, no final link,
+                             no white space;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most;
                              for start, on a file system that gives an unnamed file (O_TMPFILE), with
-                             /proc mounted: start links the identity record from such a file and takes
-                             its lifecycle lock through /proc/self/fd;
+                             /proc mounted: start links the identity record from such a file through
+                             /proc/self/fd and takes its lifecycle lock through /proc/thread-self/fd;
                              a scan of its records counts each of its entries but its two lock files,
                              cell-lifecycle.lock and bind.lock, and refuses past 16384:
                              start, fill and check then exit 2, and stop exits 1 behind the unit's end
@@ -60,14 +60,19 @@ Required variables:
                              that reserve it has yet to write pass 16384; its
                              check at its handback that its start is still the last reads the start
                              records with no such bound, so that an owner that stopped cleanly past
-                             the bound still clears its custody mark and hands the device back
+                             the bound still clears its custody mark and hands the device back.
+                             stop accepts control characters in the state path for recovery; other commands refuse them.
+                             Commands other than stop refuse Unicode noncharacters in the state path.
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
                              below 160 on a bound volume
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
   KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most.
-                             The owner records the SHA-256 of the file it loaded, and fill and check
+                             Keep the file unchanged from start's read through the owner's open.
+                             The owner records the SHA-256 of the file it loaded in its ready record, which
+                             stays pending until the owner confirms it. start's wait fails on a confirmed
+                             record of another digest than the file start read, and fill and check
                              refuse a file of another digest than the last start's owner recorded
   KESTRIKE_CELL_SEED         the pattern's seed
 Optional:
@@ -144,14 +149,17 @@ from the line's read through each revocation inside that directory; no lock span
 claim covers tenures of one device that run one after another and none that overlap. A tenure on another host
 revokes nothing here, and a medium and line rolled back together, or a line restored from a copy, lie outside
 the claim.
-start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
-a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
-too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the
+start exits 0 for a warm or cold open it reports successfully, 1 for a refused open or a unit that ended
+with no open record, 2 if a unit of the cycle is still active or the state directory's lifecycle lock is held.
+start exits 1 if writing or flushing its OPEN line fails. start exits 1 too where the units' listing,
+the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
 directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a
 standing identity record is a refused state directory, exit 2, and so is
 an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
+start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
+SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
 Behind a failed launch or wait, start releases the device only
 where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
 stop ends the unit and releases. start refuses a state directory that does not exist with exit 2
@@ -178,10 +186,10 @@ names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
-end failed, and 2 where it ended none and no custody mark holds it at 1. While a start of the state directory
-runs, stop ends the cycle's units
-and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases
-nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
+end failed, and 2 where it ended none and no custody mark holds it at 1.
+While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and
+retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and
+releases nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
 quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
 the admission of a step, and a step admitted ahead of it may complete behind it.
 A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start. Where

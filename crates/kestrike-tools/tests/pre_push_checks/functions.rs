@@ -369,11 +369,13 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
     for path in &inputs {
         assert!(!selected(path, unheld).contains(&Check::TlaCheck), "{path}");
     }
-    // A source of the tools crate also selects the links check, which reads the crate's library.
+    // A source of the tools crate also selects the links check, which reads the crate's library, and
+    // a source of the TLC runner's library the test selection and the receipt admission, which
+    // reads that library's cases.
     for path in own {
         assert_eq!(
             selected(path, unheld),
-            if path.starts_with("crates/kestrike-tools/src/tla_check/") {
+            if path.starts_with("crates/kestrike-tools/src/tla_check") {
                 vec![
                     Check::SelectTests,
                     Check::Admit,
@@ -407,7 +409,7 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "tla/check.py",
         "tla/check.py.orig",
         "tla/Lifecycle.cfg.orig",
-        "quint/check.py",
+        "quint/session.qnt",
         "verification/quint/expected.json",
         "verification/tlc",
         "scripts/rust-lane.sh",
@@ -459,16 +461,11 @@ fn fleet_bound_paths() -> Vec<String> {
     paths
 }
 
-/// `owning_paths` returns `scripts/<name>` for each name of `OWNING.scripts`, then `scripts/<key>.py`
-/// for each key of `OWNING.judges` whose file exists and whose path is new to the list.
+/// `owning_paths` returns `scripts/<key>.py` for each key of `OWNING.judges` whose file exists.
 #[cfg(target_os = "linux")]
 fn owning_paths() -> Vec<String> {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut owning: Vec<String> = OWNING
-        .scripts
-        .iter()
-        .map(|name| format!("scripts/{name}"))
-        .collect();
+    let mut owning: Vec<String> = Vec::new();
     for (key, _) in OWNING.judges {
         let path = format!("scripts/{key}.py");
         let held = match fs::metadata(top.join(&path)) {
@@ -476,12 +473,12 @@ fn owning_paths() -> Vec<String> {
             Err(error) if error.kind() == ErrorKind::NotFound => false,
             other => panic!("{path} is a file or absent, not {other:?}"),
         };
-        if held && !owning.contains(&path) {
+        if held {
             owning.push(path);
         }
     }
     // An absent script adds no path, so the exact count is what fails when a held script drops out.
-    assert_eq!(owning.len(), 3, "{owning:?}");
+    assert_eq!(owning.len(), 0, "{owning:?}");
     owning
 }
 
@@ -948,11 +945,11 @@ fn the_ignore_spans_reuse_a_search_that_still_holds() {
 /// admission beside the links check, as the runner script selects the first two; a file whose name only
 /// starts like that directory selects the links check alone.
 #[test]
-fn the_quint_runner_s_library_and_script_select_the_admission() {
+fn the_quint_runner_s_library_and_models_select_the_admission() {
     let admission = [Check::SelectTests, Check::Admit, Check::Links];
     for path in [
         "crates/kestrike-tools/src/quint_check",
-        "crates/kestrike-tools/src/quint_check/bridge.rs",
+        "crates/kestrike-tools/src/quint_check/command.rs",
         "crates/kestrike-tools/src/quint_check/names_recorded.json",
     ] {
         assert_eq!(selected(path, Held::default()), admission, "{path}");
@@ -962,7 +959,7 @@ fn the_quint_runner_s_library_and_script_select_the_admission() {
         [Check::Links]
     );
     assert_eq!(
-        selected("quint/check.py", Held::default()),
+        selected("quint/session.qnt", Held::default()),
         [Check::SelectTests, Check::Admit]
     );
 }

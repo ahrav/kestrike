@@ -1,0 +1,514 @@
+//! Parallel Quint trace generation. Each trace records the model digest in `model_sha256`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+
+use super::args::{PooledOptions, parse_pooled};
+use super::write::{self, Model, Trace, at, close};
+use crate::json::{self, Integer, Object, Value};
+use crate::paths;
+use crate::quint_check::FIXTURE_LIMIT;
+
+#[derive(Clone, Copy)]
+pub enum OutputPolicy {
+    Existing,
+    Empty,
+    EmptyResolved,
+}
+
+#[derive(Clone, Copy)]
+pub enum PoolStyle {
+    Standard,
+    Tenure,
+}
+
+pub struct Pooled<'a> {
+    pub model: &'a Model,
+    pub output: OutputPolicy,
+    pub style: PoolStyle,
+}
+
+pub type Validate = fn(&Object, &Trace) -> Result<(), String>;
+
+pub fn accept(_: &Object, _: &Trace) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn write_pooled(
+    pool: &Pooled<'_>,
+    top: &Path,
+    args: &[OsString],
+    build: impl FnOnce() -> Result<Vec<Trace>, String>,
+    validate: Validate,
+) -> u8 {
+    let model = pool.model;
+    let opts = match write::options(
+        model.tool,
+        parse_pooled(model.tool, model.about, args, model.limit),
+    ) {
+        Ok(options) => options,
+        Err(code) => return code,
+    };
+    match generate(pool, top, &opts, build, validate) {
+        Ok(()) => 0,
+        Err(error) => write::fail(model.tool, &error, 1),
+    }
+}
+
+fn empty(path: &Path, resolved: bool) -> Result<(), String> {
+    match fs::read_dir(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(at(path)(error)),
+        Ok(mut entries) => match entries.next().transpose().map_err(at(path))? {
+            None => Ok(()),
+            Some(_) if resolved => Err(at(path)("the output directory holds entries")),
+            Some(_) => Err("the output directory holds entries".into()),
+        },
+    }
+}
+
+fn output(policy: OutputPolicy, path: &Path) -> Result<PathBuf, String> {
+    let path = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    let at = paths::resolve(path).map_err(|error| format!("--output: {error}"))?;
+    if matches!(policy, OutputPolicy::Empty) {
+        empty(&at, false)?;
+    }
+    Ok(at)
+}
+
+fn executable(quint: &OsStr, path: Option<&OsStr>) -> Result<PathBuf, String> {
+    if quint.as_bytes().contains(&b'/') {
+        return paths::resolve(Path::new(quint)).map_err(at(Path::new(quint)));
+    }
+    let missing = || {
+        format!(
+            "{}: no executable of that name on PATH",
+            Path::new(quint).display()
+        )
+    };
+    if path.is_some_and(OsStr::is_empty) {
+        return Err(missing());
+    }
+    #[cfg(target_os = "linux")]
+    let candidates = crate::process::candidates(quint, path)
+        .map_err(at(Path::new(quint)))?
+        .into_iter()
+        .map(|name| PathBuf::from(OsString::from_vec(name.into_bytes())));
+    #[cfg(not(target_os = "linux"))]
+    let path = path.unwrap_or_else(|| OsStr::new("/bin:/usr/bin"));
+    #[cfg(not(target_os = "linux"))]
+    let candidates = std::env::split_paths(path).map(|entry| entry.join(quint));
+    let found = if quint.is_empty() {
+        None
+    } else {
+        candidates.into_iter().find(|p| paths::executable(p))
+    };
+    let found = found.ok_or_else(missing)?;
+    let absolute = std::path::absolute(&found).map_err(at(&found))?;
+    if absolute
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        let parent = absolute.parent().expect("a PATH hit has a parent");
+        let leaf = absolute
+            .file_name()
+            .expect("an executable PATH hit names a file");
+        return fs::canonicalize(parent)
+            .map(|directory| directory.join(leaf))
+            .map_err(at(parent));
+    }
+    Ok(PathBuf::from(OsString::from_vec(paths::normalize(
+        absolute.as_os_str().as_bytes(),
+    ))))
+}
+
+fn generate(
+    pool: &Pooled<'_>,
+    top: &Path,
+    options: &PooledOptions,
+    build: impl FnOnce() -> Result<Vec<Trace>, String>,
+    validate: Validate,
+) -> Result<(), String> {
+    let out = output(pool.output, Path::new(&options.paths.output))?;
+    if matches!(pool.output, OutputPolicy::EmptyResolved) {
+        empty(&out, true)?;
+    }
+    let quint = executable(&options.paths.quint, std::env::var_os("PATH").as_deref())?;
+    let traces = build()?;
+    if traces.is_empty() {
+        return Err("the writer declares no traces".into());
+    }
+    let mut names = BTreeSet::new();
+    for trace in &traces {
+        if !names.insert(trace.name()) {
+            return Err(format!("{}: declared twice", trace.name()));
+        }
+        let destination = out.join(leaf(trace));
+        match destination.symlink_metadata() {
+            Ok(status) if status.is_dir() => {
+                return Err(at(&destination)("the trace destination is a directory"));
+            }
+            Ok(_) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(at(&destination)(error)),
+        }
+    }
+    for trace in &traces {
+        let leaf = leaf(trace);
+        if names.contains(leaf.as_str()) {
+            return Err(format!(
+                "{leaf}: a work directory and trace destination share this name"
+            ));
+        }
+    }
+    let source = write::model_path(top, pool.model);
+    let (bytes, _) = bounded_file(&source).map_err(at(&source))?;
+    let text = std::str::from_utf8(&bytes).map_err(at(&source))?;
+    let job = Job {
+        pool,
+        out: &out,
+        quint: &quint,
+        limit: options.limit,
+        text,
+        digest: crate::python::hexdigest(&bytes),
+        validate,
+    };
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&out)
+        .map_err(at(&out))?;
+    let staged = scheduled(&traces, options.jobs, |trace| job.one(trace))?;
+    publish(pool.output, &out, &traces, staged)
+}
+
+struct Queue<'a, T> {
+    pending: std::iter::Enumerate<std::slice::Iter<'a, Trace>>,
+    done: Vec<(usize, Result<T, String>)>,
+    stopped: bool,
+}
+
+impl<'a, T> Queue<'a, T> {
+    fn claim(&mut self) -> Option<(usize, &'a Trace)> {
+        if self.stopped {
+            None
+        } else {
+            self.pending.next()
+        }
+    }
+
+    fn complete(&mut self, at: usize, result: Result<T, String>) {
+        self.stopped |= result.is_err();
+        self.done.push((at, result));
+    }
+}
+
+fn scheduled<T: Send>(
+    traces: &[Trace],
+    jobs: usize,
+    one: impl Fn(&Trace) -> Result<T, String> + Sync,
+) -> Result<Vec<T>, String> {
+    scheduled_with(traces, jobs, one, || Ok(thread::Builder::new()))
+}
+
+fn scheduled_with<T: Send>(
+    traces: &[Trace],
+    jobs: usize,
+    one: impl Fn(&Trace) -> Result<T, String> + Sync,
+    mut worker: impl FnMut() -> io::Result<thread::Builder>,
+) -> Result<Vec<T>, String> {
+    let queue = Mutex::new(Queue {
+        pending: traces.iter().enumerate(),
+        done: Vec::with_capacity(traces.len()),
+        stopped: false,
+    });
+    let run = || loop {
+        let next = queue.lock().expect("queue operations do not panic").claim();
+        let Some((at, trace)) = next else { return };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one(trace)));
+        let result = match result {
+            Ok(result) => result,
+            Err(panic) => {
+                queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .stopped = true;
+                std::panic::resume_unwind(panic);
+            }
+        };
+        queue
+            .lock()
+            .expect("queue operations do not panic")
+            .complete(at, result);
+    };
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        let mut start_failed = None;
+        for _ in 0..jobs.min(traces.len()) {
+            match worker().and_then(|builder| builder.spawn_scoped(scope, run)) {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    queue.lock().expect("queue operations do not panic").stopped = true;
+                    start_failed = Some(error);
+                    break;
+                }
+            }
+        }
+        let mut panics = Vec::new();
+        for handle in handles {
+            if let Err(payload) = handle.join() {
+                panics.push(payload);
+            }
+        }
+        let result = if let Some(error) = start_failed {
+            Err(format!("a Quint worker did not start: {error}"))
+        } else if !panics.is_empty() {
+            Err("a Quint worker panicked".to_owned())
+        } else {
+            Ok(())
+        };
+        // Dropping a panic payload can run a destructor that panics.
+        for payload in panics {
+            std::mem::forget(payload);
+        }
+        result
+    })?;
+    let Queue { mut done, .. } = queue.into_inner().expect("queue operations do not panic");
+    done.sort_unstable_by_key(|(at, _)| *at);
+    let written = done
+        .into_iter()
+        .map(|(_, result)| result)
+        .collect::<Result<Vec<_>, _>>()?;
+    if written.len() != traces.len() {
+        return Err("the pool did not run every trace".into());
+    }
+    Ok(written)
+}
+
+fn leaf(trace: &Trace) -> String {
+    format!("{}.itf.json", trace.name())
+}
+struct Job<'a> {
+    pool: &'a Pooled<'a>,
+    out: &'a Path,
+    quint: &'a Path,
+    limit: Option<Duration>,
+    text: &'a str,
+    digest: String,
+    validate: Validate,
+}
+
+struct Staged {
+    states: String,
+    path: Option<PathBuf>,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+impl Job<'_> {
+    fn one(&self, trace: &Trace) -> Result<Staged, String> {
+        let model = self.pool.model;
+        let directory = self.out.join(trace.name());
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .map_err(at(&directory))?;
+        write::write_inputs(model, trace, &directory, self.text, close)?;
+        let (main, init) = match self.pool.style {
+            PoolStyle::Standard => (None, None),
+            PoolStyle::Tenure => (Some("coreCase"), Some("caseInit")),
+        };
+        let raw = Path::new("quint.itf.json");
+        let argv = write::arguments_with_frame(model, trace, raw, main, init);
+        super::quint::run_with_limit(
+            self.quint.as_os_str(),
+            &argv,
+            &directory,
+            Stdio::null,
+            self.limit,
+        )
+        .map_err(|error| format!("{}: {error}", trace.name()))?;
+        let (mut data, format, mode) = read_trace(&directory.join(raw))
+            .map_err(|error| format!("{}: Quint wrote no readable trace: {error}", trace.name()))?;
+        let Some(Value::Array(states)) = data.get("states") else {
+            unreachable!("read_trace checked the states")
+        };
+        write::check_length(trace, states.len())?;
+        (self.validate)(&data, trace).map_err(|error| format!("{}: {error}", trace.name()))?;
+        let states = json::line_sorted(data.get("states").expect("read_trace checked the states"));
+        let mut meta = Object::new();
+        meta.insert("format", format);
+        meta.insert(
+            model.name,
+            Value::Object(record(self.pool.style, &self.digest, trace)),
+        );
+        data.insert("#meta", Value::Object(meta));
+        let path = directory.join(format!("{}.new", leaf(trace)));
+        let text = encoded(data).map_err(at(&path))?;
+        write::stage(&path, mode, &text)?;
+        Ok(Staged {
+            states,
+            path: Some(path),
+        })
+    }
+}
+
+fn encoded(data: Object) -> Result<String, String> {
+    fn finite(value: &Value) -> bool {
+        match value {
+            Value::Float(number) => number.is_finite(),
+            Value::Array(items) => items.iter().all(finite),
+            Value::Object(object) => object.iter().all(|(_, value)| finite(value)),
+            _ => true,
+        }
+    }
+    let data = Value::Object(data);
+    if !finite(&data) {
+        return Err("the trace contains a non-finite number".into());
+    }
+    let text = json::dump(&data);
+    check_size(text.len())?;
+    Ok(text)
+}
+
+fn check_size(size: usize) -> Result<(), String> {
+    if size as u64 > FIXTURE_LIMIT {
+        return Err(format!("the file exceeds {FIXTURE_LIMIT} bytes"));
+    }
+    Ok(())
+}
+
+fn bounded_file(path: &Path) -> Result<(Vec<u8>, u32), String> {
+    let mut opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    let read = (|| {
+        let status = opened.metadata().map_err(|error| error.to_string())?;
+        if !status.is_file() {
+            return Err("the file is no regular file".into());
+        }
+        if status.len() > FIXTURE_LIMIT {
+            return Err(format!("the file exceeds {FIXTURE_LIMIT} bytes"));
+        }
+        let mut bytes = Vec::new();
+        (&mut opened)
+            .take(FIXTURE_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        check_size(bytes.len())?;
+        Ok((bytes, status.permissions().mode() & 0o777))
+    })();
+    let closed = close(opened).map_err(|error| error.to_string());
+    read.and_then(|read| closed.map(|()| read))
+}
+
+fn read_trace(path: &Path) -> Result<(Object, Value, u32), String> {
+    let (bytes, mode) = bounded_file(path)?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+    let decoded =
+        json::try_parse_unique(text).map_err(|_| "the parsed trace does not fit in memory")?;
+    let Value::Object(data) = decoded.map_err(|error| error.to_string())? else {
+        return Err("the trace is not an object".into());
+    };
+    let format = match data.get("#meta") {
+        Some(Value::Object(meta)) => meta.get("format"),
+        _ => None,
+    };
+    let Some(format @ Value::String(_)) = format else {
+        return Err("the ITF format is not a string".into());
+    };
+    if !matches!(data.get("states"), Some(Value::Array(states)) if states.iter().all(|state| matches!(state, Value::Object(_))))
+    {
+        return Err("the states are not a list of objects".into());
+    }
+    let format = format.clone();
+    Ok((data, format, mode))
+}
+fn record(style: PoolStyle, digest: &str, trace: &Trace) -> Object {
+    let mut record = Object::new();
+    record.insert("model_sha256", Value::String(digest.into()));
+    trace_fields(&mut record, style, trace);
+    record
+}
+
+pub(crate) fn trace_fields(record: &mut Object, style: PoolStyle, trace: &Trace) {
+    for (key, value) in &trace.meta {
+        record.insert(*key, value.clone());
+    }
+    record.insert("seed", Value::String(format!("{:#x}", trace.seed).into()));
+    let steps = Value::Integer(Integer::from(trace.steps));
+    let recipe = trace.recipe().map(write::actions);
+    let steps = Some(("steps", steps));
+    let recipe = recipe.map(|value| ("recipe", value));
+    let suffix = match style {
+        PoolStyle::Standard => [steps, recipe],
+        PoolStyle::Tenure => [recipe, steps],
+    };
+    for (key, value) in suffix.into_iter().flatten() {
+        record.insert(key, value);
+    }
+}
+
+fn publish(
+    policy: OutputPolicy,
+    output: &Path,
+    traces: &[Trace],
+    staged: Vec<Staged>,
+) -> Result<(), String> {
+    let mut seen = BTreeMap::new();
+    for (trace, job) in traces.iter().zip(&staged) {
+        if let Some(earlier) = seen.insert(&job.states, trace.name()) {
+            return Err(format!(
+                "{}: its states equal those of {earlier}",
+                trace.name()
+            ));
+        }
+    }
+    for (at, (trace, mut job)) in traces.iter().zip(staged).enumerate() {
+        let path = output.join(leaf(trace));
+        let source = job
+            .path
+            .as_ref()
+            .expect("staged path is owned until publication");
+        let publish = |error| format!("{}: publishing after {at} traces: {error}", path.display());
+        match policy {
+            OutputPolicy::Existing => fs::rename(source, &path).map_err(publish)?,
+            OutputPolicy::Empty | OutputPolicy::EmptyResolved => {
+                fs::hard_link(source, &path).map_err(publish)?;
+                fs::remove_file(source).map_err(|error| {
+                    format!(
+                        "{}: published trace {at}, removing the stage: {error}",
+                        path.display()
+                    )
+                })?;
+            }
+        }
+        job.path = None;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "pooled_tests.rs"]
+mod tests;

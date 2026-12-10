@@ -39,6 +39,8 @@ use crate::tools::judge_kani::NAME;
 
 const COMMIT: &str = "db18ff4326c17afd40a04306a15c3aaf24d5a175";
 const SCRIPT: &str = "646590eec03f521ef7f496dc1bf937ece955fc7b";
+/// `KIT_HOME` supplies the value of the mark `{kit}`.
+const KIT_HOME: &str = "/home";
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("replay_recorded.json"))
@@ -168,7 +170,7 @@ fn blob(name: &str) -> Checked<&'static Content> {
 }
 
 /// `Places` supplies the values of the marks `{base}`, `{top}` and `{revision}` in one case's
-/// scratch directory.
+/// scratch directory. [`KIT_HOME`] supplies the value of `{kit}`.
 struct Places {
     base: String,
     top: String,
@@ -187,6 +189,9 @@ impl Places {
                 rest = after;
             } else if let Some(after) = rest.strip_prefix("{top}") {
                 out.push_str(&self.top);
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("{kit}") {
+                out.push_str(KIT_HOME);
                 rest = after;
             } else if let Some(after) = rest.strip_prefix("{revision}") {
                 out.push_str(&self.revision);
@@ -314,7 +319,8 @@ fn entries(recorded: &Value, places: &Places) -> Checked<BTreeMap<String, Option
     object(recorded)?
         .iter()
         .map(|(key, spec)| {
-            let key = key.to_str().ok_or("an entry's name is UTF-8")?.to_owned();
+            let key = key.to_str().ok_or("an entry's name is UTF-8")?;
+            let key = key.replace("{kit}", KIT_HOME);
             Ok((key, entry_of(spec, places)?))
         })
         .collect()
@@ -1388,6 +1394,14 @@ replays! {
 /// or a case that leaves the document fails this case as well as its own.
 #[test]
 fn the_document_names_its_recording_and_holds_the_listed_cases() {
+    let recorded_text = include_str!("replay_recorded.json");
+    for local in ["/home/", "/data/", "amzn2023"] {
+        assert_eq!(
+            recorded_text.find(local),
+            None,
+            "the byte offset of {local} in the recording"
+        );
+    }
     assert_eq!(text(member(head(), "commit").unwrap()), Ok(COMMIT));
     let scripts = object(member(head(), "scripts").unwrap()).unwrap();
     assert_eq!(
