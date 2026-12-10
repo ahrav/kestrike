@@ -281,10 +281,10 @@ end half a second behind the signal; under an older `bash` that stand-in suite d
 cases fail at their limit of 120 seconds.
 The cases of `crates/kestrike-tools/tests/rust_lane/` and of the entries `rust_lane_*` beside it run
 `scripts/rust-lane.sh` over stand-ins. The lane script starts the `python3` of the host's `PATH` for its
-two inline programs, the quarantine lane's and the step summary, so a case that reaches one fails on a host
-without the interpreter. It reads its declarations and a build's messages through the tools `json-field`
-and `lane-read`, credits a fuzz run through `fuzz-credit` and writes a scan's summary through
-`lane-summary` ([The lane's reads](#the-lanes-reads)): a case whose lane runs in the checkout starts them through the
+quarantine lane's inline program, so a case that reaches it fails on a host without the interpreter. It
+reads its declarations and a build's messages through the tools `json-field` and `lane-read`, credits a
+fuzz run through `fuzz-credit` and writes a scan's and a lane's summary through `lane-summary`
+([The lane's reads](#the-lanes-reads)): a case whose lane runs in the checkout starts them through the
 launcher, the cases of `rust_lane_hosts.rs`, `rust_lane_native.rs` and `rust_lane_checker_tools.rs` that
 run a copy of the script in a root of their own link the checkout's launcher into that root, and the stand-in
 `bash` of `rust_lane_quint.rs` starts the tools' binary that `crates/kestrike-tools/tests/rust_lane/tool.rs`
@@ -1816,6 +1816,7 @@ bash scripts/tool.sh fuzz-credit control LOG CODE
 bash scripts/tool.sh fuzz-credit target RECORD LOG TARGET SEEDS RUNS
 bash scripts/tool.sh lane-summary barriers REPORT SUMMARY CODE
 bash scripts/tool.sh lane-summary tag-compare REPORT SUMMARY CODE
+bash scripts/tool.sh lane-summary report LANE EVIDENCE MODULE
 ```
 
 The lane script reads its declarations, a judge's report and a build's messages through the first two tools,
@@ -1841,11 +1842,12 @@ the words that take a `FILE` read that file.
 | 2 | A command line of another form | The usage on standard error |
 | 120 | A write to standard output or standard error fails | What the stream took |
 
-Each word gives the bytes and the exit code of its inline program on the same input; the cases
+The cases
 `tools::json_field::tests::each_recorded_read_gives_the_program_s_output_and_exit_code` and
-`tools::lane_read::tests::each_recorded_read_gives_the_program_s_output_and_exit_code` replay the rows of
-`recorded.json` beside each tool, which hold what the program at the recorded commit printed under Python
-3.9.25 in the locale `en_US.UTF-8`. Four differences stand beside [What a port keeps](#what-a-port-keeps).
+`tools::lane_read::tests::each_recorded_read_gives_the_program_s_output_and_exit_code` compare each
+word's bytes and exit code with the rows of `recorded.json` beside each tool, which hold what the inline
+program at the recorded commit printed for the same input under Python 3.9.25 in the locale
+`en_US.UTF-8`. Four differences stand beside [What a port keeps](#what-a-port-keeps).
 A value that holds a lone surrogate is refused with exit 1 in every locale, where the interpreter under
 the locales `C`, `POSIX` and `C.UTF-8` wrote a surrogate U+DC80 to U+DCFF as its byte. The tools read a
 file as UTF-8 whatever the locale, where `json-field`'s programs read it in the locale's encoding. An
@@ -1882,3 +1884,40 @@ and `tools::lane_summary::tests::each_recorded_summary_holds_the_program_s_lines
 recorded from the lane's inline programs under Python 3.9.25, with the record and the summary each
 program left. The differences of [The lane's reads](#the-lanes-reads) hold here too, and one more: a run
 of more than 4,300 digits in a count or an operand is refused, where Python 3.9 read it.
+
+### The lane summary
+
+`lane-summary report LANE EVIDENCE MODULE` prints the lines the lane script's `summary` appends to the
+step summary: a heading, the revision `git rev-parse HEAD` prints, or `unknown`, and the lines of the
+lane's judgment, read from the files of the directory `EVIDENCE`. `MODULE` is the lane's profile or
+Loom module, or the empty word. The checker lanes `rc11`, `genmc`, `kani`, `verus`, `tlc` and `quint`
+read `report.json`; a failure in `failure.txt`, a report that is absent, unreadable or no JSON, and a
+report whose `credited` is false each print a red heading with the reason. Every other lane first
+starts `bash scripts/tool.sh select-tests inventory` from the working directory: where that exits
+nonzero the tool prints `### LANE: red` with the last line of the launcher's standard error and exits 1.
+The fuzz lanes read `fuzz.json` and print the version `cargo +$STABLE fuzz --version` prints. The lanes
+the selection judges read `report.json`, or `selection.json` where no report stands, and then their own
+files: `run.txt` for a qualified lane, whose lines print where a row's `witnesses` or `bound` pattern is
+found in them, `controls.txt` for `miri`, `qualified.json` for `asan`, and `qualified.json` and
+`guest.json` for `qemu`. The Loom lane reads the module's one source under its crate's `src`, a file
+named for the module or one inline `mod MODULE {` block, and prints the count of sites at each
+preemption bound, with `$LOOM` as the version. Each lane prints the evidence's `pins.txt` last.
+
+| Exit | Cause | Output |
+| --- | --- | --- |
+| 0 | The summary is printed, a red one included | The lines on standard output |
+| 1 | The tool `select-tests` gives no inventory | The red heading with the reason on standard output |
+| 1 | A file or a document has another form than the lane's lines read, a command cannot start, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
+| 2 | A command line of another form | The usage on standard error |
+| 120 | A write to standard output or standard error fails | What the stream took |
+
+The case `tools::lane_summary::tests::each_recorded_lane_summary_prints_the_program_s_lines` compares
+the word's standard output and exit code with 295 rows of `report_recorded.json`, recorded from the
+lane's inline program under Python 3.9.25 over evidence directories, inventories and stand-ins for
+`git`, `cargo` and the launcher. Three differences stand beside those of
+[The lane's reads](#the-lanes-reads). A witness or bound pattern is read by the test selection's
+matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose grammar the check
+`select-tests check` holds the inventory to; a pattern outside that grammar is refused, where Python's
+`re` took every pattern it compiles. A Loom module whose name holds `/`, `*`, `?` or `[` is refused,
+where the program read the name as a glob. Two harnesses whose seconds compare as unordered, a `NaN`
+among them, keep the report's order in the Kani summary's ten slowest.

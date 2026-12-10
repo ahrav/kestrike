@@ -1,15 +1,43 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
+use super::report::{Host, command};
 use super::{USAGE, answer};
 use crate::tools::json_field::document::Stop;
-use crate::tools::json_field::replay_support::replay;
+use crate::tools::json_field::replay_support::{Row, replay};
+
+/// The tool's ending on a row's words, with the row's directory as the summary's working
+/// directory, the row's `env` as its environment and the stand-ins of the row's `bin/` as the
+/// commands it starts.
+fn ended(row: &Row<'_>) -> Result<String, Stop> {
+    let run = |words: &[&OsStr]| {
+        let stand_in = row.dir.join("bin").join(words[0]);
+        let mut started = vec![stand_in.as_os_str()];
+        started.extend(&words[1..]);
+        command(row.dir, &started)
+    };
+    let host = Host {
+        top: row.dir,
+        env: &|name| row.env(name).map(OsString::from),
+        run: &run,
+    };
+    answer(&row.words(), &host)
+}
+
+fn nowhere() -> Host<'static> {
+    Host {
+        top: Path::new("."),
+        env: &|_| None,
+        run: &|_| panic!("a refused command line starts no command"),
+    }
+}
 
 /// Each recorded row holds the summary file an inline program of the lane script left under
 /// Python 3.9.25 for a scan's report and exit, and the tool's word for the same report leaves
 /// the same bytes there and ends alike.
 #[test]
 fn each_recorded_summary_holds_the_program_s_lines() {
-    replay(include_str!("recorded.json"), |row| answer(&row.words()));
+    replay(include_str!("recorded.json"), ended);
 }
 
 #[test]
@@ -20,8 +48,23 @@ fn a_command_line_of_another_form_is_refused_with_the_usage() {
         &["barriers", "report.json", "summary.md"],
         &["tag-compare", "report.json", "summary.md", "0", "1"],
         &["scan", "report.json", "summary.md", "0"],
+        &["report", "workspace", "evidence"],
+        &["report", "workspace", "evidence", "", "more"],
     ] {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
-        assert_eq!(answer(&args), Err(Stop::exit(2, USAGE)), "{words:?}");
+        assert_eq!(
+            answer(&args, &nowhere()),
+            Err(Stop::exit(2, USAGE)),
+            "{words:?}"
+        );
     }
+}
+
+/// Each recorded row holds what the lane script's summary program printed under Python 3.9.25
+/// for a lane, its evidence directory and its module, with stand-ins for `git`, for the
+/// launcher's `select-tests inventory` and for `cargo`, and the tool's `report` word prints the
+/// same bytes and ends alike.
+#[test]
+fn each_recorded_lane_summary_prints_the_program_s_lines() {
+    replay(include_str!("report_recorded.json"), ended);
 }

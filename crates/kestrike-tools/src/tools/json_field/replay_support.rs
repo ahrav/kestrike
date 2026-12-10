@@ -2,16 +2,19 @@
 //! own, runs the Rust form on the row's words there and compares what it gives with what the
 //! row's Python program gave on the same files.
 //!
-//! A recorded document holds under `recorded` the commit whose inline program each row ran, the
+//! A recorded document holds under `common` the files of every row's directory, which a row's
+//! own file of the same path replaces, under `recorded` the commit whose inline program each row ran, the
 //! interpreter's release, the command and each program's text, and under `rows` one object for
 //! each run: its `name`, the `program`, the `argv` the program got, the `files` and `dirs` of
-//! its directory, the `tool` words of the Rust form, and the program's
-//! `stdout`, `stderr` and `code` with the files it left under `written`. A row whose program
+//! its directory, its `env`, the `tool` words of the Rust form, and the program's `stdout`,
+//! `stderr` and `code` with the files it left under `written`. A file of `bin/` whose name holds
+//! no dot is a stand-in for a command the program starts, made executable. A row whose program
 //! ended in a traceback holds the traceback's last line under `raised` in the place of
 //! `stderr`. `{dir}` stands for the row's directory in every text.
 
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::document::Stop;
@@ -59,6 +62,17 @@ impl Row<'_> {
             })
             .collect()
     }
+
+    /// The value of `name` in the row's `env`.
+    pub(crate) fn env(&self, name: &str) -> Option<String> {
+        let Some(Value::Object(env)) = self.row.get("env") else {
+            return None;
+        };
+        match env.get(name)? {
+            Value::String(text) => Some(self.placed(text.to_str().expect("a recorded value"))),
+            other => panic!("{}: the variable {name} is {other:?}", self.name),
+        }
+    }
 }
 
 fn bytes(name: &str, content: &Value) -> Vec<u8> {
@@ -91,6 +105,10 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
         panic!("the recorded document holds rows");
     };
     assert!(!rows.is_empty(), "the recorded document holds a row");
+    let common = match document.get("common") {
+        Some(Value::Object(files)) => Some(files),
+        _ => None,
+    };
     for row in rows {
         let Value::Object(row) = row else {
             panic!("a row is an object");
@@ -105,12 +123,26 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
             row,
             dir: &scratch.0,
         };
-        if let Some(Value::Object(files)) = row.get("files") {
-            for (path, content) in files.iter() {
+        let own = match row.get("files") {
+            Some(Value::Object(files)) => Some(files),
+            _ => None,
+        };
+        let shared = common
+            .iter()
+            .flat_map(|files| files.iter())
+            .filter(|(path, _)| own.is_none_or(|own| own.get_text(path).is_none()));
+        {
+            for (path, content) in shared.chain(own.iter().flat_map(|files| files.iter())) {
                 let path = scratch.0.join(path.to_str().expect("a recorded path"));
                 fs::create_dir_all(path.parent().expect("a file stands in a directory"))
                     .expect("the file's directory is made");
                 fs::write(&path, bytes(name, content)).expect("the row's file is written");
+                let stand_in = path.parent().is_some_and(|bin| bin.ends_with("bin"))
+                    && path.extension().is_none();
+                if stand_in {
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+                        .expect("the stand-in is made executable");
+                }
             }
         }
         for dir in placed.list("dirs") {
