@@ -11,10 +11,44 @@ use std::{
     path::Path,
 };
 
-#[cfg(target_os = "linux")]
-use super::check::{End, settled};
 use crate::json::{Object, UniqueError, Value};
 use crate::text::{Text, is_space, newlines, text};
+
+#[cfg(target_os = "linux")]
+pub(super) mod lease {
+    pub(in crate::links) enum End<E> {
+        Line(E),
+        Stopped,
+    }
+
+    pub(in crate::links) fn live<E>(stop: &mut dyn FnMut() -> bool) -> Result<(), End<E>> {
+        if stop() { Err(End::Stopped) } else { Ok(()) }
+    }
+
+    pub(in crate::links) fn settled<T, E>(
+        stop: &mut dyn FnMut() -> bool,
+        poll: std::time::Duration,
+        mut open: impl FnMut() -> std::io::Result<T>,
+    ) -> Result<std::io::Result<T>, End<E>> {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match open() {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    live(stop)?;
+                    let left = limit.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        return Ok(Err(error));
+                    }
+                    std::thread::sleep(left.min(poll));
+                }
+                result => return Ok(result),
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) type End = lease::End<Text>;
 
 pub(crate) const REGISTRY: &str = "verification/models/links.json";
 const KINDS: [&str; 1] = [ACTION];
@@ -56,7 +90,7 @@ pub(super) fn read(root: &Path, stop: &mut dyn FnMut() -> bool) -> Result<Regist
             .custom_flags(READ_FLAGS)
             .open(&path)
     };
-    let file = settled(stop, open)?.map_err(unreadable)?;
+    let file = lease::settled(stop, crate::process::POLL, open)?.map_err(unreadable)?;
     let bytes = model_bytes(file).map_err(unreadable)?;
     from_bytes(&bytes).map_err(End::Line)
 }
