@@ -1479,6 +1479,43 @@ fn supervision_ends_java_where_its_descriptor_refuses_the_wait_and_the_signal() 
     assert_eq!(process::held(id).unwrap(), process::Held::Gone);
 }
 
+/// Linux 5.3 opens a process descriptor and sends a signal through it, and its `waitid` takes no
+/// descriptor. Where the wait through the descriptor fails with `EINVAL` or `ENOSYS` behind an
+/// accepted SIGKILL, `end` reaps the killed Java through its child handle and returns `Ok`.
+/// Another error of that wait is `end`'s own, and Java then stays for the caller's reap.
+#[test]
+fn a_descriptor_wait_the_kernel_lacks_reaps_the_killed_java_through_its_child() {
+    let scratch = Scratch::new("tlc-unwaited-java");
+    let env = java(&scratch.0, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(5),
+        interrupt: None,
+        expiry: "TLC deadline",
+    };
+    for code in [libc::EINVAL, libc::ENOSYS] {
+        let mut launched = job.spawn(|| Ok(Stdio::null())).unwrap();
+        let id = launched.child.id();
+        let ended = launched.end_by(|_| Err(io::Error::from_raw_os_error(code)));
+        assert!(ended.is_ok(), "{code}: {ended:?}");
+        assert_eq!(process::held(id).unwrap(), process::Held::Gone, "{code}");
+    }
+    let mut launched = job.spawn(|| Ok(Stdio::null())).unwrap();
+    let id = launched.child.id();
+    let ended = launched.end_by(|_| Err(io::Error::from_raw_os_error(libc::EIO)));
+    assert_eq!(
+        ended.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EIO))
+    );
+    let killed = process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
+        Ok(matches!(process::held(id)?, process::Held::Ended(_)).then_some(()))
+    });
+    assert_eq!(killed.unwrap(), Some(()), "the SIGKILL ends Java");
+    assert!(launched.child.try_wait().unwrap().is_some());
+}
+
 #[test]
 fn a_traced_tlc_stop_is_not_a_terminal_status() {
     use std::os::unix::process::CommandExt;

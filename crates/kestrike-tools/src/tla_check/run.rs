@@ -410,12 +410,25 @@ impl LaunchedJava {
     /// `end` sends SIGKILL through `descriptor` because the descriptor identifies the launched
     /// Java process across PID reuse, then reaps Java through it. If the kernel refuses that
     /// signal while this process holds Java unreaped, `end` kills and reaps Java through `child`.
+    /// If the kernel takes the signal and its `waitid` takes no process descriptor, as on Linux
+    /// 5.3, `end` reaps the killed Java through `child`.
     ///
     /// # Errors
     ///
     /// Returns the signal's error when the id names no child of this process, an error of the
     /// kill or the reap, or `TimedOut` when Java stays unreaped five seconds after the SIGKILL.
     fn end(&mut self) -> io::Result<()> {
+        self.end_by(reap_java)
+    }
+
+    /// `end_by` is [`LaunchedJava::end`] with `reap` as the wait through the descriptor. Where
+    /// `reap` fails as [`wait_unsupported`] reads it, each poll reaps through `child`: the
+    /// descriptor took the SIGKILL, so it names Java, and this process holds Java unreaped, which
+    /// keeps `child`'s id bound to it.
+    fn end_by(
+        &mut self,
+        reap: impl Fn(&OwnedFd) -> io::Result<Option<ExitStatus>>,
+    ) -> io::Result<()> {
         match process::killed_through(&self.descriptor) {
             Err(error) if java_ended(&error) => return Ok(()),
             Err(error) => {
@@ -426,9 +439,15 @@ impl LaunchedJava {
             }
             Ok(()) => {}
         }
-        let reaped = || match reap_java(&self.descriptor) {
+        let Self {
+            child, descriptor, ..
+        } = self;
+        let reaped = || match reap(descriptor) {
             Ok(status) => Ok(status.map(drop)),
             Err(error) if java_ended(&error) => Ok(Some(())),
+            Err(error) if wait_unsupported(&error) => {
+                child.try_wait().map(|status| status.map(drop))
+            }
             Err(error) => Err(error),
         };
         process::polled(Duration::from_secs(5), process::POLL, &|| false, reaped)?
@@ -481,6 +500,12 @@ fn reap_java(descriptor: &OwnedFd) -> io::Result<Option<ExitStatus>> {
 
 fn java_ended(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::ESRCH | libc::ECHILD))
+}
+
+/// `wait_unsupported` holds for the error of a `waitid` that takes no process descriptor:
+/// `EINVAL`, which Linux 5.3 returns for `P_PIDFD`, and `ENOSYS`.
+fn wait_unsupported(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS))
 }
 
 impl Java<'_> {
