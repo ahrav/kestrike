@@ -479,6 +479,8 @@ and starts it, and the crate's unit tests run each entry in the test process.
 The tool `judge-genmc` states its commands with their options, exits and written files under
 [the scheduled and manual tier](ci.md#scheduled-and-manual-tier) of the CI guide.
 
+The `chaos-validate-contract` command, its arguments and the readiness claim it checks are described in [the chaos guide](chaos.md#validate-the-contract). A judge word names a file under the contract root. The validator checks its contents against the SHA-256 in the receipt.
+
 ## Rules held twice
 
 Each row names a Rust module and a file that stays in the tree: a Python file, a lane script, the

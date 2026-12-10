@@ -75,13 +75,15 @@ def load_module(name: str, path: Path):
 sys.dont_write_bytecode = True
 common = load_module("chaos_common", CHAOS / "judges" / "core" / "common.py")
 harness = load_module("chaos_harness", CHAOS / "harness" / "run_scenario.py")
-validator = load_module("chaos_validator", CHAOS / "tools" / "validate_contract.py")
-
-
 def defaults() -> None:
     """Set the three stop signals to their defaults in a child the test starts."""
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, signal.SIG_DFL)
+
+
+def expected_digest(row):
+    kept = {key: value for key, value in row.items() if key != "status"}
+    return hashlib.sha256(json.dumps(kept, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def violation_key(code: int, rule: str) -> str:
@@ -1235,7 +1237,7 @@ class Judge(unittest.TestCase):
         ledger = json.loads((CHAOS / "ledger.json").read_text(encoding="utf-8"))
         rows = {row["id"]: row for section in ("invariants", "scenarios") for row in ledger[section]}
         self.assertEqual(key["command"], rows[BOUND]["judge"].split())
-        self.assertEqual(key["rows"], {name: validator.row_digest(rows[name]) for name in (BOUND, UPLOAD)})
+        self.assertEqual(key["rows"], {name: expected_digest(rows[name]) for name in (BOUND, UPLOAD)})
         self.assertEqual(sorted(key["judge"]), [f"chaos/judges/core/{name}" for name in
                                                 ("common.py", "invariant.py", "validity.py")])
         self.assertEqual(key["evidence"]["run.json"], hashlib.sha256((evidence / "run.json").read_bytes()).hexdigest())
@@ -1256,9 +1258,8 @@ class Judge(unittest.TestCase):
 
     def test_the_validator_accepts_a_receipt_of_a_recorded_run(self) -> None:
         tree = self.trees.tree("validated", CHAOS / "ledger.json")
-        for name in ("project.yaml", "approval-policy.md", "tools"):
-            source = CHAOS / name
-            (shutil.copytree if source.is_dir() else shutil.copy)(source, tree / "chaos" / name)
+        for name in ("project.yaml", "approval-policy.md"):
+            shutil.copy(CHAOS / name, tree / "chaos" / name)
         shutil.copytree(CHAOS / "receipts" / "fences", tree / "chaos" / "receipts" / "fences")
         shutil.copytree(RUNS / "fixture-upload-corrupted", tree / "chaos" / "runs" / "fixture-upload-corrupted")
         receipts = tree / "chaos" / "receipts" / "fixture-upload-corrupted"
@@ -1270,7 +1271,7 @@ class Judge(unittest.TestCase):
         self.assertEqual(json.loads((evidence / "run.json").read_text(encoding="utf-8"))["harness"], current)
         self.assertEqual(judge(tree, VALIDITY, UPLOAD, evidence, receipts / f"{UPLOAD}.json")[0], HELD)
         self.assertEqual(judge(tree, INVARIANT, BOUND, evidence, receipts / f"{BOUND}.json")[0], BROKEN)
-        done = subprocess.run([sys.executable, str(tree / "chaos/tools/validate_contract.py"), "chaos/ledger.json",
+        done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "chaos-validate-contract", "chaos/ledger.json",
                                "--root", ".", "--project", "chaos/project.yaml", "--receipts", "chaos/receipts"],
                               cwd=tree, capture_output=True, text=True, check=False, timeout=120)
         # The validator read both receipts: the control receipt clears the row's control-missing, and only the
@@ -1647,7 +1648,7 @@ class Interface(unittest.TestCase):
     def test_digests_agree_with_the_validator_and_the_failure_identity(self) -> None:
         ledger = json.loads((CHAOS / "ledger.json").read_text(encoding="utf-8"))
         for row in ledger["invariants"] + ledger["scenarios"]:
-            self.assertEqual(common.row_digest(row), validator.row_digest(row))
+            self.assertEqual(common.row_digest(row), expected_digest(row))
         self.assertEqual(common.identity(violation_key(1, BOUND_RULE)), ("violation", 1, common.rule_digest(BOUND_RULE)))
         self.assertEqual(common.identity("panic: src/lib.rs:1:1"), ("panic", None, None))
         self.assertEqual(common.identity("violation: 02" + "0" * 85), ("violation", None, None))
@@ -2417,12 +2418,11 @@ class Harness(unittest.TestCase):
         self.assertEqual(sorted(self.receipt("refused-build", UPLOAD)["key"]["evidence"]), ["run.json", "sweep-refusal.txt"])
 
     def validated(self) -> list[str]:
-        """The findings the pinned validator prints for the tree's ledger, runs and receipts."""
-        for name in ("project.yaml", "approval-policy.md", "tools"):
-            source = CHAOS / name
-            (shutil.copytree if source.is_dir() else shutil.copy)(source, self.tree / "chaos" / name)
+        """The findings the validator prints for the tree's ledger, runs and receipts."""
+        for name in ("project.yaml", "approval-policy.md"):
+            shutil.copy(CHAOS / name, self.tree / "chaos" / name)
         shutil.copytree(CHAOS / "receipts" / "fences", self.tree / "chaos" / "receipts" / "fences")
-        done = subprocess.run([sys.executable, str(self.tree / "chaos/tools/validate_contract.py"), "chaos/ledger.json",
+        done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "chaos-validate-contract", "chaos/ledger.json",
                                "--root", ".", "--project", "chaos/project.yaml", "--receipts", "chaos/receipts"],
                               cwd=self.tree, capture_output=True, text=True, check=False, timeout=120)
         self.assertEqual((done.returncode, done.stderr), (1, ""), done.stdout)

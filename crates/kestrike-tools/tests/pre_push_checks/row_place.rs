@@ -3,7 +3,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::chaos_checks::{CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RAN};
-use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, VALIDATOR, directory};
+use super::exits::WHERE;
+use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, VALIDATOR, VERUS_PACKAGE, directory};
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
 
@@ -299,12 +300,11 @@ fn a_cargo_configuration_planted_in_the_scratch_parent_is_not_above_the_row_s_wo
     let dirs = fx.cargo_dirs();
     assert_eq!(dirs.len(), 1, "{dirs:?}");
     assert!(!above(Path::new(&dirs[0]), &planted), "{dirs:?}");
-    let plain = fx.commit(&[
-        ("chaos/notes.md", "n\n"),
-        (VALIDATOR, &format!("# env\n{STUB}")),
-    ]);
+    fx.wrap_git_around(WHERE);
+    let plain = fx.commit(&[(VERUS_PACKAGE, "// plain\n")]);
     let run = fx.push(&[(&plain, &head)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.reconciled(&plain), "{}", run.stderr);
     let logged = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
     let directory = logged.lines().next().expect("the directory is logged");
     assert!(above(Path::new(directory), &planted), "{directory}");
@@ -313,12 +313,11 @@ fn a_cargo_configuration_planted_in_the_scratch_parent_is_not_above_the_row_s_wo
 #[test]
 fn a_tip_with_no_cargo_row_keeps_its_worktree_under_the_scratch_parent() {
     let fx = Fixture::checking();
-    let plain = fx.commit(&[
-        ("chaos/notes.md", "n\n"),
-        (VALIDATOR, &format!("# env\n{STUB}")),
-    ]);
+    fx.wrap_git_around(WHERE);
+    let plain = fx.commit(&[(VERUS_PACKAGE, "// plain\n")]);
     let run = fx.push(&[(&plain, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.reconciled(&plain), "{}", run.stderr);
     assert_eq!(entries(&fx.top), ["Cargo.lock"]);
     let (held, head) = row(&fx);
     fx.clear();
@@ -360,8 +359,8 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
     );
     assert_eq!(
         fx.lines(".fds"),
-        ["no"],
-        "a check of another row holds no descriptor of the lock"
+        ["yes"],
+        "the validator builds under the lock"
     );
     assert_eq!(
         fx.lines(".git"),

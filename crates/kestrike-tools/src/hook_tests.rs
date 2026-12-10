@@ -34,9 +34,9 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "model_links::",
         ],
         &[
-            "python3",
-            "-I",
-            "chaos/tools/validate_contract.py",
+            "bash",
+            "scripts/tool.sh",
+            "chaos-validate-contract",
             "chaos/ledger.json",
             "--root",
             ".",
@@ -129,9 +129,16 @@ fn a_tip_without_the_inventory_skips_the_selection_check() {
         select_tests: false,
         ..Held::default()
     };
-    let skipped = checks_for(&path, Some(&none), Some(&none), false, unheld);
+    let skipped = checks_for(&path, Some(&none), Some(&none), false, false, unheld);
     assert_eq!(skipped, [Check::Admit]);
-    let held = checks_for(&path, Some(&none), Some(&none), false, Held::default());
+    let held = checks_for(
+        &path,
+        Some(&none),
+        Some(&none),
+        false,
+        false,
+        Held::default(),
+    );
     assert_eq!(held, [Check::SelectTests, Check::Admit]);
 }
 
@@ -142,8 +149,15 @@ fn a_tip_without_the_inventory_skips_the_selection_check() {
 fn a_judge_script_change_runs_selection_checks() {
     let none = Members::default();
     let selects = |path: &str| {
-        checks_for(&[path], Some(&none), Some(&none), false, Held::default())
-            .contains(&Check::SelectTests)
+        checks_for(
+            &[path],
+            Some(&none),
+            Some(&none),
+            false,
+            false,
+            Held::default(),
+        )
+        .contains(&Check::SelectTests)
     };
     for (path, expected) in [
         ("scripts/judge-kani.py", true),
@@ -360,7 +374,7 @@ fn a_chaos_record_with_an_account_number_under_a_repeated_key_is_refused() {
 
 /// `selected` is `checks_for` of `paths` with `sources`, `links` and the default `Held`.
 fn selected(paths: &[&str], sources: Option<&Members>, links: Option<&Members>) -> Vec<Check> {
-    checks_for(paths, sources, links, false, Held::default())
+    checks_for(paths, sources, links, false, false, Held::default())
 }
 
 /// The launcher and the receipt verifier select `Check::TlaCheck` where the tip holds the row and
@@ -380,11 +394,11 @@ fn the_launcher_the_verifier_and_the_restart_helper_select_the_tlc_row() {
     ] {
         let held = selected(&[path], Some(&none), Some(&none));
         assert!(held.contains(&Check::TlaCheck), "{path}");
-        let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
+        let checks = checks_for(&[path], Some(&none), Some(&none), false, false, unheld);
         assert!(!checks.contains(&Check::TlaCheck), "{path}");
     }
     let helper = "crates/kestrike-tools/tests/restart/bounded.rs";
-    let checks = checks_for(&[helper], Some(&none), Some(&none), false, unheld);
+    let checks = checks_for(&[helper], Some(&none), Some(&none), false, false, unheld);
     assert!(checks.contains(&Check::TlaCheck), "{checks:?}");
 }
 
@@ -475,21 +489,35 @@ fn each_admission_input_runs_its_checks() {
             tla_check: false,
             ..Held::default()
         };
-        let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
+        let checks = checks_for(&[path], Some(&none), Some(&none), false, false, unheld);
         assert_eq!(checks, both, "{path:?}");
     }
     for path in [
         "crates/kestrike-tools/src/verify_receipts/catalog.rs",
         "crates/kestrike-tools/src/control_text/walk.rs",
     ] {
-        let checks = checks_for(&[path], Some(&none), Some(&none), false, Held::default());
+        let checks = checks_for(
+            &[path],
+            Some(&none),
+            Some(&none),
+            false,
+            false,
+            Held::default(),
+        );
         assert!(
             both.iter().all(|check| checks.contains(check)),
             "{path:?}: {checks:?}"
         );
     }
     let outside = "crates/kestrike-tools/src/verify_receiptsx/catalog.rs";
-    let checks = checks_for(&[outside], Some(&none), Some(&none), false, Held::default());
+    let checks = checks_for(
+        &[outside],
+        Some(&none),
+        Some(&none),
+        false,
+        false,
+        Held::default(),
+    );
     assert!(!checks.contains(&Check::Admit), "{checks:?}");
     let inventory = selected(
         &["verification/verus/inventory.json"],
@@ -520,7 +548,7 @@ fn each_admission_input_runs_its_checks() {
             suite: false,
             ..Held::default()
         };
-        let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
+        let checks = checks_for(&[path], Some(&none), Some(&none), false, false, unheld);
         assert!(checks.contains(&Check::Suite), "{path}: {checks:?}");
     }
     let beside = selected(
@@ -768,7 +796,7 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
             "{path}"
         );
         assert_eq!(
-            checks_for(&[path], Some(&none), Some(&none), false, unheld),
+            checks_for(&[path], Some(&none), Some(&none), false, false, unheld),
             [Check::Links, Check::LinksSelfTest],
             "{path}"
         );
@@ -792,7 +820,7 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
             "{path}"
         );
         assert_eq!(
-            checks_for(&[path], Some(&none), Some(&none), false, unheld),
+            checks_for(&[path], Some(&none), Some(&none), false, false, unheld),
             [Check::LinksSelfTest, Check::HostStop, Check::TlaCheck],
             "{path}"
         );
@@ -828,20 +856,22 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
             Some(&none),
             Some(&none),
             false,
+            false,
             held
         ),
         []
     );
     let chaos = checks_for(
-        &["chaos/READINESS.md"],
+        &["chaos/survey.md"],
         Some(&none),
         Some(&none),
+        false,
         false,
         held,
     );
     assert_eq!(chaos, [Check::Contract, Check::Replay]);
     assert_eq!(
-        selected(&["chaos/READINESS.md"], Some(&none), Some(&none)),
+        selected(&["chaos/survey.md"], Some(&none), Some(&none)),
         [Check::Contract]
     );
 }
