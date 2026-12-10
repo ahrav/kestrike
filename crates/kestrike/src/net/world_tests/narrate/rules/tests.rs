@@ -1551,6 +1551,7 @@ fn a_raw_string_is_one_literal() {
         ),
         (r##"(br#"a"#r"\"")"##, vec![(1, 7), (9, 12)], 13),
         (r##"('r#r"\" '"')"##, vec![(4, 7), (9, 11)], 12),
+        (r#"(/* /* /* */ */ */)"#, vec![(1, 17)], 18),
     ] {
         assert_eq!(passed(text), literals, "{text}");
         let open = text.find(['(', '[', '{']).unwrap();
@@ -1566,6 +1567,7 @@ fn a_raw_string_is_one_literal() {
         (r#"r"a\""#, vec![(0, 4)]),
         (r##"r#"a\"#"##, vec![(0, 6)]),
         (r#"cr"a\""#, vec![(0, 5)]),
+        (r#"x // r""#, vec![(2, 6)]),
     ] {
         assert_eq!(passed(text), literals, "{text}");
     }
@@ -1573,6 +1575,19 @@ fn a_raw_string_is_one_literal() {
         let (full, short) = ("#".repeat(marks), "#".repeat(marks - 1));
         let text = format!("r{full}\"a \"{short} \"b\"{full}");
         assert_eq!(passed(&text), [(0, text.len() - 1)], "{text}");
+        let suffixed = format!("{text}r\"\\\"\"");
+        let string = (text.len() + 1, text.len() + 4);
+        assert_eq!(
+            passed(&suffixed),
+            [(0, text.len() - 1), string],
+            "{suffixed}"
+        );
+    }
+    for byte in 0..=255u8 {
+        let glues = matches!(byte, b'_' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | 0x80..)
+            || matches!(byte, b'\'' | b'"');
+        let end = skip(&[byte, b'r', b'"', b'"'], 1);
+        assert_eq!(end, if glues { 1 } else { 3 }, "{byte:#04x}");
     }
     assert_eq!(skip(b"f(\"#bigint\")", 4), 4);
     assert_eq!(close(r###"r#"{ "a"#r"x" }"#"###, 3), 14);
