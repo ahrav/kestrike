@@ -838,8 +838,25 @@ a failed write.
 trusted checkout and evidence paths. `--workers`, `--case`, `--tier` and `--output` select the run.
 The runner prints the evidence directory first, retains model and configuration copies and logs,
 and writes `results.json` when it finishes. It exits 0 on success, 1 for a failed run, 2 for a usage error,
-120 if a standard-stream write fails, and 130 or 143 on a caught interrupt or termination. A run
-interrupted before the evidence line has no `results.json`.
+120 if a standard-stream write fails, and 129, 130 or 143 for a recorded SIGHUP,
+SIGINT or SIGTERM, respectively. A recorded signal takes precedence over exit 120.
+An interruption before the summary write leaves no `results.json`. Once the
+entry's stream writer observes a recorded signal, it refuses further writes.
+
+SANY and TLC receive the jar path as native filename bytes. The evidence line
+also prints the directory's native bytes; the JSON record escapes undecodable
+bytes. The runner gives `java -version` and its capture one 60-second deadline after
+spawn. The capture worker closes the parent's writer, drains the reader, and reports its
+completion time after closing the reader. The supervisor checks that time and the time it
+observes Java's exit against the same deadline. It opens a process descriptor after launch
+and uses that descriptor to poll, signal and reap the direct child. If the open fails, or the
+kernel refuses the descriptor's signal while the child is unreaped, the supervisor kills and
+reaps the child by its process ID. On error, a direct-child
+reap and a bounded worker join can follow the deadline.
+
+The runner searches the child's `PATH` for `java`. A candidate that fails with `ENOENT`, `ENOTDIR`,
+`EACCES`, `ESTALE`, `ENODEV` or `ETIMEDOUT` lets the search try the next candidate. Other errors end
+it. When the search exhausts its candidates, any `EACCES` takes precedence over the last error.
 
 On supported Unix hosts, `profiles` prints ordered profile names and `cases` prints case names and outcomes in declaration
 order. `properties <name.tla>` reports the properties of a model that completing, unmutated cases
@@ -849,6 +866,11 @@ errors leave a line on standard error. The receipt verifier reads the same profi
 properties from the `tla_check` library in its own process.
 
 ## The TLC judge
+
+The embedded recorder in `crates/kestrike-tools/src/judge_tlc/registry_recorded.json` reproduces the
+historical Python answers at the revision in its header. For rows that differ,
+it emits the embedded `library` result and `stated` reason alongside the Python
+answer. The Rust registry tests compare the current library with those results.
 
 ```sh
 bash scripts/tool.sh judge-tlc identity --java <java> --jar <jar> --evidence <directory>
