@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave an earlier send of the rollback installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -248,7 +248,8 @@ generations only rise across it.
   reach, withholds the send as a list that cannot be read does, and a change of the directory's shard list
   behind that read takes it again before the send. Record the `directory_version` and the shard list of the
   shard record read. That read counts for the send only with the controller's evidence that both stay in
-  force through the tick that decides the command, as the deployment check is held:
+  force, and that each record it read stays in a format inside the earlier artifact's shard record read
+  range, until the hold below ends:
   `TBD - BLOCKS EXECUTION`. Where that evidence cannot be shown, withhold the send and take the end below. If a pre-send check
   fails, withhold the pending send and take this end: record the check and why it failed. Where an earlier
   send of this rollback was accepted, the wave it installed goes on past that end: stop it by
@@ -286,7 +287,8 @@ generations only rise across it.
   hold names the earlier artifact's digest, `{store_table}` and each device the zone retains, and it stops only a
   run or an attach that begins while it stands: a run against `{store_table}` or an attach of a device of the
   zone that was admitted before the hold can complete behind the read. That read counts for a send only where
-  each such run and each such attach had ended before it or stands, by its build, in the list as read. The proof
+  each such run and each such attach had ended before it or stands, by its build, in the list as read, and
+  each such run by a build that creates a single-reach shard record had ended before it. The proof
   of that is `TBD - BLOCKS EXECUTION`; without it, do not send. The hold has one end where a wave of this
   rollback is installed, and both of its parts must hold: the wave reads `Done` with no host of the color that
   owns no shard left for the controller to move outside the gate (step 3), or it is stopped with no restart
@@ -381,7 +383,8 @@ generations only rise across it.
   published `gate` holds only `state` and `reason`); send the rollback again only once that readback shows it
   neither applied nor remains queued. Repeat the pre-send checks for the rollback sent again.
 - **Rollback or roll-forward:** none needed after a refusal.
-- **Evidence:** the documents, the two lists as read ahead of each send and, for a send withheld at that read, the
+- **Evidence:** the documents, the two lists and the shard record read, with its `directory_version`, its
+  shard list and each record's format, as read ahead of each send and, for a send withheld at that read, the
   stop it met and each host that a wave of an earlier send had restarted. Keep the format comparison record
   for the release this send carries or record why it did not pass the check. Keep the proof of the current
   deployment or the reason it could not be shown.
@@ -407,8 +410,11 @@ generations only rise across it.
   cannot be read, or a shard row of the current directory that read did not reach, counts as a list that
   cannot be read and a change of the directory's shard list behind that read takes it again before the
   `Resume`. Record the `directory_version` and the shard list of the shard record read. That read counts for
-  the `Resume` only with the controller's evidence that both stay in force through the tick that decides the
-  `Resume`, as the deployment check is held: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be shown, a
+  the `Resume` only with the controller's evidence that both stay in force, and that each record it read
+  stays in a format inside the earlier artifact's shard record read range, until that hold ends:
+  `TBD - BLOCKS EXECUTION`. Where that evidence cannot be shown or the hold is not shown to stand, the read
+  counts as one that could not read
+  a list. Where a
   list cannot be read or a stop holds, send no `Resume`, leave
   the halt latched and escalate to `{escalation_owner}`.
   The stop below applies in two cases and in no other: that read could not read a list or met a stop, or an
@@ -430,8 +436,12 @@ generations only rise across it.
   shard row of the current directory is not reached or that stop holds, the host is not moved, and a change
   of the directory's shard list behind that read takes it again before the move. Record the
   `directory_version` and the shard list of the shard record read. That read counts for the move only with
-  the controller's evidence that both stay in force until the move has ended, as the deployment check is
-  held: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be shown, the host is not moved. Where the read
+  the controller's evidence that both stay in force, and that each record it read stays in a format inside
+  the earlier artifact's shard record read range, until the move has ended: `TBD - BLOCKS EXECUTION`. The
+  read of the two lists and of the shard records counts for the move only under the rule step 2's Action
+  states for a send on each run and each attach admitted before the hold, with that rule's proof. Where
+  that evidence or that proof cannot be shown or the hold is not shown to stand, the host is not moved, and the read
+  counts as one that could not read a list. Where the read
   of the two lists and of the shard records met a stop, could not read a list or a record or did not reach a
   shard row, the installed wave is stopped as well, also where it reads `Done`: keep the hold, stop the wave
   by [RB-emergency-stop](RB-emergency-stop.md) and record the stop it met, the shard and its stored format
@@ -461,7 +471,8 @@ generations only rise across it.
 - **Deviation:** as that runbook.
 - **Retry or reconcile:** as that runbook.
 - **Rollback or roll-forward:** roll forward.
-- **Evidence:** as that runbook, and both lists as read ahead of each `Resume` and ahead of each move of a host
+- **Evidence:** as that runbook, and both lists and the shard record read, with its `directory_version`,
+  its shard list and each record's format, as read ahead of each `Resume` and ahead of each move of a host
   outside the gate; for a `Resume` withheld at that read, the stop it met and each host the wave had restarted
   toward the earlier artifact. For each `Resume` and each such move, keep the format comparison record and the
   proof of the current deployment as checked ahead of it, and for a move the digest the host reported, or the

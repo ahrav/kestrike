@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -240,8 +240,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   id included. A record that cannot be read, or a shard row that read did not reach, withholds the send as a
   list that cannot be read does, and a change of the directory's shard list behind that read takes it again
   before the send. Record the `directory_version` and the shard list of the shard record read. That read
-  counts for the send only with the controller's evidence that both stay in force through the tick that
-  decides the command, as the deployment check is held: `TBD - BLOCKS EXECUTION`. Where that evidence cannot
+  counts for the send only with the controller's evidence that both stay in force, and that each record it
+  read stays in a format inside the target's shard record read range, until the hold below ends:
+  `TBD - BLOCKS EXECUTION`. Where that evidence cannot
   be shown, withhold the send and take the end below.
   Where a list changed and `gate.state` reads `Idle` or `Done`, return to step 1. Where a list changed and it
   reads another state, as for the renewal of an authorization under a `Held` wave (step 4), do not return to step 1, whose invariant asks `Idle` or `Done`: read each changed list whole
@@ -294,7 +295,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   out. The hold names the target's digest, `{store_table}` and each device the zone retains, and it stops only a
   run or an attach that begins while it stands: a run against `{store_table}` or an attach of a device of the
   zone that was admitted before the hold can complete behind the read. That read counts for a send only where
-  each such run and each such attach had ended before it or stands, by its build, in the list as read. The proof
+  each such run and each such attach had ended before it or stands, by its build, in the list as read, and
+  each such run by a build that creates a single-reach shard record had ended before it. The proof
   of that is `TBD - BLOCKS EXECUTION`; without it, do not send. The hold has one end where a wave of the release
   is installed, and both of its parts must hold: the wave reads `Done` with no host of the color that owns no
   shard left for the controller to move outside the gate (step 3), or it is stopped with no restart toward the
@@ -347,7 +349,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Retry or reconcile:** as the lost-reply rule above. Repeat the pre-send checks for each `Start` sent again;
   one wave per zone.
 - **Rollback or roll-forward:** a rollback wave ([RB-rollback](RB-rollback.md)).
-- **Evidence:** the command and the next documents, the two lists as read ahead of each send and, for a send
+- **Evidence:** the command and the next documents, the two lists and the shard record read, with its
+  `directory_version`, its shard list and each record's format, as read ahead of each send and, for a send
   withheld at that read, the stop it met and each host that an installed wave of the release had restarted.
   Keep the format comparison record for the release this send carries or record why it did not pass the
   check. Keep the proof of the current deployment or the reason it could not be shown.
@@ -374,9 +377,12 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   target; where a record cannot be read, a shard row of the current directory is not reached or that stop
   holds, the host is not moved, and a change of the directory's shard list behind that read takes it again
   before the move. Record the `directory_version` and the shard list of the shard record read. That read
-  counts for the move only with the controller's evidence that both stay in force until the move has ended,
-  as the deployment check is held: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be shown, the host is
-  not moved. Where the read of the two lists and of the shard records met a stop, could not read a list or a
+  counts for the move only with the controller's evidence that both stay in force, and that each record it
+  read stays in a format inside the target's shard record read range, until the move has ended:
+  `TBD - BLOCKS EXECUTION`. The read of the two lists and of the shard records counts for the move only
+  under the rule step 2's Action states for a send on each run and each attach admitted before the hold,
+  with that rule's proof. Where that evidence or that proof cannot be shown or the hold is not shown to stand, the host
+  is not moved, and the read counts as one that could not read a list. Where the read of the two lists and of the shard records met a stop, could not read a list or a
   record or did not reach a shard row, the installed wave is stopped as well, also where it reads `Done`:
   keep the hold, stop the wave by [RB-emergency-stop](RB-emergency-stop.md) and record the stop it met, the
   shard and its stored format where a stored record met it, and each host the wave restarted toward the
@@ -408,7 +414,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Deviation:** `Held`: [step 4](#step-4-a-held-wave). `Halted`: [step 5](#step-5-a-halted-wave).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the documents, and the two lists as read ahead of each move of a host outside the gate. For
+- **Evidence:** the documents, and the two lists and the shard record read, with its `directory_version`,
+  its shard list and each record's format, as read ahead of each move of a host outside the gate. For
   each such move, keep the checks made ahead of it with the digest the host reported, or the check that kept
   the host from moving. For a wave stopped at the read of the lists and the shard records, the stop it met,
   the shard and its stored format where a stored record met it, and each host the wave restarted toward the
@@ -540,9 +547,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   read, or a shard row of the current directory that read did not reach, counts as a list that cannot be
   read, and a change of the directory's shard list behind that read takes it again before the `Resume`. Record
   the `directory_version` and the shard list of the shard record read. That read counts for the `Resume` only
-  with the controller's evidence that both stay in force through the tick that decides the `Resume`, as the
-  deployment check is held: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be shown, send no `Resume`,
-  leave the halt latched and escalate to `{escalation_owner}`. Where a list cannot be read or a stop
+  with the controller's evidence that both stay in force, and that each record it read stays in a format
+  inside that target's shard record read range, until that hold ends: `TBD - BLOCKS EXECUTION`. Where that
+  evidence cannot be shown or the hold is not shown to stand, the read counts as one that could not read a
+  list. Where a list cannot be read or a stop
   holds, send no `Resume`, leave the halt latched and escalate to `{escalation_owner}`: a `Resume` reads neither
   list, and while the wave stood halted a build that declares writes of volume format 4 or of shard record
   format 4 can have run against the
@@ -579,7 +587,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   original `Resume` applied and `gate.state` reads `Halted` again, even with the same reason, it is a new halt:
   return to step 5 for a new diagnosis and approval.
 - **Rollback or roll-forward:** [RB-rollback](RB-rollback.md).
-- **Evidence:** the command and the next documents, and the two lists as read ahead of the `Resume`; for a
+- **Evidence:** the command and the next documents, and the two lists and the shard record read, with its
+  `directory_version`, its shard list and each record's format, as read ahead of the `Resume`; for a
   `Resume` withheld at that read, the stop it met and each host the installed wave had restarted toward the
   target. Keep the installed release's format comparison record and the proof of the current deployment as
   checked ahead of the `Resume`, or the check that withheld it.

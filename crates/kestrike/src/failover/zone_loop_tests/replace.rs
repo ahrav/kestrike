@@ -885,10 +885,10 @@ fn a_create_on_a_stale_survey_sends_no_attempt_past_the_bound() {
     assert_eq!((now.attempt, now.phase), (max + 1, Phase::Open));
 }
 
-fn open_with(cell: &mut Cell, lost: &ShardRecord, layout: Layout) -> Receipt {
+fn open_with(cell: &mut Cell, lost: &ShardRecord, layout: Layout, released: bool) -> Receipt {
     let evidence = (lost.active, crate::failover::loss::Health::Lost);
     let Decision::Provision(request) = crate::failover::loss::decide(lost, evidence, 0) else {
-        panic!("the loss of shard 1 provisions");
+        panic!("the loss of the shard provisions");
     };
     let open = Receipt {
         request,
@@ -896,10 +896,10 @@ fn open_with(cell: &mut Cell, lost: &ShardRecord, layout: Layout) -> Receipt {
         attempt: 1,
         phase: Phase::Open,
         held: false,
-        released: false,
+        released,
     };
     reconciler_client(cell.store())
-        .create(Key::Replacement(shard(1)), open.clone())
+        .create(Key::Replacement(lost.shard), open.clone())
         .unwrap();
     open
 }
@@ -916,7 +916,7 @@ fn an_open_receipt_of_a_layout_the_created_rule_refuses_alarms_ahead_of_the_budg
     let held = cell.bounds.config().replacement;
     let (slots, entries) = (u64::from(held.slots), u64::from(held.entries));
     let units = crate::failover::records::prefix_floor(slots, entries).unwrap();
-    let refused = open_with(&mut cell, &lost, Layout { units, ..held });
+    let refused = open_with(&mut cell, &lost, Layout { units, ..held }, false);
     let clause = refused.layout.check_created().unwrap_err();
     let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
     assert!(alarms(&mut cell, alarm));
@@ -934,7 +934,7 @@ fn an_open_receipt_of_a_layout_the_created_rule_refuses_alarms_ahead_of_the_budg
 fn a_layout_the_provider_refuses_keeps_the_loop_s_receipt_open() {
     let (mut cell, lost) = lost_zone();
     let held = cell.bounds.config().replacement;
-    let open = open_with(&mut cell, &lost, held);
+    let open = open_with(&mut cell, &lost, held, false);
     cell.fixture.world.provider.volume_units = Some(held.units + 1);
     let clause = crate::failover::records::LayoutRefusal::TooWide {
         units: held.units,
@@ -953,7 +953,7 @@ fn a_layout_the_provider_refuses_keeps_the_loop_s_receipt_open() {
 /// Stores shard 1's receipt for the loss of `lost`, issued at attempt 1 for `layout`, through an open receipt
 /// and the issue write over it.
 fn issued_with(cell: &mut Cell, lost: &ShardRecord, layout: Layout) -> Receipt {
-    let open = open_with(cell, lost, layout);
+    let open = open_with(cell, lost, layout, false);
     let issued = Receipt {
         phase: Phase::Issued,
         ..open
@@ -1091,6 +1091,102 @@ fn a_settling_read_of_zero_volumes_opens_the_next_attempt_which_the_provider_ref
     assert_eq!((calls(&cell), settling_reads(&cell)), (0, 1));
     assert!(made(&cell).is_empty());
     cell.clean();
+}
+
+/// At `replacements_inflight_max = 1` the provider refuses shard 1's open receipt and admits shard 2's layout.
+/// The loop repeatedly raises `TooWide` for shard 1 and preserves its open receipt while shard 2's create proceeds.
+#[test]
+fn a_receipt_behind_one_the_provider_refuses_gets_its_create() {
+    let mut cell = Cell::new(4, 2);
+    cell.run_until(80, Cell::designated);
+    assert_eq!(cell.bounds.config().replacements_inflight_max, 1);
+    let before = [cell.shard(1), cell.shard(2)];
+    let held = cell.bounds.config().replacement;
+    let wide = Layout {
+        units: held.units + 1,
+        ..held
+    };
+    assert_eq!(wide.check_created(), Ok(()));
+    cell.fixture.world.provider.volume_units = Some(held.units + 2);
+    let refused = open_with(&mut cell, &before[0], wide, true);
+    for record in &before {
+        cell.fixture.world.volume(record.active, error());
+    }
+    let clause = crate::failover::records::LayoutRefusal::TooWide {
+        units: wide.units,
+        max: held.units,
+    };
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    let mut alarmed = 0;
+    for _ in 0..200 {
+        if let Some(latched) = receipt(&cell, 2).filter(|latched| latched.held) {
+            let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), latched.request);
+            assert!(released.unwrap().value().released);
+        }
+        let (_, outcomes) = cell.tick();
+        let first = |outcome: &&Outcome| outcome.step.shard() == shard(1);
+        alarmed += (outcomes.iter().filter(first))
+            .filter(|outcome| outcome.verdict == alarm)
+            .count();
+        if receipt(&cell, 2).is_some_and(|second| second.phase != Phase::Open) {
+            break;
+        }
+    }
+    let second = receipt(&cell, 2).unwrap();
+    assert_ne!(second.phase, Phase::Open, "shard 2's create: {second:?}");
+    assert!(alarmed > 1, "{alarmed} alarms of shard 1");
+    assert_eq!(receipt(&cell, 1), Some(refused));
+    let tokens: Vec<String> = (made(&cell).into_iter()).map(|(token, _)| token).collect();
+    assert_eq!(tokens, [second.token()]);
+}
+
+/// Shard 1's create consumes the tick's only write and call.
+#[test]
+fn a_refused_layout_raises_its_alarm_on_a_tick_whose_budgets_are_spent() {
+    let mut config = super::config::config_of(8);
+    config.writes_per_tick = 1;
+    let mut cell = Cell::with(4, 2, true, config.validate().unwrap().with_calls(1));
+    cell.run_until(400, Cell::designated);
+    assert!(cell.designated());
+    let before = [cell.shard(1), cell.shard(2)];
+    let held = cell.bounds.config().replacement;
+    let (slots, entries) = (u64::from(held.slots), u64::from(held.entries));
+    let units = crate::failover::records::prefix_floor(slots, entries).unwrap();
+    let refused = open_with(&mut cell, &before[1], Layout { units, ..held }, true);
+    let clause = refused.layout.check_created().unwrap_err();
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    for record in &before {
+        cell.fixture.world.volume(record.active, error());
+    }
+    let mut beside_a_create = None;
+    for _ in 0..400 {
+        if let Some(latched) = receipt(&cell, 1).filter(|latched| latched.held) {
+            let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), latched.request);
+            assert!(released.unwrap().value().released);
+        }
+        let (_, outcomes) = cell.tick();
+        let of = |number: u32| {
+            let replace = |outcome: &&Outcome| {
+                outcome.step.shard() == shard(number)
+                    && matches!(outcome.step, Step::Replace { .. })
+            };
+            outcomes.iter().find(replace).copied()
+        };
+        let created =
+            of(1).is_some_and(|first| matches!(first.replaced, Some(Replaced::Created(_))));
+        if created {
+            beside_a_create = of(2).map(|second| second.verdict);
+            break;
+        }
+    }
+    assert_eq!(beside_a_create, Some(alarm));
+    assert!(
+        cell.zone
+            .tried
+            .iter()
+            .all(|(step, _)| step.shard() != shard(2))
+    );
+    assert_eq!(receipt(&cell, 2), Some(refused));
 }
 
 /// CORRELATED-HOLD's latch with a stale survey: the loop surveys an open receipt beside an impaired volume, another
