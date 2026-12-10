@@ -181,6 +181,7 @@ pub(super) fn spelled(path: &Text) -> bool {
         && !bytes.split(|&byte| byte == b'/').any(|part| part == b"..")
 }
 
+/// Returns `Ok(Some(path))` when `cited` resolves to `path` under `root`.
 pub(super) fn resolved_under(root: &Path, cited: &Text) -> io::Result<Option<PathBuf>> {
     let Some(file) = cited.to_os().filter(|file| !file.as_bytes().contains(&0)) else {
         return Ok(None);
