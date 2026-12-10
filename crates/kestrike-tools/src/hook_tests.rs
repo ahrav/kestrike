@@ -741,6 +741,8 @@ fn each_links_input_runs_its_checks_by_the_selection() {
         );
     }
     for path in [
+        "tlax/Model.tla",
+        "docs/tla/Model.tla",
         "crates/kestrike-tools/srcx/classes.rs",
         "crates/kestrike-tools/Cargo.toml",
         "crates/kestrike-tools/tests/model_links.rs",

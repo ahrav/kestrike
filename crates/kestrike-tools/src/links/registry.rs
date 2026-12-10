@@ -295,7 +295,7 @@ fn text_field<'a>(object: &'a Object, key: &str, label: &Text) -> Result<&'a Tex
 #[cfg(target_os = "linux")]
 const READ_FLAGS: libc::c_int = libc::O_NONBLOCK | libc::O_NOCTTY;
 
-/// The opened model supplies bytes only from beneath the held tree root.
+/// `open_model` resolves relative names beneath the held root and returns `Ok(None)` for absolute names.
 #[cfg(target_os = "linux")]
 pub(super) fn open_model(root: &Path, name: &Path) -> io::Result<Option<File>> {
     let dir = OpenOptions::new()
@@ -303,16 +303,11 @@ pub(super) fn open_model(root: &Path, name: &Path) -> io::Result<Option<File>> {
         .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(root)?;
     let name = CString::new(name.as_os_str().as_bytes())?;
-    let result = match confined(&dir, &name, READ_FLAGS, 0) {
-        Err(error)
-            if error.raw_os_error() == Some(libc::EXDEV) && !name.to_bytes().starts_with(b"/") =>
-        {
-            walk(&dir, root, &name)
-        }
-        result => result,
-    };
-    match result {
-        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => Ok(None),
+    if name.to_bytes().starts_with(b"/") {
+        return Ok(None);
+    }
+    match confined(&dir, &name, READ_FLAGS, 0) {
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => walk(&dir, root, &name),
         result => result.map(Some),
     }
 }
@@ -320,23 +315,23 @@ pub(super) fn open_model(root: &Path, name: &Path) -> io::Result<Option<File>> {
 #[cfg(target_os = "linux")]
 const NO_LINKS: u64 = libc::RESOLVE_NO_SYMLINKS;
 
-/// `pending` holds single path components. For an absolute symlink target, `walk` resolves the
-/// suffix from `root` if `strip_prefix(spelling)` succeeds; otherwise it returns `EXDEV`.
+/// `walk` strips the held root's spelling from an absolute target before resolving the suffix from the root.
 #[cfg(target_os = "linux")]
-fn walk(root: &File, spelling: &Path, name: &CStr) -> io::Result<File> {
+fn walk(root: &File, spelling: &Path, name: &CStr) -> io::Result<Option<File>> {
     let mut route = Vec::new();
     let mut dir = None;
     let mut pending = Vec::new();
     let mut links = 40_u8;
-    queue(&mut pending, name.to_bytes());
+    let mut require_dir = false;
+    queue(&mut pending, name.to_bytes(), &mut require_dir);
     loop {
         let current = dir.as_ref().unwrap_or(root);
         let part = pending.pop().unwrap_or_else(|| b".".to_vec());
         if part == b".." {
             confined(current, c".", libc::O_PATH, NO_LINKS)?;
-            route
-                .pop()
-                .ok_or_else(|| io::Error::from_raw_os_error(libc::EXDEV))?;
+            if route.pop().is_none() {
+                return Ok(None);
+            }
             dir = reopen(root, &route)?;
             continue;
         }
@@ -349,20 +344,34 @@ fn walk(root: &File, spelling: &Path, name: &CStr) -> io::Result<File> {
                 .ok_or_else(|| io::Error::from_raw_os_error(libc::ELOOP))?;
             let target = link_text(&probe)?;
             if target.starts_with(b"/") {
-                let relative = Path::new(OsStr::from_bytes(&target))
-                    .strip_prefix(spelling)
-                    .map_err(|_| io::Error::from_raw_os_error(libc::EXDEV))?;
+                let Ok(relative) = Path::new(OsStr::from_bytes(&target)).strip_prefix(spelling)
+                else {
+                    return Ok(None);
+                };
                 route.clear();
                 dir = None;
-                queue_absolute_suffix(&mut pending, &target, relative);
+                require_dir |= pending.is_empty() && target.ends_with(b"/");
+                if target
+                    .rsplit(|byte| *byte == b'/')
+                    .find(|part| !part.is_empty())
+                    == Some(b".")
+                {
+                    pending.push(b".".to_vec());
+                }
+                queue(
+                    &mut pending,
+                    relative.as_os_str().as_bytes(),
+                    &mut require_dir,
+                );
             } else {
-                queue(&mut pending, &target);
+                queue(&mut pending, &target, &mut require_dir);
             }
         } else if pending.is_empty() {
             let dir = reopen(root, &route)?;
-            let file = confined(dir.as_ref().unwrap_or(root), &part, READ_FLAGS, NO_LINKS)?;
+            let flags = READ_FLAGS | if require_dir { libc::O_DIRECTORY } else { 0 };
+            let file = confined(dir.as_ref().unwrap_or(root), &part, flags, NO_LINKS)?;
             matches_entry(&status, &file)?;
-            return Ok(file);
+            return Ok(Some(file));
         } else if !status.is_dir() {
             return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
         } else if part != c"." {
@@ -372,20 +381,9 @@ fn walk(root: &File, spelling: &Path, name: &CStr) -> io::Result<File> {
     }
 }
 
-/// A trailing slash or final dot requires a directory even when the rebased suffix loses that marker.
 #[cfg(target_os = "linux")]
-fn queue_absolute_suffix(pending: &mut Vec<Vec<u8>>, target: &[u8], relative: &Path) {
-    if target.ends_with(b"/") || target.ends_with(b"/.") {
-        pending.push(b".".to_vec());
-    }
-    queue(pending, relative.as_os_str().as_bytes());
-}
-
-#[cfg(target_os = "linux")]
-fn queue(pending: &mut Vec<Vec<u8>>, name: &[u8]) {
-    if name.ends_with(b"/") {
-        pending.push(b".".to_vec());
-    }
+fn queue(pending: &mut Vec<Vec<u8>>, name: &[u8], require_dir: &mut bool) {
+    *require_dir |= pending.is_empty() && name.ends_with(b"/");
     pending.extend(
         name.rsplit(|&byte| byte == b'/')
             .filter(|part| !part.is_empty())

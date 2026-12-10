@@ -594,7 +594,6 @@ impl Java<'_> {
             wait(pending, pause.min(left));
             pause = (pause * 2).min(process::POLL);
         }
-        // When the child status is already known, the final check accepts capture completed at or before the original cutoff.
         check_interrupt(self.interrupt)?;
         if bytes.is_none() {
             bytes = self.capture_bytes(capture, started)?;

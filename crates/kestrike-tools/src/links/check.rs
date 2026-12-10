@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path};
 
-use super::anchor::{Across, anchor, line_path, resolved_under};
+use super::anchor::{Across, anchor, line_path};
 use super::next;
 use super::registry::{self, ACTION, Model, Registry};
 use crate::text::{Text, text};
@@ -69,7 +69,7 @@ fn judge(
     let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
     for model in &registry.models {
         let path = &model.path;
-        let Some((name, file)) = inside(root, path)? else {
+        let Some((name, file)) = inside(root, path) else {
             refusals.push(outside(path));
             continue;
         };
@@ -230,6 +230,15 @@ fn model_text(
     let file = match settled(stop, || registry::open_model(root, Path::new(file)))? {
         Ok(Some(file)) => file,
         Ok(None) => return Ok(None),
+        Err(error)
+            if error.raw_os_error() == Some(libc::ELOOP)
+                && matches!(
+                    crate::paths::walks_whole(root.join(file).as_os_str().as_encoded_bytes()),
+                    Ok(false)
+                ) =>
+        {
+            return Ok(None);
+        }
         Err(error) => return Err(unread_model(cited, &error.to_string())),
     };
     let bytes =
@@ -239,26 +248,18 @@ fn model_text(
         .map_err(|error| unread_model(cited, &error))
 }
 
-fn inside(root: &Path, path: &Text) -> Result<Option<(Text, OsString)>, End> {
-    inside_with(root, path, resolved_under)
-}
-
-pub(super) fn inside_with(
-    root: &Path,
-    path: &Text,
-    resolve: impl FnOnce(&Path, &Text) -> std::io::Result<Option<PathBuf>>,
-) -> Result<Option<(Text, OsString)>, End> {
+pub(super) fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
     let (head, name) = path.rpartition(b'/');
-    if head != "tla" || name.is_empty() || name == "." {
-        return Ok(None);
-    }
-    if !resolve(root, path)
-        .map_err(|error| unread_model(path, &error.to_string()))?
-        .is_some_and(|resolved| resolved.starts_with(root))
+    if head != "tla"
+        || name.is_empty()
+        || name == "."
+        || crate::paths::root(root.as_os_str().as_encoded_bytes()) != "/"
+        || root.components().any(|part| part == Component::ParentDir)
     {
-        return Ok(None);
+        return None;
     }
-    Ok(path.to_os().map(|file| (name, file)))
+    let file = path.to_os()?;
+    (!file.as_encoded_bytes().contains(&0)).then_some((name, file))
 }
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);

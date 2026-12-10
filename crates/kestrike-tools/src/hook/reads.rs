@@ -69,6 +69,7 @@ fn revision(commit: &Text, suffix: &str) -> OsString {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
     Blob,
+    Link,
     Tree,
 }
 
@@ -120,7 +121,8 @@ fn entries(reads: Reads<'_>, commit: &Text, paths: &[&str]) -> Result<Vec<Option
         let (meta, name) = (str::from_utf8(meta).map_err(|_| other())?, &name[1..]);
         let fields: Vec<&str> = meta.split(' ').collect();
         let entry = match fields.as_slice() {
-            ["100644" | "100755" | "120000", "blob", id] if is_object_id(id) => Some(Entry::Blob),
+            ["100644" | "100755", "blob", id] if is_object_id(id) => Some(Entry::Blob),
+            ["120000", "blob", id] if is_object_id(id) => Some(Entry::Link),
             ["040000", "tree", id] if is_object_id(id) => Some(Entry::Tree),
             ["160000", "commit", id] if is_object_id(id) => None,
             _ => return Err(other()),
@@ -437,7 +439,7 @@ fn shown_file(reads: Reads<'_>, commit: &Text, path: &str) -> Result<Option<Vec<
     match entries(reads, commit, &[path])?[0] {
         None => Ok(None),
         Some(Entry::Tree) => Ok(Some(Vec::new())),
-        Some(Entry::Blob) => Err(failed.into()),
+        Some(Entry::Blob | Entry::Link) => Err(failed.into()),
     }
 }
 
@@ -479,7 +481,7 @@ fn unread(
     let mut settled = Vec::with_capacity(paths.len());
     for (path, entry) in paths.iter().zip(listed) {
         settled.push(match entry {
-            Some(Entry::Blob) => Some(printed(reads, commit, path)??),
+            Some(Entry::Blob | Entry::Link) => Some(printed(reads, commit, path)??),
             _ => None,
         });
     }
@@ -508,7 +510,23 @@ pub(super) fn links(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, 
     let Some(bytes) = shown_file(reads, commit, LINKS_REGISTRY)? else {
         return Ok(Some([LINKS_REGISTRY].into_iter().collect()));
     };
-    Ok(link_inputs(&bytes))
+    let Some(members) = link_inputs(&bytes) else {
+        return Ok(None);
+    };
+    let Some(paths) = members.paths() else {
+        return Ok(None);
+    };
+    let size = paths.iter().try_fold(0_usize, |size, path| {
+        size.checked_add(path.len().saturating_add(LITERAL.len() + 1))
+    });
+    if size.is_none_or(|size| size > LISTED)
+        || entries(reads, commit, &paths)?
+            .iter()
+            .any(|entry| *entry != Some(Entry::Blob))
+    {
+        return Ok(None);
+    }
+    Ok(Some(members))
 }
 
 /// `destination_refs` returns the `git rev-list` arguments that select the remote-tracking refs of the
