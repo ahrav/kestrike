@@ -168,15 +168,21 @@ fn a_model_with_another_blob_holds_each_case_text_and_passes_over_its_digest_and
     let pairs = paired();
     let mutated = pairs
         .iter()
-        .find(|(case, _)| !case.fields().mutations.is_empty())
+        .position(|(case, _)| !case.fields().mutations.is_empty())
         .unwrap();
-    for (case, row) in [&pairs[0], mutated] {
+    let last = pairs.len() - 1;
+    assert!(0 < mutated && mutated < last, "three places of the list");
+    for at in [0, mutated, last] {
+        let (case, row) = &pairs[at];
         let name = &case.fields().name;
         let inputs = object(row.get("inputs").unwrap());
+        // Each plant stands at its row's place in the whole list, with every other row as recorded.
         let held = |inputs: Object| {
-            let mut row = (*row).clone();
-            row.insert("inputs", Value::Object(inputs));
-            rows_hold(&[(case.clone(), &row)], &appended.0, false)
+            let mut planted = (*row).clone();
+            planted.insert("inputs", Value::Object(inputs));
+            let mut rows: Vec<(Case, &Object)> = pairs.clone();
+            rows[at].1 = &planted;
+            rows_hold(&rows, &appended.0, false)
         };
         assert_eq!(held(inputs.clone()), Ok(()), "{name}");
         let mut other_text = inputs.clone();
@@ -324,7 +330,8 @@ fn compared(
                 let recorded = object(row.get("inputs").unwrap());
                 let seen =
                     inputs(&case, &dir).map_err(|refusal| format!("{refusal} for {args:?}"))?;
-                texts_match("stray", &seen, recorded, same)?;
+                texts_match("stray", &seen, recorded, same)
+                    .map_err(|error| format!("{error} for {args:?}"))?;
             }
             ("inputs", "raises FileNotFoundError") => agree(
                 &refusal(inputs(&case, &dir), args)?,
@@ -391,24 +398,51 @@ fn planted(rows: &[Value], index: usize, key: &str, value: Value) -> Vec<Value> 
     rows
 }
 
+/// The indexes of the `mutation` rows of [`STATES`] recorded with `result`.
+fn mutation_rows(result: &str) -> Vec<usize> {
+    let member = |row: &Value, key: &str| text(object(row).get(key).unwrap()).to_owned();
+    (0..STATES.len())
+        .filter(|&at| member(&STATES[at], "label") == "mutation")
+        .filter(|&at| member(&STATES[at], "result") == result)
+        .collect()
+}
+
+fn state_case(at: usize) -> Case {
+    Case::try_from(fields(object(&STATES[at]).get("args").unwrap())).unwrap()
+}
+
+/// The tree's model as another blob that holds no mutation target of a `mutation` row recorded as
+/// `ok`: each of those rows refuses its mutations on this model.
+fn drifted_model() -> String {
+    let tree = fs::read_to_string(source().join("suffix.qnt")).unwrap();
+    let mut drifted = format!("{tree}// another blob\n");
+    for at in mutation_rows("ok") {
+        for (target, _) in &state_case(at).fields().mutations {
+            drifted = drifted.replace(target.as_str(), "");
+        }
+    }
+    drifted
+}
+
 #[test]
 fn a_model_with_another_blob_passes_over_the_stray_target_refusals_alone() {
-    let tree = fs::read_to_string(source().join("suffix.qnt")).unwrap();
     let appended = Scratch::new("quint-suffix-states");
-    fs::write(
-        appended.0.join("suffix.qnt"),
-        format!("{tree}// another blob\n"),
-    )
-    .unwrap();
+    fs::write(appended.0.join("suffix.qnt"), drifted_model()).unwrap();
+    assert!(other_blob(&appended.0.join("suffix.qnt"), &recorded_model()).is_some());
+    let (strays, oks) = (mutation_rows(STRAY_TARGET), mutation_rows("ok"));
+    assert_eq!((strays.len(), oks.len()), (3, 2));
+    for &at in &oks {
+        assert_eq!(
+            inputs(&state_case(at), &appended.0)
+                .unwrap_err()
+                .to_string(),
+            STRAY_TARGET,
+            "row {at}: the model lost a target of the row's mutations"
+        );
+    }
     let mutation = |rows: &[Value]| compared(rows, &appended.0, true, "mutation");
     assert_eq!(mutation(&STATES), Ok((2, 3)));
-    let result = |row: &Value| text(object(row).get("result").unwrap()).to_owned();
-    let stray = STATES.iter().position(|row| result(row) == STRAY_TARGET);
-    let ok = STATES.iter().position(|row| {
-        let label = text(object(row).get("label").unwrap());
-        label == "mutation" && result(row) == "ok"
-    });
-    let (stray, ok) = (stray.unwrap(), ok.unwrap());
+    let (stray, ok) = (strays[0], oks[0]);
     for (index, other) in [
         (stray, "raises FileNotFoundError"),
         (stray, "stray: another refusal"),
@@ -418,7 +452,7 @@ fn a_model_with_another_blob_passes_over_the_stray_target_refusals_alone() {
         let rows = planted(&STATES, index, "result", Value::String(other.into()));
         let error = mutation(&rows).unwrap_err();
         assert!(
-            error.contains("no refusal for") || error.contains("differs from the recorded"),
+            error.contains("differs from the recorded"),
             "row {index} as {other}: {error}"
         );
     }
@@ -427,13 +461,47 @@ fn a_model_with_another_blob_passes_over_the_stray_target_refusals_alone() {
         mutation(&unknown).unwrap_err(),
         format!("unknown state row (\"command\", {STRAY_TARGET:?})")
     );
-    let mut other_text = object(object(&STATES[ok]).get("inputs").unwrap()).clone();
-    other_text.insert("case", Value::String("module other {}\n".into()));
-    let rows = planted(&STATES, ok, "inputs", Value::Object(other_text));
+    let mut named = Vec::new();
+    for &at in &oks {
+        let row = object(&STATES[at]);
+        let mut other_text = object(row.get("inputs").unwrap()).clone();
+        other_text.insert("case", Value::String("module other {}\n".into()));
+        let rows = planted(&STATES, at, "inputs", Value::Object(other_text));
+        let args = row.get("args").unwrap();
+        let error = format!("stray: case.qnt differs from its recorded digest for {args:?}");
+        assert_eq!(mutation(&rows), Err(error.clone()), "row {at}");
+        named.push(error);
+    }
+    assert_ne!(named[0], named[1], "each mismatch names its own row");
+}
+
+/// On a model with another blob, a row with mutations whose recorded result is a refusal other
+/// than [`STRAY_TARGET`] is compared: the gate accepts the refusal the row records and reports
+/// any other.
+#[test]
+fn a_model_with_another_blob_compares_a_refusal_other_than_the_stray_target_s() {
+    let undecodable = Scratch::new("quint-suffix-undecodable");
+    fs::write(undecodable.0.join("suffix.qnt"), [0xff, b'\n']).unwrap();
+    let (strays, oks) = (mutation_rows(STRAY_TARGET), mutation_rows("ok"));
+    let mutation = |rows: &[Value]| compared(rows, &undecodable.0, true, "mutation");
+    let recorded_as = |result: &str| {
+        let result = Value::String(result.into());
+        let refused = planted(&STATES, strays[1], "result", result.clone());
+        let refused = planted(&refused, oks[0], "result", result);
+        [strays[0], strays[1], oks[0]].map(|at| refused[at].clone())
+    };
     assert_eq!(
-        mutation(&rows),
-        Err("stray: case.qnt differs from its recorded digest".into())
+        mutation(&recorded_as("raises UnicodeDecodeError")),
+        Ok((2, 1)),
+        "the two rows that record the model's refusal ran and held"
     );
+    for other in ["raises FileNotFoundError", "stray: another refusal"] {
+        let error = mutation(&recorded_as(other)).unwrap_err();
+        assert!(
+            error.contains("differs from the recorded"),
+            "{other}: {error}"
+        );
+    }
 }
 
 #[test]

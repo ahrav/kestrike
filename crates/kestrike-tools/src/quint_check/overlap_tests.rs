@@ -177,7 +177,7 @@ fn a_shortest_table_whose_keys_differ_from_the_reached_targets_refuses_the_model
     };
     let result = check_model(&edited(&[]), &tables).unwrap_err().to_string();
     assert_eq!(result, text(row.get("result").unwrap()));
-    let more: Vec<(&str, u64)> = TABLES
+    let more: Vec<(&str, u64)> = SCANNED_TABLES
         .shortest
         .iter()
         .copied()
@@ -185,11 +185,18 @@ fn a_shortest_table_whose_keys_differ_from_the_reached_targets_refuses_the_model
         .collect();
     let tables = Tables {
         shortest: &more,
-        ..TABLES
+        ..SCANNED_TABLES
     };
+    let mut keys: Vec<&str> = more.iter().map(|&(key, _)| key).collect();
+    keys.sort_unstable();
+    assert_eq!(keys.len(), SCANNED_TABLES.shortest.len() + 1);
+    let listed: Vec<String> = keys.iter().map(|key| format!("'{key}'")).collect();
     assert_eq!(
-        check_model(&model(), &tables).unwrap_err().to_string(),
-        "overlap: the shortest traces ['D-H3', 'D-H4', 'L-H1', 'U-H3', 'U-H4'] differ from the reached targets"
+        check_model(&edited(&[]), &tables).unwrap_err().to_string(),
+        format!(
+            "overlap: the shortest traces [{}] differ from the reached targets",
+            listed.join(", ")
+        )
     );
     check_model(&model(), &TABLES).unwrap();
 }
