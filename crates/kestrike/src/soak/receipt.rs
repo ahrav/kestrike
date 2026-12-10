@@ -6,7 +6,7 @@
 //! - CREATED-ONLY-REMOVAL: [`Entry`] anchors cleanup to the opened creation directory even if a directory link in
 //!   the receipt path changes.
 
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -16,18 +16,18 @@ use std::path::Path;
 
 use super::store::STORE_DIR;
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, MAPPINGS_NAME, REFUSAL_PREFIX, STAGING_SUFFIX,
-    UNCONFIRMED_PREFIX,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OwnerLock,
+    REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
 };
 
-/// `state` must be the locked state directory.
+/// `open_receipt` resolves every state-record lookup through the directory `state` holds.
 ///
 /// # Errors
 ///
 /// Returns an error if the receipt names a block device, cannot be opened or created, aliases a state record, or
 /// fails metadata inspection or truncation. State-directory read errors also propagate. Cleanup failures are
 /// appended to the original error.
-pub fn open_receipt(path: &Path, state: &Path) -> Result<File, String> {
+pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
     let block = "KESTRIKE_SOAK_RECEIPT names a block device";
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
         return Err(block.to_owned());
@@ -111,22 +111,21 @@ impl Entry {
     /// # Errors
     ///
     /// `record` propagates errors from metadata lookups for `state` and the opened parent, and from [`store`].
-    fn record(&self, state: &Path) -> Result<Option<String>, String> {
+    fn record(&self, state: &OwnerLock) -> Result<Option<String>, String> {
         let own = self
             .directory
             .metadata()
             .map_err(|error| format!("receipt: {error}"))?;
-        let within =
-            |directory: &Metadata| (own.dev(), own.ino()) == (directory.dev(), directory.ino());
         let name = self.name.to_string_lossy();
-        let root = std::fs::metadata(state).map_err(state_lookup)?;
-        if reserved(self.name.to_bytes()) && within(&root) {
+        let state = state.directory();
+        if state.is(&own).map_err(state_lookup)? && reserved(self.name.to_bytes()) {
             return Ok(Some(name.into_owned()));
         }
-        Ok(store(state)
-            .map_err(store_lookup)?
-            .filter(within)
-            .map(|_| format!("{STORE_DIR}/{name}")))
+        let within = match store(state).map_err(store_lookup)? {
+            Some(store) => store.is(&own).map_err(store_lookup)?,
+            None => false,
+        };
+        Ok(within.then(|| format!("{STORE_DIR}/{name}")))
     }
 
     fn open(&self, flags: libc::c_int) -> io::Result<File> {
@@ -168,15 +167,17 @@ impl Entry {
     }
 }
 
-/// `store` returns metadata for `state/STORE_DIR`, or `None` if the lookup yields `NotFound`.
+/// `store` returns a held directory for [`STORE_DIR`] under `state`, or `None` on `NotFound`.
 ///
 /// # Errors
 ///
 /// `store` returns `NotADirectory` for a symlink or a file at that path and propagates other lookup errors.
-fn store(state: &Path) -> io::Result<Option<Metadata>> {
-    match std::fs::symlink_metadata(state.join(STORE_DIR)) {
-        Ok(entry) if entry.is_dir() => Ok(Some(entry)),
-        Ok(_) => Err(io::ErrorKind::NotADirectory.into()),
+fn store(state: &HeldDirectory) -> io::Result<Option<HeldDirectory>> {
+    match state.subdirectory(OsStr::new(STORE_DIR)) {
+        Ok(store) => Ok(Some(store)),
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
+            Err(io::ErrorKind::NotADirectory.into())
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -191,41 +192,41 @@ fn store(state: &Path) -> io::Result<Option<Metadata>> {
 /// `alias` returns an error if the receipt aliases a state record, listing the state directory fails, [`store`]
 /// returns an error, listing the store directory fails, reading a record's metadata fails with an error other than
 /// `NotFound`, or reading a store entry fails.
-fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
-    let same = |path: &Path| match std::fs::metadata(path) {
+fn alias(state: &OwnerLock, own: &Metadata) -> Result<(), String> {
+    let shown = state.state_dir();
+    let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr| match directory
+        .entry_metadata(name, true)
+    {
         Ok(record) => Ok((record.dev(), record.ino()) == (own.dev(), own.ino())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!("receipt: {}: {error}", path.display())),
+        Err(error) => Err(format!("receipt: {}: {error}", shown.join(name).display())),
     };
+    let state = state.directory();
     for name in FIXED {
         for staged in [name.to_owned(), format!("{name}{STAGING_SUFFIX}")] {
-            if same(&state.join(&staged))? {
+            if same(state, shown, OsStr::new(&staged))? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {staged} record"));
             }
         }
     }
     // A retained refusal record, a hold file and their staging files carry a digest in their names, so a prefix
     // finds them.
-    let records = std::fs::read_dir(state).map_err(state_lookup)?;
-    for entry in records {
-        let entry = entry.map_err(state_lookup)?;
-        let name = entry.file_name();
-        if digested(name.as_bytes()) && same(&entry.path())? {
+    for name in state.names().map_err(state_lookup)? {
+        if digested(name.as_bytes()) && same(state, shown, &name)? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {} record",
                 name.to_string_lossy()
             ));
         }
     }
-    if store(state).map_err(store_lookup)?.is_none() {
+    let Some(store) = store(state).map_err(store_lookup)? else {
         return Ok(());
-    }
-    for entry in std::fs::read_dir(state.join(STORE_DIR)).map_err(store_lookup)? {
-        let entry = entry.map_err(store_lookup)?;
-        if same(&entry.path())? {
+    };
+    for name in store.names().map_err(store_lookup)? {
+        if same(&store, &shown.join(STORE_DIR), &name)? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {STORE_DIR}/{} record",
-                entry.file_name().to_string_lossy()
+                name.to_string_lossy()
             ));
         }
     }

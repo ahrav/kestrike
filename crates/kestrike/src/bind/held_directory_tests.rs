@@ -1,0 +1,102 @@
+//! [`HeldDirectory`] requires each entry name to be a single normal path component free of NUL bytes and resolves
+//! it relative to the held directory even after that directory moves.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+use super::held_directory::HeldDirectory;
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    crate::scratch::own_dir(&std::env::temp_dir(), &format!("held-{name}"), 0o700)
+}
+
+#[test]
+fn a_name_that_is_no_single_component_is_refused_and_touches_no_entry() {
+    let dir = scratch("component");
+    fs::create_dir(dir.join("inner")).unwrap();
+    fs::write(dir.join("inner/record"), b"kept").unwrap();
+    fs::write(dir.join("record"), b"kept").unwrap();
+    let held = HeldDirectory::open(&dir.join("inner")).unwrap();
+    let names: [&[u8]; 6] = [b"", b".", b"..", b"../record", b"/record", b"rec\0ord"];
+    let mut seen = Vec::new();
+    for name in names {
+        let name = OsStr::from_bytes(name);
+        let kind = |result: std::io::Result<()>| result.map_err(|error| error.kind());
+        seen.push((
+            kind(held.entry(name, libc::O_RDONLY, 0).map(drop)),
+            kind(held.entry_metadata(name, true).map(drop)),
+            kind(held.unlink(name)),
+            kind(held.rename(OsStr::new("record"), name)),
+            kind(held.rename(name, OsStr::new("record"))),
+        ));
+    }
+    let kept = (
+        fs::read(dir.join("record")).unwrap(),
+        fs::read(dir.join("inner/record")).unwrap(),
+    );
+    fs::remove_dir_all(dir).unwrap();
+    let refused = Err(ErrorKind::InvalidInput);
+    assert_eq!(seen, [(refused, refused, refused, refused, refused); 6]);
+    assert_eq!(kept, (b"kept".to_vec(), b"kept".to_vec()));
+}
+
+#[test]
+fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
+    let dir = scratch("re-pointed");
+    let (held_at, aside) = (dir.join("state"), dir.join("aside"));
+    fs::create_dir(&held_at).unwrap();
+    fs::write(held_at.join("record"), b"the held directory's record").unwrap();
+    let held = HeldDirectory::open(&held_at).unwrap();
+    fs::rename(&held_at, &aside).unwrap();
+    fs::create_dir(&held_at).unwrap();
+    fs::write(held_at.join("record"), b"the stand-in's record").unwrap();
+
+    let names = held.names().unwrap();
+    let length = held
+        .entry_metadata(OsStr::new("record"), false)
+        .unwrap()
+        .len();
+    held.rename(OsStr::new("record"), OsStr::new("moved"))
+        .unwrap();
+    let moved = fs::read(aside.join("moved")).unwrap();
+    held.unlink(OsStr::new("moved")).unwrap();
+    held.readable().unwrap().sync_all().unwrap();
+
+    let is_aside = held.is(&fs::metadata(&aside).unwrap()).unwrap();
+    let is_named = held.is(&fs::metadata(&held_at).unwrap()).unwrap();
+    let left = fs::read_dir(&aside).unwrap().count();
+    let stand_in = fs::read(held_at.join("record")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(names, ["record"]);
+    assert_eq!(length, b"the held directory's record".len() as u64);
+    assert_eq!(moved, b"the held directory's record");
+    assert_eq!((is_aside, is_named, left), (true, false, 0));
+    assert_eq!(stand_in, b"the stand-in's record");
+}
+
+#[test]
+fn a_path_that_continues_past_its_last_name_or_has_none_holds_no_directory() {
+    let dir = scratch("containing");
+    fs::write(dir.join("record"), b"kept").unwrap();
+    let mut seen = Vec::new();
+    for tail in ["record/", "record/.", "..", ""] {
+        let path = format!("{}/{tail}", dir.display());
+        seen.push(
+            HeldDirectory::containing(Path::new(&path))
+                .map(drop)
+                .map_err(|error| error.kind()),
+        );
+    }
+    let plain = dir.join("record");
+    let (held, name) = HeldDirectory::containing(&plain).unwrap();
+    let named = (name == OsStr::new("record")) && held.is(&fs::metadata(&dir).unwrap()).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(seen, [Err(ErrorKind::InvalidInput); 4]);
+    assert!(
+        named,
+        "a plain path holds its parent and returns its last name"
+    );
+}

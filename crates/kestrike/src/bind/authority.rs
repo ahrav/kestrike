@@ -6,6 +6,7 @@ use crate::failover::assignment::{self, AuthenticatedAssignment};
 use crate::failover::identity::{Incarnation, Key, is_az};
 use crate::failover::record::{Binding, LocalRecord, RECORD_BYTES, RecordError};
 use sha2::{Digest, Sha256};
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -309,8 +310,15 @@ impl OwnerLock {
         Ok(())
     }
 
+    /// `check_authority_directory` requires the state directory path to match the locked directory by device and
+    /// inode.
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
-        authority_directory(self.state_dir())
+        let owner = authority_directory(self.state_dir())?;
+        let held = fs::metadata(self.state_dir()).and_then(|named| self.directory().is(&named));
+        if !matches!(held, Ok(true)) {
+            return Err(AdmissionError::StateDirectory);
+        }
+        Ok(owner)
     }
     /// The state directory's owner and its verified assignment.
     fn assignment(&self) -> Result<(u32, AuthenticatedAssignment), AdmissionError> {
@@ -685,8 +693,11 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
                 .retained_refusal(owner, record.binding(), record.pair().key.incarnation())?;
             self.lock.write_record_file(&name, record)
         });
+        // The directory descriptor keeps cleanup scoped to the locked directory's record when the path check
+        // fails.
         if retained.is_err()
-            && let Err(error) = Mappings::discard(&self.lock.state_dir().join(AUTHORITY_NAME))
+            && let Err(error) =
+                Mappings::discard_in(self.lock.directory(), OsStr::new(AUTHORITY_NAME))
             && error.kind() != std::io::ErrorKind::NotFound
         {
             return Err(AdmissionError::DurableWrite);

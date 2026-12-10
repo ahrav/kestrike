@@ -468,7 +468,7 @@ pub fn soak_bound<W: Write>(
     mappings: &Path,
     config: SoakConfig,
     bound: BoundConfig,
-    receipt: impl FnOnce(&Path) -> Result<W, String>,
+    receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
 ) -> Result<Option<(SoakFailure, Reach)>, String> {
     let reservations = super::policy::reservation_inputs(|name| {
         std::env::var(name).map_err(|_| OperatorInputError::Missing(name))
@@ -569,7 +569,7 @@ pub(super) type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
 pub(super) fn receipted<W>(
     host: &Host,
     lock: &mut OwnerLock,
-    receipt: impl FnOnce(&Path) -> Result<W, String>,
+    receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
 ) -> Result<(W, StoreOpened), String> {
     let read = lock
         .mappings()
@@ -581,7 +581,7 @@ pub(super) fn receipted<W>(
         super::policy::admitted(nvme, super::store::reach(nvme))
             .map_err(|refused| refused.to_string())?;
     }
-    let receipt = receipt(lock.state_dir())?;
+    let receipt = receipt(lock)?;
     let Recorded { nvme, .. } = current(host, read?)?;
     Ok((receipt, store_opened(host, lock, nvme)?))
 }

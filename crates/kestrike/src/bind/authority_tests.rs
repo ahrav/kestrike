@@ -4104,3 +4104,50 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
         "the local record's write, the marker's write and the marker's removal, and no step of the restart"
     );
 }
+
+/// The state directory's path is re-pointed behind the owner lock: the locked directory moves aside, and a link
+/// to a stand-in directory, or the stand-in itself, takes its path with an `authority` record of its own. The
+/// retention refuses, its cleanup removes the locked directory's record, and the stand-in's record stays.
+#[test]
+fn a_cleanup_behind_a_re_pointed_state_path_removes_the_locked_directory_s_record_alone() {
+    use crate::failover::fresh::LocalRecords;
+    use std::os::unix::fs::DirBuilderExt;
+    for row in ["a link to a stand-in", "a stand-in directory"] {
+        let setup = Setup::new();
+        let aside = setup.state.with_extension("aside");
+        let stand_in = setup.state.with_extension("stand-in");
+        fs::DirBuilder::new().mode(0o700).create(&stand_in).unwrap();
+        private(&stand_in.join("authority"), b"the stand-in's record");
+        fs::rename(&setup.state, &aside).unwrap();
+        if row == "a link to a stand-in" {
+            std::os::unix::fs::symlink(&stand_in, &setup.state).unwrap();
+        } else {
+            fs::rename(&stand_in, &setup.state).unwrap();
+        }
+
+        let refused = fresh_records(&setup).retain_refusal(&record());
+
+        let planted = fs::read(setup.state.join("authority")).ok();
+        let locked = fs::symlink_metadata(aside.join("authority"))
+            .err()
+            .map(|error| error.kind());
+        if row == "a link to a stand-in" {
+            fs::remove_file(&setup.state).unwrap();
+            fs::remove_dir_all(&stand_in).unwrap();
+        } else {
+            fs::remove_dir_all(&setup.state).unwrap();
+        }
+        fs::rename(&aside, &setup.state).unwrap();
+        assert_eq!(refused, Err(AdmissionError::StateDirectory), "{row}");
+        assert_eq!(
+            planted.as_deref(),
+            Some(&b"the stand-in's record"[..]),
+            "{row}: the stand-in's record stays"
+        );
+        assert_eq!(
+            locked,
+            Some(io::ErrorKind::NotFound),
+            "{row}: the locked directory's record is removed"
+        );
+    }
+}

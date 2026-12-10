@@ -548,3 +548,67 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
     fs::remove_dir_all(dir).unwrap();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Another file or a symbolic link takes the staging name behind the writer's last write, as its sync is reached.
+/// The writer matches the staging name to its own file between the sync and the rename, so the write refuses with
+/// `InvalidData` ahead of the rename step, the record keeps the bytes it held, and the entry at the staging name
+/// stays.
+#[test]
+fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_its_bytes() {
+    use super::record_step::{RecordStep, SCRIPT, Script};
+    type Plant = fn(&std::path::Path, &std::path::Path);
+    let rows: [(&str, Plant); 2] = [
+        ("another file", |staging, _| {
+            fs::write(staging, b"another writer's file").unwrap();
+        }),
+        ("a link to another file", |staging, other| {
+            std::os::unix::fs::symlink(other, staging).unwrap();
+        }),
+    ];
+    for (row, plant) in rows {
+        let dir = scratch("staging-replaced");
+        let (path, staging, other) = (
+            dir.join("record"),
+            dir.join("record.tmp"),
+            dir.join("other"),
+        );
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        fs::write(&other, b"another writer's file").unwrap();
+        let replace = (staging.clone(), other.clone());
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::FileSync {
+                    fs::remove_file(&replace.0).unwrap();
+                    plant(&replace.0, &replace.1);
+                }
+            }),
+        }));
+        let written = Mappings::write_bytes(&path, b"the written record");
+        let reached = SCRIPT.take().unwrap().reached;
+        let installed = fs::symlink_metadata(&path)
+            .map(|record| record.is_file())
+            .unwrap();
+        let record = fs::read(&path).unwrap();
+        let left = fs::read(&staging).ok();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            reached.last(),
+            Some(&(RecordStep::FileSync, None)),
+            "{row}: the write synced its file and reached no rename"
+        );
+        assert_eq!(
+            written.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::InvalidData),
+            "{row}"
+        );
+        assert!(installed, "{row}: the record is a regular file");
+        assert_eq!(record, b"the earlier record", "{row}");
+        assert_eq!(
+            left.as_deref(),
+            Some(&b"another writer's file"[..]),
+            "{row}"
+        );
+    }
+}

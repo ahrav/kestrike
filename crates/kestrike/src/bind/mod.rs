@@ -183,6 +183,9 @@ mod group;
 mod group_hardware_tests;
 #[cfg(test)]
 mod guest_tests;
+mod held_directory;
+#[cfg(test)]
+mod held_directory_tests;
 mod host;
 mod identity;
 #[cfg(test)]
@@ -289,6 +292,7 @@ pub use binder::{
 };
 pub(crate) use binder::{VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
+pub(crate) use held_directory::HeldDirectory;
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub(crate) use host::{STATUS_BYTES, serial_of};
 #[cfg(test)]

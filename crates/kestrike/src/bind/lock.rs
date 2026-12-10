@@ -45,17 +45,21 @@
 //! process must satisfy the owner check even when a capability grants it
 //! access to the lock entry.
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use super::held_directory::HeldDirectory;
 use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf};
 
 pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
 
 const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
+
+const LOCK_NAME: &str = "bind.lock";
 
 fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
     let file = OpenOptions::new()
@@ -74,6 +78,8 @@ fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
 
 /// `OwnerLock` holds one state directory's lock for the lifetime of its open file.
 ///
+/// [`directory`](Self::directory) identifies the directory whose `bind.lock` entry this lock opened.
+///
 /// The file lock excludes other processes. Within the process the lock stays on one thread: it is not `Sync`, so
 /// readers and the one records writer that borrow it shared, such as the fresh path's local records beside the driver
 /// its connect attaches, run on the thread that holds it and never at once.
@@ -85,6 +91,7 @@ fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
 #[derive(Debug)]
 pub struct OwnerLock {
     _file: File,
+    directory: HeldDirectory,
     state_dir: PathBuf,
     _one_thread: std::marker::PhantomData<std::cell::Cell<()>>,
 }
@@ -107,6 +114,9 @@ impl OwnerLock {
     /// # Errors
     ///
     /// `acquire` returns `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock entry such as a FIFO with a reader, and the open error otherwise; a FIFO without a reader fails the open with `ENXIO`.
+    ///
+    /// `acquire` returns an error of kind `Other` when the file it locked differs, by device and inode, from the
+    /// `bind.lock` entry of the directory it holds.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
         // `Path::parent` of a bare file name is the empty path, which
         // `canonicalize` refuses; the current directory holds the file then.
@@ -116,9 +126,18 @@ impl OwnerLock {
             state_dir
         };
         let state_dir = fs::canonicalize(state_dir)?;
-        let file = lock_file(&state_dir.join("bind.lock"), 0o666)?;
+        let directory = HeldDirectory::open_unlinked(&state_dir)?;
+        let file = lock_file(&state_dir.join(LOCK_NAME), 0o666)?;
+        let entry = directory.entry_metadata(OsStr::new(LOCK_NAME), false)?;
+        let locked = file.metadata()?;
+        if (entry.dev(), entry.ino()) != (locked.dev(), locked.ino()) {
+            return Err(io::Error::other(
+                "the state directory changed while its lock was taken",
+            ));
+        }
         Ok(Self {
             _file: file,
+            directory,
             state_dir,
             _one_thread: std::marker::PhantomData,
         })
@@ -126,6 +145,10 @@ impl OwnerLock {
 
     pub(crate) fn state_dir(&self) -> &Path {
         &self.state_dir
+    }
+
+    pub(crate) fn directory(&self) -> &HeldDirectory {
+        &self.directory
     }
 
     /// Reads the mappings file of the locked directory, so the binding a

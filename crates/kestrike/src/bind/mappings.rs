@@ -5,14 +5,16 @@
 //! The file's `format` field names its format, and a reader refuses a file
 //! with no `format` line naming [`FORMAT`] before it reads any other key.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
+use super::held_directory::HeldDirectory;
 use super::host::serial_of;
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
@@ -390,23 +392,30 @@ impl Mappings {
     /// file, open for writing. The handle names the file this call wrote even after another writer renames a file
     /// over `path`, which a later open of `path` would follow.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        let mut temporary = path.as_os_str().to_owned();
-        temporary.push(STAGING_SUFFIX);
-        let temporary = PathBuf::from(temporary);
+        let (directory, name) = HeldDirectory::containing(path)?;
+        let file = Self::installed_in(&directory, name, bytes)?;
+        Self::synced(step(RecordStep::DirectoryOpen, || {
+            directory.into_readable()
+        }))?;
+        Ok(file)
+    }
+
+    /// The rename follows [`HeldDirectory::linked`]'s match of the staging name to the file this call wrote and
+    /// synced. If the staging name refers to a different file between that match and the rename, the rename
+    /// installs that file at `name`, and the returned handle then differs from the entry at `name`.
+    fn installed_in(directory: &HeldDirectory, name: &OsStr, bytes: &[u8]) -> io::Result<File> {
+        let mut staging = name.to_owned();
+        staging.push(STAGING_SUFFIX);
         // A fresh, unlinked-first temporary file gets this mode and follows no planted link.
-        let _ = step(RecordStep::TemporaryUnlink, || fs::remove_file(&temporary));
+        let _ = step(RecordStep::TemporaryUnlink, || directory.unlink(&staging));
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
         let file = step(RecordStep::Create, || {
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&temporary)
+            directory.entry(&staging, flags, 0o600)
         })?;
         StepWriter(&file).write_all(bytes)?;
         step(RecordStep::FileSync, || file.sync_all())?;
-        step(RecordStep::Rename, || fs::rename(&temporary, path))?;
-        Self::sync_directory_of(path)?;
+        directory.linked(&staging, &file)?;
+        step(RecordStep::Rename, || directory.rename(&staging, name))?;
         Ok(file)
     }
 
@@ -414,11 +423,23 @@ impl Mappings {
     ///
     /// # Errors
     ///
-    /// The unlink error, which leaves the file in place, or the directory's
-    /// open or sync error, which follows the file's removal.
+    /// `discard` can return a [`HeldDirectory::readable`] or sync error after the unlink succeeds.
     pub(crate) fn discard(path: &Path) -> io::Result<()> {
-        step(RecordStep::Unlink, || fs::remove_file(path))?;
-        Self::sync_directory_of(path)
+        let (directory, name) = HeldDirectory::containing(path)?;
+        step(RecordStep::Unlink, || directory.unlink(name))?;
+        Self::synced(step(RecordStep::DirectoryOpen, || {
+            directory.into_readable()
+        }))
+    }
+
+    pub(crate) fn discard_in(directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
+        step(RecordStep::Unlink, || directory.unlink(name))?;
+        Self::synced(step(RecordStep::DirectoryOpen, || directory.readable()))
+    }
+
+    fn synced(readable: io::Result<File>) -> io::Result<()> {
+        let readable = readable?;
+        step(RecordStep::DirectorySync, || readable.sync_all())
     }
 
     /// Syncs the directory holding `path`, so a rename into it or an unlink
