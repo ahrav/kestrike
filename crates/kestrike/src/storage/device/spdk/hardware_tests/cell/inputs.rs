@@ -172,7 +172,11 @@ configuration and reads the kernel's count of free 2 MiB pages once
 configuration binds the arena to, which is node 0
 (/sys/devices/system/node/node0/hugepages/hugepages-2048kB/free_hugepages). It refuses, with a reason that
 starts with hugepages, an arena above the share, fewer free pages than the share, fewer free pages on the
-arena's nodes than the arena takes, or a count it cannot read. RECORD states share, arena and free, the
+arena's nodes than the arena takes, or a count it cannot read. It reads each count through descriptors alone:
+it opens /sys and then each name of the count's path in the directory opened before it, follows no link, and
+holds every descriptor to the sysfs type and to the mount of /sys; the count is a regular file of one canonical
+decimal number and a line feed. A link in a parent, a mount over a part of the path and a file of another
+filesystem each leave the count unread. RECORD states share, arena and free, the
 host-wide count, under hugepages, and null where the variable is unset. The share bounds the arena alone:
 the driver's own allocations draw on the same pool. The check holds node 0's count to this unit's arena
 alone: on a host of several nodes the starter gives the units it starts together shares that sum to no more

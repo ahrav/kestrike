@@ -1675,11 +1675,50 @@ pub(crate) const FREE_PAGES: &str = "/sys/kernel/mm/hugepages/hugepages-2048kB/f
 const NODE_PAGES: &str = "hugepages/hugepages-2048kB/free_hugepages";
 const HUGEPAGE_BYTES: usize = 2 << 20;
 
-fn free_pages(count: &Path) -> Option<u64> {
-    let count = shown_attribute(Path::new("/sys"), count)?;
+/// `entered` opens `name` in `dir` and follows no link at `name`.
+fn entered(dir: &File, name: &std::ffi::OsStr, flags: libc::c_int) -> Option<File> {
+    let name = std::ffi::CString::new(name.as_encoded_bytes()).ok()?;
+    let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `dir` holds its descriptor open across it.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+    // SAFETY: a result of 0 or above is a descriptor that the kernel opened for this call, and this value alone owns it.
+    (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
+}
+
+/// `counted` reads the count that the file `count` holds beneath `sys`, through descriptors alone. It opens `sys` and then each name of the path in the directory opened before it, following no link, and requires of every descriptor the filesystem type `own` and the mount of `sys`: a link in any parent, a mount over a part of the path, a filesystem of another type and a `count` outside `sys` each read as `None`. The count is a regular file that holds one canonical decimal number and a line feed.
+pub(crate) fn counted(sys: &Path, own: libc::c_long, count: &Path) -> Option<u64> {
+    let mut names = count.strip_prefix(sys).ok()?.components();
+    let std::path::Component::Normal(last) = names.next_back()? else {
+        return None;
+    };
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let mut dir = (OpenOptions::new().read(true).custom_flags(flags))
+        .open(sys)
+        .ok()?;
+    let (base, _) = mount(&dir)?;
+    let held = |file: &File| on(file, own) && mount(file).is_some_and(|(id, _)| id == base);
+    if !held(&dir) {
+        return None;
+    }
+    for name in names {
+        let std::path::Component::Normal(name) = name else {
+            return None;
+        };
+        dir = entered(&dir, name, libc::O_RDONLY | libc::O_DIRECTORY).filter(held)?;
+    }
+    let file = entered(&dir, last, libc::O_RDONLY | libc::O_NONBLOCK).filter(held)?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let text = String::from_utf8(within(file, ATTRIBUTE_BYTES)?).ok()?;
+    let count = text.strip_suffix('\n')?;
     let canonical = count == "0" || !count.starts_with('0');
     let digits = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
     (canonical && digits).then(|| count.parse().ok()).flatten()
+}
+
+fn free_pages(count: &Path) -> Option<u64> {
+    counted(Path::new("/sys"), libc::SYSFS_MAGIC, count)
 }
 
 /// The pages of 2 MiB that the backing of `pools` takes, rounded up.

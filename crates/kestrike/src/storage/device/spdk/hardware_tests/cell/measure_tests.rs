@@ -2878,6 +2878,89 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_a_cut_of_its_own_beh
     assert!(usage.contains("the cut `generator: the share was not measured`"));
 }
 
+/// The hugepage counts are read through descriptors that each stand on the kernel's sysfs and on the mount of `/sys`, with no link followed in any name of the path. A count under a linked parent, on a filesystem of another type, outside the root or of another form than one canonical number reads as unread.
+#[test]
+fn a_hugepage_count_is_read_through_no_link_from_one_mount_of_the_stated_filesystem_type() {
+    use super::measure::{FREE_PAGES, counted};
+    use std::os::fd::AsRawFd;
+    let scratch = Scratch::new();
+    let sys = scratch.path().join("sys");
+    let below = "kernel/mm/hugepages/hugepages-2048kB";
+    std::fs::create_dir_all(sys.join(below)).unwrap();
+    let count = sys.join(below).join("free_hugepages");
+    std::fs::write(&count, "7\n").unwrap();
+    let own = {
+        let dir = std::fs::File::open(&sys).unwrap();
+        let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: `found` is writable for one `statfs` record.
+        assert_eq!(
+            unsafe { libc::fstatfs(dir.as_raw_fd(), found.as_mut_ptr()) },
+            0
+        );
+        // SAFETY: a zero result means the kernel filled the whole record.
+        unsafe { found.assume_init() }.f_type
+    };
+    assert_ne!(own, libc::SYSFS_MAGIC);
+    assert_eq!(counted(&sys, own, &count), Some(7));
+    assert_eq!(counted(&sys, libc::SYSFS_MAGIC, &count), None);
+    assert_eq!(counted(&sys.join("kernel"), own, &count), Some(7));
+    assert_eq!(counted(&sys.join("other"), own, &count), None);
+    let upward = sys.join("kernel/../kernel/mm/hugepages/hugepages-2048kB/free_hugepages");
+    assert_eq!(std::fs::read_to_string(&upward).unwrap(), "7\n");
+    assert_eq!(counted(&sys, own, &upward), None);
+
+    for text in ["", "7", "07\n", " 7\n", "7 \n", "7\n\n", "+7\n", "x\n"] {
+        std::fs::write(&count, text).unwrap();
+        assert_eq!(counted(&sys, own, &count), None, "{text:?}");
+    }
+    for (text, read) in [("0\n", 0), ("18446744073709551615\n", u64::MAX)] {
+        std::fs::write(&count, text).unwrap();
+        assert_eq!(counted(&sys, own, &count), Some(read));
+    }
+    std::fs::write(&count, "18446744073709551616\n").unwrap();
+    assert_eq!(counted(&sys, own, &count), None);
+    std::fs::write(&count, "7\n").unwrap();
+
+    let aside = scratch.path().join("aside");
+    std::fs::rename(sys.join("kernel/mm"), &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, sys.join("kernel/mm")).unwrap();
+    assert_eq!(std::fs::read_to_string(&count).unwrap(), "7\n");
+    assert_eq!(counted(&sys, own, &count), None, "a linked parent");
+    std::fs::remove_file(sys.join("kernel/mm")).unwrap();
+    std::fs::rename(&aside, sys.join("kernel/mm")).unwrap();
+    assert_eq!(counted(&sys, own, &count), Some(7));
+
+    let held = sys.join(below).join("held");
+    std::fs::rename(&count, &held).unwrap();
+    std::os::unix::fs::symlink(&held, &count).unwrap();
+    assert_eq!(counted(&sys, own, &count), None, "a linked count");
+    std::fs::remove_file(&count).unwrap();
+    super::inputs_tests::fifo(&count);
+    assert_eq!(counted(&sys, own, &count), None, "a FIFO");
+    std::fs::remove_file(&count).unwrap();
+    std::fs::create_dir(&count).unwrap();
+    assert_eq!(counted(&sys, own, &count), None, "a directory");
+    let linked = scratch.path().join("linked");
+    std::os::unix::fs::symlink(&sys, &linked).unwrap();
+    let through = linked.join(below).join("held");
+    assert_eq!(counted(&linked, own, &through), None, "a linked root");
+    assert_eq!(counted(&sys, own, &held), Some(7));
+
+    // The kernel's own counts on this host: the two paths the command reads, and the node's count again under a name that sysfs links to the node's directory.
+    let real = std::path::Path::new("/sys");
+    let read = |count: &str| counted(real, libc::SYSFS_MAGIC, std::path::Path::new(count));
+    let node = "/sys/devices/system/node/node0/hugepages/hugepages-2048kB/free_hugepages";
+    assert!(read(FREE_PAGES).is_some() && read(node).is_some());
+    let by_link = "/sys/bus/node/devices/node0/hugepages/hugepages-2048kB/free_hugepages";
+    assert!(
+        std::fs::symlink_metadata("/sys/bus/node/devices/node0")
+            .is_ok_and(|meta| meta.is_symlink())
+    );
+    assert!(std::fs::read_to_string(by_link).is_ok());
+    assert_eq!(read(by_link), None);
+    assert_eq!(counted(real, own, std::path::Path::new(FREE_PAGES)), None);
+}
+
 const NONE_DRAINED: &str = r#""gets_reported_from_draining":{"load":{"hit":0,"other":0},"refill":{"hit":0,"other":0},"restart":{"hit":0,"other":0},"saturation":{"hit":0,"other":0},"steady":{"hit":0,"other":0}},"#;
 
 #[test]
