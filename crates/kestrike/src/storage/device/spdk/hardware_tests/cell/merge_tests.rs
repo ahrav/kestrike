@@ -3344,13 +3344,15 @@ fn a_record_whose_print_fails_and_that_can_be_neither_written_again_nor_removed_
     assert_eq!(failed.asked, [RECORD]);
 }
 
-/// A record publication that fails: `Lost` stores nothing, `Landed` stores the line, and `Spaced` stores the line
-/// with a space ahead of its line feed, the same JSON value in other bytes.
+/// A record publication that fails: `Lost` stores nothing, `Landed` stores the line, `Spaced` stores the line
+/// with a space replacing its line feed, preserving the JSON value and byte length, and `Long` stores the line
+/// padded with spaces to one byte above `state::TEXT_LIMIT`.
 #[derive(Clone, Copy)]
 enum Put {
     Lost(std::io::ErrorKind),
     Landed(std::io::ErrorKind),
     Spaced(std::io::ErrorKind),
+    Long(std::io::ErrorKind),
 }
 
 /// A removal that fails with `PermissionDenied`: `Refused` leaves its file, and `Unlinked` removes the file ahead
@@ -3379,6 +3381,11 @@ fn failing(pair: &Pair, mute: bool, puts: &[Option<Put>], removals: &[(&str, Rem
             return state::publish(dir, name, bytes);
         }
         records += 1;
+        let value = |line: &[u8]| serde_json::from_slice::<Value>(line).unwrap();
+        let stored = |other: Vec<u8>, kind| {
+            assert_eq!(value(&other), value(bytes));
+            state::publish(dir, name, &other).and_then(|()| Err(Error::from(kind)))
+        };
         match puts.get(records - 1).copied().flatten() {
             None => state::publish(dir, name, bytes),
             Some(Put::Lost(kind)) => Err(Error::from(kind)),
@@ -3386,10 +3393,14 @@ fn failing(pair: &Pair, mute: bool, puts: &[Option<Put>], removals: &[(&str, Rem
                 state::publish(dir, name, bytes).and_then(|()| Err(Error::from(kind)))
             }
             Some(Put::Spaced(kind)) => {
-                let spaced = [bytes.strip_suffix(b"\n").unwrap(), b" \n"].concat();
-                let value = |line: &[u8]| serde_json::from_slice::<Value>(line).unwrap();
-                assert_eq!(value(&spaced), value(bytes));
-                state::publish(dir, name, &spaced).and_then(|()| Err(Error::from(kind)))
+                let spaced = [bytes.strip_suffix(b"\n").unwrap(), b" "].concat();
+                assert_eq!(spaced.len(), bytes.len());
+                stored(spaced, kind)
+            }
+            Some(Put::Long(kind)) => {
+                let mut long = bytes.strip_suffix(b"\n").unwrap().to_vec();
+                long.resize(state::TEXT_LIMIT + 1, b' ');
+                stored(long, kind)
             }
         }
     };
@@ -3782,32 +3793,46 @@ fn a_second_rewrite_that_fails_behind_a_failed_samples_removal_is_named_and_the_
 #[test]
 fn a_stored_refusal_of_the_sent_line_s_value_in_other_bytes_is_read_as_another_record() {
     let lost = Some(Put::Lost(std::io::ErrorKind::StorageFull));
-    let spaced = Some(Put::Spaced(std::io::ErrorKind::Other));
     let kept = [(RECORD, Removal::Refused)];
-    let pair = Pair::golden();
-    let failed = failing(&pair, false, &[lost, spaced], &kept);
-    assert_eq!((failed.exit, failed.records), (1, 2));
-    assert_eq!(failed.asked, [RECORD]);
-    assert_eq!(failed.notes, [RECORD_LEFT]);
-    let line = read_file(&pair, RECORD).unwrap();
-    assert!(line.ends_with("} \n"), "{line}");
-    assert_eq!(
-        stored(&pair).unwrap()["refusal"],
-        "cell-record: StorageFull"
-    );
-    assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
-    drop(pair);
+    let limit = state::TEXT_LIMIT;
+    let others = [
+        (Put::Spaced(std::io::ErrorKind::Other), None),
+        (Put::Long(std::io::ErrorKind::Other), Some(limit + 1)),
+    ];
+    for (other, length) in others {
+        let pair = Pair::golden();
+        let failed = failing(&pair, false, &[lost, Some(other)], &kept);
+        assert_eq!((failed.exit, failed.records), (1, 2));
+        assert_eq!(failed.asked, [RECORD]);
+        assert_eq!(failed.notes, [RECORD_LEFT]);
+        let line = read_file(&pair, RECORD).unwrap();
+        let spaces = line.len() - line.trim_end_matches(' ').len();
+        let padded = match length {
+            Some(length) => line.len() == length && spaces > 1,
+            None => spaces == 1,
+        };
+        let ends = &line[line.len() - 8..];
+        assert!(padded && !line.contains('\n'), "{spaces}: {ends:?}");
+        let read = state::read(pair.run.path(), RECORD).map_err(|error| error.kind());
+        assert_eq!(read.is_err(), length.is_some(), "{read:?}");
+        assert_eq!(
+            stored(&pair).unwrap()["refusal"],
+            "cell-record: StorageFull"
+        );
+        assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
+        drop(pair);
 
-    let pair = Pair::golden();
-    let failed = failing(&pair, true, &[lost, spaced], &kept);
-    assert_eq!((failed.exit, failed.records), (1, 3));
-    assert_eq!(failed.asked, [RECORD, CELL_SAMPLES]);
-    assert_eq!(failed.notes, [UNPRINTED, RECORD_LEFT]);
-    let again = format!("cell-record: StorageFull; {UNPRINTED}; {RECORD_LEFT}");
-    let line = read_file(&pair, RECORD).unwrap();
-    assert!(line.ends_with("}\n"), "{line}");
-    assert_eq!(stored(&pair).unwrap()["refusal"], again);
-    assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+        let pair = Pair::golden();
+        let failed = failing(&pair, true, &[lost, Some(other)], &kept);
+        assert_eq!((failed.exit, failed.records), (1, 3));
+        assert_eq!(failed.asked, [RECORD, CELL_SAMPLES]);
+        assert_eq!(failed.notes, [UNPRINTED, RECORD_LEFT]);
+        let again = format!("cell-record: StorageFull; {UNPRINTED}; {RECORD_LEFT}");
+        let line = read_file(&pair, RECORD).unwrap();
+        assert!(line.ends_with("}\n"), "{}", &line[line.len() - 8..]);
+        assert_eq!(stored(&pair).unwrap()["refusal"], again);
+        assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+    }
 }
 
 #[test]
