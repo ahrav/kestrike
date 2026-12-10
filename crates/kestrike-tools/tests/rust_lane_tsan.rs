@@ -1056,8 +1056,10 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
     let no_positive = passed.replace(&format!("test {TSAN_POSITIVE} ... ok\n"), "") + TSAN_RESULT;
     let executed = format!("{passed}test {TSAN_CONTROL} ... ok\n{TSAN_RESULT}");
     let all_ignored = format!("{ignored}{TSAN_RESULT}");
-    let two = clean(&format!("{passed}{TSAN_RESULT}"), "@EXE@")
+    let unrun_second = clean(&format!("{passed}{TSAN_RESULT}"), "@EXE@")
         + "     Running unittests src/lib.rs (@EXE@)\n";
+    let two = clean(&format!("{passed}{TSAN_RESULT}"), "@EXE@")
+        + &library(&format!("{passed}{TSAN_RESULT}"), "@EXE@");
     let alone = library(&format!("{passed}{TSAN_RESULT}"), "@EXE@");
     let none_ran = format!(
         "{alone}{STORAGE_UNIT}\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n"
@@ -1248,7 +1250,8 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
                 run: Some(twice),
                 ..Tsan::default()
             },
-            "reported 2 test results of storage_unit, and one is required".to_owned(),
+            "reported several test results in one section of storage_unit, and one is required"
+                .to_owned(),
         ),
         (
             "a storage_unit whose result line is cut",
@@ -1262,6 +1265,14 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
             "an executable that does not exist",
             fed(format!("{passed}{TSAN_RESULT}")),
             "names no one library-test executable".to_owned(),
+        ),
+        (
+            "a second section of the library that reports no result",
+            Tsan {
+                run: Some(unrun_second),
+                ..Tsan::default()
+            },
+            "reported no passing test result of kestrike".to_owned(),
         ),
         (
             "two executables",
