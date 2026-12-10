@@ -448,26 +448,38 @@ fn pooled_option_and_executable_refusals_match_the_recording() {
     }
 }
 
-/// The pool's lookup keeps the refusal of an overlong `PATH` entry ahead of the last, also where
-/// an earlier entry holds a runnable program, and leaves such an entry out where it is the last.
 #[cfg(target_os = "linux")]
 #[test]
-fn the_pool_lookup_refuses_an_overlong_path_entry_ahead_of_the_last() {
+fn the_pool_lookup_passes_over_overlong_path_entries() {
     let scratch = Scratch::new("pooled-overlong");
-    fs::create_dir(scratch.0.join("one")).unwrap();
-    super::super::tests::script(&scratch.0.join("one/q"), "#!/bin/sh\nexit 0\n");
+    for directory in ["one", "two"] {
+        fs::create_dir(scratch.0.join(directory)).unwrap();
+        let program = scratch.0.join(directory).join("q");
+        super::super::tests::script(&program, "#!/bin/sh\nexit 0\n");
+    }
     let one = scratch.0.join("one").into_os_string();
+    let two = scratch.0.join("two").into_os_string();
     let long = OsString::from("x".repeat(libc::PATH_MAX as usize));
     let other = OsString::from("/nonexistent");
-    let ahead = [&one, &long, &other].map(|entry| entry.as_os_str());
-    let refused = executable(OsStr::new("q"), Some(&ahead.join(OsStr::new(":")))).unwrap_err();
-    assert_eq!(
-        refused,
-        "q: the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last"
-    );
-    let last = [&one, &other, &long].map(|entry| entry.as_os_str());
-    let found = executable(OsStr::new("q"), Some(&last.join(OsStr::new(":")))).unwrap();
-    assert_eq!(found, scratch.0.join("one/q"));
+    let looked = |entries: &[&OsString]| {
+        let entries: Vec<&OsStr> = entries.iter().map(|entry| entry.as_os_str()).collect();
+        executable(OsStr::new("q"), Some(&entries.join(OsStr::new(":"))))
+    };
+    let rows: [(&str, &[&OsString], &str); 5] = [
+        ("behind", &[&one, &long, &other], "one/q"),
+        ("ahead", &[&long, &one, &two], "one/q"),
+        ("between", &[&two, &long, &one], "two/q"),
+        ("both ends", &[&long, &other, &two, &long], "two/q"),
+        ("last", &[&one, &other, &long], "one/q"),
+    ];
+    for (row, entries, found) in rows {
+        assert_eq!(looked(entries), Ok(scratch.0.join(found)), "{row}");
+    }
+    for alone in [&[&long][..], &[&long, &long]] {
+        let refused = looked(alone);
+        let words = "q: File name too long (os error 36)";
+        assert_eq!(refused, Err(words.into()), "{} entries", alone.len());
+    }
 }
 
 #[test]

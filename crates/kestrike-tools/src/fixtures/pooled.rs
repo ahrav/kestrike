@@ -103,7 +103,7 @@ fn executable(quint: &OsStr, path: Option<&OsStr>) -> Result<PathBuf, String> {
         return Err(missing());
     }
     #[cfg(target_os = "linux")]
-    let candidates = crate::process::candidates(quint, path, crate::process::Overlong::Refused)
+    let candidates = crate::process::candidates(quint, path, crate::process::Overlong::Skipped)
         .map_err(at(Path::new(quint)))?
         .into_iter()
         .map(|name| PathBuf::from(OsString::from_vec(name.into_bytes())));
