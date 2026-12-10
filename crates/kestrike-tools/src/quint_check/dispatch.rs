@@ -358,14 +358,23 @@ pub(super) fn read_opened(
     file: File,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> io::Result<String> {
-    read_within(file, u64::MAX, close)
+    read_between(file, 0, u64::MAX, close)
 }
 
-/// [`read_opened`] on a file that holds at most `limit` bytes: a read that takes the bytes read
-/// past `limit` ends the read with `FileTooLarge`.
-pub(super) fn read_within(
+/// [`read_opened`] on a file of `size` bytes: a read that takes the bytes read past `size` ends the
+/// read with `FileTooLarge`, and an end of the file short of `size` ends it with `UnexpectedEof`.
+pub(super) fn read_sized(
+    file: File,
+    size: u64,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<String> {
+    read_between(file, size, size, close)
+}
+
+fn read_between(
     mut file: File,
-    limit: u64,
+    least: u64,
+    most: u64,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> io::Result<String> {
     let mut bytes = Vec::new();
@@ -374,10 +383,14 @@ pub(super) fn read_within(
         let read = held
             .checked_add(n)
             .and_then(|read| u64::try_from(read).ok());
-        read.is_none_or(|read| read > limit)
+        read.is_none_or(|read| read > most)
     };
     let read = loop {
         match file.read(&mut chunk) {
+            Ok(0) if u64::try_from(bytes.len()).is_ok_and(|read| read < least) => {
+                let shrunk = "the file ended short of its size";
+                break Err(io::Error::new(io::ErrorKind::UnexpectedEof, shrunk));
+            }
             Ok(0) => break Ok(()),
             Ok(n) if past(bytes.len(), n) => {
                 let grown = "the file holds more bytes than its bound";

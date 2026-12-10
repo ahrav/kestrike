@@ -87,14 +87,18 @@ fn texts_match(name: &str, seen: &InputTexts, recorded: &Object, same: bool) -> 
     recorded_tests::texts_hold(name, seen, &pairs, "suffix.qnt", same)
 }
 
-fn case_texts_hold(source: &Path, same: bool) -> Result<(), String> {
-    for (case, row) in paired() {
+fn rows_hold(rows: &[(Case, &Object)], source: &Path, same: bool) -> Result<(), String> {
+    for (case, row) in rows {
         let name = &case.fields().name;
         let pairs = recorded_pairs(object(row.get("inputs").unwrap()))
             .map_err(|error| format!("{name}: {error}"))?;
-        recorded_tests::row_holds(&case, &pairs, source, "suffix.qnt", same)?;
+        recorded_tests::row_holds(case, &pairs, source, "suffix.qnt", same)?;
     }
     Ok(())
+}
+
+fn case_texts_hold(source: &Path, same: bool) -> Result<(), String> {
+    rows_hold(&paired(), source, same)
 }
 
 fn generated() -> Vec<Case> {
@@ -161,37 +165,47 @@ fn a_model_with_another_blob_holds_each_case_text_and_passes_over_its_digest_and
         "suffix-typecheck: suffix.qnt differs from its recorded digest"
     );
 
-    let (case, row) = &paired()[0];
-    let name = &case.fields().name;
-    let seen = DISPATCH.inputs(case, &appended.0).unwrap();
-    let inputs = object(row.get("inputs").unwrap());
-    assert_eq!(texts_match(name, &seen, inputs, false), Ok(()));
-    let mut other_text = inputs.clone();
-    other_text.insert("case", Value::String("module other {}\n".into()));
-    assert_eq!(
-        texts_match(name, &seen, &other_text, false),
-        Err(format!("{name}: case.qnt differs from its recorded digest"))
-    );
-    let mut other_name = inputs.clone();
-    let files = ["suffix.qnt", "casf.qnt"].map(|file| Value::String(file.into()));
-    other_name.insert("files", Value::Array(files.into()));
-    assert_eq!(
-        texts_match(name, &seen, &other_name, false),
-        Err(format!("{name}: the input texts differ in name"))
-    );
-    for digest in [None, Some("")] {
-        let mut malformed = inputs.clone();
-        let error = match digest {
-            None => {
-                malformed.remove("model");
-                format!("{name}: the input row holds no model")
-            }
-            Some(digest) => {
-                malformed.insert("model", Value::String(digest.into()));
-                format!("{name}: the recorded digest of suffix.qnt is no SHA-256")
-            }
+    let pairs = paired();
+    let mutated = pairs
+        .iter()
+        .find(|(case, _)| !case.fields().mutations.is_empty())
+        .unwrap();
+    for (case, row) in [&pairs[0], mutated] {
+        let name = &case.fields().name;
+        let inputs = object(row.get("inputs").unwrap());
+        let held = |inputs: Object| {
+            let mut row = (*row).clone();
+            row.insert("inputs", Value::Object(inputs));
+            rows_hold(&[(case.clone(), &row)], &appended.0, false)
         };
-        assert_eq!(texts_match(name, &seen, &malformed, false), Err(error));
+        assert_eq!(held(inputs.clone()), Ok(()), "{name}");
+        let mut other_text = inputs.clone();
+        other_text.insert("case", Value::String("module other {}\n".into()));
+        assert_eq!(
+            held(other_text),
+            Err(format!("{name}: case.qnt differs from its recorded digest"))
+        );
+        let mut other_name = inputs.clone();
+        let files = ["suffix.qnt", "casf.qnt"].map(|file| Value::String(file.into()));
+        other_name.insert("files", Value::Array(files.into()));
+        assert_eq!(
+            held(other_name),
+            Err(format!("{name}: the input texts differ in name"))
+        );
+        for digest in [None, Some("")] {
+            let mut malformed = inputs.clone();
+            let error = match digest {
+                None => {
+                    malformed.remove("model");
+                    format!("{name}: the input row holds no model")
+                }
+                Some(digest) => {
+                    malformed.insert("model", Value::String(digest.into()));
+                    format!("{name}: the recorded digest of suffix.qnt is no SHA-256")
+                }
+            };
+            assert_eq!(held(malformed), Err(error));
+        }
     }
 
     let generated = generated();

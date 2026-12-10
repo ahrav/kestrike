@@ -218,12 +218,28 @@ fn ran_with(
 /// The exit and the case calls of `command` on `row`, in a layout [`laid_out`] made of it.
 fn ran_on(
     row: &Value,
-    (scratch, top, model): &(Scratch, Scratch, String),
+    layout: &(Scratch, Scratch, String),
     bound: Duration,
     interrupt: &Interrupt,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> (u8, Vec<String>) {
+    let ends = object(member(row, "ends"));
+    let calls = RefCell::new(Vec::new());
+    let mut run = made_run(ends, &layout.2, &calls);
+    let exit = ran_by(row, layout, bound, interrupt, &mut run, out, err);
+    (exit, calls.take())
+}
+
+fn ran_by(
+    row: &Value,
+    (scratch, top, _): &(Scratch, Scratch, String),
+    bound: Duration,
+    interrupt: &Interrupt,
+    run: &mut RunCase<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
     let args: Vec<OsString> = texts(member(row, "args"))
         .iter()
         .map(|arg| OsString::from(arg.replace("{scratch}", scratch_text(scratch))))
@@ -236,11 +252,7 @@ fn ran_on(
         now: reading,
         interrupt,
     };
-    let ends = object(member(row, "ends"));
-    let calls = RefCell::new(Vec::new());
-    let mut run = made_run(ends, model, &calls);
-    let exit = command(&setting, &top.0, &args, &mut run, out, err);
-    (exit, calls.take())
+    command(&setting, &top.0, &args, run, out, err)
 }
 
 fn ran_within(row: &Value, bound: Duration) -> Ran {
@@ -1518,6 +1530,79 @@ fn a_signal_after_the_last_result_refuses_run_completion() {
         )
     );
     assert_eq!(results, vec![Value::Bool(false)]);
+}
+
+/// `row` run with a case runner that records SIGTERM as each case ends.
+fn signalled_by_each_case(row: &Value) -> Ran {
+    let layout = laid_out(row);
+    let interrupt = Interrupt::new();
+    let calls = RefCell::new(Vec::new());
+    let mut made = made_run(object(member(row, "ends")), &layout.2, &calls);
+    let mut run = |loaded: &LoadedCases<'_>,
+                   case: &Case,
+                   source: &Path,
+                   output: &Path,
+                   quint: &OsStr,
+                   workers: &Integer| {
+        let end = made(loaded, case, source, output, quint, workers);
+        interrupt.record(libc::SIGTERM);
+        end
+    };
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let exit = ran_by(
+        row,
+        &layout,
+        START_BOUND,
+        &interrupt,
+        &mut run,
+        &mut stdout,
+        &mut stderr,
+    );
+    drop(made);
+    let (scratch, top, _) = layout;
+    Ran {
+        exit,
+        stdout,
+        stderr,
+        calls: calls.take(),
+        scratch,
+        top,
+    }
+}
+
+#[test]
+fn a_signal_recorded_as_a_case_ends_is_read_where_every_case_passed_alone() {
+    let failure = |ran: &Ran| record(ran).get("failure").cloned().unwrap();
+    for name in [
+        "an-incomplete-case-behind-a-passed-one",
+        "an-interrupted-case",
+        "a-failed-case-behind-a-passed-one",
+    ] {
+        let unsignalled = holds(name);
+        let signalled = signalled_by_each_case(row(name));
+        assert_ne!(unsignalled.exit, 0, "{name}");
+        assert_eq!(signalled.exit, unsignalled.exit, "{name}");
+        assert_eq!(signalled.calls, unsignalled.calls, "{name}");
+        assert_eq!(signalled.stderr, unsignalled.stderr, "{name}");
+        assert_eq!(failure(&signalled), failure(&unsignalled), "{name}");
+    }
+    let name = "the-record-names-no-run";
+    let unsignalled = holds(name);
+    assert_eq!(
+        (unsignalled.exit, failure(&unsignalled)),
+        (0, Value::Null),
+        "the control arm"
+    );
+    let signalled = signalled_by_each_case(row(name));
+    assert_eq!(signalled.exit, 128 + 15);
+    assert_eq!(signalled.calls, ["a"]);
+    let record = record(&signalled);
+    assert_eq!(record.get("results"), Some(&Value::Array(Vec::new())));
+    let failure = object(record.get("failure").unwrap());
+    assert_eq!(
+        text(failure.get("reason").unwrap()),
+        "a: the runner stopped on a signal (exit 143)"
+    );
 }
 
 #[test]

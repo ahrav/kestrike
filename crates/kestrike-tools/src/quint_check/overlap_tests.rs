@@ -65,11 +65,18 @@ fn an_ordinary_replay_reads_the_model() {
 /// `quint/overlap.qnt` at the blob the recording names: the model each scan row edits.
 const SCANNED: &str = include_str!("overlap_scanned.qnt");
 
+const SCANNED_BOTH: &[(&str, Expected)] = &[
+    ("H1", Expected::Ok),
+    ("H2", Expected::Ok),
+    ("H3", Expected::Violation),
+    ("H4", Expected::Violation),
+];
+
 /// The tables the scan rows were recorded under.
 #[rustfmt::skip]
 const SCANNED_TABLES: Tables<'static> = Tables {
     configs: &["L", "D", "U"],
-    targets: &[("L", &[("H1", PASS)]), ("D", BOTH), ("U", BOTH)],
+    targets: &[("L", &[("H1", Expected::Ok)]), ("D", SCANNED_BOTH), ("U", SCANNED_BOTH)],
     shortest: &[("D-H3", 8), ("D-H4", 9), ("U-H3", 6), ("U-H4", 7)],
     controls: &["witnessHitInWindow", "witnessClosedByFailedRead", "witnessAnswerAfterCommit", "witnessLandedAfterEnd",
                 "witnessLateDelivery", "witnessPastNaming", "witnessPastCommit"],

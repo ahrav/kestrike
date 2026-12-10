@@ -6,7 +6,7 @@ use std::io;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
-use super::dispatch::{DETECT_WITNESS_REPLAY, Family, Module, read_within};
+use super::dispatch::{DETECT_WITNESS_REPLAY, Family, Module, read_sized};
 use super::{
     Case, CaseFields, Command, Depth, Expected, InputTexts, Refusal, Settings, Traces, forms,
 };
@@ -1474,7 +1474,7 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let failed = |e: io::Error| Refusal(format!("{}: {e}", path.display()));
     let file = super::traces::open_for_read(&path).map_err(failed)?;
     let text = match super::traces::bounded(&file, &path) {
-        Ok(size) => read_within(file, size, crate::fixtures::close).map_err(failed)?,
+        Ok(size) => read_sized(file, size, crate::fixtures::close).map_err(failed)?,
         Err(refusal) => {
             crate::fixtures::close(file).map_err(failed)?;
             return Err(refusal);

@@ -108,7 +108,7 @@ pub struct Setting<'a> {
     pub bound: Duration,
     pub now: fn() -> SystemTime,
     /// The record of the handled signals. Each startup probe reads it ahead of its start, while it
-    /// waits and behind its capture, and `command` reads it once more behind the last case; a
+    /// waits and behind its capture, and `command` reads it once more where every case passed; a
     /// recorded signal ends the run with 128 plus its number. [`main`] installs the handlers and
     /// hands this record to its native case runner. `command` installs no handler, and a
     /// [`RunCase`] callback receives no record.
@@ -165,6 +165,7 @@ pub fn main(top: &Path, args: &[OsString]) -> u8 {
 /// signal number. A failed kill or reap of a probe's child is a capture failure with exit 1,
 /// whatever the record holds.
 /// A recorded signal takes precedence over a write or flush error during that forwarding.
+/// A failed, incomplete or stopped case returns its own exit even if a signal is recorded.
 ///
 /// A write past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the
 /// handler of [`crate::stream::catch_file_size_signal`], and `command` returns 1 for `results.json`

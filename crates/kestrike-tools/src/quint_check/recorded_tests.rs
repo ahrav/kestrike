@@ -248,12 +248,8 @@ fn a_row_with_another_file_name_or_another_count_of_files_does_not_hold() {
     assert_eq!(held(&longer), differs);
     assert_eq!(held(&row[..1]), differs);
     for same in [true, false] {
-        for digest in [
-            "",
-            &row[0].1[1..],
-            &row[0].1.to_uppercase(),
-            &row[0].1.replace('0', "g"),
-        ] {
+        let tail = &row[0].1[1..];
+        for digest in ["", tail, &format!("A{tail}"), &format!("g{tail}")] {
             let mut malformed = row.clone();
             malformed[0].1 = digest.into();
             assert_eq!(
