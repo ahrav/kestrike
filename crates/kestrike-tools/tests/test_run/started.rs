@@ -433,7 +433,14 @@ fn each_recorded_document_names_a_commit_of_the_history_and_the_script_s_blob_th
         include_str!("test_run_recorded.json"),
         include_str!("started_recorded.json"),
     ];
-    for text in documents {
+    for (listed, text) in documents.into_iter().enumerate() {
+        for local in ["/home/", "/data/", "amzn2023"] {
+            assert_eq!(
+                text.find(local),
+                None,
+                "the byte offset of {local} in recording {listed} of the list"
+            );
+        }
         let document = document(text);
         let head = object(document.get("recorded"));
         let commit = string(head.get("commit"));
