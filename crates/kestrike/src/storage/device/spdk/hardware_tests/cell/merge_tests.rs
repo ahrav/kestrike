@@ -2606,6 +2606,60 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
     shape_admitted(&pair, &most);
 }
 
+/// An attach charges its budget for the arrays that `read_ops` alone sizes, so every attach refuses a shape whose
+/// arrays pass that budget. The merge refuses a `read_ops` of 1,250,000 and the least `read_ops` past the budget,
+/// each beside pools that both byte bounds admit, and merges the `read_ops` one below the least.
+#[test]
+fn a_shape_whose_read_arrays_alone_pass_the_attach_budget_is_refused_and_one_read_below_it_merges()
+{
+    use crate::storage::warm_cycle::read_arrays;
+    let other = "cell-record is not of the form the measure command writes";
+    let budget = super::owner::ENGINE_BUDGET;
+    let sized = |read_ops: u32| {
+        let mut shape = shape("a", 0);
+        shape["read_ops"] = read_ops.into();
+        shape["buffer_bytes"] = 8192.into();
+        shape
+    };
+    let pooled = |shape: &Value| {
+        let mut members = shape.clone();
+        members.as_object_mut().unwrap().remove("sha256");
+        let stated = super::shape::Record::parse(members.to_string().as_bytes());
+        super::shape::budgeted(&stated.unwrap().values().pools().unwrap().unwrap())
+    };
+    let past = 1_250_000;
+    assert!(read_arrays(past) > budget, "{}", read_arrays(past));
+    assert_eq!(pooled(&sized(past)), Ok(()));
+    let refusal = form_refused("shape", sized(past));
+    assert!(refusal.ends_with(other), "{refusal}");
+    let (mut under, mut over) = (2, past);
+    while over - under > 1 {
+        let middle = under + (over - under) / 2;
+        match read_arrays(middle) <= budget {
+            true => under = middle,
+            false => over = middle,
+        }
+    }
+    assert!(read_arrays(under) <= budget && read_arrays(over) > budget);
+    assert!(
+        under > 2,
+        "premise: the budget holds the arrays of more than the least shape"
+    );
+    for edge in [under, over] {
+        assert_eq!(pooled(&sized(edge)), Ok(()), "{edge}");
+    }
+    let refusal = form_refused("shape", sized(over));
+    assert!(refusal.ends_with(other), "{over}: {refusal}");
+    let mut pair = Pair::golden();
+    reshaped(&mut pair, &sized(under));
+    shape_admitted(&pair, &sized(under));
+    let usage = super::merge::USAGE.replace('\n', " ");
+    let stated = "a read_ops whose read records, ready set and waiting set take more than the 268435456 \
+                  bytes of an attach's budget";
+    assert!(usage.contains(stated));
+    assert_eq!(budget, 268_435_456);
+}
+
 pub(crate) const FILTERED: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::units_with_a_shape_merge_on_a_thread_whose_affinity_read_fails";
 
 /// The merge checks a shape's buffer length against the rig's chunk length constant, so two units with a shape

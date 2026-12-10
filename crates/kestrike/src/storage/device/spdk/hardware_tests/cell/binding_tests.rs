@@ -1087,7 +1087,7 @@ fn digest_stated(name: &str) -> &'static str {
     digest
 }
 
-/// `warmed.patch` adds `Rig::read_failure` and `warmed` to the start checkout in two addition-only hunks. Each hunk's added lines must match exactly one contiguous block in this tree's `storage/volume/warm_cycle_tests.rs`.
+/// `warmed.patch` adds `Rig::read_failure` and the four functions from `warmed` to `read_arrays` to the start checkout in two addition-only hunks. Each hunk's added lines must match exactly one contiguous block in this tree's `storage/volume/warm_cycle_tests.rs`.
 #[test]
 fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
     let patch = include_str!("warmed.patch");
@@ -1103,13 +1103,14 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
         }
     }
     let sizes: Vec<usize> = hunks.iter().map(Vec::len).collect();
-    assert_eq!(sizes, [4, 59], "{hunks:#?}");
+    assert_eq!(sizes, [4, 70], "{hunks:#?}");
     let starts: [&[&str]; 2] = [
         &["    fn read_failure(&self) -> Option<String> {"],
         &[
             "pub(crate) fn warmed(",
             "pub(crate) fn install_run(",
             "pub(crate) fn install_tick(",
+            "pub(crate) fn read_arrays(",
         ],
     ];
     let lines: Vec<&str> = file.lines().collect();

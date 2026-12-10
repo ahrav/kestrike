@@ -6,7 +6,8 @@ The harness is six things:
 
 1. this directory, `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`;
 2. the line `mod cell;` in `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`;
-3. the test functions `warmed`, `install_run` and `install_tick` and the default method `Rig::read_failure` in
+3. the test functions `warmed`, `install_run`, `install_tick` and `read_arrays` and the default method
+   `Rig::read_failure` in
    `crates/kestrike/src/storage/volume/warm_cycle_tests.rs`,
    carried as `cell/warmed.patch`, a diff against the start commit's file;
 4. the test build's definition of the warm load's install tick `INSTALL_RUN` in
@@ -354,7 +355,7 @@ overlaid() {
     git -C "$tree" status --porcelain --untracked-files=all "$@" >&2; return 1; }
   sha256sum --quiet -c <<EOF
 445e6b370a85d3290f23592fa9e0ca93971ed896c4db568779408a60398423d2  $tree/$parent
-ae644d8d6c1b027a6385fe2981622bd27d5ed37f0c826fbcaa2ff522fb0a7168  $tree/$volume/warm_cycle_tests.rs
+8e93ede982c233a3a443f93123b1c7d4f2e027e7df3c4e123ca6f872e9db1ea6  $tree/$volume/warm_cycle_tests.rs
 bbe11e7d81e091e459bf714ad552aca9cc3a606a28d6d491fd181a29dfa88f2e  $tree/$volume/warm.rs
 EOF
 }
@@ -435,7 +436,7 @@ clean "$root"
 git worktree add --detach "$tree" "$start"
 git archive "$head" "${overlay[@]}" | tar -x -C "$tree"
 sha256sum --quiet -c <<EOF
-91040ca3cba1dcf97ca0e737d56dcc62b150059923f9013d0910d16c04b38854  $tree/$cell/warmed.patch
+9e7c47f3c18a7c8cf5a3dc08251a5d4fe31dc1c7d61e1f9f35095ec2970b3fa9  $tree/$cell/warmed.patch
 40ff9a44d548f4b9290b83eb8891a9789558d1501cf20513d6d13fb65891df1f  $tree/$cell/tick.patch
 EOF
 git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch"
@@ -994,10 +995,10 @@ as no pair.
   later tree's target directory enters by Cargo's own freshness check alone. A block therefore rests on its
   caller, who runs it in a clone or worktree made for that run that no other process writes. A later build made in a fresh private checkout of
   the captured commit closes this limit; the blocks make none.
-- The functions `warmed`, `install_run` and `install_tick` and the default method `Rig::read_failure` reach the
-  start checkout as the file
+- The functions `warmed`, `install_run`, `install_tick` and `read_arrays` and the default method
+  `Rig::read_failure` reach the start checkout as the file
   `cell/warmed.patch`, a diff against the start commit's `storage/volume/warm_cycle_tests.rs`, in two hunks: four added lines for the
-  default `Rig::read_failure` that the cell's rigs override, and 59 for the three functions. The test build's
+  default `Rig::read_failure` that the cell's rigs override, and 70 for the four functions. The test build's
   definition of `INSTALL_RUN` reaches it as the file `cell/tick.patch`, one hunk against the start commit's
   `storage/volume/warm.rs` whose changed lines stand behind the line `#[cfg(test)]`, so no line that a build
   outside tests compiles changes in either form. The archive's extraction puts both files into the start tree,

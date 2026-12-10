@@ -20,7 +20,7 @@ use super::binding::{KIND, OwnerLock, serial_admitted, serial_normal};
 use super::device::limits;
 use super::inputs::{CLASSES, MAX_RECORD, Reader, SEED_LIMIT, node_name};
 use super::measure::{PATTERN_BYTES, settled, share_ppm, state_rule, tagged};
-use super::owner::{CHUNK_LEN, FORM};
+use super::owner::{CHUNK_LEN, ENGINE_BUDGET, FORM};
 use super::phases::WORDS;
 use super::record::{IDENTITY, RECORD, SAMPLES};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
@@ -30,7 +30,8 @@ use super::tape::Header;
 use super::tools::sha256_of;
 use crate::storage::geometry::OBJECT_LIMIT;
 use crate::storage::os::HugepageSize;
-use crate::storage::{IO_UNIT, MAX_CPUS, MAX_READ_AHEAD};
+use crate::storage::warm_cycle::read_arrays;
+use crate::storage::{EngineBudget, IO_UNIT, MAX_CPUS, MAX_READ_AHEAD};
 
 pub(crate) const USAGE: &str = "\
 merge: the samples of N measure units of one run, merged into one samples file and one record of the run.
@@ -74,7 +75,8 @@ hit counted under gets_reported_from_draining; an executable_sha256, tools_sha25
 64 lowercase hexadecimal digits, or a wc_manifest_sha256 that is neither that nor null; a seed of 16777216 or
 more; a shape with a read_ops or a metadata_commands of 0, read and receive pools whose counts pass 32 bits,
 pools whose records take more than 268435456 bytes or whose backing takes more than 34359738368 bytes, the
-input check's two byte bounds, a
+input check's two byte bounds, a read_ops whose read records, ready set and waiting set take more than the
+268435456 bytes of an attach's budget, a
 table_depth below 8 or above the 192 commands that the driver's default I/O queue of 256 entries holds,
 read_commands of 0, read_commands, metadata_commands and the rig's 2 reservation commands that together reach
 table_depth, a read_ahead above the build's limit, or a buffer_bytes that is no power of two from 8192 to
@@ -598,6 +600,8 @@ struct Identity {
 }
 
 impl Shaped {
+    /// An attach charges at least `read_arrays(read_ops)` bytes to the rig's budget of `ENGINE_BUDGET` bytes, so
+    /// `attachable` refuses a `read_ops` whose arrays alone exceed that budget.
     fn attachable(&self) -> bool {
         let values = Values {
             read_ops: self.read_ops,
@@ -610,6 +614,7 @@ impl Shaped {
         let depth = u32::from(self.table_depth);
         let pools = values.pools().and_then(Result::ok);
         let pooled = pools.is_some_and(|pools| budgeted(&pools).is_ok());
+        let arrays = EngineBudget::new(ENGINE_BUDGET).charge(read_arrays(self.read_ops));
         let table = granted(IO_UNIT as u64, &values).is_ok_and(|granted| depth <= granted.depth);
         let shares = limits().is_ok_and(|limits| {
             let taken = [
@@ -622,6 +627,7 @@ impl Shaped {
         self.read_ops > 0
             && self.read_commands > 0
             && pooled
+            && arrays.is_ok()
             && self.buffer_bytes.is_multiple_of(CHUNK_LEN)
             && depth >= TICK.submit_burst.max(TICK.terminal_burst)
             && table

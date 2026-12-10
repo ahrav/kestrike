@@ -413,6 +413,10 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     let record = |ops: u64| member(DEFAULT, "read_ops", &ops.to_string());
     let charge = |ops: u64| charged(&with(&built, &record(ops))).unwrap() as u64;
     let each = (charge(2000) - charge(1000)) / 1000;
+    // The arrays that `read_ops` alone sizes are a part of every charge, and of the growth between two counts.
+    let arrays = |ops: u32| crate::storage::warm_cycle::read_arrays(ops) as u64;
+    assert!(arrays(1000) > 0 && charge(1000) >= arrays(1000));
+    assert!(charge(2000) - charge(1000) >= arrays(2000) - arrays(1000));
     let edge = 1 << 28;
     let (under, over) = (edge / each / 2, edge / each * 3 / 2);
     assert!(charge(under) < edge && charge(over) > edge, "{each}");
