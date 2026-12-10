@@ -343,14 +343,14 @@ pub(crate) fn run_words(
     env: &[(String, String)],
     executable: &str,
 ) -> Vec<String> {
-    cased_words(unit, limit_s, env, executable, OWNER_CASE)
+    cased_words(unit, limit_s, (env, &[]), executable, OWNER_CASE)
 }
 
 /// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
 pub(crate) fn cased_words(
     unit: &str,
     limit_s: u64,
-    env: &[(String, String)],
+    (env, unset): (&[(String, String)], &[String]),
     executable: &str,
     case: &str,
 ) -> Vec<String> {
@@ -365,6 +365,8 @@ pub(crate) fn cased_words(
         env.iter()
             .map(|(name, value)| format!("--setenv={name}={value}")),
     );
+    let unset = unset.iter();
+    words.extend(unset.map(|name| format!("--property=UnsetEnvironment={name}")));
     words.push(executable.to_owned());
     let lane = [
         "--exact",

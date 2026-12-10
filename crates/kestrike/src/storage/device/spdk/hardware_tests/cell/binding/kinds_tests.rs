@@ -875,7 +875,8 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
         stated: hdd(),
     };
     assert_eq!(st1.passed(), [named(VOLUME, VOLUME_ID)]);
-    let words = super::super::super::units::cased_words("unit", 60, &passed, "/x", local.case());
+    let launch = (passed.as_slice(), [].as_slice());
+    let words = super::super::super::units::cased_words("unit", 60, launch, "/x", local.case());
     let exact = words.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(words[exact + 1], OWNER_CASE);
     assert!(words.contains(&format!("--setenv=KESTRIKE_CELL_SERIAL={LOCAL_SERIAL}")));

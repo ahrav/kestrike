@@ -5115,7 +5115,9 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
     let stop = "storage::device::spdk::hardware_tests::cell::commands::stop";
     let scratch = Scratch::new();
     for (row, case) in [super::units::OWNER_CASE, stop].into_iter().enumerate() {
-        let words = super::units::cased_words("unit", 1, &[], executable.to_str().unwrap(), case);
+        let launch = (&[][..], &[][..]);
+        let words =
+            super::units::cased_words("unit", 1, launch, executable.to_str().unwrap(), case);
         let named = executable.display().to_string();
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
@@ -10109,6 +10111,99 @@ fn a_kind_s_variables_replace_no_launch_data_of_start_in_the_unit_s_environment(
     }
 }
 
+#[test]
+fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    use super::commands::submit_bound;
+    const UNSET: &str = "--property=UnsetEnvironment=";
+    const WITHHELD: [&str; 3] = [
+        "KESTRIKE_CELL_EVENT",
+        "KESTRIKE_CELL_PEER_OPEN",
+        "KESTRIKE_CELL_PEER_LEDGER",
+    ];
+    let _quiet = super::binding::spawn_quiet();
+    let allowance = (!super::device::no_iommu_allowed()).then_some("KESTRIKE_ALLOW_NO_IOMMU");
+    let launched = |change: &dyn Fn(&mut HashMap<String, OsString>)| {
+        let bound = Bound::on("nvme");
+        let (base, binding) = admitted_on(&bound);
+        let starter = vars(&bound.state).into_iter();
+        let mut vars: HashMap<_, _> = starter.map(|(name, value)| (name, value.into())).collect();
+        change(&mut vars);
+        let var = |name: &str| vars.get(name).cloned();
+        let seams = Seams {
+            passed: &PAIRED,
+            case: Some(PAIRED_CASE),
+            ..Seams::default()
+        };
+        let binder = Told(bound.binder(), Ok(None), Steps::default(), seams);
+        let launch = || Ok(());
+        let mut units = Recording::new(&launch);
+        let digest = loaded_digest();
+        let given = (&base, 1, EXECUTABLE, digest.as_str());
+        let now = std::cell::Cell::new(0);
+        let unopened = submit_bound(&var, &binder, given, &binding, &mut units, &|| {
+            stepped(&now)
+        });
+        assert!(
+            unopened.is_err(),
+            "the wait ends with an absent open record"
+        );
+        options(&units)
+    };
+    let read = |ahead: &[String], unset: &[&str], row: &str| {
+        let mut named: Vec<_> = (ahead.iter())
+            .filter_map(|word| word.strip_prefix(UNSET))
+            .collect();
+        named.sort_unstable();
+        let owned = unset.iter().copied().chain(WITHHELD).chain(allowance);
+        let mut owned: Vec<_> = owned.collect();
+        owned.sort_unstable();
+        assert_eq!(
+            named, owned,
+            "{row}: one property for each name that start owns and leaves unset: {ahead:?}"
+        );
+        let set = |name: &str| {
+            let set = format!("--setenv={name}=");
+            ahead.iter().any(|word| word.starts_with(&set))
+        };
+        let both: Vec<_> = named.iter().filter(|name| set(name)).collect();
+        assert!(both.is_empty(), "{row}: {both:?} unset and set: {ahead:?}");
+        for (name, value) in PAIRED {
+            let kind = format!("--setenv={name}={value}");
+            let stands = ahead.iter().filter(|word| **word == kind).count();
+            assert_eq!(stands, 1, "{row}: {kind}: {ahead:?}");
+        }
+    };
+    let whole = |ahead: &[String], word: &str| ahead.iter().filter(|given| *given == word).count();
+
+    let ahead = launched(&|_| ());
+    read(
+        &ahead,
+        &["KESTRIKE_CELL_KEYS"],
+        "the key count left to its default",
+    );
+
+    let ahead = launched(&|vars| {
+        vars.insert("KESTRIKE_CELL_KEYS".to_owned(), "7".into());
+        vars.remove("KESTRIKE_CELL_SEED").unwrap();
+    });
+    read(&ahead, &["KESTRIKE_CELL_SEED"], "a key count and no seed");
+    assert_eq!(
+        whole(&ahead, "--setenv=KESTRIKE_CELL_KEYS=7"),
+        1,
+        "{ahead:?}"
+    );
+
+    let ahead = launched(&|vars| {
+        let seed = OsString::from_vec(vec![0xff]);
+        vars.insert("KESTRIKE_CELL_SEED".to_owned(), seed).unwrap();
+    });
+    let unset = ["KESTRIKE_CELL_KEYS", "KESTRIKE_CELL_SEED"];
+    read(&ahead, &unset, "a seed that is no UTF-8 text");
+}
+
 fn options(units: &Recording<'_>) -> Vec<String> {
     lane(&units.ran, PAIRED_CASE)
 }
@@ -10249,8 +10344,11 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
         let named = count("--setenv=KESTRIKE_ALLOW_NO_IOMMU=");
         assert_eq!(named, entries, "{allowed:?}: {words:?}");
         assert_eq!(count("--unit="), 1, "{allowed:?}: {words:?}");
+        let unset = "--property=UnsetEnvironment=KESTRIKE_ALLOW_NO_IOMMU";
+        let unset = words.iter().filter(|word| **word == unset);
+        assert_eq!(unset.count(), 1 - entries, "{allowed:?}: {words:?}");
         let stated = words.iter().filter(|word| word.contains("ALLOW_NO_IOMMU"));
-        assert_eq!(stated.count(), entries, "{allowed:?}: {words:?}");
+        assert_eq!(stated.count(), 1, "{allowed:?}: {words:?}");
         assert!(ended.success(), "{allowed:?}: {ended}");
     }
 }

@@ -281,12 +281,17 @@ pub(crate) fn unit_env(var: Var<'_>, ordinal: u64, workload_sha256: &str) -> Vec
     env
 }
 
+fn owned_names() -> impl Iterator<Item = String> {
+    let cell = PASSED.iter().chain(&WITHHELD).chain([&ORDINAL, &CHOSEN]);
+    cell.map(|short| Reader::name(short))
+        .chain([NO_IOMMU.to_owned()])
+}
+
 pub(crate) fn kind_env(passed: Vec<(String, String)>) -> Vec<(String, String)> {
     let owned = |name: &str| {
         // The service manager splits an assignment at its first `=`.
         let key = name.split('=').next().unwrap_or(name);
-        let mut cell = PASSED.iter().chain(&WITHHELD).chain([&ORDINAL, &CHOSEN]);
-        key == NO_IOMMU || cell.any(|short| Reader::name(short) == key)
+        owned_names().any(|held| held == key)
     };
     passed
         .into_iter()
@@ -1858,8 +1863,12 @@ pub(crate) fn submitted(
     if no_iommu_allowed() {
         env.push((NO_IOMMU.to_owned(), "1".to_owned()));
     }
+    let unset: Vec<String> = owned_names()
+        .filter(|name| env.iter().all(|(set, _)| set != name))
+        .collect();
     let unit = unit_name(base, ordinal);
-    let words = cased_words(&unit, base.limit_s, &env, executable, binder.case());
+    let launch = (env.as_slice(), unset.as_slice());
+    let words = cased_words(&unit, base.limit_s, launch, executable, binder.case());
     let ran = units.run(&words);
     let opened = (ran.as_ref())
         .map_err(ToString::to_string)

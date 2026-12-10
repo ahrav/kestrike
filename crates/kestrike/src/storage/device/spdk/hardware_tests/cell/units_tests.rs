@@ -2378,10 +2378,26 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
     let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
     let executable = "/opt/kestrike-test";
     let words = run_words("made-run-1-4-1", 60, &env, executable);
-    let ebs = cased_words("made-run-1-4-1", 60, &env, executable, OWNER_CASE);
+    let ebs = cased_words("made-run-1-4-1", 60, (&env, &[]), executable, OWNER_CASE);
     assert_eq!(words, ebs);
+    let unset = ["KESTRIKE_CELL_KEYS", "KESTRIKE_CELL_EVENT"].map(str::to_owned);
+    let mut unsetting = cased_words("made-run-1-4-1", 60, (&env, &unset), executable, OWNER_CASE);
+    let at = unsetting
+        .iter()
+        .position(|word| word == executable)
+        .unwrap();
+    let properties: Vec<String> = unsetting.drain(at - 2..at).collect();
+    let named = [
+        "--property=UnsetEnvironment=KESTRIKE_CELL_KEYS",
+        "--property=UnsetEnvironment=KESTRIKE_CELL_EVENT",
+    ];
+    assert_eq!(
+        properties, named,
+        "one property a name, ahead of the executable"
+    );
+    assert_eq!(unsetting, words, "the other words stand as without them");
     let case = "storage::device::spdk::hardware_tests::cell::binding::kinds::owner";
-    let mut other = cased_words("made-run-1-4-1", 60, &env, executable, case);
+    let mut other = cased_words("made-run-1-4-1", 60, (&env, &[]), executable, case);
     let exact = other.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(other[exact + 1], case);
     assert_eq!(
