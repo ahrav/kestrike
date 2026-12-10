@@ -1,15 +1,17 @@
 //! A lookup follows every direct declaration, so one test id can reach the same file twice.
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::ownership::{self, PathError};
 use crate::paths::pure;
 use crate::text::Text;
 
-use super::declarations::{Declaration, declarations};
+use super::declarations::{Declaration, Scan, declarations};
 use super::roots::{crate_roots, read_source};
 
 /// The root distinguishes scopes from a package's library and binary even when their text agrees.
@@ -102,7 +104,7 @@ pub(super) fn select_packages(
 
 const DEPTH_LIMIT: usize = 128;
 
-enum Input {
+pub(crate) enum Input {
     Body(String, PathBuf, PathBuf),
     Override(PathBuf),
     Conventional { flat: PathBuf, directory: PathBuf },
@@ -132,6 +134,15 @@ enum Input {
 /// yields no scopes before selector validation. Discovery faults other than the absences
 /// and denials above, and faults checking or reading a root or module file, report their path.
 pub fn module_scopes(top: &Path, test: &str, crate_name: &OsStr) -> Result<Vec<Scope>, PathError> {
+    scopes_with(top, test, crate_name, &mut Declared::default())
+}
+
+pub(super) fn scopes_with(
+    top: &Path,
+    test: &str,
+    crate_name: &OsStr,
+    declared: &mut Declared,
+) -> Result<Vec<Scope>, PathError> {
     let mut names: Vec<_> = test.split("::").collect();
     names.pop();
     let mut scopes = Vec::new();
@@ -139,7 +150,7 @@ pub fn module_scopes(top: &Path, test: &str, crate_name: &OsStr) -> Result<Vec<S
         let source = package.join("src");
         for (root, body) in crate_roots(&package)? {
             let first = Input::Body(body, source.clone(), source.join(root));
-            for text in walk(first, &names)? {
+            for text in walk(first, &names, declared)? {
                 scopes.push(Scope {
                     crate_name: package
                         .file_name()
@@ -163,7 +174,57 @@ fn child_path(base: &Path, child: &str) -> PathBuf {
     }
 }
 
-fn walk(first: Input, names: &[&str]) -> Result<Vec<String>, PathError> {
+/// One declaration in a form that holds for every directory its scope text is read under.
+enum Child {
+    Unknown,
+    File(Option<String>),
+    Inline(String, Option<String>),
+}
+
+struct Scanned {
+    scan: Scan,
+    names: HashMap<String, Rc<[Child]>>,
+}
+
+/// The declarations of each name in each scope text, read once: a text's masked code and inline
+/// modules on its first lookup, and a name's declarations in it on that name's first lookup. An
+/// entry depends on the text and the name alone, so one value serves every walk of a caller.
+#[derive(Default)]
+pub(crate) struct Declared(HashMap<String, Scanned>);
+
+impl Declared {
+    fn children(&mut self, body: &str, name: &str) -> Rc<[Child]> {
+        if !self.0.contains_key(body) {
+            let scanned = Scanned {
+                scan: Scan::new(body),
+                names: HashMap::new(),
+            };
+            self.0.insert(body.to_owned(), scanned);
+        }
+        let scanned = self.0.get_mut(body).expect("the text was just inserted");
+        if let Some(children) = scanned.names.get(name) {
+            return Rc::clone(children);
+        }
+        let children: Rc<[Child]> = declarations(body, &scanned.scan, name)
+            .into_iter()
+            .map(|declaration| match declaration {
+                Declaration::Unknown => Child::Unknown,
+                Declaration::File(path) => Child::File(path.map(str::to_owned)),
+                Declaration::Inline(text, path) => {
+                    Child::Inline(text.to_owned(), path.map(str::to_owned))
+                }
+            })
+            .collect();
+        scanned.names.insert(name.to_owned(), Rc::clone(&children));
+        children
+    }
+}
+
+pub(crate) fn walk(
+    first: Input,
+    names: &[&str],
+    declared: &mut Declared,
+) -> Result<Vec<String>, PathError> {
     let total = names.len();
     let mut pending = vec![(first, names)];
     let mut found = Vec::new();
@@ -213,18 +274,18 @@ fn walk(first: Input, names: &[&str]) -> Result<Vec<String>, PathError> {
             continue;
         };
         // Reading each queued file on pop puts its descendants ahead of the next sibling's fault.
-        for decl in declarations(&body, name).into_iter().rev() {
+        for decl in declared.children(&body, name).iter().rev() {
             let child = match decl {
-                Declaration::Unknown => Input::Unknown,
-                Declaration::Inline(text, path) => {
-                    let dir = path.map_or_else(
+                Child::Unknown => Input::Unknown,
+                Child::Inline(text, path) => {
+                    let dir = path.as_deref().map_or_else(
                         || child_path(&directory, name),
                         |p| child_path(&attr_dir, p),
                     );
-                    Input::Body(text.to_owned(), dir, source.clone())
+                    Input::Body(text.clone(), dir, source.clone())
                 }
-                Declaration::File(Some(p)) => Input::Override(child_path(&attr_dir, p)),
-                Declaration::File(None) => Input::Conventional {
+                Child::File(Some(p)) => Input::Override(child_path(&attr_dir, p)),
+                Child::File(None) => Input::Conventional {
                     flat: child_path(&directory, &format!("{name}.rs")),
                     directory: child_path(&directory, name),
                 },

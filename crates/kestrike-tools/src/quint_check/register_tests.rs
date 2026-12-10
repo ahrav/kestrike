@@ -1,4 +1,6 @@
-//! Register cases against the rows recorded from the script.
+//! Register cases against the rows recorded from the script. The document holds the blob
+//! of `quint/register_check.py`, `44932870de8a3c32aa4ccc94b0ba27f7485dcf21`, which the tests compare
+//! with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::*;

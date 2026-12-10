@@ -5,7 +5,7 @@
 
 mod admit_base;
 mod cancelled;
-mod chaos_checks;
+pub(crate) mod chaos_checks;
 mod exits;
 pub(crate) mod file_size;
 mod functions;

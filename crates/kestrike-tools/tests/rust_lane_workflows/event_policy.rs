@@ -134,7 +134,7 @@ const FORK: &str = "github.event_name == 'pull_request' && \
 const OWN_REPOSITORY: &str = "github.event_name != 'pull_request' || \
                               github.event.pull_request.head.repo.full_name == github.repository";
 
-const GATE: &str = "python3 scripts/verify-receipts.py gate --event \"$GITHUB_EVENT_NAME\" \
+const GATE: &str = "bash scripts/tool.sh verify-receipts gate --event \"$GITHUB_EVENT_NAME\" \
                     --action \"$EVENT_ACTION\"";
 
 fn fork_refusal(gate: &str) -> Result<(), String> {
@@ -285,7 +285,7 @@ fn a_conjunct_appended_to_the_refusal_s_or_the_verifier_s_condition_is_refused()
 fn a_line_that_starts_with_a_hash_inside_a_folded_command_is_read_as_the_command_s_text() {
     let jobs = workflow_jobs(&read(WORKFLOW));
     let gate = jobs.get("rust-gate");
-    let command = "          python3 scripts/verify-receipts.py gate\n";
+    let command = "          bash scripts/tool.sh verify-receipts gate\n";
     let disabled = planted(gate, command, &format!("          # disabled\n{command}"));
     let read = steps(&disabled).expect("the planted job reads");
     let verifier = read
@@ -295,7 +295,7 @@ fn a_line_that_starts_with_a_hash_inside_a_folded_command_is_read_as_the_command
     assert!(
         verifier
             .get("run")
-            .starts_with("# disabled python3 scripts/verify-receipts.py gate "),
+            .starts_with("# disabled bash scripts/tool.sh verify-receipts gate "),
         "{:?}",
         verifier.get("run")
     );
@@ -341,16 +341,16 @@ fn a_folded_command_broken_by_an_empty_or_a_deeper_line_is_read_with_its_line_fe
 fn a_verifier_step_whose_command_is_not_the_gate_alone_is_refused() {
     let jobs = workflow_jobs(&read(WORKFLOW));
     let gate = jobs.get("rust-gate");
-    let command = "          python3 scripts/verify-receipts.py gate\n";
+    let command = "          bash scripts/tool.sh verify-receipts gate\n";
     let last = "          --action \"$EVENT_ACTION\"\n";
     for (from, to) in [
         (
             command,
-            "          echo python3 scripts/verify-receipts.py gate\n".to_owned(),
+            "          echo bash scripts/tool.sh verify-receipts gate\n".to_owned(),
         ),
         (
             command,
-            "          : python3 scripts/verify-receipts.py gate\n".to_owned(),
+            "          : bash scripts/tool.sh verify-receipts gate\n".to_owned(),
         ),
         (command, format!("          # disabled\n{command}")),
         (command, format!("{command}\n")),
@@ -838,7 +838,7 @@ fn nightly_verus_preserves_proof_deadlines_and_evidence() {
         "Verus toolchain and proof deadlines"
     );
     assert_in(
-        "python3 scripts/verify-receipts.py credit --job verus",
+        "bash scripts/tool.sh verify-receipts credit --job verus",
         body,
     );
     assert_in("--receipt evidence/receipt.json --evidence evidence", body);
@@ -848,51 +848,73 @@ fn nightly_verus_preserves_proof_deadlines_and_evidence() {
     assert_not_in("continue-on-error", body);
 }
 
-/// The program prints one JSON object. Its member `events` holds, for each event of the verifier's
-/// `EVENT_HEAVY`, the jobs `selected_jobs` gives and the keys of `lane_domains` over the declared
-/// inventory. Its member `loom` holds the inventory's Loom modules.
-#[cfg(target_os = "linux")]
-const AGGREGATE_LANES: &str = r#"import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("verify_receipts", "scripts/verify-receipts.py")
-verify = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(verify)
-select = verify.load_select_tests()
-inventory = select.load_inventory(select.INVENTORY)
-events = {
-    event: {
-        "selected": sorted(verify.selected_jobs(event)),
-        "lanes": [[job, module] for job, module in verify.lane_domains(event, inventory)],
-    }
-    for event in verify.EVENT_HEAVY
-}
-json.dump({"events": events, "loom": sorted(inventory["loom"])}, sys.stdout)
-"#;
-
-/// The test process caches the output of [`AGGREGATE_LANES`] after one start of the host's `python3`
-/// in the checkout's top.
+/// `aggregate` is one JSON object of the verifier's lanes, built once for the test process from the
+/// tool's library on the checkout. Its member `events` holds, for each event of [`EVENTS`], the
+/// jobs the gate expects to succeed as `selected` and the keys of `lane_domains` over the declared
+/// inventory as `lanes`. Its member `loom` holds the inventory's Loom modules.
 #[cfg(target_os = "linux")]
 fn aggregate() -> &'static Value {
     use std::sync::OnceLock;
-    use std::time::Duration;
 
-    use crate::pre_push_checks::push::{top, which};
-    use crate::rust_lane::Lane;
+    use kestrike_tools::selector;
+    use kestrike_tools::verify_receipts::{declared_lanes, lane_domains, read_json};
 
-    static PRINTED: OnceLock<Value> = OnceLock::new();
-    PRINTED.get_or_init(|| {
-        let lane = Lane::new();
-        let mut command = lane.command(which("python3"));
-        command
-            .args(["-I", "-B", "-c", AGGREGATE_LANES])
-            .current_dir(top());
-        let printed = lane.run_within(command, Duration::from_secs(60));
-        assert_eq!(printed.code, Some(0), "{}", printed.stderr);
-        json::parse_unique(&printed.stdout).unwrap_or_else(|error| {
-            panic!(
-                "the verifier's lanes are JSON: {error:?}: {}",
-                printed.stdout
-            )
-        })
+    use crate::pre_push_checks::push::top;
+
+    static LANES: OnceLock<Value> = OnceLock::new();
+    LANES.get_or_init(|| {
+        let top = top();
+        let inventory = top.join(selector::INVENTORY);
+        let committed = read_json(&inventory).expect("the committed inventory reads");
+        let qualified: Vec<_> = declared_lanes(&committed, true)
+            .expect("the inventory declares its qualified lanes")
+            .into_iter()
+            .cloned()
+            .collect();
+        let declared = selector::load_inventory(
+            &inventory,
+            &top.join(selector::REGISTRY),
+            &top.join(selector::CATALOG),
+        )
+        .expect("the declared inventory loads");
+        let succeeds = Value::String("success".into());
+        let mut events = Object::new();
+        for event in EVENTS {
+            let (expected, _) = expected_results(event);
+            let selected = expected
+                .iter()
+                .filter(|(_, result)| *result == succeeds)
+                .map(|(job, _)| Value::String(job.clone()))
+                .collect();
+            let lanes = lane_domains(event, top, &qualified, &declared)
+                .unwrap_or_else(|fault| panic!("{event}: {fault}"))
+                .into_keys()
+                .map(|(job, module)| {
+                    Value::Array(vec![
+                        Value::String(job),
+                        module.map_or(Value::Null, Value::String),
+                    ])
+                })
+                .collect();
+            let mut row = Object::new();
+            row.insert("selected", Value::Array(selected));
+            row.insert("lanes", Value::Array(lanes));
+            events.insert(event, Value::Object(row));
+        }
+        let Some(Value::Object(loom)) = (match &declared {
+            Value::Object(inventory) => inventory.get("loom"),
+            _ => None,
+        }) else {
+            panic!("the declared inventory holds its Loom modules");
+        };
+        let modules = loom
+            .iter()
+            .map(|(module, _)| Value::String(module.clone()))
+            .collect();
+        let mut whole = Object::new();
+        whole.insert("events", Value::Object(events));
+        whole.insert("loom", Value::Array(modules));
+        Value::Object(whole)
     })
 }
 
@@ -967,7 +989,7 @@ fn lanes_agree(workflow: &str, aggregate: &Value) -> Result<(), String> {
         let mut selected = BTreeSet::new();
         for job in texts(row.get("selected"), "selected")? {
             let body = jobs.get(job);
-            let credit = format!("verify-receipts.py credit --job {job}");
+            let credit = format!("verify-receipts credit --job {job}");
             if job != "barriers" && !body.contains(&credit) {
                 continue;
             }
@@ -1021,7 +1043,7 @@ fn a_lane_that_the_workflow_or_the_aggregate_holds_alone_is_refused() {
     let credited = planted(
         &workflow,
         "\n  rust-format:\n",
-        "\n  rust-format:\n    # verify-receipts.py credit --job rust-format\n",
+        "\n  rust-format:\n    # verify-receipts credit --job rust-format\n",
     );
     assert_eq!(
         lanes_agree(&credited, aggregate()),
@@ -1033,8 +1055,8 @@ fn a_lane_that_the_workflow_or_the_aggregate_holds_alone_is_refused() {
     );
     let uncredited = planted(
         &workflow,
-        "verify-receipts.py credit --job miri ",
-        "verify-receipts.py judge --job miri ",
+        "verify-receipts credit --job miri ",
+        "verify-receipts judge --job miri ",
     );
     assert_eq!(
         lanes_agree(&uncredited, aggregate()),

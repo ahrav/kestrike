@@ -1,0 +1,3938 @@
+{
+  "family": "read",
+  "recorded": {
+    "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+    "python": "3.9.25",
+    "blobs": {
+      "quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0",
+      "quint/read_check.py": "5d8a4a25528fc645e8467265ff6374f77348872e",
+      "quint/read.qnt": "59a845eba40802c4da1e18edd17d66f4f313a918"
+    }
+  },
+  "quint": "#!/bin/sh\nset -eu\nif [ \"$1\" = --version ]; then\n    printf '%s\n' 0.33.0\n    exit 0\nfi\nfor word do printf 'arg=%s\n' \"$word\"; done\nprobe=\"${0%/*}/logs/${PWD##*/}\"\ncat \"$probe.log\" >&2\nread -r code < \"$probe.exit\"\nexit \"$code\"\n",
+  "git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) printf \"%s\\n\" 7592e8ab22ec6810fe3fce64e2ad1d23224842c1;;\nstatus) :;;\n*) exit 99;;\nesac\n",
+  "names": [
+    "read-typecheck",
+    "read-safety",
+    "read-reach-witnessComplete",
+    "read-reach-witnessAheadFirst",
+    "read-reach-witnessKeptIssued",
+    "read-reach-witnessMerged",
+    "read-reach-witnessExhausted",
+    "read-reach-witnessStaleGrant",
+    "read-reach-witnessStaleCancel",
+    "read-reach-witnessCancelledTwoOut",
+    "read-reach-witnessDrainedAfterCancel",
+    "read-reach-witnessCurrentFailed",
+    "read-reach-witnessAheadFailed",
+    "read-reach-witnessFailedAheadWaits",
+    "read-run-complete",
+    "read-run-complete-reached",
+    "read-run-ahead-first",
+    "read-run-ahead-first-reached",
+    "read-run-cancel-two-out",
+    "read-run-cancel-two-out-reached",
+    "read-run-failed-ahead",
+    "read-run-failed-ahead-reached",
+    "read-mutant-HeldBound-third-command",
+    "read-mutant-HeldBound-kept-grant-early",
+    "read-mutant-OneDone-second-done",
+    "read-mutant-OneDone-chunk-after-done",
+    "read-mutant-ChunksVerified-ahead-before-current",
+    "read-mutant-ChunksVerified-failed-command",
+    "read-deep-safety",
+    "read-deep-reach-witnessHeldFull",
+    "read-deep-reach-witnessCancelledFull",
+    "read-deep-reach-witnessHandedFull",
+    "read-deep-reach-witnessComplete",
+    "read-deep-run-complete",
+    "read-deep-run-complete-reached",
+    "read-deep-run-handed-full",
+    "read-deep-run-handed-full-reached",
+    "read-deep-run-cancel-full",
+    "read-deep-run-cancel-full-reached",
+    "read-deep-run-failed-ahead",
+    "read-deep-run-failed-ahead-reached",
+    "read-deep-run-kept-failed-ahead",
+    "read-deep-run-kept-failed-ahead-reached",
+    "read-deep-mutant-HeldBound-ninth-command"
+  ],
+  "logs": {
+    "read-typecheck": [
+      0,
+      ""
+    ],
+    "read-safety": [
+      0,
+      "Model checking completed. No error has been found.\n9323 states generated, 862 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n"
+    ],
+    "read-reach-witnessComplete": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n2589 states generated, 424 distinct states found, 226 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n"
+    ],
+    "read-reach-witnessAheadFirst": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n1514 states generated, 310 distinct states found, 194 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n"
+    ],
+    "read-reach-witnessKeptIssued": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n558 states generated, 136 distinct states found, 87 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n"
+    ],
+    "read-reach-witnessMerged": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n804 states generated, 139 distinct states found, 77 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n"
+    ],
+    "read-reach-witnessExhausted": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n1303 states generated, 257 distinct states found, 156 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n"
+    ],
+    "read-reach-witnessStaleGrant": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n125 states generated, 50 distinct states found, 26 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n"
+    ],
+    "read-reach-witnessStaleCancel": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n120 states generated, 55 distinct states found, 32 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n"
+    ],
+    "read-reach-witnessCancelledTwoOut": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n405 states generated, 82 distinct states found, 40 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n"
+    ],
+    "read-reach-witnessDrainedAfterCancel": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n990 states generated, 224 distinct states found, 146 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n"
+    ],
+    "read-reach-witnessCurrentFailed": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n23 states generated, 18 distinct states found, 1 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n"
+    ],
+    "read-reach-witnessAheadFailed": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n1331 states generated, 280 distinct states found, 176 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n"
+    ],
+    "read-reach-witnessFailedAheadWaits": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n447 states generated, 113 distinct states found, 71 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n"
+    ],
+    "read-run-complete": [
+      0,
+      "Model checking completed. No error has been found.\n7 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 7.\n[ok] No violation found.\n"
+    ],
+    "read-run-complete-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n7 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "read-run-ahead-first": [
+      0,
+      "Model checking completed. No error has been found.\n7 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 7.\n[ok] No violation found.\n"
+    ],
+    "read-run-ahead-first-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n7 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "read-run-cancel-two-out": [
+      0,
+      "Model checking completed. No error has been found.\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[ok] No violation found.\n"
+    ],
+    "read-run-cancel-two-out-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "read-run-failed-ahead": [
+      0,
+      "Model checking completed. No error has been found.\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[ok] No violation found.\n"
+    ],
+    "read-run-failed-ahead-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+    ],
+    "read-mutant-HeldBound-third-command": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n"
+    ],
+    "read-mutant-HeldBound-kept-grant-early": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+    ],
+    "read-mutant-OneDone-second-done": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+    ],
+    "read-mutant-OneDone-chunk-after-done": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+    ],
+    "read-mutant-ChunksVerified-ahead-before-current": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n"
+    ],
+    "read-mutant-ChunksVerified-failed-command": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n3 states generated, 3 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 3.\n[violation] Found an issue.\n"
+    ],
+    "read-deep-safety": [
+      0,
+      "Model checking completed. No error has been found.\n33101269 states generated, 1057240 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 19.\n[ok] No violation found.\n"
+    ],
+    "read-deep-reach-witnessHeldFull": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\n49108 states generated, 3651 distinct states found, 2426 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n"
+    ],
+    "read-deep-reach-witnessCancelledFull": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\n6884 states generated, 1193 distinct states found, 1028 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n"
+    ],
+    "read-deep-reach-witnessHandedFull": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\nState 15: observed\nState 16: observed\nState 17: observed\n13495998 states generated, 524546 distinct states found, 205409 states left on queue.\nThe depth of the complete state graph search is 17.\n[violation] Found an issue.\n"
+    ],
+    "read-deep-reach-witnessComplete": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\nState 15: observed\nState 16: observed\nState 17: observed\nState 18: observed\nState 19: observed\n28796266 states generated, 954350 distinct states found, 265039 states left on queue.\nThe depth of the complete state graph search is 19.\n[violation] Found an issue.\n"
+    ],
+    "read-deep-run-complete": [
+      0,
+      "Model checking completed. No error has been found.\n19 states generated, 19 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 19.\n[ok] No violation found.\n"
+    ],
+    "read-deep-run-complete-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\nState 15: observed\nState 16: observed\nState 17: observed\nState 18: observed\nState 19: observed\n19 states generated, 19 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 19.\n[violation] Found an issue.\n"
+    ],
+    "read-deep-run-handed-full": [
+      0,
+      "Model checking completed. No error has been found.\n18 states generated, 18 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 18.\n[ok] No violation found.\n"
+    ],
+    "read-deep-run-handed-full-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\nState 15: observed\nState 16: observed\nState 17: observed\nState 18: observed\n18 states generated, 18 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 18.\n[violation] Found an issue.\n"
+    ],
+    "read-deep-run-cancel-full": [
+      0,
+      "Model checking completed. No error has been found.\n18 states generated, 18 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 18.\n[ok] No violation found.\n"
+    ],
+    "read-deep-run-cancel-full-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\nState 15: observed\nState 16: observed\nState 17: observed\nState 18: observed\n18 states generated, 18 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 18.\n[violation] Found an issue.\n"
+    ],
+    "read-deep-run-failed-ahead": [
+      0,
+      "Model checking completed. No error has been found.\n14 states generated, 14 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 14.\n[ok] No violation found.\n"
+    ],
+    "read-deep-run-failed-ahead-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\n14 states generated, 14 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 14.\n[violation] Found an issue.\n"
+    ],
+    "read-deep-run-kept-failed-ahead": [
+      0,
+      "Model checking completed. No error has been found.\n13 states generated, 13 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 13.\n[ok] No violation found.\n"
+    ],
+    "read-deep-run-kept-failed-ahead-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\n13 states generated, 13 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 13.\n[violation] Found an issue.\n"
+    ],
+    "read-deep-mutant-HeldBound-ninth-command": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\n10 states generated, 10 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n"
+    ]
+  },
+  "rows": [
+    {
+      "id": "run-read-typecheck",
+      "names": [
+        "read-typecheck"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-typecheck\nPASS read-typecheck\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-typecheck",
+            "command": [
+              "typecheck",
+              "read.qnt"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": null,
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-typecheck/": "",
+        "read-typecheck/case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88",
+        "read-typecheck/quint.log": "arg=typecheck\narg=read.qnt\n",
+        "read-typecheck/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-typecheck/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-safety",
+      "names": [
+        "read-safety"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-safety\nPASS read-safety\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-safety",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-safety/tlc.json",
+              "--invariant",
+              "safety"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              9323,
+              862,
+              0
+            ],
+            "depth": 11,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-safety/": "",
+        "read-safety/case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88",
+        "read-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n9323 states generated, 862 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n",
+        "read-safety/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-safety/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-reach-witnessComplete",
+      "names": [
+        "read-reach-witnessComplete"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessComplete\nPASS read-reach-witnessComplete\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-reach-witnessComplete",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-reach-witnessComplete/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              2589,
+              424,
+              226
+            ],
+            "depth": 10,
+            "trace": 7,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "5f0a65cbd675c35785d46fe8be7b8faadc910d34b5fde75905b5dae7434f6a45"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessComplete/": "",
+        "read-reach-witnessComplete/case.qnt": "5f0a65cbd675c35785d46fe8be7b8faadc910d34b5fde75905b5dae7434f6a45",
+        "read-reach-witnessComplete/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessComplete/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n2589 states generated, 424 distinct states found, 226 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n",
+        "read-reach-witnessComplete/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessComplete/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-reach-witnessAheadFirst",
+      "names": [
+        "read-reach-witnessAheadFirst"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessAheadFirst\nPASS read-reach-witnessAheadFirst\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-reach-witnessAheadFirst",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-reach-witnessAheadFirst/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              1514,
+              310,
+              194
+            ],
+            "depth": 9,
+            "trace": 7,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "369d11053b381dcd674952aa792297072e1dc80f0f758e55f99b22ba004577e7"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessAheadFirst/": "",
+        "read-reach-witnessAheadFirst/case.qnt": "369d11053b381dcd674952aa792297072e1dc80f0f758e55f99b22ba004577e7",
+        "read-reach-witnessAheadFirst/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessAheadFirst/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n1514 states generated, 310 distinct states found, 194 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n",
+        "read-reach-witnessAheadFirst/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessAheadFirst/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-reach-witnessKeptIssued",
+      "names": [
+        "read-reach-witnessKeptIssued"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessKeptIssued\nPASS read-reach-witnessKeptIssued\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-reach-witnessKeptIssued",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-reach-witnessKeptIssued/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              558,
+              136,
+              87
+            ],
+            "depth": 9,
+            "trace": 5,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "4f5ff855cc6465ff56e0b7c8d6679e86d48d2f38cf3ea629bb172f52d85c3640"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessKeptIssued/": "",
+        "read-reach-witnessKeptIssued/case.qnt": "4f5ff855cc6465ff56e0b7c8d6679e86d48d2f38cf3ea629bb172f52d85c3640",
+        "read-reach-witnessKeptIssued/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessKeptIssued/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n558 states generated, 136 distinct states found, 87 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n",
+        "read-reach-witnessKeptIssued/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessKeptIssued/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-reach-witnessMerged",
+      "names": [
+        "read-reach-witnessMerged"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessMerged\nPASS read-reach-witnessMerged\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-reach-witnessMerged",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-reach-witnessMerged/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              804,
+              139,
+              77
+            ],
+            "depth": 8,
+            "trace": 5,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "60407dd52c4beac48bd376713f692ca8086485efbf5e4ee06fe885e96242d247"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessMerged/": "",
+        "read-reach-witnessMerged/case.qnt": "60407dd52c4beac48bd376713f692ca8086485efbf5e4ee06fe885e96242d247",
+        "read-reach-witnessMerged/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessMerged/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n804 states generated, 139 distinct states found, 77 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n",
+        "read-reach-witnessMerged/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessMerged/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-reach-witnessExhausted",
+      "names": [
+        "read-reach-witnessExhausted"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessExhausted\nPASS read-reach-witnessExhausted\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-reach-witnessExhausted",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-reach-witnessExhausted/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              1303,
+              257,
+              156
+            ],
+            "depth": 9,
+            "trace": 6,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "71960806556e189b383864ad5a21f58f43a1b1b7419e59cab03bc92a5eeeab81"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessExhausted/": "",
+        "read-reach-witnessExhausted/case.qnt": "71960806556e189b383864ad5a21f58f43a1b1b7419e59cab03bc92a5eeeab81",
+        "read-reach-witnessExhausted/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessExhausted/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n1303 states generated, 257 distinct states found, 156 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n",
+        "read-reach-witnessExhausted/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessExhausted/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-reach-witnessStaleGrant",
+      "names": [
+        "read-reach-witnessStaleGrant"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessStaleGrant\nPASS read-reach-witnessStaleGrant\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-reach-witnessStaleGrant",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-reach-witnessStaleGrant/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              125,
+              50,
+              26
+            ],
+            "depth": 9,
+            "trace": 4,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "a030b3ea02936ac8937ef73dc8af99aadea7de7073870ba73e24605073d277a2"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessStaleGrant/": "",
+        "read-reach-witnessStaleGrant/case.qnt": "a030b3ea02936ac8937ef73dc8af99aadea7de7073870ba73e24605073d277a2",
+        "read-reach-witnessStaleGrant/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessStaleGrant/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n125 states generated, 50 distinct states found, 26 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n",
+        "read-reach-witnessStaleGrant/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessStaleGrant/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-reach-witnessStaleCancel",
+      "names": [
+        "read-reach-witnessStaleCancel"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessStaleCancel\nPASS read-reach-witnessStaleCancel\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-reach-witnessStaleCancel",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-reach-witnessStaleCancel/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              120,
+              55,
+              32
+            ],
+            "depth": 8,
+            "trace": 5,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "4f11a3793c9530e167f29debcfe363c27bff9fffd4606dd998d22e48e0b811b8"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessStaleCancel/": "",
+        "read-reach-witnessStaleCancel/case.qnt": "4f11a3793c9530e167f29debcfe363c27bff9fffd4606dd998d22e48e0b811b8",
+        "read-reach-witnessStaleCancel/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessStaleCancel/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n120 states generated, 55 distinct states found, 32 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n",
+        "read-reach-witnessStaleCancel/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessStaleCancel/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-reach-witnessCancelledTwoOut",
+      "names": [
+        "read-reach-witnessCancelledTwoOut"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessCancelledTwoOut\nPASS read-reach-witnessCancelledTwoOut\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-reach-witnessCancelledTwoOut",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-reach-witnessCancelledTwoOut/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              405,
+              82,
+              40
+            ],
+            "depth": 9,
+            "trace": 4,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "50c727010995665f9438594d56f98486a68f91b4cd037c06514fd353fb10e6e2"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessCancelledTwoOut/": "",
+        "read-reach-witnessCancelledTwoOut/case.qnt": "50c727010995665f9438594d56f98486a68f91b4cd037c06514fd353fb10e6e2",
+        "read-reach-witnessCancelledTwoOut/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessCancelledTwoOut/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n405 states generated, 82 distinct states found, 40 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n",
+        "read-reach-witnessCancelledTwoOut/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessCancelledTwoOut/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-reach-witnessDrainedAfterCancel",
+      "names": [
+        "read-reach-witnessDrainedAfterCancel"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessDrainedAfterCancel\nPASS read-reach-witnessDrainedAfterCancel\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-reach-witnessDrainedAfterCancel",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-reach-witnessDrainedAfterCancel/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              990,
+              224,
+              146
+            ],
+            "depth": 9,
+            "trace": 4,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "7ae75f2f869c54279ada24368fa63e03f9e8421638ca895026a1fa7d32329589"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessDrainedAfterCancel/": "",
+        "read-reach-witnessDrainedAfterCancel/case.qnt": "7ae75f2f869c54279ada24368fa63e03f9e8421638ca895026a1fa7d32329589",
+        "read-reach-witnessDrainedAfterCancel/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessDrainedAfterCancel/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n990 states generated, 224 distinct states found, 146 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n",
+        "read-reach-witnessDrainedAfterCancel/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessDrainedAfterCancel/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-reach-witnessCurrentFailed",
+      "names": [
+        "read-reach-witnessCurrentFailed"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessCurrentFailed\nPASS read-reach-witnessCurrentFailed\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-reach-witnessCurrentFailed",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-reach-witnessCurrentFailed/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              23,
+              18,
+              1
+            ],
+            "depth": 10,
+            "trace": 3,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "0eb2a9d265717665ecdb8ae30285b6490a96e16cbf38a4d8d5674a2b15b9e7aa"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessCurrentFailed/": "",
+        "read-reach-witnessCurrentFailed/case.qnt": "0eb2a9d265717665ecdb8ae30285b6490a96e16cbf38a4d8d5674a2b15b9e7aa",
+        "read-reach-witnessCurrentFailed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessCurrentFailed/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n23 states generated, 18 distinct states found, 1 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n",
+        "read-reach-witnessCurrentFailed/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessCurrentFailed/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-reach-witnessAheadFailed",
+      "names": [
+        "read-reach-witnessAheadFailed"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessAheadFailed\nPASS read-reach-witnessAheadFailed\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-reach-witnessAheadFailed",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-reach-witnessAheadFailed/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              1331,
+              280,
+              176
+            ],
+            "depth": 10,
+            "trace": 6,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "422686168c1a3974fa23177f8a18a5b2242f243a944fb604b9ac05579e0379e6"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessAheadFailed/": "",
+        "read-reach-witnessAheadFailed/case.qnt": "422686168c1a3974fa23177f8a18a5b2242f243a944fb604b9ac05579e0379e6",
+        "read-reach-witnessAheadFailed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessAheadFailed/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n1331 states generated, 280 distinct states found, 176 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n",
+        "read-reach-witnessAheadFailed/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessAheadFailed/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-reach-witnessFailedAheadWaits",
+      "names": [
+        "read-reach-witnessFailedAheadWaits"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessFailedAheadWaits\nPASS read-reach-witnessFailedAheadWaits\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-reach-witnessFailedAheadWaits",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-reach-witnessFailedAheadWaits/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              447,
+              113,
+              71
+            ],
+            "depth": 8,
+            "trace": 4,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "6fd0b7330feef14423d1c1f16e1ea9a63a8614c315787ff01642ed522c6dbdf2"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessFailedAheadWaits/": "",
+        "read-reach-witnessFailedAheadWaits/case.qnt": "6fd0b7330feef14423d1c1f16e1ea9a63a8614c315787ff01642ed522c6dbdf2",
+        "read-reach-witnessFailedAheadWaits/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessFailedAheadWaits/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n447 states generated, 113 distinct states found, 71 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n",
+        "read-reach-witnessFailedAheadWaits/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessFailedAheadWaits/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-run-complete",
+      "names": [
+        "read-run-complete"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-run-complete\nPASS read-run-complete\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-run-complete",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-run-complete/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "6",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              7,
+              7,
+              0
+            ],
+            "depth": 7,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "8c46d9a551110114aa94dc7a86a48162bb46e5d7a2fe7bcc362dde642ee7591f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-run-complete/": "",
+        "read-run-complete/case.qnt": "8c46d9a551110114aa94dc7a86a48162bb46e5d7a2fe7bcc362dde642ee7591f",
+        "read-run-complete/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-run-complete/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n7 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 7.\n[ok] No violation found.\n",
+        "read-run-complete/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-run-complete/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-run-complete-reached",
+      "names": [
+        "read-run-complete-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-run-complete-reached\nPASS read-run-complete-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-run-complete-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-run-complete-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "6",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              7,
+              7,
+              0
+            ],
+            "depth": 7,
+            "trace": 7,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "81a49c1513c494068e07e104a3712b98bb7cfa6c5327bdfd4281b01f2feb61d4"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-run-complete-reached/": "",
+        "read-run-complete-reached/case.qnt": "81a49c1513c494068e07e104a3712b98bb7cfa6c5327bdfd4281b01f2feb61d4",
+        "read-run-complete-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-run-complete-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n7 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "read-run-complete-reached/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-run-complete-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-run-ahead-first",
+      "names": [
+        "read-run-ahead-first"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-run-ahead-first\nPASS read-run-ahead-first\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-run-ahead-first",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-run-ahead-first/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "6",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              7,
+              7,
+              0
+            ],
+            "depth": 7,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "6b20fabdc5cf3cf37ef2266551162fe769dcb5100b1d459a088c97baab9230ad"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-run-ahead-first/": "",
+        "read-run-ahead-first/case.qnt": "6b20fabdc5cf3cf37ef2266551162fe769dcb5100b1d459a088c97baab9230ad",
+        "read-run-ahead-first/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-run-ahead-first/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n7 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 7.\n[ok] No violation found.\n",
+        "read-run-ahead-first/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-run-ahead-first/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-run-ahead-first-reached",
+      "names": [
+        "read-run-ahead-first-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-run-ahead-first-reached\nPASS read-run-ahead-first-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-run-ahead-first-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-run-ahead-first-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "6",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              7,
+              7,
+              0
+            ],
+            "depth": 7,
+            "trace": 7,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "977a090bb5c69aff4aa90c031d1e0521f774252922d1d3c33bf44dd41d4ef75c"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-run-ahead-first-reached/": "",
+        "read-run-ahead-first-reached/case.qnt": "977a090bb5c69aff4aa90c031d1e0521f774252922d1d3c33bf44dd41d4ef75c",
+        "read-run-ahead-first-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-run-ahead-first-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n7 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "read-run-ahead-first-reached/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-run-ahead-first-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-run-cancel-two-out",
+      "names": [
+        "read-run-cancel-two-out"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-run-cancel-two-out\nPASS read-run-cancel-two-out\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-run-cancel-two-out",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-run-cancel-two-out/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              6,
+              6,
+              0
+            ],
+            "depth": 6,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "d954cb4f3f7f92d38d7ae2c8535255894e794aa18f795384519016d222abaac6"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-run-cancel-two-out/": "",
+        "read-run-cancel-two-out/case.qnt": "d954cb4f3f7f92d38d7ae2c8535255894e794aa18f795384519016d222abaac6",
+        "read-run-cancel-two-out/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-run-cancel-two-out/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[ok] No violation found.\n",
+        "read-run-cancel-two-out/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-run-cancel-two-out/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-run-cancel-two-out-reached",
+      "names": [
+        "read-run-cancel-two-out-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-run-cancel-two-out-reached\nPASS read-run-cancel-two-out-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-run-cancel-two-out-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-run-cancel-two-out-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              6,
+              6,
+              0
+            ],
+            "depth": 6,
+            "trace": 6,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "ab299978d8c556e55dd6c2e4e945b4dfc91f5dc1c47b52af8d63f0a132448cee"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-run-cancel-two-out-reached/": "",
+        "read-run-cancel-two-out-reached/case.qnt": "ab299978d8c556e55dd6c2e4e945b4dfc91f5dc1c47b52af8d63f0a132448cee",
+        "read-run-cancel-two-out-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-run-cancel-two-out-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "read-run-cancel-two-out-reached/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-run-cancel-two-out-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-run-failed-ahead",
+      "names": [
+        "read-run-failed-ahead"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-run-failed-ahead\nPASS read-run-failed-ahead\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-run-failed-ahead",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-run-failed-ahead/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              5,
+              5,
+              0
+            ],
+            "depth": 5,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "0b436cc2fe74e4f9d81fb5ee858c9371c4839adcb3fb6475a810fdcba5ad89a6"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-run-failed-ahead/": "",
+        "read-run-failed-ahead/case.qnt": "0b436cc2fe74e4f9d81fb5ee858c9371c4839adcb3fb6475a810fdcba5ad89a6",
+        "read-run-failed-ahead/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-run-failed-ahead/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[ok] No violation found.\n",
+        "read-run-failed-ahead/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-run-failed-ahead/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-run-failed-ahead-reached",
+      "names": [
+        "read-run-failed-ahead-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-run-failed-ahead-reached\nPASS read-run-failed-ahead-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-run-failed-ahead-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-run-failed-ahead-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              5,
+              5,
+              0
+            ],
+            "depth": 5,
+            "trace": 5,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "a05f78144b7fa05e067679100a7f9ce0ce2fbfc8c9d2ff1fc0e669600e868067"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-run-failed-ahead-reached/": "",
+        "read-run-failed-ahead-reached/case.qnt": "a05f78144b7fa05e067679100a7f9ce0ce2fbfc8c9d2ff1fc0e669600e868067",
+        "read-run-failed-ahead-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-run-failed-ahead-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "read-run-failed-ahead-reached/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-run-failed-ahead-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-mutant-HeldBound-third-command",
+      "names": [
+        "read-mutant-HeldBound-third-command"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-mutant-HeldBound-third-command\nPASS read-mutant-HeldBound-third-command\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-mutant-HeldBound-third-command",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-mutant-HeldBound-third-command/tlc.json",
+              "--invariant",
+              "HeldBound",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              4,
+              4,
+              0
+            ],
+            "depth": 4,
+            "trace": 4,
+            "inputs": {
+              "read.qnt": "06482766815cd6e5272d69ea7598cca3f2fe2b1afed1d36a28f2283c27f3bdd0",
+              "case.qnt": "1a3acba0216ccb1784c4651bc28bce11b9fd4e463e9831798c06cfaaf492207e"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-mutant-HeldBound-third-command/": "",
+        "read-mutant-HeldBound-third-command/case.qnt": "1a3acba0216ccb1784c4651bc28bce11b9fd4e463e9831798c06cfaaf492207e",
+        "read-mutant-HeldBound-third-command/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-mutant-HeldBound-third-command/tlc.json\narg=--invariant\narg=HeldBound\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n",
+        "read-mutant-HeldBound-third-command/read.qnt": "06482766815cd6e5272d69ea7598cca3f2fe2b1afed1d36a28f2283c27f3bdd0",
+        "read-mutant-HeldBound-third-command/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-mutant-HeldBound-kept-grant-early",
+      "names": [
+        "read-mutant-HeldBound-kept-grant-early"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-mutant-HeldBound-kept-grant-early\nPASS read-mutant-HeldBound-kept-grant-early\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-mutant-HeldBound-kept-grant-early",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-mutant-HeldBound-kept-grant-early/tlc.json",
+              "--invariant",
+              "HeldBound",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              5,
+              5,
+              0
+            ],
+            "depth": 5,
+            "trace": 5,
+            "inputs": {
+              "read.qnt": "638728280d88fba19eb2e8076ac4b89222e38962575adff68ad1c8a5f485ff1e",
+              "case.qnt": "1e573257a7a9c8447089b33771ccda46734976b3d3189d7edde29168264e44b0"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-mutant-HeldBound-kept-grant-early/": "",
+        "read-mutant-HeldBound-kept-grant-early/case.qnt": "1e573257a7a9c8447089b33771ccda46734976b3d3189d7edde29168264e44b0",
+        "read-mutant-HeldBound-kept-grant-early/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-mutant-HeldBound-kept-grant-early/tlc.json\narg=--invariant\narg=HeldBound\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "read-mutant-HeldBound-kept-grant-early/read.qnt": "638728280d88fba19eb2e8076ac4b89222e38962575adff68ad1c8a5f485ff1e",
+        "read-mutant-HeldBound-kept-grant-early/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-mutant-OneDone-second-done",
+      "names": [
+        "read-mutant-OneDone-second-done"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-mutant-OneDone-second-done\nPASS read-mutant-OneDone-second-done\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-mutant-OneDone-second-done",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-mutant-OneDone-second-done/tlc.json",
+              "--invariant",
+              "OneDone",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              5,
+              5,
+              0
+            ],
+            "depth": 5,
+            "trace": 5,
+            "inputs": {
+              "read.qnt": "e451b0688a35b42d272c732a045d35ab13148b251f363aae5eda842ae545eb50",
+              "case.qnt": "e8851f1484b43ca0abfde8131b9641a986383825e6e476e30b505751ae9d1a5a"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-mutant-OneDone-second-done/": "",
+        "read-mutant-OneDone-second-done/case.qnt": "e8851f1484b43ca0abfde8131b9641a986383825e6e476e30b505751ae9d1a5a",
+        "read-mutant-OneDone-second-done/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-mutant-OneDone-second-done/tlc.json\narg=--invariant\narg=OneDone\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "read-mutant-OneDone-second-done/read.qnt": "e451b0688a35b42d272c732a045d35ab13148b251f363aae5eda842ae545eb50",
+        "read-mutant-OneDone-second-done/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-mutant-OneDone-chunk-after-done",
+      "names": [
+        "read-mutant-OneDone-chunk-after-done"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-mutant-OneDone-chunk-after-done\nPASS read-mutant-OneDone-chunk-after-done\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-mutant-OneDone-chunk-after-done",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-mutant-OneDone-chunk-after-done/tlc.json",
+              "--invariant",
+              "OneDone",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              5,
+              5,
+              0
+            ],
+            "depth": 5,
+            "trace": 5,
+            "inputs": {
+              "read.qnt": "eb510ac24e20359e960655567b47a85bceda2b8fafbeec939748797b4a1e2fe6",
+              "case.qnt": "55d15f24ee33dafa8c309d2e69d358a9eab185639ae185ad0b8f38a747b9ac82"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-mutant-OneDone-chunk-after-done/": "",
+        "read-mutant-OneDone-chunk-after-done/case.qnt": "55d15f24ee33dafa8c309d2e69d358a9eab185639ae185ad0b8f38a747b9ac82",
+        "read-mutant-OneDone-chunk-after-done/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-mutant-OneDone-chunk-after-done/tlc.json\narg=--invariant\narg=OneDone\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "read-mutant-OneDone-chunk-after-done/read.qnt": "eb510ac24e20359e960655567b47a85bceda2b8fafbeec939748797b4a1e2fe6",
+        "read-mutant-OneDone-chunk-after-done/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-mutant-ChunksVerified-ahead-before-current",
+      "names": [
+        "read-mutant-ChunksVerified-ahead-before-current"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-mutant-ChunksVerified-ahead-before-current\nPASS read-mutant-ChunksVerified-ahead-before-current\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-mutant-ChunksVerified-ahead-before-current",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-mutant-ChunksVerified-ahead-before-current/tlc.json",
+              "--invariant",
+              "ChunksVerified",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              4,
+              4,
+              0
+            ],
+            "depth": 4,
+            "trace": 4,
+            "inputs": {
+              "read.qnt": "d4ab154bb1d71e077a264bcb056278afa1393f811bea4173f202fa35fd2d8471",
+              "case.qnt": "cfaa2fae57b2c16fd6fb266d7713157a1abdaeb6bf4bf34cb929134d0958ab6f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-mutant-ChunksVerified-ahead-before-current/": "",
+        "read-mutant-ChunksVerified-ahead-before-current/case.qnt": "cfaa2fae57b2c16fd6fb266d7713157a1abdaeb6bf4bf34cb929134d0958ab6f",
+        "read-mutant-ChunksVerified-ahead-before-current/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-mutant-ChunksVerified-ahead-before-current/tlc.json\narg=--invariant\narg=ChunksVerified\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n",
+        "read-mutant-ChunksVerified-ahead-before-current/read.qnt": "d4ab154bb1d71e077a264bcb056278afa1393f811bea4173f202fa35fd2d8471",
+        "read-mutant-ChunksVerified-ahead-before-current/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-mutant-ChunksVerified-failed-command",
+      "names": [
+        "read-mutant-ChunksVerified-failed-command"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-mutant-ChunksVerified-failed-command\nPASS read-mutant-ChunksVerified-failed-command\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-mutant-ChunksVerified-failed-command",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-mutant-ChunksVerified-failed-command/tlc.json",
+              "--invariant",
+              "ChunksVerified",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "2",
+              "COMMANDS": "3",
+              "AHEAD": "1"
+            },
+            "states": [
+              3,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "read.qnt": "c41dc421b301217e624eb3380c061bbfc1fa0859c7dae0397ecde0e71bae6915",
+              "case.qnt": "6f1e18e32bd7c37141118ca6d6a3814d5e8623f64e3bb4367f3ed1e6e6ec17a7"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-mutant-ChunksVerified-failed-command/": "",
+        "read-mutant-ChunksVerified-failed-command/case.qnt": "6f1e18e32bd7c37141118ca6d6a3814d5e8623f64e3bb4367f3ed1e6e6ec17a7",
+        "read-mutant-ChunksVerified-failed-command/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-mutant-ChunksVerified-failed-command/tlc.json\narg=--invariant\narg=ChunksVerified\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n3 states generated, 3 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 3.\n[violation] Found an issue.\n",
+        "read-mutant-ChunksVerified-failed-command/read.qnt": "c41dc421b301217e624eb3380c061bbfc1fa0859c7dae0397ecde0e71bae6915",
+        "read-mutant-ChunksVerified-failed-command/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-safety",
+      "names": [
+        "read-deep-safety"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-safety\nPASS read-deep-safety\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-safety",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-safety/tlc.json",
+              "--invariant",
+              "safety"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "18",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              33101269,
+              1057240,
+              0
+            ],
+            "depth": 19,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "e4cb7b397beedf17c408eb612119e51393ac7df28a854714f4fc7c4b4730d30b"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-safety/": "",
+        "read-deep-safety/case.qnt": "e4cb7b397beedf17c408eb612119e51393ac7df28a854714f4fc7c4b4730d30b",
+        "read-deep-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n33101269 states generated, 1057240 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 19.\n[ok] No violation found.\n",
+        "read-deep-safety/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-safety/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-reach-witnessHeldFull",
+      "names": [
+        "read-deep-reach-witnessHeldFull"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-reach-witnessHeldFull\nPASS read-deep-reach-witnessHeldFull\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-reach-witnessHeldFull",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-reach-witnessHeldFull/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "18",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              49108,
+              3651,
+              2426
+            ],
+            "depth": 10,
+            "trace": 10,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "50fe5b7e6f15c751a11a0688d30ca414d4d18c02e02431c92bd8955f12152484"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-reach-witnessHeldFull/": "",
+        "read-deep-reach-witnessHeldFull/case.qnt": "50fe5b7e6f15c751a11a0688d30ca414d4d18c02e02431c92bd8955f12152484",
+        "read-deep-reach-witnessHeldFull/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-reach-witnessHeldFull/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\n49108 states generated, 3651 distinct states found, 2426 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n",
+        "read-deep-reach-witnessHeldFull/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-reach-witnessHeldFull/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-reach-witnessCancelledFull",
+      "names": [
+        "read-deep-reach-witnessCancelledFull"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-reach-witnessCancelledFull\nPASS read-deep-reach-witnessCancelledFull\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-reach-witnessCancelledFull",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-reach-witnessCancelledFull/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "18",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              6884,
+              1193,
+              1028
+            ],
+            "depth": 10,
+            "trace": 10,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "17ebfa48ec9fcb944d7f41961e456bb7db864833d565ec8eed8a834414d44d33"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-reach-witnessCancelledFull/": "",
+        "read-deep-reach-witnessCancelledFull/case.qnt": "17ebfa48ec9fcb944d7f41961e456bb7db864833d565ec8eed8a834414d44d33",
+        "read-deep-reach-witnessCancelledFull/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-reach-witnessCancelledFull/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\n6884 states generated, 1193 distinct states found, 1028 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n",
+        "read-deep-reach-witnessCancelledFull/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-reach-witnessCancelledFull/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-reach-witnessHandedFull",
+      "names": [
+        "read-deep-reach-witnessHandedFull"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-reach-witnessHandedFull\nPASS read-deep-reach-witnessHandedFull\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-reach-witnessHandedFull",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-reach-witnessHandedFull/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "18",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              13495998,
+              524546,
+              205409
+            ],
+            "depth": 17,
+            "trace": 17,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "58728f90b772aadb16f594180605c13d1f26f863793d771667a9a96382b23b9b"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-reach-witnessHandedFull/": "",
+        "read-deep-reach-witnessHandedFull/case.qnt": "58728f90b772aadb16f594180605c13d1f26f863793d771667a9a96382b23b9b",
+        "read-deep-reach-witnessHandedFull/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-reach-witnessHandedFull/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\nState 15: observed\nState 16: observed\nState 17: observed\n13495998 states generated, 524546 distinct states found, 205409 states left on queue.\nThe depth of the complete state graph search is 17.\n[violation] Found an issue.\n",
+        "read-deep-reach-witnessHandedFull/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-reach-witnessHandedFull/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-reach-witnessComplete",
+      "names": [
+        "read-deep-reach-witnessComplete"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-reach-witnessComplete\nPASS read-deep-reach-witnessComplete\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-reach-witnessComplete",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-reach-witnessComplete/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "18",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              28796266,
+              954350,
+              265039
+            ],
+            "depth": 19,
+            "trace": 19,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "694aed5ac41032838d033cd50876565585e475fcd4eec4d093d22bc09130f763"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-reach-witnessComplete/": "",
+        "read-deep-reach-witnessComplete/case.qnt": "694aed5ac41032838d033cd50876565585e475fcd4eec4d093d22bc09130f763",
+        "read-deep-reach-witnessComplete/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-reach-witnessComplete/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\nState 15: observed\nState 16: observed\nState 17: observed\nState 18: observed\nState 19: observed\n28796266 states generated, 954350 distinct states found, 265039 states left on queue.\nThe depth of the complete state graph search is 19.\n[violation] Found an issue.\n",
+        "read-deep-reach-witnessComplete/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-reach-witnessComplete/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-run-complete",
+      "names": [
+        "read-deep-run-complete"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-run-complete\nPASS read-deep-run-complete\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-run-complete",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-run-complete/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "18",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              19,
+              19,
+              0
+            ],
+            "depth": 19,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "4f4ad5ebd00ace3a6e794e02159421d3e670e1a1c9acceed31fb3dfe1bf636f0"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-run-complete/": "",
+        "read-deep-run-complete/case.qnt": "4f4ad5ebd00ace3a6e794e02159421d3e670e1a1c9acceed31fb3dfe1bf636f0",
+        "read-deep-run-complete/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-run-complete/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n19 states generated, 19 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 19.\n[ok] No violation found.\n",
+        "read-deep-run-complete/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-run-complete/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-run-complete-reached",
+      "names": [
+        "read-deep-run-complete-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-run-complete-reached\nPASS read-deep-run-complete-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-run-complete-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-run-complete-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "18",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              19,
+              19,
+              0
+            ],
+            "depth": 19,
+            "trace": 19,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "1ce600a9d70a77e42a62812bcdb92f6ce05426226a57912a7d2329522294d528"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-run-complete-reached/": "",
+        "read-deep-run-complete-reached/case.qnt": "1ce600a9d70a77e42a62812bcdb92f6ce05426226a57912a7d2329522294d528",
+        "read-deep-run-complete-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-run-complete-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\nState 15: observed\nState 16: observed\nState 17: observed\nState 18: observed\nState 19: observed\n19 states generated, 19 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 19.\n[violation] Found an issue.\n",
+        "read-deep-run-complete-reached/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-run-complete-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-run-handed-full",
+      "names": [
+        "read-deep-run-handed-full"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-run-handed-full\nPASS read-deep-run-handed-full\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-run-handed-full",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-run-handed-full/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "17",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              18,
+              18,
+              0
+            ],
+            "depth": 18,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "4af48b51bffdf7447f8600c6b784202ba1cd02859eaf056b9cd81ee81e0f99e8"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-run-handed-full/": "",
+        "read-deep-run-handed-full/case.qnt": "4af48b51bffdf7447f8600c6b784202ba1cd02859eaf056b9cd81ee81e0f99e8",
+        "read-deep-run-handed-full/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-run-handed-full/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n18 states generated, 18 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 18.\n[ok] No violation found.\n",
+        "read-deep-run-handed-full/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-run-handed-full/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-run-handed-full-reached",
+      "names": [
+        "read-deep-run-handed-full-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-run-handed-full-reached\nPASS read-deep-run-handed-full-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-run-handed-full-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-run-handed-full-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "17",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              18,
+              18,
+              0
+            ],
+            "depth": 18,
+            "trace": 18,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "ef23c6976c328f937fdf86afdd484900a57d9d2e2637005a4dad057856eb0a17"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-run-handed-full-reached/": "",
+        "read-deep-run-handed-full-reached/case.qnt": "ef23c6976c328f937fdf86afdd484900a57d9d2e2637005a4dad057856eb0a17",
+        "read-deep-run-handed-full-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-run-handed-full-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\nState 15: observed\nState 16: observed\nState 17: observed\nState 18: observed\n18 states generated, 18 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 18.\n[violation] Found an issue.\n",
+        "read-deep-run-handed-full-reached/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-run-handed-full-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-run-cancel-full",
+      "names": [
+        "read-deep-run-cancel-full"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-run-cancel-full\nPASS read-deep-run-cancel-full\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-run-cancel-full",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-run-cancel-full/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "17",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              18,
+              18,
+              0
+            ],
+            "depth": 18,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "60ba32f4ace34f33c62232c19ee17a4d67729348f26241880c2e822b5d428f7f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-run-cancel-full/": "",
+        "read-deep-run-cancel-full/case.qnt": "60ba32f4ace34f33c62232c19ee17a4d67729348f26241880c2e822b5d428f7f",
+        "read-deep-run-cancel-full/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-run-cancel-full/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n18 states generated, 18 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 18.\n[ok] No violation found.\n",
+        "read-deep-run-cancel-full/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-run-cancel-full/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-run-cancel-full-reached",
+      "names": [
+        "read-deep-run-cancel-full-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-run-cancel-full-reached\nPASS read-deep-run-cancel-full-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-run-cancel-full-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-run-cancel-full-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "17",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              18,
+              18,
+              0
+            ],
+            "depth": 18,
+            "trace": 18,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "4c7ea076387dc8d38fb7819adf5f5bbc32f1ab5ebbc8b17b6d5d9d45c6925ad1"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-run-cancel-full-reached/": "",
+        "read-deep-run-cancel-full-reached/case.qnt": "4c7ea076387dc8d38fb7819adf5f5bbc32f1ab5ebbc8b17b6d5d9d45c6925ad1",
+        "read-deep-run-cancel-full-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-run-cancel-full-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\nState 15: observed\nState 16: observed\nState 17: observed\nState 18: observed\n18 states generated, 18 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 18.\n[violation] Found an issue.\n",
+        "read-deep-run-cancel-full-reached/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-run-cancel-full-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-run-failed-ahead",
+      "names": [
+        "read-deep-run-failed-ahead"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-run-failed-ahead\nPASS read-deep-run-failed-ahead\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-run-failed-ahead",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-run-failed-ahead/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "13",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              14,
+              14,
+              0
+            ],
+            "depth": 14,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "0fca8a8d3b4fbbc18acbb8cc6d7b8cb19dfebdb378b498bf7d845b119c5fd47c"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-run-failed-ahead/": "",
+        "read-deep-run-failed-ahead/case.qnt": "0fca8a8d3b4fbbc18acbb8cc6d7b8cb19dfebdb378b498bf7d845b119c5fd47c",
+        "read-deep-run-failed-ahead/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-run-failed-ahead/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n14 states generated, 14 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 14.\n[ok] No violation found.\n",
+        "read-deep-run-failed-ahead/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-run-failed-ahead/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-run-failed-ahead-reached",
+      "names": [
+        "read-deep-run-failed-ahead-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-run-failed-ahead-reached\nPASS read-deep-run-failed-ahead-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-run-failed-ahead-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-run-failed-ahead-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "13",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              14,
+              14,
+              0
+            ],
+            "depth": 14,
+            "trace": 14,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "9b5d4935d74ae486c7f3de4520fb0409786e94a664e83cf482ebc45259b91588"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-run-failed-ahead-reached/": "",
+        "read-deep-run-failed-ahead-reached/case.qnt": "9b5d4935d74ae486c7f3de4520fb0409786e94a664e83cf482ebc45259b91588",
+        "read-deep-run-failed-ahead-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-run-failed-ahead-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\n14 states generated, 14 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 14.\n[violation] Found an issue.\n",
+        "read-deep-run-failed-ahead-reached/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-run-failed-ahead-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-run-kept-failed-ahead",
+      "names": [
+        "read-deep-run-kept-failed-ahead"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-run-kept-failed-ahead\nPASS read-deep-run-kept-failed-ahead\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-run-kept-failed-ahead",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-run-kept-failed-ahead/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "12",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              13,
+              13,
+              0
+            ],
+            "depth": 13,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "af6f363058942035ac16dbb0e43009719989ce6b979e7db938d1d8e48c72cb05"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-run-kept-failed-ahead/": "",
+        "read-deep-run-kept-failed-ahead/case.qnt": "af6f363058942035ac16dbb0e43009719989ce6b979e7db938d1d8e48c72cb05",
+        "read-deep-run-kept-failed-ahead/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-run-kept-failed-ahead/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n13 states generated, 13 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 13.\n[ok] No violation found.\n",
+        "read-deep-run-kept-failed-ahead/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-run-kept-failed-ahead/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-run-kept-failed-ahead-reached",
+      "names": [
+        "read-deep-run-kept-failed-ahead-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-run-kept-failed-ahead-reached\nPASS read-deep-run-kept-failed-ahead-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-run-kept-failed-ahead-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-run-kept-failed-ahead-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "12",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              13,
+              13,
+              0
+            ],
+            "depth": 13,
+            "trace": 13,
+            "inputs": {
+              "read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+              "case.qnt": "87e548682557215f9d9482c85cea27640e521b37679e498ea312deb1647a16a9"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-run-kept-failed-ahead-reached/": "",
+        "read-deep-run-kept-failed-ahead-reached/case.qnt": "87e548682557215f9d9482c85cea27640e521b37679e498ea312deb1647a16a9",
+        "read-deep-run-kept-failed-ahead-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-run-kept-failed-ahead-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\n13 states generated, 13 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 13.\n[violation] Found an issue.\n",
+        "read-deep-run-kept-failed-ahead-reached/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-deep-run-kept-failed-ahead-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-read-deep-mutant-HeldBound-ninth-command",
+      "names": [
+        "read-deep-mutant-HeldBound-ninth-command"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  read-deep-mutant-HeldBound-ninth-command\nPASS read-deep-mutant-HeldBound-ninth-command\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "read-deep-mutant-HeldBound-ninth-command",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "readCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/read-deep-mutant-HeldBound-ninth-command/tlc.json",
+              "--invariant",
+              "HeldBound",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "9",
+              "COMMANDS": "9",
+              "AHEAD": "7"
+            },
+            "states": [
+              10,
+              10,
+              0
+            ],
+            "depth": 10,
+            "trace": 10,
+            "inputs": {
+              "read.qnt": "06482766815cd6e5272d69ea7598cca3f2fe2b1afed1d36a28f2283c27f3bdd0",
+              "case.qnt": "4ca4b7387ee4f8da42b4f7215232f4d937a0542d2a05d597caaeaeab9569039c"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-deep-mutant-HeldBound-ninth-command/": "",
+        "read-deep-mutant-HeldBound-ninth-command/case.qnt": "4ca4b7387ee4f8da42b4f7215232f4d937a0542d2a05d597caaeaeab9569039c",
+        "read-deep-mutant-HeldBound-ninth-command/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-deep-mutant-HeldBound-ninth-command/tlc.json\narg=--invariant\narg=HeldBound\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\n10 states generated, 10 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n",
+        "read-deep-mutant-HeldBound-ninth-command/read.qnt": "06482766815cd6e5272d69ea7598cca3f2fe2b1afed1d36a28f2283c27f3bdd0",
+        "read-deep-mutant-HeldBound-ninth-command/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "typecheck-error",
+      "names": [
+        "read-typecheck"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-typecheck\n",
+      "stderr": "quint-check: read-typecheck: the model does not typecheck\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-typecheck",
+          "reason": "read-typecheck: the model does not typecheck"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-typecheck/": "",
+        "read-typecheck/case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88",
+        "read-typecheck/quint.log": "arg=typecheck\narg=read.qnt\n\nerror\n",
+        "read-typecheck/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "\nerror\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "child-nonzero",
+      "names": [
+        "read-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-safety\n",
+      "stderr": "quint-check: read-safety: expected a completed check without violation (exit 1)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-safety",
+          "reason": "read-safety: expected a completed check without violation (exit 1)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-safety/": "",
+        "read-safety/case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88",
+        "read-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n9323 states generated, 862 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n",
+        "read-safety/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Model checking completed. No error has been found.\n9323 states generated, 862 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "unordered-violation",
+      "names": [
+        "read-reach-witnessComplete"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessComplete\n",
+      "stderr": "quint-check: read-reach-witnessComplete: the violation's trace holds 7 states labelled ['0', '2', '3', '4', '5', '6', '7'], not states 1 to N in order\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-reach-witnessComplete",
+          "reason": "read-reach-witnessComplete: the violation's trace holds 7 states labelled ['0', '2', '3', '4', '5', '6', '7'], not states 1 to N in order"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessComplete/": "",
+        "read-reach-witnessComplete/case.qnt": "5f0a65cbd675c35785d46fe8be7b8faadc910d34b5fde75905b5dae7434f6a45",
+        "read-reach-witnessComplete/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessComplete/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 0: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n2589 states generated, 424 distinct states found, 226 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n",
+        "read-reach-witnessComplete/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessComplete/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 0: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n2589 states generated, 424 distinct states found, 226 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "short-search",
+      "names": [
+        "read-run-complete"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-run-complete\n",
+      "stderr": "quint-check: read-run-complete: recipe stopped before its final action\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-run-complete",
+          "reason": "read-run-complete: recipe stopped before its final action"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-run-complete/": "",
+        "read-run-complete/case.qnt": "8c46d9a551110114aa94dc7a86a48162bb46e5d7a2fe7bcc362dde642ee7591f",
+        "read-run-complete/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-run-complete/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n7 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 1.\n[ok] No violation found.\n",
+        "read-run-complete/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-run-complete/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n7 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 1.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "typecheck-status",
+      "names": [
+        "read-typecheck"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-typecheck\n",
+      "stderr": "quint-check: read-typecheck: the model does not typecheck\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-typecheck",
+          "reason": "read-typecheck: the model does not typecheck"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-typecheck/": "",
+        "read-typecheck/case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88",
+        "read-typecheck/quint.log": "arg=typecheck\narg=read.qnt\n",
+        "read-typecheck/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        ""
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "incomplete",
+      "names": [
+        "read-safety"
+      ],
+      "code": 124,
+      "stdout": "Evidence: {dir}/out\nRUN  read-safety\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-safety",
+          "reason": "read-safety: incomplete command exit 124"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-safety/": "",
+        "read-safety/case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88",
+        "read-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n9323 states generated, 862 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n",
+        "read-safety/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        124,
+        "Model checking completed. No error has been found.\n9323 states generated, 862 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n"
+      ],
+      "python_exception": null
+    },
+    {
+      "id": "pass-marker",
+      "names": [
+        "read-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-safety\n",
+      "stderr": "quint-check: read-safety: expected a completed check without violation (exit 0)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-safety",
+          "reason": "read-safety: expected a completed check without violation (exit 0)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-safety/": "",
+        "read-safety/case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88",
+        "read-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n9323 states generated, 862 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] unread.\n",
+        "read-safety/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n9323 states generated, 862 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] unread.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "pass-terminal",
+      "names": [
+        "read-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-safety\n",
+      "stderr": "quint-check: read-safety: expected a completed check without violation (exit 0)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-safety",
+          "reason": "read-safety: expected a completed check without violation (exit 0)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-safety/": "",
+        "read-safety/case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88",
+        "read-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n9323 states generated, 862 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\nError: Other terminal.\n",
+        "read-safety/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n9323 states generated, 862 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\nError: Other terminal.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "violation-status",
+      "names": [
+        "read-reach-witnessComplete"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessComplete\n",
+      "stderr": "quint-check: read-reach-witnessComplete: expected 'Error: Invariant q_inv is violated.' (exit 0)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-reach-witnessComplete",
+          "reason": "read-reach-witnessComplete: expected 'Error: Invariant q_inv is violated.' (exit 0)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessComplete/": "",
+        "read-reach-witnessComplete/case.qnt": "5f0a65cbd675c35785d46fe8be7b8faadc910d34b5fde75905b5dae7434f6a45",
+        "read-reach-witnessComplete/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessComplete/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n2589 states generated, 424 distinct states found, 226 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n",
+        "read-reach-witnessComplete/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessComplete/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n2589 states generated, 424 distinct states found, 226 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "violation-marker",
+      "names": [
+        "read-reach-witnessComplete"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessComplete\n",
+      "stderr": "quint-check: read-reach-witnessComplete: expected 'Error: Invariant q_inv is violated.' (exit 1)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-reach-witnessComplete",
+          "reason": "read-reach-witnessComplete: expected 'Error: Invariant q_inv is violated.' (exit 1)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessComplete/": "",
+        "read-reach-witnessComplete/case.qnt": "5f0a65cbd675c35785d46fe8be7b8faadc910d34b5fde75905b5dae7434f6a45",
+        "read-reach-witnessComplete/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessComplete/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n2589 states generated, 424 distinct states found, 226 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] unread.\n",
+        "read-reach-witnessComplete/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessComplete/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n2589 states generated, 424 distinct states found, 226 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] unread.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "violation-terminal",
+      "names": [
+        "read-reach-witnessComplete"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessComplete\n",
+      "stderr": "quint-check: read-reach-witnessComplete: expected 'Error: Invariant q_inv is violated.' (exit 1)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-reach-witnessComplete",
+          "reason": "read-reach-witnessComplete: expected 'Error: Invariant q_inv is violated.' (exit 1)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessComplete/": "",
+        "read-reach-witnessComplete/case.qnt": "5f0a65cbd675c35785d46fe8be7b8faadc910d34b5fde75905b5dae7434f6a45",
+        "read-reach-witnessComplete/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessComplete/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n2589 states generated, 424 distinct states found, 226 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\nError: Other terminal.\n",
+        "read-reach-witnessComplete/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessComplete/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n2589 states generated, 424 distinct states found, 226 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\nError: Other terminal.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "missing-states",
+      "names": [
+        "read-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-safety\n",
+      "stderr": "quint-check: read-safety: TLC reports no explored state\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-safety",
+          "reason": "read-safety: TLC reports no explored state"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-safety/": "",
+        "read-safety/case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88",
+        "read-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n",
+        "read-safety/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "zero-states",
+      "names": [
+        "read-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-safety\n",
+      "stderr": "quint-check: read-safety: TLC reports no explored state\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-safety",
+          "reason": "read-safety: TLC reports no explored state"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-safety/": "",
+        "read-safety/case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88",
+        "read-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n1 states generated, 0 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n",
+        "read-safety/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n1 states generated, 0 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "queued",
+      "names": [
+        "read-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-safety\n",
+      "stderr": "quint-check: read-safety: the search stopped with 1 states left on its queue\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-safety",
+          "reason": "read-safety: the search stopped with 1 states left on its queue"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-safety/": "",
+        "read-safety/case.qnt": "dfccf66f00eea03f60e0fedf24ff955a104347419e8bb0721fda6c55aed21d88",
+        "read-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n2 states generated, 1 distinct states found, 1 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n",
+        "read-safety/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n2 states generated, 1 distinct states found, 1 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "initial-violation",
+      "names": [
+        "read-reach-witnessComplete"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-reach-witnessComplete\n",
+      "stderr": "quint-check: read-reach-witnessComplete: the violation holds in the initial state\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-reach-witnessComplete",
+          "reason": "read-reach-witnessComplete: the violation holds in the initial state"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-reach-witnessComplete/": "",
+        "read-reach-witnessComplete/case.qnt": "5f0a65cbd675c35785d46fe8be7b8faadc910d34b5fde75905b5dae7434f6a45",
+        "read-reach-witnessComplete/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-reach-witnessComplete/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\n2589 states generated, 424 distinct states found, 226 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n",
+        "read-reach-witnessComplete/read.qnt": "3fee01d057aca8d06a649b5885a3aa03c37db674690a941bf81c10f6e21bd8ee",
+        "read-reach-witnessComplete/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\n2589 states generated, 424 distinct states found, 226 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "mutant-recipe-end",
+      "names": [
+        "read-mutant-HeldBound-third-command"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  read-mutant-HeldBound-third-command\n",
+      "stderr": "quint-check: read-mutant-HeldBound-third-command: the violation's trace holds 3 states, not states 1 to 4 in order, which end at its recipe's last action\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "read-mutant-HeldBound-third-command",
+          "reason": "read-mutant-HeldBound-third-command: the violation's trace holds 3 states, not states 1 to 4 in order, which end at its recipe's last action"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "read-mutant-HeldBound-third-command/": "",
+        "read-mutant-HeldBound-third-command/case.qnt": "1a3acba0216ccb1784c4651bc28bce11b9fd4e463e9831798c06cfaaf492207e",
+        "read-mutant-HeldBound-third-command/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=readCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/read-mutant-HeldBound-third-command/tlc.json\narg=--invariant\narg=HeldBound\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n",
+        "read-mutant-HeldBound-third-command/read.qnt": "06482766815cd6e5272d69ea7598cca3f2fe2b1afed1d36a28f2283c27f3bdd0",
+        "read-mutant-HeldBound-third-command/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n"
+      ],
+      "python_exception": "RuntimeError"
+    }
+  ]
+}
