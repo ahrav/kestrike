@@ -280,7 +280,12 @@ fn switches_under(tracer: &[&str]) -> u64 {
 
 /// Each ptrace stop contributes a voluntary context switch to the probe thread's count. With the tool's tracer, the count increases by fewer than `CALLS / 10`. With `rseq` and `set_robust_list` removed from the trace set, the probe records at least `2 * CALLS` switches: one stop at entry and one at exit for each `getppid` call.
 #[test]
+#[ignore = "needs /usr/bin/strace with --seccomp-bpf and --kill-on-exit"]
 fn a_thread_the_traced_case_starts_makes_its_calls_with_no_tracer_stop() {
+    let program = trace::TRACER[0];
+    if let Err(error) = fs::metadata(program) {
+        panic!("the case needs the tracer {program}: {error}");
+    }
     let traced = trace::TRACER
         .iter()
         .position(|option| option.starts_with("trace="))
