@@ -204,14 +204,8 @@ impl Dispatch {
     }
 
     pub fn constants(&self, case: &Case) -> Result<Settings, Refusal> {
-        let mut result = Settings::default();
-        for &(k, v) in self.family_checks(case)?.constants {
-            result.insert(k.into(), v.into());
-        }
-        for (k, v) in case.fields().settings.entries() {
-            result.insert(k.clone(), v.clone());
-        }
-        Ok(result)
+        let constants = self.family_checks(case)?.constants;
+        Ok(Settings::overlaid(constants, &case.fields().settings))
     }
 
     /// Unknown settings take precedence over inapplicable settings, then trace binding, then file reads.
@@ -340,6 +334,8 @@ impl Dispatch {
     }
 }
 
+/// Returns the file at `path` as strict UTF-8 text with each CRLF and each lone CR read as LF. A
+/// failed open, read, close or decoding is the refusal `<path>: <error>`.
 pub(crate) fn read_model(path: &Path) -> Result<String, Refusal> {
     read_model_closing(path, crate::fixtures::close)
         .map_err(|error| Refusal(format!("{}: {error}", path.display())))
@@ -352,6 +348,10 @@ pub(super) fn read_model_closing(
     read_opened(File::open(path)?, close)
 }
 
+/// Reads `file` to its end, then closes it through `close`, which takes the file whatever the read
+/// returned; a failed close is returned ahead of a failed read. The bytes decode as strict UTF-8,
+/// with `InvalidData` for any other bytes, and each CRLF and each lone CR becomes LF.
+///
 /// A packet-mode pipe discards the unread tail of a packet.
 /// On a pipe containing only packet-mode writes, a 64 KiB read request can hold any single packet.
 pub(super) fn read_opened(

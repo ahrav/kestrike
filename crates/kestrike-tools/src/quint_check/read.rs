@@ -38,7 +38,7 @@ const WITNESSES: [&str; 12] = [
 #[rustfmt::skip]
 const DEEP_WITNESSES: [&str; 4] = ["witnessHeldFull", "witnessCancelledFull", "witnessHandedFull", "witnessComplete"];
 
-/// A directed run: its name, its recipe and the outcome its last turn holds.
+/// A deep directed run: its name, its recipe and the outcome its last turn holds.
 type Run = (&'static str, &'static [&'static str], &'static str);
 
 #[rustfmt::skip]
@@ -54,13 +54,13 @@ pub(crate) const DEEP_COMPLETE: &[&str] = &[
 ];
 
 #[rustfmt::skip]
-const RUNS: [Run; 4] = [
-    ("read-run-complete", COMPLETE, "witnessComplete and drained and st.chunks == 3"),
-    ("read-run-ahead-first", &["admit", "grant", "grant", "terminal(2, true)", "terminal(1, true)", "terminal(3, true)"],
+const RUNS: [forms::Run; 4] = [
+    (("complete", COMPLETE), "witnessComplete and drained and st.chunks == 3"),
+    (("ahead_first", &["admit", "grant", "grant", "terminal(2, true)", "terminal(1, true)", "terminal(3, true)"]),
      "witnessComplete and drained"),
-    ("read-run-cancel-two-out", &["admit", "grant", "cancel", "terminal(1, true)", "terminal(2, true)"],
+    (("cancel_two_out", &["admit", "grant", "cancel", "terminal(1, true)", "terminal(2, true)"]),
      "witnessDrainedAfterCancel and st.chunks == 0"),
-    ("read-run-failed-ahead", FAILED_AHEAD, "witnessAheadFailed and st.ev.handed == List(1) and drained"),
+    (("failed_ahead", FAILED_AHEAD), "witnessAheadFailed and st.ev.handed == List(1) and drained"),
 ];
 
 /// Each deep recipe opens with the admission and seven grants: eight commands outstanding.
@@ -143,13 +143,7 @@ fn deep(case: &Case, name: Option<String>, bound: &str) -> Result<Case, Refusal>
 }
 
 fn cases() -> Result<Vec<Case>, Refusal> {
-    let mut cases = vec![forms::typecheck("read")?, forms::safety("read")?];
-    for witness in WITNESSES {
-        cases.push(forms::reach("read", witness)?);
-    }
-    for (name, recipe, outcome) in RUNS {
-        cases.extend(forms::directed("read", name, recipe, outcome)?);
-    }
+    let mut cases = forms::checked("read", WITNESSES, &RUNS)?;
     for (name, property, recipe, mutation) in MUTANTS {
         cases.push(forms::mutant(
             "read",

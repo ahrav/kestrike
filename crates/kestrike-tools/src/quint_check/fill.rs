@@ -24,16 +24,14 @@ pub const EXHAUSTED: &[&str] = &[
     "begin(0)", "begin(1)", "depart(1)", "service", "begin(0)", "begin(0)", "depart(2)", "depart(3)", "service",
 ];
 
-/// Each entry pairs a case name and recipe with the predicate its final state must satisfy.
-const RUNS: [(&str, &[&str], &str); 2] = [
+/// Each entry pairs a run's row name and recipe with the predicate its final state must satisfy.
+const RUNS: [forms::Run; 2] = [
     (
-        "fill-run-replacement",
-        REPLACEMENT,
+        ("replacement", REPLACEMENT),
         "st.recs.get(0) == FREE and st.recs.get(1) == FREE and st.next == 3",
     ),
     (
-        "fill-run-exhausted",
-        EXHAUSTED,
+        ("exhausted", EXHAUSTED),
         "witnessReleased and st.next == 4 and st.live == Set()",
     ),
 ];
@@ -74,13 +72,7 @@ pub(super) const FAMILY: Family = Family {
 };
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    let mut cases = vec![forms::typecheck("fill")?, forms::safety("fill")?];
-    for witness in WITNESSES {
-        cases.push(forms::reach("fill", witness)?);
-    }
-    for (name, recipe, outcome) in RUNS {
-        cases.extend(forms::directed("fill", name, recipe, outcome)?);
-    }
+    let mut cases = forms::checked("fill", WITNESSES, &RUNS)?;
     for (invariant, recipe, mutation) in MUTANTS {
         let name = format!("fill-mutant-{invariant}");
         cases.push(forms::mutant(

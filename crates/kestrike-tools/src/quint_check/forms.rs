@@ -285,14 +285,7 @@ pub(super) fn setting<'c>(case: &'c Case, name: &str, default: &'c str) -> &'c s
 /// replaces the value at its constant's place, and settings that name no constant follow in the
 /// case's order.
 pub(super) fn bindings(constants: &[(&str, &str)], case: &Case) -> String {
-    let mut merged = Settings::default();
-    for &(name, value) in constants {
-        merged.insert(name.into(), value.into());
-    }
-    for (name, value) in case.fields().settings.entries() {
-        merged.insert(name.clone(), value.clone());
-    }
-    binding_text(&merged)
+    binding_text(&Settings::overlaid(constants, &case.fields().settings))
 }
 
 pub(super) fn binding_text(merged: &Settings) -> String {

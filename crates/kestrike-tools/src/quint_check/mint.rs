@@ -155,13 +155,6 @@ const MUTANTS: &[Mutant<'static>] = &[
          "crossings: st.crossings.union(Set((slot, epoch(st.rec.e - 1))))")),
 ];
 
-fn declaration(name: String) -> CaseFields {
-    CaseFields {
-        family: "mint".into(),
-        ..CaseFields::new(name)
-    }
-}
-
 /// Returns the typecheck, the safety check and the held invariants, `mint-bound`, one reach case for each witness
 /// of `model` in file order, each directed run before its `-reached` twin, and one case for each row of `mutants`.
 ///
@@ -185,7 +178,7 @@ pub(super) fn cases_with(
         cases.push(Case::try_from(CaseFields {
             invariant: Some(name.into()),
             depth: Some(depth.clone()),
-            ..declaration(format!("mint-holds-{name}"))
+            ..forms::declaration("mint", format!("mint-holds-{name}"))
         })?);
     }
     let mut settings = Settings::default();
@@ -195,7 +188,7 @@ pub(super) fn cases_with(
         settings,
         depth: Some(depth),
         extra: format!("  val BoundCutsNoHistory = turn <= {bound}\n"),
-        ..declaration("mint-bound".into())
+        ..forms::declaration("mint", "mint-bound".into())
     })?);
     for name in forms::witnesses(model) {
         let mut reach = forms::reach("mint", name)?.fields().clone();
@@ -241,7 +234,7 @@ fn mutant_case(m: &Mutant<'_>, bound: u64) -> Result<Case, Refusal> {
         invariant: Some(m.invariant.into()),
         expected: Expected::Violation,
         mutations: vec![(old.into(), new.into())],
-        ..declaration(m.name.into())
+        ..forms::declaration("mint", m.name.into())
     };
     match m.search {
         Search::Free { after } => f.after = Some(Integer::from(after)),
