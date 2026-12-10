@@ -17,7 +17,9 @@
 //!   action log before it takes commands.
 //! - OUTSIDE: the gate refuses a `Handoff` whose target is under a move outside the gate ([`Gate::host_moves`]),
 //!   and accepts a [`Command::HostMove`] only for a host that owns no shard. A move stands under the [`MoveId`] of
-//!   its `HostMove`, and only a `HostMoved` of that identity ends it.
+//!   its `HostMove`, and only a `HostMoved` of that identity ends it. Until then the host counts in the flight and
+//!   the gate admits, retries and delivers no action on it, whatever the ticks read of it meanwhile; a reading
+//!   against the move lapses its evidence alone ([`Moving::read_us`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -253,8 +255,9 @@ pub enum Reason {
     /// An earlier color of the release lacks full evidence.
     Order,
     /// Another release has actions in flight, or the host has an unverified action or reports an exit or roll in
-    /// progress. Beside [`State::Held`] it is the refusal of a retry whose host, or whose transfer's target, another
-    /// unreleased action of the gate holds ([`Gate::retry`]).
+    /// progress, or the host of a wave action, a retry or a delivery, or the target of its transfer, stands under a
+    /// move outside the gate. Beside [`State::Held`] it is the refusal of a retry whose host, or whose transfer's
+    /// target, another unreleased action of the gate holds ([`Gate::retry`]).
     Busy,
     /// The flight holds as many hosts as the host cap, or more.
     HostCap,
@@ -886,22 +889,25 @@ pub struct Gate {
     ended: BTreeMap<Host, MoveId>,
 }
 
-/// One standing move outside the gate: its identity, and the time of the last tick whose whole store reads named
-/// other hosts the owner of every shard.
+/// One standing move outside the gate: its identity and its evidence, as [`Moving::read_us`] states it.
 #[derive(Debug, Clone, Copy)]
 struct Move {
     id: MoveId,
-    read_us: u64,
+    read_us: Option<u64>,
 }
 
-/// One standing move outside the gate as [`Gate::host_moves`] lists it: the host, the identity its `HostMoved`
-/// must name, and the time of the last tick that read the zone's store whole ([`Inputs::store`]) and every shard
-/// record naming another host owner.
+/// One standing move outside the gate as [`Gate::host_moves`] lists it: the host and the identity its `HostMoved`
+/// must name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moving {
     pub host: Host,
     pub id: MoveId,
-    pub read_us: u64,
+    /// The time of the last tick that read the zone's store whole ([`Inputs::store`]) and every shard record
+    /// naming another host owner. `None` once the move has lapsed: a tick read a shard record naming the host
+    /// owner or a view that does not list the host, or a rebuild restored an unreleased row that holds the host
+    /// or names it its transfer's target. A lapsed move stays lapsed, whatever later ticks read, and stands until
+    /// its `HostMoved` as every move does.
+    pub read_us: Option<u64>,
 }
 
 impl Gate {
@@ -949,9 +955,11 @@ impl Gate {
                 }
                 let restored = actions[self.actions.len()..].iter();
                 for admitted in restored.filter(|row| row.progress == Progress::Unverified) {
-                    self.moves.remove(&admitted.action.host);
-                    if let Some(to) = target(&admitted.action) {
-                        self.moves.remove(&to);
+                    let action = &admitted.action;
+                    for host in [Some(action.host), target(action)].into_iter().flatten() {
+                        if let Some(held) = self.moves.get_mut(&host) {
+                            held.read_us = None;
+                        }
                     }
                 }
                 self.actions = actions;
@@ -1164,22 +1172,25 @@ impl Gate {
         }
     }
 
-    /// Ends the move of each host that the view reads as a shard's owner or has stopped listing. A tick whose
-    /// store reads are whole stamps each move left standing.
+    /// Lapses the move of each host that the view reads as a shard's owner or does not list, and leaves the move
+    /// standing. A tick whose store reads are whole stamps each move that has not lapsed.
     fn read_moves(&mut self, observation: &Observation<'_>) {
         if self.moves.is_empty() {
             return;
         }
         for record in observation.records() {
-            self.moves.remove(&record.owner);
+            if let Some(held) = self.moves.get_mut(&record.owner) {
+                held.read_us = None;
+            }
         }
         let whole = observation.inputs.store;
-        self.moves.retain(|&host, held| {
-            if whole {
-                held.read_us = observation.now_us;
+        for (&host, held) in &mut self.moves {
+            if observation.host(host).is_none() {
+                held.read_us = None;
+            } else if whole && held.read_us.is_some() {
+                held.read_us = Some(observation.now_us);
             }
-            observation.host(host).is_some()
-        });
+        }
     }
 
     /// Keeps each listed shard's last read owner and tenure: a tick that reads the record replaces it, an unread
@@ -1539,7 +1550,7 @@ impl Gate {
         if let Err(reason) = room(&pairs, (&flight.hosts, flight.transfers), host, false, caps) {
             return Decision::Refused(reason);
         }
-        let read_us = observation.now_us;
+        let read_us = Some(observation.now_us);
         self.moves.insert(host, Move { id, read_us });
         Decision::Accepted
     }
@@ -2313,8 +2324,9 @@ impl Gate {
         None
     }
 
-    /// The admission checks of `action` against the tick's `flight` and record `pairs`, in order: the canary, the
-    /// host's unverified action or reported exit, the spacing, the caps and the owner and standby exclusion, the
+    /// The admission checks of `action` against the tick's `flight` and record `pairs`, in order: the canary, a
+    /// standing move of the host or of its transfer's target, the host's unverified action or reported exit, the
+    /// spacing, the caps and the owner and standby exclusion, the
     /// exclusion of unreleased transfers' targets, the host's own report and the owner entry at the record's tenure,
     /// then each shard the host owns and each shard it stands by for.
     fn check(
@@ -2376,6 +2388,12 @@ impl Gate {
                 admitted.id != action.id && (admitted.host == at || target(admitted) == Some(at))
             })
         };
+        // A host under a move outside the gate takes no action of the gate, as owner or as a transfer's target,
+        // until the move's `HostMoved`: the controller may be restarting it.
+        let moving = |at: Host| self.moves.contains_key(&at);
+        if moving(host) || target(action).is_some_and(moving) {
+            return Err(Reason::Busy);
+        }
         if reporting || occupied(host) || target(action).is_some_and(occupied) {
             return Err(Reason::Busy);
         }
