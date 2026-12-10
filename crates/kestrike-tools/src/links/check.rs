@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use super::anchor::{Across, anchor, line_path, resolved_under};
 use super::next;
+use super::registry::End;
+use super::registry::lease::{live, settled};
 use super::registry::{self, ACTION, Model, Registry};
 use crate::text::{Text, text};
 use crate::tla_check::{Case, completes, definitions, identifiers};
@@ -16,11 +18,6 @@ pub enum Outcome {
     Ended(Text),
     /// `stop` returned `true` after the registry's read, before a library step, before reading a
     /// cited Rust file, or during a write-lease wait on the registry, a model or a cited file.
-    Stopped,
-}
-
-pub(super) enum End {
-    Line(Text),
     Stopped,
 }
 
@@ -185,10 +182,6 @@ fn judge(
     Ok(refusals)
 }
 
-pub(super) fn live(stop: &mut dyn FnMut() -> bool) -> Result<(), End> {
-    if stop() { Err(End::Stopped) } else { Ok(()) }
-}
-
 fn outside(path: &Text) -> Text {
     text!(
         path,
@@ -201,33 +194,15 @@ fn unread_model(path: &Text, reason: &str) -> End {
     End::Line(text!(line_path(path), " cannot be read: ", reason))
 }
 
-pub(super) fn settled<T>(
-    stop: &mut dyn FnMut() -> bool,
-    mut open: impl FnMut() -> std::io::Result<T>,
-) -> Result<std::io::Result<T>, End> {
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    loop {
-        match open() {
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                live(stop)?;
-                let left = limit.saturating_duration_since(std::time::Instant::now());
-                if left.is_zero() {
-                    return Ok(Err(error));
-                }
-                std::thread::sleep(left.min(crate::process::POLL));
-            }
-            result => return Ok(result),
-        }
-    }
-}
-
 fn model_text(
     root: &Path,
     file: &std::ffi::OsStr,
     cited: &Text,
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<Option<String>, End> {
-    let file = match settled(stop, || registry::open_model(root, Path::new(file)))? {
+    let file = match settled(stop, crate::process::POLL, || {
+        registry::open_model(root, Path::new(file))
+    })? {
         Ok(Some(file)) => file,
         Ok(None) => return Ok(None),
         Err(error) => return Err(unread_model(cited, &error.to_string())),

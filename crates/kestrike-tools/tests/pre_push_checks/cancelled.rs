@@ -11,7 +11,8 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
 
-use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RAN, JUDGES_TEST, contract, contract_command};
+use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN, contract, contract_command};
+use super::push::last_announced;
 use super::push::{
     Fixture, LIMIT, alive, executable, finished, group_ended, process_id, signal, signal_tool,
     spawn_with_input, top, waited, which,
@@ -27,9 +28,9 @@ fn first() -> String {
     contract_command()
 }
 
-/// `second` is the command of the judges' test, the second check of a tip of [`hanging`].
+/// `second` is the command of the judges' cases, the second check of a tip of [`hanging`].
 fn second() -> String {
-    format!("python3 -I {JUDGES_TEST}")
+    JUDGES_RUN.to_owned()
 }
 
 /// `scanned` is the scan's announcement of the range from `base` to `head`.
@@ -57,7 +58,8 @@ fn swept(sent: &[&str]) -> String {
 fn hold_removal(fx: &Fixture) {
     fx.wrap_git_around(
         "if [ \"$1 $2\" = 'worktree remove' ]; then\n\
-         \x20 if kill -0 \"$(cat \"$STUB_LOG.leader\")\" 2>/dev/null; then echo leader-alive >> \"$STUB_LOG.git\"; fi\n\
+         \x20 leader=\"$(cat \"$STUB_LOG.leader\")\"\n\
+         \x20 if kill -0 \"$leader\" 2>/dev/null && [ \"$(cut -d' ' -f3 \"/proc/$leader/stat\" 2>/dev/null)\" != Z ]; then echo leader-alive >> \"$STUB_LOG.git\"; fi\n\
          \x20 printf 'remove\\n' >> \"$STUB_LOG.git\"\n\
          \x20 n=0\n\
          \x20 while [ ! -e \"$STUB_LOG.release\" ] && [ \"$n\" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done\n\
@@ -167,12 +169,18 @@ fn invoked(fx: &Fixture) -> Vec<String> {
 }
 
 /// `hanging` is a fixture whose base holds the contract check's script with the marker line `first`
-/// and the judges' test with the marker line `second`, and a commit above that base whose changed
-/// files select both checks, the contract check first.
+/// and the judges' library root, and a commit above that base whose changed files select both
+/// checks, the contract check first. A `second` of `# hang` holds the judges' stand-in `cargo` until
+/// the case ends it.
 fn hanging(first: &str, second: &str) -> (Fixture, String) {
     let mut fx = Fixture::new();
-    let (held, head) = fx.checks(first, second);
+    let (held, head) = fx.checks(first);
     fx.base = held;
+    match second {
+        "" => {}
+        "# hang" => fx.set("STUB_HOLD", "1"),
+        other => panic!("the judges' stand-in takes no marker {other:?}"),
+    }
     (fx, head)
 }
 
@@ -230,7 +238,11 @@ fn each_signal_while_a_check_and_its_child_run_ends_the_group_and_removes_the_wo
         let run = finished(tool);
         assert_eq!(run.code, Some(128 + sent), "{sent}: {}", run.stderr);
         let announced = announced(&head, &first());
-        assert!(run.stderr.ends_with(&announced), "{sent}: {}", run.stderr);
+        assert!(
+            last_announced(&run.stderr, &announced),
+            "{sent}: {}",
+            run.stderr
+        );
         assert!(group_ended(leader), "{sent}: the check's group ends");
         assert!(
             !alive(child) || zombie(child),
@@ -258,7 +270,7 @@ fn two_signals_in_a_row_remove_the_worktree_once() {
     let run = finished(tool);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &first());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -273,7 +285,9 @@ fn two_signals_in_a_row_remove_the_worktree_once() {
 }
 
 /// A check whose leader exited and was reaped gets no signal when a later check is cancelled: the child it
-/// left in its group runs on, while the running check's group ends.
+/// left in its group runs on, while the running check's group ends. The judges' Cargo row, the later
+/// check, runs on Linux alone, so the case does too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_leader_that_ended_before_the_signal_gets_none() {
     let (fx, head) = hanging("# linger", "# hang");
@@ -297,7 +311,7 @@ fn a_leader_that_ended_before_the_signal_gets_none() {
     };
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &second());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -309,7 +323,7 @@ fn a_leader_that_ended_before_the_signal_gets_none() {
         survived,
         "the child of the reaped leader received no signal"
     );
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
@@ -336,7 +350,7 @@ fn an_ignored_signal_is_still_recorded() {
     let run = finished(tool);
     assert_eq!(run.code, Some(128 + libc::SIGHUP), "{}", run.stderr);
     let announced = announced(&head, &first());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -458,7 +472,7 @@ fn a_signal_recorded_before_the_leader_s_reap_ends_what_the_leader_left() {
     let run = finished(tool);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &first());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -496,7 +510,7 @@ fn a_signal_blocked_at_the_tool_s_start_is_still_recorded() {
     let run = finished(tool);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &first());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -519,7 +533,7 @@ fn a_check_that_ignores_the_recorded_signals_still_ends() {
     let ended = group_ended(leader);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &first());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -548,7 +562,7 @@ fn a_signal_to_the_tool_s_group_during_the_removal_leaves_no_worktree_registered
     let run = finished(tool);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &first());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -649,6 +663,8 @@ fn a_signal_during_the_guard_s_read_of_pushed_records_exits_with_the_signal() {
 
 /// A SIGTERM that first arrives while the worktree is removed after every check passed exits 143; the
 /// worktree is removed once and unregistered, and nothing is printed after the last check's announcement.
+/// The judges' Cargo row, the last check, runs on Linux alone, so the case does too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_signal_during_the_removal_after_passing_checks_exits_with_the_signal() {
     let (fx, head) = hanging("", "");
@@ -661,14 +677,14 @@ fn a_signal_during_the_removal_after_passing_checks_exits_with_the_signal() {
     let run = fx.push_signalled(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &second());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
         "{}",
         run.stderr
     );
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
     assert_eq!(invoked(&fx), ["remove"]);
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
