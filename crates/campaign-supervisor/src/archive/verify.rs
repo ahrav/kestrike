@@ -12,15 +12,23 @@
 //! files keep, and refuses system preload entries. The interpreter's
 //! resolution also reads host files outside the archive.
 //!
-//! A check reads the executable's digest through one descriptor and the
-//! interpreter's through another, and the use holds both descriptors.
-//! The interpreter's listing starts the held interpreter on the held
-//! executable, and [`Approved::command`] starts the held executable, so a
-//! file that takes either name behind its digest is neither listed nor
-//! run. When a use starts the executable, the kernel maps the interpreter
-//! from the path the executable requests, and the interpreter maps each
-//! library from the archive's library directory by name;
-//! [`Approved::finish`] checks those files after the use.
+//! A check reads the digest of the executable, of the lockfile, of each
+//! library and of the interpreter from the file its opening identities
+//! name, and it starts what it starts through the descriptors those
+//! digests were read through. The interpreter's listing starts the
+//! interpreter on the executable by their descriptors, and
+//! [`Approved::command`] and [`Approved::program`] start the executable by
+//! its descriptor. A file that takes the executable's or the
+//! interpreter's name behind its digest is therefore neither listed nor
+//! started by this crate. Three starts go by path. When a use starts the
+//! executable, the kernel maps the interpreter from the path the
+//! executable requests; the interpreter maps each library from the
+//! archive's library directory by name; and a start the executable's own
+//! process makes of itself goes by the path that process reads as its
+//! own. A descriptor keeps a file across a replacement at its name, and
+//! the file's bytes stay writable in place. [`Approved::finish`] reads
+//! every file again after the use: it refuses a replaced or rewritten
+//! file that still stands, and one put back whose identity differs.
 //!
 //! Every reading of the identities also requires the archive's path to
 //! name the directory the archive was loaded from, whose own identity is
@@ -40,7 +48,7 @@ use super::{
     searchable,
 };
 use crate::record::{BOUND, Build, Digest, Pins, Text};
-use crate::store::{self, Dir, Held, Identity, Name, Opened, Unreadable, View};
+use crate::store::{self, Dir, Identity, Name, Opened, Pinned, Unreadable, View};
 use crate::sys;
 
 /// A loaded archive: its view, its build record and its identity.
@@ -55,25 +63,66 @@ pub struct Archive {
 
 /// A use of an archive that passed verification. Its executable and
 /// library directory are those the verification approved, and
-/// [`Approved::finish`] checks them again after the use. The use holds
-/// the executable and the interpreter whose digests the verification
-/// read until it ends, and [`Approved::command`] starts that executable.
+/// [`Approved::finish`] checks them again after the use. The use keeps
+/// the descriptor the verification read the executable's digest through,
+/// and [`Approved::command`] starts the executable by it.
 #[derive(Debug)]
 #[must_use = "a use ends with `finish`, the check after it"]
 pub struct Approved<'a> {
     archive: &'a Archive,
-    began: Vec<Identity>,
-    starts: Starts,
+    began: Identities,
+    program: Program,
 }
 
-/// The files a full check and its use start: the archived executable and,
-/// for a dynamic one, the host interpreter. Each is held through the
-/// descriptor the check read its digest through, so a start runs the file
-/// whose bytes matched the record.
-#[derive(Debug)]
-struct Starts {
-    worker: Held,
-    interpreter: Option<Held>,
+/// The archived executable of one approved use, as a process starts it:
+/// the descriptor the verification read the executable's digest through.
+/// A start at [`Program::path`] runs that file, even when another file has
+/// taken the worker's name in the archive. A program and each command it
+/// was passed to keep the descriptor open, so the path names that file in
+/// this process for as long as either lives. A start made after the
+/// use's [`Approved::finish`] runs the same file outside that check.
+#[derive(Debug, Clone)]
+pub struct Program(Pinned);
+
+impl Program {
+    /// The descriptor's path, `/proc/self/fd/<n>`: the program of a
+    /// command that starts the executable, and the word a gate is given to
+    /// start it.
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    /// Sets up `command` so the process it starts inherits the
+    /// executable's descriptor and passes it on across its own `exec`.
+    /// A command that starts a gate, or an executable that is a script,
+    /// needs this; the kernel opens an ELF executable a command names by
+    /// [`Program::path`] before it closes the descriptor.
+    pub fn pass(&self, command: &mut Command) {
+        self.0.pass(command);
+    }
+}
+
+#[cfg(test)]
+impl From<PathBuf> for Program {
+    /// The file at `path`, pinned as a verification pins the worker.
+    fn from(path: PathBuf) -> Self {
+        let opened = store::open_host(&path).expect("the program opens");
+        Self(opened.pinned().expect("the program is pinned"))
+    }
+}
+
+/// The identities one reading takes: the archive's directory, the record,
+/// the executable, the lockfile, the library directory, each library in
+/// name order, and the host's interpreter through its symlinks.
+#[derive(Debug, PartialEq, Eq)]
+struct Identities {
+    directory: Identity,
+    record: Identity,
+    worker: Identity,
+    lock: Identity,
+    library_directory: Identity,
+    libraries: Vec<Identity>,
+    interpreter: Option<Identity>,
 }
 
 impl Archive {
@@ -154,49 +203,57 @@ impl Archive {
     /// gives the use's exit: 2 before a worker ran, or 4 for a host fault
     /// or after a worker ran.
     pub fn verify(&mut self) -> Result<Approved<'_>, Invalid> {
-        let (began, starts) = self.check(self.identities()?)?;
+        let (began, program) = self.check()?;
         Ok(Approved {
             archive: self,
             began,
-            starts,
+            program,
         })
     }
 
-    /// The identities of the archive's directory, the record, the
-    /// executable, the lockfile, the library directory, each library in
-    /// name order, and the host's interpreter through its symlinks.
+    /// Reads the [`Identities`].
     ///
     /// # Errors
     ///
     /// [`Invalid::Changed`] when the archive's path names another
     /// directory than the one loaded; [`Invalid::Refused`] when its owner
     /// or mode changed.
-    fn identities(&self) -> Result<Vec<Identity>, Invalid> {
+    fn identities(&self) -> Result<Identities, Invalid> {
         if !self.view.current().map_err(Invalid::Io)? {
             return Err(Invalid::Changed);
         }
-        let mut identities = vec![self.view.status().map_err(Invalid::store)?];
+        let directory = self.view.status().map_err(Invalid::store)?;
         let root = self.view.root();
-        for entry in [RECORD, WORKER, LOCK, LIBRARIES] {
-            identities.push(self.identity(root, &name(entry))?);
-        }
-        let directory = self.library_dir()?;
-        for (library, _) in &self.libraries {
-            identities.push(self.identity(&directory, library)?);
-        }
-        if let Some(loader) = &self.record.loader {
-            identities.push(host(Path::new(loader.path.as_str()))?.identity());
-        }
-        Ok(identities)
+        let [record, worker, lock, library_directory] = [RECORD, WORKER, LOCK, LIBRARIES]
+            .map(|entry| present(self.view.identity(root, &name(entry)), entry));
+        let libraries = self.library_dir()?;
+        let libraries = (self.libraries.iter())
+            .map(|(library, _)| present(self.view.identity(&libraries, library), library.as_str()))
+            .collect::<Result<_, _>>()?;
+        let interpreter = match &self.record.loader {
+            Some(loader) => Some(host(Path::new(loader.path.as_str()))?.identity()),
+            None => None,
+        };
+        Ok(Identities {
+            directory,
+            record: record?,
+            worker: worker?,
+            lock: lock?,
+            library_directory: library_directory?,
+            libraries,
+            interpreter,
+        })
     }
 
-    /// The full check, from the opening identities `before`, which it
-    /// returns with the [`Starts`] it read. The executable's digest,
-    /// permission and program headers are read through one descriptor, a
-    /// library's digest and program headers through one, and the
-    /// interpreter's digest through one; the listing starts the
-    /// interpreter and the executable by their descriptors.
-    fn check(&self, before: Vec<Identity>) -> Result<(Vec<Identity>, Starts), Invalid> {
+    /// The full check. It returns the identities it opened with and the
+    /// executable it read, pinned. Each digest is read from the file the
+    /// opening identities name. The executable's digest, permission and
+    /// program headers are read through one descriptor, a library's
+    /// digest and program headers through one, and the interpreter's
+    /// digest through one; the listing starts the interpreter and the
+    /// executable by their descriptors.
+    fn check(&self) -> Result<(Identities, Program), Invalid> {
+        let before = self.identities()?;
         let root = self.view.root();
         let read = self.view.read(root, &name(RECORD), BOUND);
         let read = present(read, RECORD)?;
@@ -207,8 +264,9 @@ impl Archive {
         if host_machine != self.record.machine.as_str() {
             return Err(Invalid::Machine(self.record.machine.as_str().to_owned()));
         }
-        let worker = self.digested(root, &name(WORKER), self.record.executable)?;
-        self.digested(root, &name(LOCK), self.record.lock)?;
+        let executable = (self.record.executable, before.worker);
+        let worker = self.digested(root, &name(WORKER), executable)?;
+        self.digested(root, &name(LOCK), (self.record.lock, before.lock))?;
         let directory = self.library_dir()?;
         let listed = self
             .view
@@ -223,10 +281,10 @@ impl Archive {
         {
             return Err(Invalid::Libraries);
         }
-        for (library, digest) in &self.libraries {
-            elf::library(&self.digested(&directory, library, *digest)?)?;
+        for ((library, digest), named) in self.libraries.iter().zip(&before.libraries) {
+            elf::library(&self.digested(&directory, library, (*digest, *named))?)?;
         }
-        if worker.mode() & 0o100 == 0 {
+        if worker.current_mode().map_err(Invalid::Io)? & 0o100 == 0 {
             let why = "it has no owner execute permission".to_owned();
             return Err(Invalid::Elf(why));
         }
@@ -236,57 +294,31 @@ impl Archive {
             let why = format!("it requests the interpreter {requested:?}");
             return Err(Invalid::Elf(why));
         }
-        let interpreter = match recorded {
-            Some(recorded) => {
-                let mut interpreter = host(Path::new(recorded.path.as_str()))?;
-                if Digest::read(&mut interpreter).map_err(Invalid::Io)? != recorded.sha256 {
-                    return Err(Invalid::Digest(recorded.path.as_str().to_owned()));
-                }
-                Some(interpreter.held().map_err(Invalid::Io)?)
+        let worker = worker.pinned().map_err(Invalid::Io)?;
+        if let Some(recorded) = recorded {
+            let mut interpreter = host(Path::new(recorded.path.as_str()))?;
+            if Some(interpreter.identity()) != before.interpreter {
+                return Err(Invalid::Changed);
             }
-            None => None,
-        };
-        let starts = Starts {
-            worker: worker.held().map_err(Invalid::Io)?,
-            interpreter,
-        };
-        self.resolution(&starts)?;
+            if Digest::read(&mut interpreter).map_err(Invalid::Io)? != recorded.sha256 {
+                return Err(Invalid::Digest(recorded.path.as_str().to_owned()));
+            }
+            let interpreter = interpreter.pinned().map_err(Invalid::Io)?;
+            let directory = self.library_path();
+            let search = Some(directory.as_os_str());
+            let found = loader::resolve(&interpreter, recorded.path.as_str(), &worker, search)?;
+            resolves_into(found, &directory, &self.libraries)?;
+        }
         if self.identities()? != before {
             return Err(Invalid::Changed);
         }
-        Ok((before, starts))
-    }
-
-    /// Checks that the interpreter `starts` holds resolves every library
-    /// of the executable `starts` holds into the archive's library
-    /// directory, under the library path a use runs with.
-    fn resolution(&self, starts: &Starts) -> Result<(), Invalid> {
-        let (Some(recorded), Some(interpreter)) = (&self.record.loader, &starts.interpreter) else {
-            return Ok(());
-        };
-        let directory = self.library_path();
-        let found = loader::resolve(
-            interpreter.path(),
-            recorded.path.as_str(),
-            starts.worker.path(),
-            Some(directory.as_os_str()),
-        )?;
-        resolves_into(found, &directory, &self.libraries)
-    }
-
-    /// The archived executable's canonical path.
-    fn worker_path(&self) -> PathBuf {
-        self.view.path().join(WORKER)
+        Ok((before, Program(worker)))
     }
 
     /// The archived library directory's path, a use's whole
     /// `LD_LIBRARY_PATH`.
     fn library_path(&self) -> PathBuf {
         self.view.path().join(LIBRARIES)
-    }
-
-    fn identity(&self, dir: &Dir, entry: &Name) -> Result<Identity, Invalid> {
-        present(self.view.identity(dir, entry), entry.as_str())
     }
 
     fn library_dir(&self) -> Result<Dir, Invalid> {
@@ -296,15 +328,25 @@ impl Archive {
         )
     }
 
-    fn open(&self, dir: &Dir, entry: &Name) -> Result<Opened, Invalid> {
-        present(self.view.open_file(dir, entry), entry.as_str())
-    }
-
-    /// Opens the regular file `entry` beneath `dir` and returns it once
-    /// its bytes hash to `expected`, so each later read and start of the
-    /// entry goes through the descriptor its digest was read through.
-    fn digested(&self, dir: &Dir, entry: &Name, expected: Digest) -> Result<Opened, Invalid> {
-        let mut file = self.open(dir, entry)?;
+    /// Opens the regular file `entry` beneath `dir` and returns it once it
+    /// is the file the opening identities name as `named` and its bytes
+    /// hash to `expected`, so each later read and start of the entry goes
+    /// through the descriptor its digest was read through.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::Changed`] for another file than `named`, and
+    /// [`Invalid::Digest`] for other bytes.
+    fn digested(
+        &self,
+        dir: &Dir,
+        entry: &Name,
+        (expected, named): (Digest, Identity),
+    ) -> Result<Opened, Invalid> {
+        let mut file = present(self.view.open_file(dir, entry), entry.as_str())?;
+        if file.identity() != named {
+            return Err(Invalid::Changed);
+        }
         if Digest::read(&mut file).map_err(Invalid::Io)? != expected {
             return Err(Invalid::Digest(entry.as_str().to_owned()));
         }
@@ -348,29 +390,34 @@ impl Approved<'_> {
     /// minus every `LD_*` variable and `GLIBC_TUNABLES`, the archived library directory as the
     /// whole `LD_LIBRARY_PATH`, and the null device as standard input.
     ///
-    /// The command's program is the path of the descriptor the
-    /// verification read the executable's digest through, so the start
-    /// runs the file whose bytes matched the record even when another
-    /// file has taken its name since. The path is valid in this process
-    /// and in each process that inherits the descriptor, a gate that
-    /// starts the program included, until this use ends.
+    /// The command's program is [`Program::path`], and the command passes
+    /// the executable's descriptor to the process it starts.
     pub fn command(&self) -> Command {
         let libraries = self.archive.library_path();
-        loader::command(
-            self.starts.worker.path(),
+        let mut command = loader::command(
+            self.program.path(),
             Some(libraries.as_os_str()),
             std::env::vars_os(),
-        )
+        );
+        self.program.pass(&mut command);
+        command
+    }
+
+    /// The executable this use starts.
+    pub fn program(&self) -> Program {
+        self.program.clone()
     }
 
     /// The archived executable's canonical path. While the executable
     /// stands at that name, its process reads this path as its own,
     /// whichever path started it.
     pub fn executable(&self) -> PathBuf {
-        self.archive.worker_path()
+        self.archive.path().join(WORKER)
     }
 
-    /// Verifies the archive in full after the use.
+    /// Verifies the archive in full after the use. The use's own
+    /// reference to the executable's descriptor is dropped first, so the
+    /// check opens its files beside no descriptor of the use's.
     ///
     /// # Errors
     ///
@@ -379,13 +426,14 @@ impl Approved<'_> {
     /// match the build record's digest, or holding the [`Invalid`] reason
     /// the full check returns.
     pub fn finish(self) -> Result<(), Unfinished> {
-        let now = self
-            .archive
-            .identities()
-            .and_then(|now| self.archive.check(now))
-            .map(|(now, _)| now)
-            .map_err(Unfinished)?;
-        if now != self.began {
+        let Self {
+            archive,
+            began,
+            program,
+        } = self;
+        drop(program);
+        let (now, _) = archive.check().map_err(Unfinished)?;
+        if now != began {
             return Err(Unfinished(Invalid::Changed));
         }
         Ok(())

@@ -4,16 +4,18 @@
 //! its place is refused at once. [`Opened`] reads pass through the step
 //! seam one `read` at a time.
 //!
-//! [`Held`] keeps a file's descriptor available for inheritance across
-//! `exec`. A process that inherits the descriptor can open or execute the
-//! file through [`Held::path`], even when the original path names another
-//! file.
+//! [`Pinned`] shares one opened file's descriptor with the commands it is
+//! passed to. A process such a command starts can open or execute the
+//! file through [`Pinned::path`], even when the original path names
+//! another file.
 
 use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
 
 use super::Unreadable;
 use crate::step::{self, Step};
@@ -102,17 +104,28 @@ impl Opened {
         step::call(Step::Read, || self.file.read_exact_at(buffer, offset))
     }
 
-    /// Clears the descriptor's close-on-exec flag so a child that inherits
-    /// the descriptor can access the file through [`Held::path`].
+    /// The file's permission bits now, read from its descriptor.
     ///
     /// # Errors
     ///
-    /// Returns the OS error if the close-on-exec flag cannot be cleared.
-    pub fn held(self) -> io::Result<Held> {
-        sys::inheritable(&self.file)?;
-        let path = PathBuf::from(format!("/proc/self/fd/{}", self.file.as_raw_fd()));
-        Ok(Held {
-            _opened: self,
+    /// Returns the OS error if the status query fails.
+    pub fn current_mode(&self) -> io::Result<u32> {
+        let status = step::call(Step::Stat, || self.file.metadata())?;
+        Ok(status.mode() & 0o7777)
+    }
+
+    /// Pins the file for starts, with its descriptor numbered above
+    /// standard error.
+    ///
+    /// # Errors
+    ///
+    /// Returns the OS error if a descriptor at or below standard error
+    /// cannot be duplicated above it.
+    pub(crate) fn pinned(self) -> io::Result<Pinned> {
+        let file = sys::above_stdio(self.file)?;
+        let path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+        Ok(Pinned {
+            file: Arc::new(file),
             path,
         })
     }
@@ -124,21 +137,29 @@ impl io::Read for Opened {
     }
 }
 
-/// An opened regular file whose read-only descriptor has no close-on-exec
-/// flag. A process that inherits the descriptor can open or execute the
-/// file through [`Held::path`], whichever file the entry it was opened at
-/// names at that moment. The descriptor closes in this process when the
-/// value drops.
-#[derive(Debug)]
-pub struct Held {
-    _opened: Opened,
+/// An opened regular file that processes start or open by its descriptor.
+/// The descriptor is read-only and close-on-exec in this process, and its
+/// number is above standard error. [`Pinned::pass`] hands it to the process
+/// one command starts, which then reaches the file at [`Pinned::path`],
+/// even when the path the file was opened at names another file. The
+/// descriptor closes in this process when the last clone and the last
+/// command it was passed to drop.
+#[derive(Debug, Clone)]
+pub(crate) struct Pinned {
+    file: Arc<File>,
     path: PathBuf,
 }
 
-impl Held {
+impl Pinned {
     /// `/proc/self/fd/<number>`, the descriptor's name in this process and
-    /// in a process that inherits it.
-    pub fn path(&self) -> &Path {
+    /// in a process it was passed to.
+    pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Sets up `command` so the process it starts inherits the descriptor
+    /// at its number and passes it on across its own `exec`.
+    pub(crate) fn pass(&self, command: &mut Command) {
+        sys::pass(command, Arc::clone(&self.file));
     }
 }

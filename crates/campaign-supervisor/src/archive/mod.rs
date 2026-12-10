@@ -40,9 +40,10 @@
 //! [`Approved::finish`] after it; a failed finish is [`Unfinished`].
 //! A use starts the executable through the descriptor its verification
 //! read the executable's digest through, so the program of
-//! [`Approved::command`] is that descriptor's path, `/proc/self/fd/<n>`,
-//! and the processes a use starts inherit the descriptor, and the
-//! interpreter's, read-only.
+//! [`Approved::command`] is that descriptor's path, `/proc/self/fd/<n>`.
+//! The descriptor is read-only and close-on-exec in this process; the
+//! process a command it was passed to starts inherits it, and so do the
+//! processes that process starts.
 //!
 //! # SIGCHLD
 //!
@@ -90,4 +91,4 @@ pub use self::error::{Error, Invalid, Unfinished};
 use self::path::{LIBRARIES, LIBRARY_BOUND, LOCK, RECORD, WORKER, host, name, searchable, vacant};
 pub use self::publish::{Built, archive, publish};
 pub(crate) use self::run::{Unsuccessful, output};
-pub use self::verify::{Approved, Archive};
+pub use self::verify::{Approved, Archive, Program};

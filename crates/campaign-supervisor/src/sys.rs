@@ -226,13 +226,41 @@ pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     result(unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) })
 }
 
-/// Clears the close-on-exec flag of `file`'s descriptor, so the descriptor
-/// stays open, at the same number, across an `exec` in this process and in
-/// a process that inherits it.
-pub(crate) fn inheritable(file: &impl AsRawFd) -> io::Result<()> {
-    // SAFETY: F_SETFD takes integer flags and touches no memory, and the
-    // descriptor reference remains borrowed throughout the call.
-    result(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) })
+/// `file` as a descriptor above standard error: `file` itself when its
+/// number is one, and otherwise a close-on-exec duplicate of it numbered 3
+/// or above, with `file` closed. A child's setup of its standard streams
+/// writes descriptors 0 to 2 alone, so a descriptor this call returns
+/// keeps its file in a child that inherits it.
+pub(crate) fn above_stdio(file: File) -> io::Result<File> {
+    if file.as_raw_fd() > libc::STDERR_FILENO {
+        return Ok(file);
+    }
+    // SAFETY: F_DUPFD_CLOEXEC takes integers and touches no memory, and
+    // `file` owns its descriptor throughout the call.
+    let moved = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+    if moved < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call returned `moved`, a new open descriptor that
+    // nothing else owns.
+    Ok(unsafe { File::from_raw_fd(moved) })
+}
+
+/// Sets up `command` so the process it starts holds `file`'s descriptor at
+/// the number this process holds it at: the child clears the
+/// descriptor's close-on-exec flag before its `exec`. This process's own
+/// descriptor keeps the flag, so a child of another command closes its
+/// copy at its `exec`. `command` keeps `file` open while it lives.
+pub(crate) fn pass(command: &mut Command, file: std::sync::Arc<File>) {
+    // SAFETY: the hook runs in the forked child before exec, where only
+    // async-signal-safe calls are sound. It calls `fcntl` with F_SETFD,
+    // which takes integers and touches no memory, and the `io::Error` it
+    // returns stores its error number inline. The closure owns a
+    // reference to `file`, so the descriptor is open in this process when
+    // the child is forked and in the child when the hook runs.
+    unsafe {
+        command.pre_exec(move || result(libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0)));
+    }
 }
 
 /// Renames `from` in `from_dir` to `to` in `to_dir`. With `noreplace`, an
@@ -1294,6 +1322,53 @@ mod tests {
         .unwrap_err();
         assert!(entered);
         assert_eq!(failed.raw_os_error(), Some(libc::EPERM));
+    }
+
+    /// The child runs this case alone, so the number its closed standard
+    /// input frees goes to the case's next open. A file opened at that
+    /// number moves to a number above standard error with the low number
+    /// closed, and a command the moved descriptor is passed to starts the
+    /// file through it with all three of its standard streams redirected.
+    #[test]
+    fn a_descriptor_below_standard_error_moves_above_it_and_starts_its_file() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        const ID: &str =
+            "sys::tests::a_descriptor_below_standard_error_moves_above_it_and_starts_its_file";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        // SAFETY: `close` takes an integer, and this process reads its
+        // standard input no more.
+        assert_eq!(unsafe { libc::close(libc::STDIN_FILENO) }, 0);
+        let low = std::fs::File::open("/bin/true").unwrap();
+        let premise = "premise: the open took standard input's number";
+        assert_eq!(low.as_raw_fd(), libc::STDIN_FILENO, "{premise}");
+        let file = |file: &std::fs::File| {
+            let status = file.metadata().unwrap();
+            (status.dev(), status.ino())
+        };
+        let opened = file(&low);
+        let moved = super::above_stdio(low).unwrap();
+        assert!(moved.as_raw_fd() > libc::STDERR_FILENO);
+        assert_eq!(file(&moved), opened, "the moved descriptor's file");
+        // SAFETY: F_GETFD takes integers and touches no memory.
+        let low = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETFD) };
+        assert_eq!(low, -1, "the low number stays open");
+        let kept = super::above_stdio(moved).unwrap();
+        let (number, moved) = (kept.as_raw_fd(), std::sync::Arc::new(kept));
+        let mut command = Command::new(format!("/proc/self/fd/{number}"));
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        super::pass(&mut command, std::sync::Arc::clone(&moved));
+        let ran = command.status().unwrap();
+        assert!(ran.success(), "{ran}");
+        // SAFETY: F_GETFD takes integers and touches no memory.
+        let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+        assert_eq!(flags, libc::FD_CLOEXEC, "this process's flag");
     }
 
     #[test]

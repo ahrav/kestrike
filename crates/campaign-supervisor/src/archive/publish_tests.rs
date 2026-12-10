@@ -4,7 +4,7 @@
 //! during and after a use, and kills at every step of a publication.
 
 use std::fs::{self, File, FileTimes};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -13,7 +13,7 @@ use super::{Archive, Built, Error, Invalid, Unfinished, publish};
 use crate::exit::Exit;
 use crate::record::{Build, Digest, Native, Provenance, Text};
 use crate::step::{Outcome, Step};
-use crate::store::fixture::{Case, name, observed, processes, scripted};
+use crate::store::fixture::{Case, name, observed, processes, scripted, stamped};
 use crate::store::{COPY_CHUNK, Name, Refusal, Store, Unreadable, View, open_host};
 
 /// The executable every test archives: dynamically linked against the C
@@ -214,8 +214,10 @@ fn a_published_record_names_every_file_and_the_archive_verifies() {
     let canonical = output.canonicalize().expect("it resolves");
     let mut command = approved.command();
     assert_eq!(approved.executable(), canonical.join("worker"));
-    let held = fs::canonicalize(command.get_program()).expect("the program resolves");
-    assert_eq!(held, canonical.join("worker"), "the held executable");
+    assert_ne!(command.get_program(), canonical.join("worker"));
+    assert!(Path::new(command.get_program()).starts_with("/proc/self/fd"));
+    let pinned = fs::canonicalize(command.get_program()).expect("the program resolves");
+    assert_eq!(pinned, canonical.join("worker"), "the pinned executable");
     let envs: Vec<_> = command.get_envs().collect();
     let library_path = canonical.join("lib");
     assert!(envs.contains(&("LD_LIBRARY_PATH".as_ref(), Some(library_path.as_os_str()))));
@@ -641,24 +643,164 @@ fn an_archive_swapped_during_a_use_and_restored_fails_the_finish() {
     );
 }
 
-/// The approved command starts the executable the verification read. When
-/// another executable takes the worker's name behind the verification, the
-/// command still starts the verified file, and so does a process that the
-/// test starts and that then starts the command's program, as a gate
-/// does. The check after the use refuses a substitute that stays by its
-/// digest. A worker moved back to its name passes its digest again, and
-/// its identity differs only when the filesystem's clock ticked between
-/// the verification and the move, so that check passes or reports a
-/// change.
+/// The device and inode of the file at `path`.
+fn file_of(path: &Path) -> (u64, u64) {
+    let status = fs::metadata(path).expect("it exists");
+    (status.dev(), status.ino())
+}
+
+/// The number of this process's descriptors that hold `file`.
+fn descriptors_of(file: (u64, u64)) -> usize {
+    let descriptors = fs::read_dir("/proc/self/fd").expect("the descriptors list");
+    descriptors
+        .filter_map(|entry| fs::metadata(entry.expect("the entry reads").path()).ok())
+        .filter(|status| (status.dev(), status.ino()) == file)
+        .count()
+}
+
+/// A shell that starts the word it is given as its own program, as a gate
+/// starts the program word of its command line.
+fn started_behind_a_shell(program: &Path) -> Command {
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", "exec \"$0\""]).arg(program);
+    shell
+}
+
+/// The approved command starts the executable the verification read. The
+/// verified worker loses its name, so no path names it, and another
+/// executable takes the name. The command's program is the descriptor's
+/// path, and it still starts the verified file; so does a shell that the
+/// program was passed to and that then starts the program word, as a gate
+/// does. A child the program was not passed to holds neither the
+/// worker's descriptor nor the interpreter's, and its start of the
+/// program word fails. The check after the use refuses the substitute by
+/// its digest, and behind it this process holds no descriptor of the
+/// verified worker.
 #[test]
 fn a_worker_replaced_behind_its_verification_starts_as_the_verified_file() {
     let _processes = processes();
     let case = Case::new();
     let output = published(&case);
+    let worker = output.join("worker");
+    let mut archive = Archive::load(&output).expect("it loads");
+    let interpreter = archive.record().loader.clone().expect("it is dynamic");
+    let files = [&worker, Path::new(interpreter.path.as_str())].map(file_of);
+    let approved = archive.verify().expect("it verifies");
+    fs::remove_file(&worker).expect("the verified worker loses its name");
+    fs::copy("/usr/bin/false", &worker).expect("another executable takes its name");
+    let named = Command::new(&worker)
+        .status()
+        .expect("the substitute starts");
+    assert!(!named.success(), "premise: the substitute fails, {named}");
+    let mut command = approved.command();
+    let program = approved.program();
+    assert_eq!(
+        command.get_program(),
+        program.path(),
+        "the command's program"
+    );
+    let number = program.path().strip_prefix("/proc/self/fd");
+    let number = number
+        .ok()
+        .and_then(|number| number.to_str()?.parse::<u32>().ok());
+    assert!(number.is_some_and(|number| number > 2), "{program:?}");
+    let ran = command.status().expect("the command starts");
+    assert!(ran.success(), "the command ran the substitute: {ran}");
+    let mut shell = started_behind_a_shell(program.path());
+    program.pass(&mut shell);
+    let behind = shell.status().expect("the shell starts");
+    assert!(behind.success(), "a start behind another process: {behind}");
+    let unrelated = started_behind_a_shell(program.path())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("the shell starts");
+    assert!(
+        !unrelated.success(),
+        "an unrelated child held the descriptor"
+    );
+    let listed = Command::new("/bin/sh")
+        .args(["-c", "exec stat -L -c %d:%i /proc/self/fd/*"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .expect("the listing child starts");
+    let listed = String::from_utf8(listed.stdout).expect("the listing is text");
+    assert!(
+        listed.lines().count() >= 3,
+        "premise: the child lists: {listed}"
+    );
+    for (device, inode) in files {
+        let held = format!("{device}:{inode}");
+        assert!(
+            listed.lines().all(|line| line != held),
+            "{held} in {listed}"
+        );
+    }
+    assert_eq!(descriptors_of(files[0]), 1, "the use's descriptor");
+    drop((command, shell, program));
+    let refused = approved.finish();
+    assert!(
+        matches!(&refused, Err(Unfinished(Invalid::Digest(entry))) if entry == "worker"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        descriptors_of(files[0]),
+        0,
+        "a descriptor behind the finish"
+    );
+}
+
+/// A start made behind a use's finish, through a program or a command the
+/// use gave out, runs the verified file: both keep the descriptor open,
+/// so its number names no file opened since.
+#[test]
+fn a_program_kept_past_its_use_still_starts_the_verified_file() {
+    let _processes = processes();
+    let case = Case::new();
+    let output = published(&case);
+    let worker = output.join("worker");
+    let verified = file_of(&worker);
+    let mut archive = Archive::load(&output).expect("it loads");
+    let approved = archive.verify().expect("it verifies");
+    let (mut command, program) = (approved.command(), approved.program());
+    approved.finish().expect("it verifies after the use");
+    drop(program);
+    assert_eq!(descriptors_of(verified), 1, "the command's descriptor");
+    let opened: Vec<File> = (0..8)
+        .map(|_| File::open("/usr/bin/false").expect("another file opens"))
+        .collect();
+    let held = fs::canonicalize(command.get_program()).expect("the program resolves");
+    assert_eq!(
+        held,
+        output.canonicalize().expect("it resolves").join("worker")
+    );
+    let ran = command.status().expect("the command starts");
+    assert!(ran.success(), "{ran}");
+    drop((command, opened));
+    assert_eq!(
+        descriptors_of(verified),
+        0,
+        "a descriptor behind the command"
+    );
+}
+
+/// A worker moved aside and back with every identity kept passes the
+/// check after the use, and the use still ran the verified file. Under
+/// [`stamped`] every identity reports one status-change time, and the
+/// case restores the directory's modification time, as a move aside and
+/// back inside one tick of the filesystem's clock leaves them.
+#[test]
+fn a_worker_moved_aside_and_back_with_every_identity_kept_starts_as_the_verified_file() {
+    let _processes = processes();
+    let case = Case::new();
+    let output = published(&case);
     let (worker, aside) = (output.join("worker"), case.root.join("aside"));
     let mut archive = Archive::load(&output).expect("it loads");
-    for restored in [false, true] {
+    stamped((1, 0), || {
         let approved = archive.verify().expect("it verifies");
+        let modified = fs::metadata(&output)
+            .expect("it exists")
+            .modified()
+            .expect("it has an mtime");
         fs::rename(&worker, &aside).expect("the verified worker moves aside");
         fs::copy("/usr/bin/false", &worker).expect("another executable takes its name");
         let named = Command::new(&worker)
@@ -667,26 +809,15 @@ fn a_worker_replaced_behind_its_verification_starts_as_the_verified_file() {
         assert!(!named.success(), "premise: the substitute fails, {named}");
         let ran = approved.command().status().expect("the command starts");
         assert!(ran.success(), "the command ran the substitute: {ran}");
-        let behind = Command::new("/bin/sh")
-            .args(["-c", "exec \"$0\""])
-            .arg(approved.command().get_program())
-            .status()
-            .expect("the shell starts");
-        assert!(behind.success(), "a start behind another process: {behind}");
-        if restored {
-            fs::rename(&aside, &worker).expect("the verified worker moves back");
-        }
-        let finished = approved.finish();
-        let expected = match &finished {
-            Ok(()) | Err(Unfinished(Invalid::Changed)) => restored,
-            Err(Unfinished(Invalid::Digest(entry))) => !restored && entry == "worker",
-            _ => false,
-        };
-        assert!(expected, "restored: {restored}, {finished:?}");
-        if !restored {
-            fs::rename(&aside, &worker).expect("the verified worker moves back");
-        }
-    }
+        fs::rename(&aside, &worker).expect("the verified worker moves back");
+        let directory = File::open(&output).expect("the directory opens");
+        directory
+            .set_modified(modified)
+            .expect("its mtime is restored");
+        approved
+            .finish()
+            .expect("every identity is the one the use began with");
+    });
 }
 
 /// A library altered after the build record's publication and before the
@@ -912,7 +1043,8 @@ fn shared_ancestors_refuse_pathname_uses() {
 
 /// Verification refuses a symlink ancestor even when it resolves to the
 /// loaded directory, because replacing the symlink can redirect the
-/// worker's path between verification and process spawn.
+/// paths a use reads by name, the library directory's among them,
+/// between verification and process spawn.
 #[test]
 fn an_ancestor_replaced_by_a_symlink_refuses_pathname_uses() {
     let _processes = processes();
