@@ -15,13 +15,15 @@ bash scripts/tool.sh --fresh-build <directory> <tool> [argument ...]
 `<tool>` is the stem of the script the tool replaces. Where two ported scripts share a stem, the name is the
 script's directory, a hyphen and the stem. A tool that replaces no script, as `python-rise`, is named in
 the stems' form, lower-case words joined by hyphens, for what it judges.
-A trace writer that a family's module under `quint/` holds is named `<model>_fixtures`, after the model it runs. A caller that ran `python3 [-I] <path>/<stem>.py <arguments>`
+A Quint trace writer is named `<model>_fixtures`, after the model it runs. A caller that ran
+`python3 [-I] <path>/<stem>.py <arguments>`
 runs `bash scripts/tool.sh <tool> <arguments>` and changes nothing else. The second form builds the binary
 for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 Two callers start the binary by its path in place of the launcher: the `workspace` lane names
 `target/tools/<host>/debug/kestrike-tools . peak-rss run` as Cargo's runner, as
-[The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests of the binder, detect, route
-and detect-witness replays start the binary that `KESTRIKE_REPLAY_TOOLS` names, as
+[The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests for binder, creation,
+detect, detect-witness, keyops, loss, route, standbys and tenure start the binary that
+`KESTRIKE_REPLAY_TOOLS` names as
 `<binary> <top> <tool> <arguments>`, which in the `quint` lane is the lane's own
 [fresh build](#a-fresh-build).
 
@@ -418,11 +420,23 @@ families through `RUN_TABLE` and preserves the declaration order. The `cases` wo
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. A case whose family is outside the run table makes the listing refuse with exit 2.
 
-The Rust library and family CLI tests compare the declarations, outputs and refusals with
-recorded runs.
-The receipt verifier's `admit` starts `bash scripts/tool.sh quint-check cases` once, through `bounded-start` under 300 seconds and 512 MiB, at
+The listing test in `crates/kestrike-tools/tests/quint_cases.rs` compares each case in order with
+the frozen name and SHA-256 of its JSON. The family CLI tests replay recorded outputs and
+refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
+checks the frozen writer blob ID and the row counts.
+
+The receipt verifier's `admit` starts `quint-check cases` from its own image once, through `bounded-start` under 300 seconds and 512 MiB, at
 the first Quint control or Quint model pointer it judges, and reads each control's outcome and each model's
 properties from the listing (`Runner` of `crates/kestrike-tools/src/verify_receipts/quint_cases.rs`).
+
+Standbys and tenure share a pruner that refuses a second module-level declaration on an item's
+line. Local bindings stay in their enclosing declaration. The frozen standbys case records the
+reference result that dropped both declarations; the Rust case checks the refusal.
+
+Pooled fixture writers stop claiming traces when a worker reports a failure. They start
+publication after all traces pass and their state sequences are distinct. In existing-output mode
+publication replaces files by rename. In empty-output modes it uses a hard link, which refuses a
+name created during generation and preserves the file already at that name.
 
 The tool `judge-quint` is the Quint judge's one implementation: the Python judge left with the
 change that turned the workflow's join, the `quint` lane's five starts and the receipt verifier's five uses

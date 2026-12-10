@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-2342",
+  "kind": "contract-change",
+  "pull_request": 2342,
+  "changed": "The invariant of tenure-admission-trace-correspondence names the live Rust tenure declaration as the source of the recipe action roster. The recipes still name the same 24 actions, and the committed traces reach the same 24 events. Every other clause retains its wording.",
+  "property_action": {
+    "action": "none",
+    "reason": "The declaration name changes. The property, counts, committed trace tests, controls and existing intake records stay the same."
+  }
+}

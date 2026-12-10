@@ -351,6 +351,21 @@ fn a_native_case_closes_inherited_descriptors_before_exec() {
 }
 
 #[test]
+fn a_log_read_preserves_the_offset_shared_by_a_case_writer() {
+    use std::io::{Seek, SeekFrom};
+
+    let scratch = Scratch::new("quint-log-offset");
+    let path = scratch.0.join(LOG_NAME);
+    let log = create_log(&path).unwrap();
+    let mut writer = log.try_clone().unwrap();
+    writer.write_all(b"Quint output\n").unwrap();
+    writer.seek(SeekFrom::Start(4096)).unwrap();
+
+    assert_eq!(read_case_log(&log, &path).unwrap(), b"Quint output\n");
+    assert_eq!(writer.stream_position().unwrap(), 4096);
+}
+
+#[test]
 fn a_missing_program_is_a_start_failure() {
     let scratch = Scratch::new("quint-run");
     let log = File::create(scratch.0.join("quint.log")).unwrap();
