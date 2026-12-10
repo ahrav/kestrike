@@ -2295,6 +2295,10 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
     };
     let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
     assert_eq!((exit, released.len(), units.stopped.len()), (1, 1, 1));
+    let root = dir.to_owned();
+    drop(scratch);
+    let gone = std::fs::symlink_metadata(&root).map_err(|error| error.kind());
+    assert_eq!(gone.err(), Some(std::io::ErrorKind::NotFound), "{root:?}");
 }
 
 #[test]
@@ -5043,7 +5047,7 @@ fn a_rerun_of_an_owner_whose_mark_was_cleared_leaves_a_later_mark_of_the_boot() 
     assert!(custody_held(dir, BOOT));
 }
 
-fn listed(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+pub(super) fn listed(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
     let mut names: Vec<_> = (std::fs::read_dir(dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
         .collect();
@@ -9749,12 +9753,13 @@ fn confirmed_in_child_beside(
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let held = Held::of(&scratch);
-    let aside = (planted == Planted::DecoysBehindASubstitute).then(|| {
-        let aside = Scratch::new();
-        std::fs::rename(scratch.path(), aside.path().join("held")).unwrap();
-        super::owner_tests::private(scratch.path());
-        aside
-    });
+    use super::device_tests::Substituted;
+    let fixtures =
+        (planted == Planted::DecoysBehindASubstitute).then(|| (Scratch::new(), Scratch::new()));
+    let names = fixtures.as_ref();
+    let names = names.map(|(aside, other)| (aside.path().join("held"), other.path()));
+    let names = names.as_ref();
+    let substituted = names.map(|(moved, with)| Substituted::new(scratch.path(), moved, with));
     let mut created = std::fs::OpenOptions::new();
     let created = created.read(true).write(true).create_new(true);
     let err = created.open(held.at("err")).unwrap();
@@ -9775,11 +9780,9 @@ fn confirmed_in_child_beside(
         let stand = "the decoys stand in the held directory";
         assert_eq!(held.names(), ["ended", "err"], "{case}: {stand}");
     }
-    if let Some(aside) = &aside {
+    if substituted.is_some() {
         let substitute = std::fs::read_dir(scratch.path()).unwrap().count();
         assert_eq!(substitute, 0, "{case}: the substitute stays empty");
-        std::fs::remove_dir(scratch.path()).unwrap();
-        std::fs::rename(aside.path().join("held"), scratch.path()).unwrap();
     }
     let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{case}: {why}"));
     assert!(status.success(), "{case}: {status}\n{err}");

@@ -1064,11 +1064,7 @@ fn a_private_scratch_candidate_the_privacy_check_refuses_is_removed_with_its_tre
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o770)).unwrap();
     let refused = super::super::private_state_dir(&root, euid());
     let premise = "premise: the privacy check refuses the candidate itself";
-    assert_eq!(
-        refused,
-        Err(std::fs::canonicalize(&root).unwrap()),
-        "{premise}"
-    );
+    assert_eq!(refused, Err(root.clone()), "{premise}");
     let unlinked = super::super::super::device_tests::unlinked;
     unlinked(&root, || assert_ne!(chosen(candidate).path(), root));
 }
