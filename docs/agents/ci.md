@@ -3806,10 +3806,19 @@ with `refs/remotes/origin/main`. The validator prints `row: rule: detail`;
 the comparison keeps the ledger path, row, rule and full detail. Both judges'
 Cargo commands use the workspace lane's `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
 `CARGO_PROFILE_DEV_DEBUG=line-tables-only` for the nested-input cases. The
-comparison keeps failing case names from a completed libtest summary whose
-counts match its named outcomes. A new finding or failing case refuses the
-push. A missing base, failed checkout or build, or unreadable, ambiguous or
-incomplete result also refuses it. An unavailable old tip cannot be replaced by
+comparison keeps every case's name and outcome from a completed libtest
+report: its header's count equals the outcome lines of its block, each under
+a name of its own, and its one summary's counts match them. A notice that a
+case still runs is read past where that case's outcome follows; a case start
+without a verdict, and a case start behind the block, make the report
+incomplete. A finding that the base's output lacks refuses the push. A case
+that fails at the tip refuses the push as new only where the base's report
+holds the same case as passed, and passes the comparison where the base's
+report holds it as failed. The absence of a base failure is not a base pass:
+a failing case that the base ignored, or that the base's report lacks, makes
+the comparison incomplete. A missing base, failed checkout or build,
+incomplete comparison, or unreadable, ambiguous or incomplete result also
+refuses the push. An unavailable old tip cannot be replaced by
 `origin/main` for either comparison.
 
 The test selection's check, the receipt
