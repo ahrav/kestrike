@@ -5959,6 +5959,83 @@ fn a_kept_store_is_not_retired_and_no_store_is_kept_while_the_marker_names_the_l
     }
 }
 
+/// A settlement that is cut at a directory sync has published its retirement marker for the kept store, or has ended. The recovery that follows ends that retirement: the kept store is removed and is never installed, the records of a store drawn since the keep stand at the live name, and no marker and no other entry stays, with a live store present and with none.
+#[test]
+fn a_settlement_cut_at_any_sync_is_ended_by_the_next_recovery_which_never_installs_the_kept_store()
+{
+    let (kept, drawn) = (
+        b"the kept store".to_vec(),
+        b"the store drawn since".to_vec(),
+    );
+    let mut cuts = 0;
+    for (passed, present) in (0..8).flat_map(|passed| [(passed, true), (passed, false)]) {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        kept_at(dir, &kept);
+        if present {
+            store_at(&dir.join(crate::soak::STORE_DIR), &drawn);
+        }
+        let settle = || owner::settle_store(dir, true);
+        let (cut, reached) = store_cut_behind(dir, Some(passed), settle);
+        let failed = cut_step(&reached).is_some();
+        assert_eq!(cut.is_err(), failed, "{passed} {present}");
+        cuts += usize::from(failed);
+        let at = format!("{passed} {present} {:?}", stores(dir));
+        if passed == 0 && present {
+            // The marker names the kept store, so a removal of the live store, which would publish the one
+            // marker for the live store, is refused with every entry as it stood.
+            let before = standing(dir);
+            let refused = owner::remove_store(dir).unwrap_err();
+            let named = "the retirement marker names the kept soak-store";
+            assert!(refused.what.starts_with(named), "{refused:?}");
+            assert_eq!(standing(dir), before, "{at}");
+        }
+        assert_eq!(owner::recover_store(dir), Ok(()), "{at}");
+        let ended = Stores {
+            live: present.then(|| drawn.clone()),
+            staged: None,
+            kept: None,
+            marker: false,
+        };
+        assert_eq!(stores(dir), ended, "{at}");
+        assert_eq!(state::read(dir, RETIRING).unwrap(), None, "{at}");
+        let entries = std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(entries, usize::from(present), "{at}");
+    }
+    assert!(cuts >= 10, "{cuts} syncs of a settlement were cut");
+}
+
+/// A recovery that finds a superseded kept store beside a retirement marker that names the live store leaves every entry as it stands and returns `Ok`, so a tenure begins and its zeroing ends the live store's removal. The recovery behind that removal retires the superseded store and removes the keep marker.
+#[test]
+fn a_recovery_beside_a_condemned_live_store_leaves_a_superseded_kept_store_to_the_recovery_behind_the_removal()
+ {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+    kept_at(dir, b"the earlier kept store");
+    store_at(&store, b"the condemned store");
+    let keeping = format!("{}{}", identity_of(&store), identity_of(&kept));
+    state::publish(dir, owner::KEEPING, keeping.as_bytes()).unwrap();
+    retiring(dir, &store);
+    let before = standing(dir);
+    assert_eq!(owner::recover_store(dir), Ok(()));
+    assert_eq!(standing(dir), before, "every entry stands");
+    assert_eq!(owner::condemned(dir), Ok(true));
+    assert_eq!(owner::recover_store(dir), Ok(()), "a second recovery");
+    assert_eq!(standing(dir), before, "every entry stands");
+
+    assert_eq!(owner::remove_store(dir), Ok(()), "the marked removal");
+    assert_eq!(owner::recover_store(dir), Ok(()));
+    let ended = Stores {
+        live: None,
+        staged: None,
+        kept: None,
+        marker: false,
+    };
+    assert_eq!(stores(dir), ended);
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+}
+
 /// The usage text states the helper pool's wait as the tenures of this harness hold it: the 60 seconds bound one receive of a terminal, and one poll of the owner makes as many receives as the adoption bound of a cold and of a warm plan.
 #[test]
 fn the_usage_text_states_the_helper_wait_for_one_receive_and_the_receives_of_one_owner_poll() {
