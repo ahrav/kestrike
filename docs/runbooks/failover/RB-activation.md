@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 25 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, a per-release entry of step 11 ends in one of two ways: the release holds its format comparison record and current deployment evidence, or the entry records the check that failed and why, and RB-wave or RB-rollback withholds the send, the `Resume` or the move at the step that asked for the entry. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
@@ -507,10 +507,12 @@ and approvals.
   deployed code that builds the report identity. A new release id, target digest or whole format list needs
   its own format comparison record. Reuse an entry's artifact comparison only when both the digest and listed
   set are unchanged. When the deployment revision, listed hosts, reported digests, process builds, the
-  reconciler service's build or the build a supervisor
-  would start change,
+  reconciler service's build, the build a supervisor
+  would start or a build the record lists for a host in mixed builds change,
   repeat the deployment and compatibility checks, the reconciler's build's among them, before the send, the
-  `Resume` or the move. Part-way through a wave a host can run the
+  `Resume` or the move. Deployment evidence counts for a host in mixed builds only where it holds the
+  comparison, in both directions, of each build the record lists for that host with the target and with the
+  reconciler service's build; evidence that holds no such comparison is taken again before the act. Part-way through a wave a host can run the
   target in one process and an earlier build in another. A `Rollback` of another release id first accepted
   part-way through a forward wave meets such a host at its installing acceptance: its report-sealing process
   and its owner processes can run different builds, the forward wave's target in one and the build that wave
@@ -548,15 +550,19 @@ and approvals.
   reads of its two history lists and behind any return to its step 1. It counts only with the controller's
   evidence that the deployment revision, listed hosts, reported digests, process builds, the reconciler
   service's build and the build each
-  supervisor would start, as it checked them, and the `directory_version` and shard list that the step's
-  shard record read recorded, hold
+  supervisor would start, as it checked them, hold
   through the tick that decides the queued command, apart from a process's move to the release's target that
-  the record admits: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be
+  the record admits: `TBD - BLOCKS EXECUTION`. The `directory_version` and shard list that the step's shard
+  record read recorded, and each record it read in a format inside the target's shard record read range, hold
+  until the sending step's hold ends, as that step states: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be
   shown, withhold the send. A move of a host outside the gate is no command: its last deployment check is
   made behind the move's list read and its fresh-report reads, and it counts only with the controller's
-  evidence that the checked deployment, and the `directory_version` and shard list that the move's shard
-  record read recorded, hold until the move has ended, apart from the moved host's own move
-  to the target: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be shown, the host is not moved. The descriptor, format
+  evidence that the checked deployment, the `directory_version` and shard list that the move's shard
+  record read recorded, and each record it read in a format inside the target's shard record read range, hold
+  until the move has ended, apart from the moved host's own move
+  to the target: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be shown, the host is not moved. Where the
+  unshown evidence is of the shard record read, the installed wave is stopped as well, as RB-wave step 3 and
+  RB-rollback step 3 state. The descriptor, format
   comparison record and current deployment evidence reads are `TBD - BLOCKS EXECUTION`. This read-only entry
   grants no activation approval. A change subject to activation still needs the applicable steps and step
   13's signature. The first isolated GD-13 submission takes the format comparison record and current

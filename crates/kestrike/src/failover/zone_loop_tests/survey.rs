@@ -299,6 +299,7 @@ fn plan_holding(
         overdue: &BTreeSet::new(),
         units,
         withheld: &BTreeSet::new(),
+        unissued: &BTreeMap::new(),
     };
     plan(observation, &context)
 }
@@ -337,6 +338,7 @@ fn plan_at(
         overdue: &BTreeSet::new(),
         units: &counted(observation),
         withheld: &BTreeSet::new(),
+        unissued: &BTreeMap::new(),
     };
     plan(observation, &context)
 }
@@ -367,6 +369,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
         overdue: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &withheld,
+        unissued: &BTreeMap::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -757,6 +760,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             overdue: &BTreeSet::new(),
             units: &counted(&observation),
             withheld: &BTreeSet::new(),
+            unissued: &BTreeMap::new(),
         };
         let plan = plan(&observation, &context);
         for start in plan.starts {
@@ -1626,6 +1630,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         overdue: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
+        unissued: &BTreeMap::new(),
     };
     let plan = plan(&scene.observation(), &context);
     let order: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
@@ -2292,6 +2297,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             overdue,
             units: &counted(&scene.observation()),
             withheld: &BTreeSet::new(),
+            unissued: &BTreeMap::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -5616,6 +5622,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         overdue: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
+        unissued: &BTreeMap::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -5834,6 +5841,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             overdue: &BTreeSet::new(),
             units: &counted(&scene.observation()),
             withheld: &BTreeSet::new(),
+            unissued: &BTreeMap::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -7692,6 +7700,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         overdue: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
+        unissued: &BTreeMap::new(),
     };
     let plan = plan(&scene.observation(), &context);
     assert_eq!(reserves(&plan), [(1, 13)], "{:?}", plan.shards);
@@ -8145,6 +8154,7 @@ fn plan_stuck_of(
         overdue: &BTreeSet::new(),
         units: &counted(observation),
         withheld: &BTreeSet::new(),
+        unissued: &BTreeMap::new(),
     };
     plan(observation, &context)
 }

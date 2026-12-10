@@ -6667,8 +6667,10 @@ fn an_issued_receipt_of_a_layout_the_created_rule_refuses_settles_its_token() {
         let volume = vol("vol-0c0");
         let mut provider = Provisioner {
             created: vec![(issued.token(), volume)],
+            volume_units: Some(0),
             ..Provisioner::default()
         };
+        assert!(provider.admits(&refused).is_err(), "{units}");
         let made = create(&store, &mut provider).unwrap();
         assert_eq!(made.value().volume, volume, "{units}");
         assert_eq!(provider.layouts, [(issued.token(), refused)], "{units}");
@@ -7061,6 +7063,10 @@ impl Provider for Latching {
         receipt_after(&self.store, 1);
         self.inner.create(token, layout)
     }
+
+    fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
+        self.inner.admits(layout)
+    }
 }
 
 /// CORRELATED-HOLD over an issued attempt: a hold latches while the create is in flight, so the step's attempt raise
@@ -7136,6 +7142,10 @@ impl Provider for Finishing {
             .record_attach(made.value().volume, host(SPARE), ERA)
             .unwrap();
         self.inner.create(token, layout)
+    }
+
+    fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
+        self.inner.admits(layout)
     }
 }
 
