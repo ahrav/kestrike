@@ -966,8 +966,19 @@ enum Held {
     Unread(std::io::ErrorKind),
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
 fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
-    match state::read(dir, name) {
+    let read = state::read(dir, name);
+    #[cfg(test)]
+    let read = match UNREAD.take() {
+        Some(errno) => Err(std::io::Error::from_raw_os_error(errno)),
+        None => read,
+    };
+    match read {
         Ok(Some(text)) if text == line => Held::Confirmed,
         Ok(Some(text)) if text == pending => Held::Pending,
         Ok(Some(_)) => Held::Other,
@@ -1125,9 +1136,9 @@ fn tenure(
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     reported(&mut rig.started);
     let noted = announced(base, ordinal, &record, workload_sha256);
-    let served = match (tenure, noted) {
-        (Some(tenure), true) => serve(
-            &mut rig,
+    let served = tended(&mut rig, tenure, noted, |rig, tenure| {
+        serve(
+            rig,
             dir,
             (shape, exercise.seed),
             (&base.run, base.cycle),
@@ -1140,13 +1151,8 @@ fn tenure(
             ),
         )
         .map_err(|cut| told(format_args!("{}", cut.what)))
-        .is_ok(),
-        (Some(tenure), false) => {
-            let _ = super::owner::stop(&mut rig, tenure);
-            false
-        }
-        (None, _) => false,
-    };
+        .is_ok()
+    });
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
     drop(guard);
@@ -1836,6 +1842,22 @@ pub(crate) fn announced(
     }
     let line = ready_record(base, ordinal, workload_sha256);
     confirmed(dir, &name, (&pending, &line), &mut state::publish) == Held::Confirmed
+}
+
+pub(crate) fn tended<'s, 'a, R: super::owner::CellRig<'a>>(
+    rig: &mut R,
+    tenure: Option<super::owner::Tenure<'s, 'a, R::Disk>>,
+    announced: bool,
+    serve: impl FnOnce(&mut R, super::owner::Tenure<'s, 'a, R::Disk>) -> bool,
+) -> bool {
+    match (tenure, announced) {
+        (Some(tenure), true) => serve(rig, tenure),
+        (Some(tenure), false) => {
+            let _ = super::owner::stop(rig, tenure);
+            false
+        }
+        (None, _) => false,
+    }
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
