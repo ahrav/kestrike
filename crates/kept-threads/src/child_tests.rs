@@ -11,7 +11,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
@@ -559,7 +559,7 @@ fn installed(filter: &mut [libc::sock_filter], flags: libc::c_ulong) -> libc::c_
         filter: filter.as_mut_ptr(),
     };
     let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
-    let mode = libc::c_long::try_from(libc::SECCOMP_SET_MODE_FILTER).unwrap();
+    let mode = libc::c_long::from(u16::try_from(libc::SECCOMP_SET_MODE_FILTER).unwrap());
     let flags = libc::c_long::try_from(flags).unwrap();
     // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
     let unprivileged =
@@ -1636,7 +1636,14 @@ fn a_kept_child_stopped_under_the_callers_trace_stays_in_the_list() {
             let done = unsafe {
                 raw(
                     libc::SYS_ptrace,
-                    [Word::try_from(request).unwrap(), traced, 0, 0, 0, 0],
+                    [
+                        Word::from(u16::try_from(request).unwrap()),
+                        traced,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ],
                 )
             };
             (done, io::Error::last_os_error())
@@ -2059,6 +2066,138 @@ fn a_launch_keeps_the_child_whose_kill_at_the_bound_is_refused() {
         reap_unreaped(None);
         assert_eq!(unreaped(), 0);
         assert!(childless(), "a later start leaves child {pid} unreaped");
+    });
+}
+
+static MARKED: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn marks(_: libc::c_int) {
+    let mark = b"m";
+    // SAFETY: `write` reads one byte of `mark`, which lives through the
+    // call.
+    unsafe { libc::write(MARKED.load(Ordering::SeqCst), mark.as_ptr().cast(), 1) };
+}
+
+fn marked(marks: &io::PipeReader) -> io::Result<Vec<u8>> {
+    let mut read = [0_u8; 8];
+    // SAFETY: `read` provides writable storage for 8 bytes throughout the
+    // `read` call.
+    let got = unsafe { libc::read(marks.as_raw_fd(), read.as_mut_ptr().cast(), read.len()) };
+    let got = usize::try_from(got).map_err(|_| io::Error::last_os_error())?;
+    Ok(read[..got].to_vec())
+}
+
+#[test]
+fn a_launchs_child_runs_no_handler_of_its_parent_ahead_of_its_program() {
+    let id = "child::tests::a_launchs_child_runs_no_handler_of_its_parent_ahead_of_its_program";
+    run(id, DEADLINE, || {
+        let (marks_read, marks_write) = io::pipe().expect("premise: the case makes a pipe");
+        // SAFETY: `fcntl` takes its arguments by value.
+        let nonblocking =
+            unsafe { libc::fcntl(marks_read.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        assert_eq!(nonblocking, 0, "premise: the case reads its marks at once");
+        MARKED.store(marks_write.as_raw_fd(), Ordering::SeqCst);
+        // SAFETY: all-zero bytes are a value of `sigaction`, with an empty
+        // mask and no flags.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = marks as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        // SAFETY: `sigaction` reads `action`, which lives through the call.
+        // The handler calls one `write`.
+        let handled =
+            unsafe { libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()) };
+        assert_eq!(handled, 0, "premise: the case installs a handler");
+        // SAFETY: `raise` takes the signal by value.
+        assert_eq!(unsafe { libc::raise(libc::SIGUSR1) }, 0);
+        assert_eq!(
+            marked(&marks_read).map_err(|error| error.kind()),
+            Ok(b"m".to_vec()),
+            "premise: the handler marks the pipe"
+        );
+
+        let signaller = answering(listened(libc::SYS_execve), libc::SYS_execve, 1, |notice| {
+            let child = libc::pid_t::try_from(notice.pid).map_err(|error| error.to_string())?;
+            // SAFETY: `kill` takes the process ID and the signal by value.
+            if unsafe { libc::kill(child, libc::SIGUSR1) } != 0 {
+                return Err(format!(
+                    "the signal is refused: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(Some(failure(libc::ENOENT)))
+        });
+        let launched = Launch::of("/bin/sh").spawn();
+        let answered = signaller.join().unwrap();
+        let ended = launched
+            .map(|mut child| child.wait().map(|status| status.signal()))
+            .map_err(|error| error.kind());
+        assert_eq!(
+            marked(&marks_read).map_err(|error| error.kind()),
+            Err(io::ErrorKind::WouldBlock),
+            "the child ran its parent's handler"
+        );
+        assert_eq!(
+            ended.map(|waited| waited.map_err(|error| error.kind())),
+            Ok(Ok(Some(libc::SIGUSR1))),
+            "{answered:?}"
+        );
+    });
+}
+
+fn blocked_signals() -> Vec<libc::c_int> {
+    // SAFETY: all-zero bytes are a value of `sigset_t`.
+    let mut current: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `pthread_sigmask` takes a null new set and writes `current`,
+    // storage for one `sigset_t`.
+    let read =
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &raw mut current) };
+    assert_eq!(read, 0, "premise: the case reads its mask");
+    (1..=libc::SIGRTMAX())
+        // SAFETY: `sigismember` reads `current`, which the call above
+        // wrote.
+        .filter(|signal| unsafe { libc::sigismember(&raw const current, *signal) } == 1)
+        .collect()
+}
+
+#[test]
+fn a_launchs_program_starts_with_no_signal_blocked_and_the_launcher_keeps_its_mask() {
+    let id = "child::tests::a_launchs_program_starts_with_no_signal_blocked_and_the_launcher_keeps_its_mask";
+    run(id, DEADLINE, || {
+        assert_eq!(
+            blocked_signals(),
+            [],
+            "the case's process, a launched program, starts with signals blocked"
+        );
+        // SAFETY: all-zero bytes are a value of `sigset_t`.
+        let mut usr2: libc::sigset_t = unsafe { std::mem::zeroed() };
+        // SAFETY: each call writes or reads `usr2`, which lives through it.
+        unsafe {
+            libc::sigemptyset(&raw mut usr2);
+            libc::sigaddset(&raw mut usr2, libc::SIGUSR2);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &raw const usr2, std::ptr::null_mut());
+        }
+        let before = blocked_signals();
+        assert_eq!(
+            before,
+            [libc::SIGUSR2],
+            "premise: the case blocks `SIGUSR2`"
+        );
+        let mut launch = Launch::of("sh");
+        launch.args(["-c", "grep '^SigBlk:' /proc/self/status"]);
+        assert_eq!(output_of(&mut launch), "SigBlk:\t0000000000000000\n");
+        assert_eq!(blocked_signals(), before);
+    });
+}
+
+#[test]
+fn a_child_whose_pipe_signal_keeps_its_action_executes_nothing() {
+    let id = "child::tests::a_child_whose_pipe_signal_keeps_its_action_executes_nothing";
+    run(id, DEADLINE, || {
+        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        let pipe = u32::try_from(libc::SIGPIPE).unwrap();
+        answered_where(libc::SYS_rt_sigaction, 0, pipe, refused);
+        assert_eq!(refusal(&mut Launch::of("true")), os(libc::EPERM));
+        assert!(childless(), "a launch left the child whose setup failed");
     });
 }
 

@@ -74,6 +74,7 @@ struct Stage<'i> {
     output: RawFd,
     error: RawFd,
     reports: RawFd,
+    unblocked: libc::sigset_t,
 }
 
 #[repr(C)]
@@ -101,6 +102,9 @@ const CREATION: libc::c_int =
 /// `in_child != 0`, and a positive result as the parent's return only when
 /// `in_parent` equals the result and `descriptor >= 0`.
 ///
+/// The child inherits a signal mask from `create` that blocks all
+/// blockable signals.
+///
 /// # Errors
 ///
 /// `create` propagates `clone3` errors and returns `InvalidData` when a
@@ -121,6 +125,17 @@ fn create(stage: &Stage<'_>) -> io::Result<(u32, OwnedFd)> {
         tls: 0,
     };
     let size = Word::try_from(size_of::<Creation>()).map_err(io::Error::other)?;
+    // SAFETY: all-zero bytes are a value of `sigset_t`.
+    let (mut every, mut saved): (libc::sigset_t, libc::sigset_t) = unsafe { std::mem::zeroed() };
+    // SAFETY: `sigfillset` writes `every`, storage for one `sigset_t`.
+    unsafe { libc::sigfillset(&raw mut every) };
+    // SAFETY: `pthread_sigmask` reads `every` and writes `saved`, each
+    // storage for one `sigset_t` that lives through the call.
+    let blocked =
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &raw const every, &raw mut saved) };
+    if blocked != 0 {
+        return Err(io::Error::from_raw_os_error(blocked));
+    }
     // SAFETY: `clone3` reads `creation`, whose size the second word gives,
     // and writes the three words it names, each storage for one `c_int`.
     // All four live through the call. With a null stack the child runs on
@@ -131,9 +146,7 @@ fn create(stage: &Stage<'_>) -> io::Result<(u32, OwnedFd)> {
             [(&raw const creation) as usize as Word, size, 0, 0, 0, 0],
         )
     };
-    if created < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let failed = io::Error::last_os_error();
     // SAFETY: `in_child` is a live, initialized `c_int` of this frame. The
     // volatile read checks for a kernel write through the address that
     // `creation.child_tid` held as an integer.
@@ -142,6 +155,17 @@ fn create(stage: &Stage<'_>) -> io::Result<(u32, OwnedFd)> {
         // SAFETY: the kernel writes `in_child` in a created child alone,
         // and a created child holds one thread.
         unsafe { executes(stage) }
+    }
+    // SAFETY: `pthread_sigmask` reads `saved`, which the call above wrote
+    // and which lives through this call.
+    let restored =
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &raw const saved, ptr::null_mut()) };
+    assert_eq!(
+        restored, 0,
+        "`pthread_sigmask` refused the mask it returned"
+    );
+    if created < 0 {
+        return Err(failed);
     }
     // SAFETY: `descriptor` is a live, initialized `c_int`. The volatile
     // read checks for a kernel write through `creation.pidfd`.
@@ -177,14 +201,57 @@ fn create(stage: &Stage<'_>) -> io::Result<(u32, OwnedFd)> {
     Ok((pid, unsafe { OwnedFd::from_raw_fd(descriptor) }))
 }
 
-/// `executes` runs in the child created by `clone3`. A child whose setup
+/// `defaults` gives `SIGPIPE` and each signal whose action is a handler of
+/// the parent the default action. It returns 0, or the error number of the
+/// first `sigaction` that failed. glibc refuses its two reserved signals
+/// with `EINVAL`, and `defaults` passes over them.
+///
+/// # Safety
+///
+/// The caller is the single thread of its process, with every signal
+/// blocked.
+unsafe fn defaults() -> libc::c_int {
+    // SAFETY: all-zero bytes are a value of `sigaction`: the default
+    // action with an empty mask and no flags.
+    let default: libc::sigaction = unsafe { std::mem::zeroed() };
+    for signal in 1..=libc::SIGRTMAX() {
+        if signal == libc::SIGKILL || signal == libc::SIGSTOP {
+            continue;
+        }
+        // SAFETY: all-zero bytes are a value of `sigaction`.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: `sigaction` writes `action`, storage for one
+        // `sigaction`, and takes a null pointer for the new action.
+        if unsafe { libc::sigaction(signal, ptr::null(), &raw mut action) } != 0 {
+            let errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if errno == libc::EINVAL {
+                continue;
+            }
+            return errno;
+        }
+        let handled = action.sa_sigaction != libc::SIG_DFL && action.sa_sigaction != libc::SIG_IGN;
+        // SAFETY: `sigaction` reads `default`, which lives through the
+        // call, and takes a null pointer for the former action.
+        if (handled || signal == libc::SIGPIPE)
+            && unsafe { libc::sigaction(signal, &raw const default, ptr::null_mut()) } != 0
+        {
+            return io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        }
+    }
+    0
+}
+
+/// `executes` runs in the child created by `clone3`. Before `execve` it
+/// gives `SIGPIPE` and each signal the parent handles the default action
+/// and unblocks all signals. A child whose setup
 /// fails writes the error number to `stage.reports` and exits with
 /// [`UNEXECUTED`].
 ///
 /// # Safety
 ///
 /// The caller is the single thread of a process that `clone3` just
-/// created with a copy of its parent's memory. `executes` allocates
+/// created with a copy of its parent's memory, with all blockable signals
+/// blocked. `executes` allocates
 /// nothing and takes no lock, since a lock that another thread of the
 /// parent held at the creation stays held in the child.
 unsafe fn executes(stage: &Stage<'_>) -> ! {
@@ -198,10 +265,26 @@ unsafe fn executes(stage: &Stage<'_>) -> ! {
     // SAFETY: `dir` is a NUL-terminated string that lives through the call.
     let entered = placed && dir.is_none_or(|dir| unsafe { libc::chdir(dir.as_ptr()) } == 0);
     let mut errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    if entered {
-        // SAFETY: `signal` changes the action of the child's own copy of
-        // the signal table.
-        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    let mut ready = entered;
+    if ready {
+        // SAFETY: the child's thread is its process's only thread, and the
+        // mask it inherits from `create` blocks all blockable signals.
+        errno = unsafe { defaults() };
+        ready = errno == 0;
+    }
+    if ready {
+        // SAFETY: `pthread_sigmask` reads `stage.unblocked`, which lives
+        // through the call, and changes the child's own mask.
+        errno = unsafe {
+            libc::pthread_sigmask(
+                libc::SIG_SETMASK,
+                &raw const stage.unblocked,
+                ptr::null_mut(),
+            )
+        };
+        ready = errno == 0;
+    }
+    if ready {
         let mut denied = false;
         for path in &stage.image.paths {
             // SAFETY: `path` is NUL-terminated, and `argv` and `envp` are
@@ -287,7 +370,13 @@ impl Launch {
         let (stdout, output) = piped()?;
         let (stderr, error) = piped()?;
         let (report, reports) = piped()?;
+        // SAFETY: all-zero bytes are a value of `sigset_t`.
+        let mut unblocked: libc::sigset_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `sigemptyset` writes `unblocked`, storage for one
+        // `sigset_t`.
+        unsafe { libc::sigemptyset(&raw mut unblocked) };
         let stage = Stage {
+            unblocked,
             image: &image,
             argv: &argv,
             envp: &envp,
