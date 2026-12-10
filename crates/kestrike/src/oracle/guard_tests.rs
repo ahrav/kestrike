@@ -1,5 +1,5 @@
-//! The import guard keeps every oracle source file on the standard library
-//! and the oracle's own submodules.
+//! The import guard holds these tests to the standard library, the oracle's
+//! own submodules and `unicode_ident`.
 //!
 //! [`lexeme`] reads Rust lexemes for the guards' [`tokens`] and for the
 //! rule-catalog scan, so a literal or a comment has the same extent for
