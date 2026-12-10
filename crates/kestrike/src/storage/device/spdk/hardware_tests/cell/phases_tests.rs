@@ -16,7 +16,8 @@ use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::owner_tests::{Exchange, Scratch};
 use super::phases::{
-    Bench, GO_BYTES, Peer, Plan, Ran, Runner, Step, Stretch, WORDS, five_phases, gated, released,
+    Bench, Ear, GO_BYTES, Mouth, Plan, Ran, Runner, Step, Stretch, WORDS, five_phases, gated,
+    released,
 };
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
@@ -25,7 +26,7 @@ use super::tape::{Header, Tape};
 use super::timed::Sample;
 use super::tools::readable;
 use crate::storage::device::sim::{QuiesceMode, SimControl};
-use crate::storage::os::{LinuxPlatform, OsCode, Platform};
+use crate::storage::os::{LinuxPlatform, Platform};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
@@ -2709,10 +2710,17 @@ struct Asleep {
     linger: Option<Receiver<()>>,
 }
 
-impl Peer for Asleep {
-    fn say(&mut self, _: Vec<u8>) {}
+/// `Spoken` takes every line as written.
+struct Spoken;
 
-    fn look(&mut self, heard: usize) -> Option<usize> {
+impl Mouth for Spoken {
+    fn say(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+impl Ear for Asleep {
+    fn look(&mut self, _: &[u8], heard: usize) -> Option<usize> {
         if self.asked.fetch_add(1, Relaxed) < self.ahead {
             return (self.later)(heard);
         }
@@ -2771,7 +2779,7 @@ fn parked(
         look_end,
         asked,
     };
-    (stalled, Step::apart(peer).unwrap())
+    (stalled, Step::apart(Spoken, peer).unwrap())
 }
 
 type Waited = (Step, Result<(), String>, u32);
@@ -3045,27 +3053,40 @@ fn a_dropped_step_returns_with_both_pipe_ends_closed_or_behind_one_watch_interva
     drop(stay);
 }
 
-/// `Mute` models a stalled write so the test can drop `step` while a `look` is queued behind `say`.
+/// `Mute` models a stalled write so the test can drop `step` while a `look` waits behind `say`. Its drop stands for the close of `ready`.
 struct Mute {
     held: Receiver<()>,
     said: Sender<()>,
+    ended: Sender<()>,
+}
+
+impl Mouth for Mute {
+    fn say(&mut self, _: &[u8]) -> bool {
+        let _ = self.said.send(());
+        self.held.recv_timeout(HELD).is_ok()
+    }
+}
+
+impl Drop for Mute {
+    fn drop(&mut self) {
+        let _ = self.ended.send(());
+    }
+}
+
+/// `Counted` counts its looks and finds no byte. Its drop stands for the close of `go`.
+struct Counted {
     looked: Arc<AtomicUsize>,
     ended: Sender<()>,
 }
 
-impl Peer for Mute {
-    fn say(&mut self, _: Vec<u8>) {
-        let _ = self.said.send(());
-        let _ = self.held.recv_timeout(HELD);
-    }
-
-    fn look(&mut self, _: usize) -> Option<usize> {
+impl Ear for Counted {
+    fn look(&mut self, _: &[u8], _: usize) -> Option<usize> {
         self.looked.fetch_add(1, Relaxed);
         Some(0)
     }
 }
 
-impl Drop for Mute {
+impl Drop for Counted {
     fn drop(&mut self) {
         let _ = self.ended.send(());
     }
@@ -3076,14 +3097,14 @@ fn a_dropped_step_starts_no_look_that_was_queued_behind_a_stalled_write() {
     let (release, held) = channel::<()>();
     let (said, saying) = channel();
     let (ended, worker_end) = channel();
+    let (closed, go_end) = channel();
     let looked = Arc::new(AtomicUsize::new(0));
-    let mute = Mute {
-        held,
-        said,
+    let mute = Mute { held, said, ended };
+    let counted = Counted {
         looked: looked.clone(),
-        ended,
+        ended: closed,
     };
-    let mut step = Step::apart(mute).unwrap();
+    let mut step = Step::apart(mute, counted).unwrap();
     let waited = released(&mut step, "load", (&mut ticks(1), secs(4)), &mut || {});
     assert_eq!(waited.map_err(|cut| cut.what), Err("limit".to_owned()));
     assert_eq!(saying.recv_timeout(HELD), Ok(()));
@@ -3100,9 +3121,115 @@ fn a_dropped_step_starts_no_look_that_was_queued_behind_a_stalled_write() {
         took.is_some_and(|took| watch <= took && took < 2 * watch),
         "{took:?}"
     );
+    // The reader's worker closed its end inside the drop, while the writer's is held in its write.
+    assert_eq!(go_end.try_recv(), Ok(()), "go stayed open past the drop");
+    assert!(worker_end.try_recv().is_err(), "the held writer ended");
     release.send(()).unwrap();
     assert_eq!(worker_end.recv_timeout(HELD), Ok(()));
     assert_eq!(looked.load(Relaxed), 0, "a look started behind the drop");
+}
+
+/// `Deaf` models a read of `go` that a stalled peer holds. Its drop stands for the close of `go`.
+struct Deaf {
+    held: Receiver<()>,
+    entered: Sender<()>,
+    ended: Sender<()>,
+}
+
+impl Ear for Deaf {
+    fn look(&mut self, _: &[u8], _: usize) -> Option<usize> {
+        let _ = self.entered.send(());
+        let _ = self.held.recv_timeout(HELD);
+        Some(0)
+    }
+}
+
+impl Drop for Deaf {
+    fn drop(&mut self) {
+        let _ = self.ended.send(());
+    }
+}
+
+/// A reader that a stalled peer holds in `go` keeps the writer's worker free: the drop of the step returns inside its bound of one second to two with `ready` closed, and `go` closes only once its read returns.
+#[test]
+fn a_step_dropped_with_its_reader_held_in_go_closes_ready_inside_the_drop_s_bound() {
+    let (release, held) = channel::<()>();
+    let (entered, looking) = channel();
+    let (go_closed, go_end) = channel();
+    let (ready_closed, ready_end) = channel();
+    let (said, saying) = channel();
+    let (_never, unheld) = channel::<()>();
+    drop(_never);
+    let mouth = Mute {
+        held: unheld,
+        said,
+        ended: ready_closed,
+    };
+    let ear = Deaf {
+        held,
+        entered,
+        ended: go_closed,
+    };
+    let mut step = Step::apart(mouth, ear).unwrap();
+    let waited = released(&mut step, "load", (&mut ticks(1), secs(4)), &mut || {});
+    assert_eq!(waited.map_err(|cut| cut.what), Err("step".to_owned()));
+    assert_eq!(saying.recv_timeout(HELD), Ok(()));
+    assert!(
+        looking.try_recv().is_err(),
+        "a look ran behind a failed write"
+    );
+    drop(step);
+    assert_eq!(go_end.recv_timeout(HELD), Ok(()));
+    assert_eq!(ready_end.recv_timeout(HELD), Ok(()));
+
+    let (release_go, held) = channel::<()>();
+    let (entered, looking) = channel();
+    let (go_closed, go_end) = channel();
+    let (ready_closed, ready_end) = channel();
+    let ear = Deaf {
+        held,
+        entered,
+        ended: go_closed,
+    };
+    let mouth = Closing(ready_closed);
+    let mut step = Step::apart(mouth, ear).unwrap();
+    let waited = released(&mut step, "load", (&mut ticks(1), secs(4)), &mut || {});
+    assert_eq!(waited.map_err(|cut| cut.what), Err("limit".to_owned()));
+    assert_eq!(looking.recv_timeout(HELD), Ok(()));
+    let took = within(move || {
+        let start = Instant::now();
+        drop(step);
+        start.elapsed()
+    });
+    let watch = Duration::from_secs(1);
+    assert!(
+        took.is_some_and(|took| watch <= took && took < 2 * watch),
+        "{took:?}"
+    );
+    assert_eq!(
+        ready_end.try_recv(),
+        Ok(()),
+        "ready stayed open past the drop"
+    );
+    assert!(go_end.try_recv().is_err(), "the held reader ended");
+    release_go.send(()).unwrap();
+    assert_eq!(go_end.recv_timeout(HELD), Ok(()));
+    drop(release);
+}
+
+/// `Closing` takes every line as written. Its drop stands for the close of `ready`.
+struct Closing(Sender<()>);
+
+impl Mouth for Closing {
+    fn say(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
 }
 
 #[test]

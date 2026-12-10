@@ -134,22 +134,30 @@ fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) ->
     }
 }
 
-/// The unit announces each phase by writing a [`WORDS`] entry and a line feed to `ready`. The starter writes the same line to `go` to release the unit. The `Step` worker owns both pipe ends and handles all pipe I/O: a peer stalled during a copy can hold the kernel pipe lock and block even `O_NONBLOCK` reads and writes. Each read of `go` asks for the bytes the kernel counts in the pipe, so a packet of a packet-mode pipe arrives whole, behind stream bytes too.
+/// The unit announces each phase by writing a [`WORDS`] entry and a line feed to `ready`. The starter writes the same line to `go` to release the unit. Two workers of the `Step` own the pipe ends and make all pipe I/O, the writer's `ready` and the reader's `go`: a peer stalled during a copy can hold a pipe's lock in the kernel and block even `O_NONBLOCK` reads and writes of that pipe, and it then holds the one worker of that pipe. Each read of `go` asks for the bytes the kernel counts in the pipe, so a packet of a packet-mode pipe arrives whole, behind stream bytes too.
 ///
-/// The worker processes one request at a time from a two-slot queue. `Say` writes the phase line, `Look` sends one read result, and `End` stops the worker. Before each request, the worker checks `ended` and discards queued work if drop has begun. On exit, the worker closes both pipe ends before closing the reply channel.
+/// The writer takes each wait's line from a two-slot queue, writes it and tells the reader whether the write succeeded. The reader takes a wait's line and then its looks from a two-slot queue; a look first waits for the outcome of its wait's write, which a failed write turns into `None`, and then sends one read result with a send that does not block. Before each request and each pipe call, a worker checks `ended` and starts no further pipe call once drop has begun. On exit, a worker closes its pipe end before it closes its channel to the owner.
 ///
 /// Requesting a look sets `owed`; receiving its reply clears `owed`. After a timeout, each later turn waits up to `POLL` for the same reply.
 ///
-/// Drop sets `ended`, queues `End` if the queue has room, and returns when the worker has closed the reply channel or after one [`WATCH`] in total.
+/// Drop sets `ended`, queues `End` to each worker whose queue has room, and returns when both workers have closed their channels or after one [`WATCH`] in total. A worker that a stalled peer holds in the kernel keeps its own pipe end past the drop, and the other worker closes its end inside that bound.
 pub(crate) struct Step {
+    says: SyncSender<Say>,
     asks: SyncSender<Ask>,
     looks: Receiver<Option<usize>>,
+    quiet: Receiver<()>,
     owed: bool,
+    wait: u64,
     ended: Arc<AtomicBool>,
 }
 
+enum Say {
+    Line(u64, Vec<u8>),
+    End,
+}
+
 enum Ask {
-    Say(Vec<u8>),
+    Line(u64, Vec<u8>),
     Look(usize),
     End,
 }
@@ -189,38 +197,44 @@ fn hung_up(go: &PipeReader) -> io::Result<bool> {
 
 pub(crate) const WORDS: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
-/// For each wait, `say` writes the wait's line to `ready` and keeps it, and `look` matches it across reads from `go`.
-pub(crate) trait Peer: Send + 'static {
-    fn say(&mut self, line: Vec<u8>);
-
-    /// `look` compares the bytes held from `go` with the saved line starting at `heard`, and reads `go` first where it holds none. `Some(n)` reports matching bytes consumed. If no byte is held and the pipe is not ready or holds none beside an open writer, or if a read returns `Interrupted` or `WouldBlock`, `look` returns `Some(0)`. A mismatch, EOF, failed `say` write, offset past the line, a `go` that holds more than [`GO_BYTES`], or a readiness, count or other read error yields `None`.
-    fn look(&mut self, heard: usize) -> Option<usize>;
+/// The half of the gate that owns `ready`. `say` writes a wait's line and returns whether the whole line was written.
+pub(crate) trait Mouth: Send + 'static {
+    fn say(&mut self, line: &[u8]) -> bool;
 }
 
-struct Pipes {
+/// The half of the gate that owns `go`.
+pub(crate) trait Ear: Send + 'static {
+    /// `look` compares the bytes held from `go` with `line` starting at `heard`, and reads `go` first where it holds none. `Some(n)` reports matching bytes consumed. If no byte is held and the pipe is not ready or holds none beside an open writer, or if a read returns `Interrupted` or `WouldBlock`, `look` returns `Some(0)`. A mismatch, EOF, offset past the line, a `go` that holds more than [`GO_BYTES`], a drop that has begun, or a readiness, count or other read error yields `None`.
+    fn look(&mut self, line: &[u8], heard: usize) -> Option<usize>;
+}
+
+struct Ready {
+    ready: PipeWriter,
+    ended: Arc<AtomicBool>,
+}
+
+impl Mouth for Ready {
+    fn say(&mut self, line: &[u8]) -> bool {
+        !self.ended.load(Ordering::Acquire) && self.ready.write_all(line).is_ok()
+    }
+}
+
+struct Go {
     go: PipeReader,
     /// The bytes read from `go` that no wait has matched yet.
     held: Vec<u8>,
-    ready: PipeWriter,
-    line: Vec<u8>,
-    said: bool,
     readable: Readable,
+    ended: Arc<AtomicBool>,
 }
 
 pub(crate) type Readable = Box<dyn Fn(&PipeReader) -> io::Result<bool> + Send>;
 
-impl Peer for Pipes {
-    fn say(&mut self, line: Vec<u8>) {
-        self.said = self.ready.write_all(&line).is_ok();
-        self.line = line;
-    }
-
-    fn look(&mut self, heard: usize) -> Option<usize> {
-        self.line.get(heard..).filter(|_| self.said)?;
+impl Ear for Go {
+    fn look(&mut self, line: &[u8], heard: usize) -> Option<usize> {
+        let left = line.get(heard..)?;
         if self.held.is_empty() && !self.taken()? {
             return Some(0);
         }
-        let left = self.line.get(heard..)?;
         let got = self.held.len().min(left.len());
         (self.held[..got] == left[..got]).then_some(())?;
         self.held.drain(..got);
@@ -228,12 +242,19 @@ impl Peer for Pipes {
     }
 }
 
-impl Pipes {
-    /// `taken` moves the bytes that `go` holds into `held` with one read of the kernel's count of them, which no packet's end can pass. It returns `Some(false)` where the pipe is not ready, holds no byte beside an open writer, or a read returns `Interrupted` or `WouldBlock`, and `None` at the end of `go`, at a count above [`GO_BYTES`], and at a readiness, count, reservation or read error.
+impl Go {
+    /// `live` is `None` once drop has begun, which ends a look ahead of its next pipe call.
+    fn live(&self) -> Option<()> {
+        (!self.ended.load(Ordering::Acquire)).then_some(())
+    }
+
+    /// `taken` moves the bytes that `go` holds into `held` with one read of the kernel's count of them, which no packet's end can pass. It returns `Some(false)` where the pipe is not ready, holds no byte beside an open writer, or a read returns `Interrupted` or `WouldBlock`, and `None` at the end of `go`, at a count above [`GO_BYTES`], at a drop that has begun, and at a readiness, count, reservation or read error.
     fn taken(&mut self) -> Option<bool> {
+        self.live()?;
         if !(self.readable)(&self.go).ok()? {
             return Some(false);
         }
+        self.live()?;
         let count = pending(&self.go).ok()?;
         if count == 0 {
             return (!hung_up(&self.go).ok()?).then_some(false);
@@ -241,6 +262,7 @@ impl Pipes {
         if count > GO_BYTES || self.held.try_reserve_exact(count).is_err() {
             return None;
         }
+        self.live()?;
         self.held.resize(count, 0);
         let read = self.go.read(&mut self.held);
         self.held.truncate(*read.as_ref().unwrap_or(&0));
@@ -293,46 +315,102 @@ impl Step {
                 return Err(io::Error::last_os_error());
             }
         }
-        Self::apart(Pipes {
+        let ended = Arc::new(AtomicBool::new(false));
+        let mouth = Ready {
+            ready,
+            ended: ended.clone(),
+        };
+        let ear = Go {
             go,
             held: Vec::new(),
-            ready,
-            line: Vec::new(),
-            said: false,
             readable,
-        })
+            ended: ended.clone(),
+        };
+        Self::halved(mouth, ear, ended)
     }
 
-    pub(crate) fn apart(mut peer: impl Peer) -> io::Result<Self> {
+    /// `apart` starts a `Step` over `mouth` and `ear`, each on a worker of its own.
+    pub(crate) fn apart(mouth: impl Mouth, ear: impl Ear) -> io::Result<Self> {
+        Self::halved(mouth, ear, Arc::new(AtomicBool::new(false)))
+    }
+
+    fn halved(
+        mut mouth: impl Mouth,
+        mut ear: impl Ear,
+        ended: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
+        let (says, said) = mpsc::sync_channel(2);
         let (asks, asked) = mpsc::sync_channel(2);
         let (answers, looks) = mpsc::sync_channel(1);
-        let ended = Arc::new(AtomicBool::new(false));
+        let (outcomes, written) = mpsc::channel::<(u64, bool)>();
+        let (quieted, quiet) = mpsc::sync_channel::<()>(0);
         let dropped = ended.clone();
         threaded(Box::new(move || {
+            for say in said {
+                if dropped.load(Ordering::Acquire) {
+                    break;
+                }
+                let Say::Line(wait, line) = say else {
+                    break;
+                };
+                if outcomes.send((wait, mouth.say(&line))).is_err() {
+                    break;
+                }
+            }
+            drop(mouth);
+            drop(quieted);
+        }))?;
+        let dropped = ended.clone();
+        threaded(Box::new(move || {
+            let (mut wait, mut line, mut said) = (0, Vec::new(), None);
             for ask in asked {
                 if dropped.load(Ordering::Acquire) {
                     break;
                 }
-                match ask {
-                    Ask::Say(line) => peer.say(line),
-                    Ask::Look(heard) => {
-                        if answers.send(peer.look(heard)).is_err() {
-                            break;
-                        }
+                let heard = match ask {
+                    Ask::Line(next, text) => {
+                        (wait, line, said) = (next, text, None);
+                        continue;
                     }
+                    Ask::Look(heard) => heard,
                     Ask::End => break,
+                };
+                while said.is_none() && !dropped.load(Ordering::Acquire) {
+                    match written.recv_timeout(POLL) {
+                        Ok((of, outcome)) if of == wait => said = Some(outcome),
+                        Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => said = Some(false),
+                    }
+                }
+                let look = match said {
+                    Some(true) => ear.look(&line, heard),
+                    Some(false) => None,
+                    None => break,
+                };
+                if answers.try_send(look).is_err() {
+                    break;
                 }
             }
-            drop(peer);
+            drop(ear);
             drop(answers);
         }))?;
-        let owed = false;
         Ok(Self {
+            says,
             asks,
             looks,
-            owed,
+            quiet,
+            owed: false,
+            wait: 0,
             ended,
         })
+    }
+
+    /// `say` hands the line of a new wait to the reader and then to the writer, which writes it.
+    fn say(&mut self, line: Vec<u8>) -> Result<(), Cut> {
+        self.wait += 1;
+        self.ask(Ask::Line(self.wait, line.clone()))?;
+        let said = self.says.try_send(Say::Line(self.wait, line));
+        said.map_err(|_| Cut::new("step"))
     }
 
     fn ask(&mut self, ask: Ask) -> Result<(), Cut> {
@@ -358,12 +436,16 @@ impl Step {
 impl Drop for Step {
     fn drop(&mut self) {
         self.ended.store(true, Ordering::Release);
+        let _ = self.says.try_send(Say::End);
         let _ = self.asks.try_send(Ask::End);
         let until = Instant::now() + WATCH;
         while let Some(left) = until.checked_duration_since(Instant::now()) {
             if self.looks.recv_timeout(left).is_err() {
                 break;
             }
+        }
+        if let Some(left) = until.checked_duration_since(Instant::now()) {
+            let _ = self.quiet.recv_timeout(left);
         }
     }
 }
@@ -381,7 +463,7 @@ pub(crate) fn released(
         return Err(Cut::new("step"));
     }
     let mut at = reading(clock, limit_us)?;
-    step.ask(Ask::Say(line))?;
+    step.say(line)?;
     let (mut heard, mut most) = (0, WATCH);
     loop {
         let left = Duration::from_micros(limit_us.saturating_sub(at));

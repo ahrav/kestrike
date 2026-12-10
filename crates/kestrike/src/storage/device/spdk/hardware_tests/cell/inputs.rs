@@ -137,9 +137,11 @@ O_PATH among them), the two ends of one pipe, an end of a notification pipe, or 
 answer leaves unread is refused at the input check, ahead of the state directory's creation and with no byte
 written to ready or read from go. The kind is read from the kernel's refusal of a notification filter of no
 type: ENODEV on an ordinary pipe, EINVAL on a notification pipe, ENOTTY from a kernel built without them. The command marks both close-on-exec and works through close-on-exec copies of them, which it sets
-non-blocking; the two numbers stay open until the process ends. A thread of the command's own makes every
-write to ready and every read of go, so a peer that stalls inside the kernel's copy of a pipe write or read
-holds that thread and not the owner's. At each of five
+non-blocking; the two numbers stay open until the process ends. Two threads of the command's own make the
+pipe calls, one every write to ready and one every read of go, so a peer that stalls inside the kernel's copy
+of a pipe write or read holds the one thread of that pipe and not the owner's. When the gate ends, the thread
+that is not held closes its end within 1 s. A thread held inside the kernel's pipe lock keeps its own end
+open, and the process does not end, until the peer's call returns: the command bounds neither. At each of five
 points it writes a word and a line feed to ready and waits until go holds the same line: load behind the first
 zeroing and ahead of the load's open; steady and saturation ahead of their opening readings, with the tenure
 open and the rig stepped between looks; restart behind the clean stop and ahead of its first reading; refill
