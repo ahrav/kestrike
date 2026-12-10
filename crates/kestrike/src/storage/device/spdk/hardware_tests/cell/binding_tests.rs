@@ -7215,6 +7215,7 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
         format_3.replace("nvme.original_driver=nvme", "nvme.original_driver="),
         format_3.replace("instance=i-0123456789abcdef0\n", ""),
         format_3.replace("nvme.capacity=68719476736", "nvme.capacity=68719476736=0"),
+        format_3.replace("instance=i-0123456789abcdef0", "instance=i-xyz"),
         format_3.replace("boot=6f2a9a1c-0000-4000-8000-000000000001", "boot="),
         format_3.replace(
             "boot=6f2a9a1c-0000-4000-8000-000000000001",
@@ -7282,6 +7283,31 @@ fn recorded_serial_refuses_a_record_whose_stored_boot_id_is_empty_or_malformed()
     rebooted(state, "6f2a9a1c-0000-4000-8000-000000000009");
     let read = super::binding::recorded_serial(state);
     assert_eq!(read, Ok(Some(SERIAL.to_owned())), "an earlier boot");
+
+    let why = "the mappings record: a stored instance ID that is empty or malformed";
+    let refused = Err(why.to_owned());
+    for instance in ["", "i-xyz", "i-0123456789ABCDEF0", "0123456789abcdef0"] {
+        Record::sample().write(state);
+        restated(&path, "instance", instance);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            super::binding::recorded_serial(state),
+            refused,
+            "{instance:?}"
+        );
+        assert_eq!(binder.recorded_serial(), refused, "{instance:?}");
+        let held = super::exercise::serial_held(state, &base);
+        assert_eq!(
+            held.as_ref().map_err(String::as_str),
+            Err(why),
+            "{instance:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{instance:?}");
+    }
+    Record::sample().write(state);
+    restated(&path, "instance", "i-0123456789abcdef1");
+    let read = super::binding::recorded_serial(state);
+    assert_eq!(read, Ok(Some(SERIAL.to_owned())), "another host's instance");
 }
 
 pub(crate) fn restated(path: &std::path::Path, field: &str, value: &str) {
@@ -7481,10 +7507,8 @@ fn a_record_of_a_malformed_or_empty_boot_id_is_refused_and_stands_with_its_volum
         let before = unmoved();
         let lock = locked(&bound.state);
         let unread = held(&lock, pair).unwrap_err();
-        assert!(
-            unread.starts_with("the mappings file: "),
-            "{boot:?}: {unread}"
-        );
+        let unformed = "the mappings file: a stored boot ID that is empty or malformed";
+        assert_eq!(unread, unformed, "{boot:?}");
         assert_eq!(probed(&base, &bound.host, &lock), Err(unread), "{boot:?}");
         let admitted = admitted_volume(&lock, pair, SERIAL, None);
         assert_eq!(admitted, Err(Refused::new("mappings")), "{boot:?}");

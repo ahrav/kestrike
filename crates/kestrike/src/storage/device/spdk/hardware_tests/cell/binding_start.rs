@@ -36,6 +36,8 @@ pub(crate) const HANDOFF: &str = "cell-release";
 const HANDOFF_ENTRIES: [&CStr; 3] = [c"mappings", c"mappings.tmp", c"bind.lock"];
 /// The refusal's words for a record whose stored boot ID `boot_id` rejects. A record of another boot stores a well-formed ID.
 const UNFORMED_BOOT: &str = "a stored boot ID that is empty or malformed";
+/// The refusal's words for a record whose stored instance ID `instance_id` rejects.
+const UNFORMED_INSTANCE: &str = "a stored instance ID that is empty or malformed";
 
 #[derive(Debug)]
 pub(crate) struct OwnerLock(pub(crate) bind::OwnerLock);
@@ -419,7 +421,7 @@ fn canonical_bdf(bdf: &str) -> bool {
         && (b'0'..=b'7').contains(&bytes[11])
 }
 
-/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. `boot` has the form `boot_id` accepts. `wc.modules` is empty or a `;`-separated list whose every entry `bind::WcModule::parse` accepts, and `nvme.original_driver` equals `KERNEL_DRIVER`. It returns
+/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. `instance` has the form `instance_id` accepts and `boot` the form `boot_id` accepts. `wc.modules` is empty or a `;`-separated list whose every entry `bind::WcModule::parse` accepts, and `nvme.original_driver` equals `KERNEL_DRIVER`. It returns
 /// the serial of `nvme.volume`.
 fn format_3_serial(text: &str) -> Result<String, String> {
     let refused = |why: String| format!("the mappings record of format 3: {why}");
@@ -439,7 +441,7 @@ fn format_3_serial(text: &str) -> Result<String, String> {
         given => Err(refused(format!("{}={given}", FORMAT_3_KEYS[at]))),
     };
     valid(0, &|format| format == "3")?;
-    valid(1, &|instance| !instance.is_empty())?;
+    valid(1, &instance_id)?;
     valid(2, &boot_id)?;
     (3..6).try_for_each(|at| value(at).map(drop))?;
     let listed = |modules: &str| {
@@ -459,7 +461,9 @@ fn format_3_serial(text: &str) -> Result<String, String> {
 
 /// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
 /// format 3 record that `standing` admits. It returns `Err` for every other record.
-/// A record that `Mappings::read_regular` reads and whose stored boot ID `boot_id` rejects is refused as `UNFORMED_BOOT`.
+/// A record that `Mappings::read_regular` reads and whose stored boot ID `boot_id` rejects is refused as `UNFORMED_BOOT`,
+/// and one whose stored instance ID `instance_id` rejects as `UNFORMED_INSTANCE`. The read holds no host, so a well-formed
+/// instance ID of another host is refused by the locked admission alone.
 pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     let path = bind::mappings_path(state);
     match Mappings::read_regular(&path) {
@@ -473,6 +477,9 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
         Err(error) => Err(format!("the mappings record: {error:?}")),
         Ok(mappings) if !boot_id(&mappings.boot) => {
             Err(format!("the mappings record: {UNFORMED_BOOT}"))
+        }
+        Ok(mappings) if !instance_id(&mappings.instance) => {
+            Err(format!("the mappings record: {UNFORMED_INSTANCE}"))
         }
         Ok(mappings) => {
             standing(&mappings, Ok(())).map(|(recorded, _)| Some(recorded.serial().to_owned()))

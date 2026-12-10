@@ -912,7 +912,8 @@ fn a_record_of_a_malformed_or_empty_boot_id_is_refused_and_stands_with_its_devic
         let before = unmoved();
         let lock = cell.lock();
         let held = local.held(&lock, pair).unwrap_err();
-        assert!(held.starts_with("the mappings file: "), "{boot:?}: {held}");
+        let unformed = "the mappings file: a stored boot ID that is empty or malformed";
+        assert_eq!(held, unformed, "{boot:?}");
         assert_eq!(probed(&base, &local, &lock), Err(held), "{boot:?}");
         let admitted = local.admitted(&lock, pair, LOCAL_SERIAL, None);
         assert_eq!(admitted, Err(Refused::new("mappings")), "{boot:?}");
@@ -1561,12 +1562,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
     for (row, change, why, driver) in rows {
         let handed = Handed::new();
         let (state, host) = (&handed.cell.state, &handed.cell.host);
-        let link = handed.attribute.with_file_name("driver");
-        let relinked = |driver: &str| {
-            std::fs::remove_file(&link).unwrap();
-            on_driver(host, BDF, driver);
-        };
-        relinked(driver);
+        handed.relinked(Some(driver));
         planted(host, "nvme2", OTHER_BDF, SPARE_SERIAL, INSTANCE_STORAGE);
         let other = on_driver(host, OTHER_BDF, "nvme");
         let aside = state.with_file_name("aside");
@@ -1602,7 +1598,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         let refused = released.expect_err(row);
         assert!(refused.starts_with(why), "{row}: {refused}");
         assert_eq!(stood(), before, "{row}");
-        relinked("nvme");
+        handed.relinked(Some("nvme"));
         drop(handed.cell.lock());
         let lock = handed.cell.lock();
         let forward = Owner::release_under(
@@ -1684,7 +1680,6 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
     let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
     let refused = |path: &PathBuf, value: &str| found.write(path, value).map_err(|why| why.kind());
     let unshown = Err(std::io::ErrorKind::InvalidData);
-    let elsewhere = Err(std::io::ErrorKind::InvalidInput);
     for value in ["vfio-pci", "nvme", ""] {
         assert_eq!(refused(&handed.attribute, value), unshown, "{value:?}");
     }
@@ -1717,9 +1712,10 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
         (&sibling, BDF, file),
     ];
     for (path, value, why) in rows {
-        assert_eq!(refused(path, value), elsewhere, "{path:?}");
-        let told = found.write(path, value).unwrap_err().to_string();
-        assert_eq!(told, why, "{path:?}");
+        let told = found.write(path, value).unwrap_err();
+        let told = (told.kind(), told.to_string());
+        let named = (std::io::ErrorKind::InvalidInput, why.to_owned());
+        assert_eq!(told, named, "{path:?}");
         assert!(!path.exists(), "{path:?}");
     }
     assert_eq!(refused(&unbind, BDF), Ok(()));
@@ -2015,6 +2011,35 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
         assert_eq!(again.0, std::io::ErrorKind::InvalidData, "{row}");
         assert_eq!(forwarded(&guard), writes, "{row}: no second bind");
     }
+
+    let handed = Handed::new();
+    handed.on_vfio();
+    std::fs::create_dir_all(handed.control("nvme/bind")).unwrap();
+    let kernel = handed.kernel(true);
+    let guard = super::Restoring::of(&handed.local, &handed.recorded, kernel, NO_WAIT);
+    let unbind = handed.control("vfio-pci/unbind");
+    guard.write(&unbind, BDF).unwrap();
+    let unbound = guard.write(&handed.attribute, "uio_pci_generic");
+    let (kind, why) = refused(unbound);
+    let failed = format!(
+        "{UNFIT}; the guard's write of the recorded address to the kernel driver's bind file failed: "
+    );
+    assert_eq!(kind, std::io::ErrorKind::InvalidData);
+    assert!(why.starts_with(&failed), "{why}");
+    assert!(
+        why.ends_with(", and the saved override stays unwritten"),
+        "{why}"
+    );
+    let writes = written(&[UNBIND, (OVERRIDE, "nvme"), BIND]);
+    assert_eq!(
+        forwarded(&guard),
+        writes,
+        "the restore ends at its failed write"
+    );
+    assert_eq!(
+        (handed.driver(), handed.device().2.as_str()),
+        (None, "nvme")
+    );
 
     let handed = Handed::new();
     handed.relinked(None);
