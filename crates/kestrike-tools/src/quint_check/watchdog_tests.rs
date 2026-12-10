@@ -1,4 +1,6 @@
-//! Watchdog cases against the rows recorded from the script.
+//! Watchdog cases against the rows recorded from the script. The document holds the blob
+//! of `quint/watchdog_check.py`, `b759a56f35bc1a810793f0a06845b41ab3742197`, which the tests compare
+//! with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::*;

@@ -108,6 +108,28 @@ pub(crate) fn int_space(code: u32) -> bool {
     matches!(code, 0x9..=0xd | 0x20) || (code >= 0x80 && is_space(code))
 }
 
+/// The class name Python 3 gives an `OSError` of the error number `code`: the subclass its fixed
+/// table maps the number to, else `OSError`.
+pub(crate) fn os_error_class(code: i32) -> &'static str {
+    match code {
+        libc::EAGAIN | libc::EALREADY | libc::EINPROGRESS => "BlockingIOError",
+        libc::ECHILD => "ChildProcessError",
+        libc::EPIPE | libc::ESHUTDOWN => "BrokenPipeError",
+        libc::ECONNABORTED => "ConnectionAbortedError",
+        libc::ECONNREFUSED => "ConnectionRefusedError",
+        libc::ECONNRESET => "ConnectionResetError",
+        libc::EEXIST => "FileExistsError",
+        libc::ENOENT => "FileNotFoundError",
+        libc::EISDIR => "IsADirectoryError",
+        libc::ENOTDIR => "NotADirectoryError",
+        libc::EINTR => "InterruptedError",
+        libc::EACCES | libc::EPERM => "PermissionError",
+        libc::ESRCH => "ProcessLookupError",
+        libc::ETIMEDOUT => "TimeoutError",
+        _ => "OSError",
+    }
+}
+
 /// `repr_float` follows Python's `repr` of a float: the shortest digits that read back to the value, in
 /// fixed notation for decimal exponents -4 to 15 with at least one digit after the point (`53.0`, `-0.0`,
 /// `0.0001`), else in scientific notation with a signed exponent of at least two digits (`1e+16`, `1e-05`,
@@ -879,6 +901,19 @@ pub fn ascii_digits(text: &str) -> String {
             _ => c,
         })
         .collect()
+}
+
+/// `int_text` calls [`int`] after [`ascii_digits`] converts each Unicode 13.0 decimal digit to its
+/// ASCII equivalent.
+pub fn int_text(text: &str) -> Result<Integer, String> {
+    int(&Value::String(Text::from(ascii_digits(text).as_str()))).map_err(|error| {
+        if error.starts_with("invalid literal") {
+            let quoted = Text::from(text).repr();
+            format!("invalid literal for int() with base 10: {quoted}")
+        } else {
+            error
+        }
+    })
 }
 
 /// `decimal` applies Python's `int` to `digits`, a run of Unicode decimal digits (category `Nd`).

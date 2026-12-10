@@ -1759,7 +1759,6 @@ fn loaded(judges: &[(&str, &str)], confirms: &[&str]) -> Result<(), &'static str
         .judges
         .iter()
         .map(|(key, _)| *key)
-        .chain(OWNING.scripts)
         .chain([OWNING.tool])
         .collect();
     if !judges.iter().all(|(_, judge)| keys.contains(judge)) {
@@ -1799,7 +1798,9 @@ fn an_owning_judge_off_the_receipts_keys_ends_the_import() {
 }
 
 /// `UNOWNED` lists the judge modules of the build that are exempt from a key in `OWNING.judges`.
-const UNOWNED: [&str; 4] = [
+const UNOWNED: [&str; 6] = [
+    "judge_quint",
+    "kani",
     "readiness",
     "scan_barriers",
     "scan_tag_compare",
@@ -1832,11 +1833,10 @@ fn the_owning_judges_are_the_build_s_judges_but_readiness() {
         assert_eq!(key, tool, "{module}");
     }
     assert_eq!(OWNING.judges[0], (ACCEPTANCE, "acceptance"));
-    assert_eq!(OWNING.judges[2], (HIT_GATE, "hit_gate"));
-    for script in OWNING.scripts {
-        assert!(top().join("scripts").join(script).is_file(), "{script}");
+    assert_eq!(OWNING.judges[3], (HIT_GATE, "hit_gate"));
+    for module in acceptance::LANE_JUDGES {
+        assert!(modules.contains(&module), "{module}");
     }
-    assert_eq!(OWNING.scripts, ["verify-receipts.py", "select-tests.py"]);
     assert_eq!(OWNING.tool, gameday_judge::NAME);
 }
 
@@ -1935,9 +1935,8 @@ fn a_top_that_does_not_resolve_is_refused_ahead_of_the_parse() {
     assert!(out.starts_with(b"usage: readiness [-h]"));
 }
 
-/// `TWIN_SCRIPTS` holds the two owning scripts and the six scripts whose judges are build modules.
-const TWIN_SCRIPTS: [&str; 8] = [
-    "verify-receipts.py",
+/// `TWIN_SCRIPTS` holds the seven scripts whose judges are build modules.
+const TWIN_SCRIPTS: [&str; 7] = [
     "select-tests.py",
     "acceptance.py",
     "hit-gate.py",
@@ -2589,57 +2588,6 @@ fn each_result_of_the_registry_check_reaches_the_receipt() {
     refused_by(&fis_judged(&mut judging(Rows::Deep)), "Fault", deep, false);
 }
 
-/// Changing an owning script in the `HIDDEN_PROBE` hook, before the stand-in runs
-/// `git ls-files -v -z`, changes that judge's digest between the map's two reads, and removing it
-/// makes the second read fail; in either case the judge exits 2 and the receipt's path stays
-/// empty. With the script unchanged, the judge writes the receipt and exits 1.
-#[test]
-fn an_owning_script_changed_or_removed_while_the_judge_runs_is_refused() {
-    let [.., key] = OWNING.scripts;
-    for (edit, refused) in [
-        (":", None),
-        (
-            "printf '# changed\\n' >>",
-            Some(format!(
-                "owning judges ['{key}'] changed while the judge ran"
-            )),
-        ),
-        (
-            "rm",
-            Some(format!(
-                "{key} PosixPath('<root>/scripts/{key}') is unreadable: No such file or directory"
-            )),
-        ),
-    ] {
-        let mut judging = judging(Rows::Agree);
-        let script = judging.root().join("scripts").join(key);
-        git_hooked(
-            &judging.bin,
-            HIDDEN_PROBE,
-            &format!("{edit} {}", shell_word(&script)),
-        );
-        let case = Case::new();
-        let inputs = case.inputs(&judging.head.clone(), true);
-        let output = case.path("receipt.json");
-        let ran = judging.judge(&["judge", "--inputs", &inputs, "--output", &output]);
-        assert!(judging.probed(HIDDEN_PROBE), "{refused:?}");
-        let shown = judging.shown(&ran.2, &case.scratch.0);
-        match refused {
-            None => {
-                assert_eq!((ran.0, ran.1.as_str(), shown.as_str()), (1, "", ""));
-                assert!(Path::new(&output).is_file());
-            }
-            Some(sentence) => {
-                assert_eq!(
-                    (ran.0, ran.1, shown),
-                    (2, String::new(), refusal(&sentence))
-                );
-                assert!(!Path::new(&output).exists());
-            }
-        }
-    }
-}
-
 /// `edited_twin` runs `judge` with fault-injection inputs of `revision` on a judge twin whose
 /// `scripts/judge-kani.py` is edited where `edited` is true. It returns the run, whether
 /// `receipt.json` exists, the `Judging` twin and the `Case`, in that order.
@@ -2761,14 +2709,6 @@ fn judge_exits_1_with_no_evidence_and_writes_its_receipt() {
     assert_eq!(code, 2);
     assert!(err.contains("names evidence this run read"), "{err}");
     assert_eq!(fs::read(&pinned).expect("the pinned file reads"), kept);
-    let [.., key] = OWNING.scripts;
-    let owning = judging.root().join("scripts").join(key);
-    let kept = fs::read(&owning).expect("the owning script reads");
-    let given = owning.to_str().expect("UTF-8");
-    let (code, _, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", given]);
-    assert_eq!(code, 2);
-    assert!(err.contains("names evidence this run read"), "{err}");
-    assert_eq!(fs::read(&owning).expect("the owning script reads"), kept);
     let looped = case.path("loop.json");
     symlink(&looped, &looped).expect("the loop is made");
     let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &looped]);
@@ -2971,13 +2911,10 @@ fn the_receipt_names_the_judge_and_its_owning_judges() {
     for (key, module) in OWNING.judges {
         owning.insert(key, text_value(judges::digest(module).expect("a judge")));
     }
-    for key in OWNING.scripts {
-        let bytes = fs::read(judging.root().join("scripts").join(key)).expect("the file reads");
-        owning.insert(key, text_value(&hexdigest(&bytes)));
-    }
     owning.insert(OWNING.tool, Value::Null);
     let held = object_of(member(&receipt, "owning_judges_sha256"));
     assert_eq!(held.len(), 11);
+    assert!(held.get("verify-receipts.py").is_none());
     for (key, digest) in owning.iter() {
         assert_eq!(member(held, &key.to_string()), digest, "{key}");
     }
@@ -3030,35 +2967,9 @@ fn the_owning_map_s_hit_gate_digest_is_the_acceptance_judges_digest() {
         shown.map(|digest| digest.to_string()),
         ["1", "2", "3", "4"].map(|digest| digest.repeat(64))
     );
-    let scratch = Scratch::new("readiness-owning");
-    for key in OWNING.scripts {
-        written(&scratch.0.join("scripts").join(key), key.as_bytes());
-    }
-    let built = owning_map(&scratch.0).expect("the owning map reads");
+    let built = owning_map();
     let hit_gate = judges::digest("hit_gate").expect("a judge");
     assert_eq!(digests(&built).hit_gate, hit_gate);
-}
-
-/// `owning_map` follows a link at a file key and digests its target's bytes.
-#[test]
-fn an_owning_file_key_behind_a_link_is_read_through_it() {
-    let scratch = Scratch::new("readiness-owning");
-    for key in OWNING.scripts {
-        written(&scratch.0.join("scripts").join(key), key.as_bytes());
-    }
-    let plain = owning_map(&scratch.0).expect("the owning map reads");
-    let linked = scratch.0.join("scripts/select-tests.py");
-    fs::remove_file(&linked).expect("the file goes");
-    let target = scratch.0.join("target.py");
-    written(&target, b"select-tests.py");
-    symlink(&target, &linked).expect("the link is made");
-    let through = owning_map(&scratch.0).expect("the owning map reads");
-    assert!(crate::python::equal(
-        &Value::Object(through.clone()),
-        &Value::Object(plain)
-    ));
-    let link_text = hexdigest(target.to_str().expect("UTF-8").as_bytes());
-    assert_ne!(member(&through, "select-tests.py"), &text_value(&link_text));
 }
 
 #[test]

@@ -90,7 +90,8 @@ impl Scratch {
     ///
     /// `new` panics where [`exposed`] returns a member of the temporary directory's lineage: an
     /// account that renames the scratch directory's entry, or one above it, chooses what a case then
-    /// writes and reads by name.
+    /// writes and reads by name. `new` panics if the canonical temporary directory path contains `:`,
+    /// which splits a `PATH` entry.
     pub(crate) fn new(label: &str) -> Self {
         let parent = std::env::temp_dir()
             .canonicalize()
@@ -104,9 +105,18 @@ impl Scratch {
                 member.display()
             );
         }
+        if std::env::join_paths([&parent]).is_err() {
+            panic!(
+                "the temporary directory {} holds ':', which splits a PATH value into two entries; \
+                 set TMPDIR to a directory whose path holds no ':'",
+                parent.display()
+            );
+        }
         Self::under(&parent, label)
     }
 
+    /// `under` makes the directory in `parent` by [`private_dir`] and trusts `parent`: the caller
+    /// passes a directory in which only this user and root rename entries.
     pub(crate) fn under(parent: &Path, label: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
@@ -115,7 +125,7 @@ impl Scratch {
                 "kestrike-tools-{label}-{}-{at}",
                 std::process::id()
             ));
-            match DirBuilder::new().mode(0o700).create(&path) {
+            match private_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => panic!("{}: {error}", path.display()),
@@ -127,6 +137,29 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `private_dir` creates the directory `path` and then sets its mode to 0700 by `fchmodat` with
+/// `AT_SYMLINK_NOFOLLOW`, so `fchmodat` rejects a symlink at `path`. The second step restores owner
+/// bits that the umask cleared from the mode `mkdir` took.
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
+    DirBuilder::new().mode(0o700).create(path)?;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    // SAFETY: `name` keeps the NUL-terminated pathname valid until `fchmodat` returns.
+    let changed = unsafe {
+        libc::fchmodat(
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            0o700,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if changed == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -1030,6 +1063,36 @@ fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_
             );
         }
     }
+}
+
+#[test]
+fn a_temporary_directory_whose_path_holds_the_path_separator_is_refused_before_mkdir() {
+    let scratch = Scratch::new("paths-separator");
+    let parent = scratch.0.join("prefix:suffix");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .expect("the directory is made");
+    let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
+        .args(["--exact", ROLE_FILTER, "--test-threads=1"])
+        .env(ROLE, &parent)
+        .env("TMPDIR", &parent)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the role starts");
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sentence = format!(
+        "the temporary directory {} holds ':', which splits a PATH value into two entries; set \
+         TMPDIR to a directory whose path holds no ':'",
+        parent.display()
+    );
+    assert!(!output.status.success(), "{printed}");
+    assert!(printed.contains(&sentence), "{printed}");
+    assert_eq!(names_in(&parent), Vec::<String>::new());
 }
 
 #[test]

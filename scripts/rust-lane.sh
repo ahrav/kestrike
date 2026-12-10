@@ -648,7 +648,7 @@ standing() {
 # Runs MOUNT_CASE outside the hold, through no runner, and requires its passing line in unheld.txt, so the lane
 # checks the case's body wherever this host mounts. Where the suite runs held, the suite's own run of the case
 # passes without its body; where it runs unheld the suite repeats this run, and the lane makes it all the same: the
-# workspace receipt requires unheld.txt of every completed lane, and `scripts/verify-receipts.py credit` reads the
+# workspace receipt requires unheld.txt of every completed lane, and the tool `verify-receipts credit` reads the
 # case's passing line there again, so no evidence stands for a suite that ran unheld by lacking the file. The
 # command builds nothing: the lane's build steps built the workspace's test binaries, and each but the library's
 # selects no case. A run that selects no case anywhere exits 0, so the lane also requires the case's passing line.
@@ -686,7 +686,7 @@ unheld_case() {
 # of the three, with a
 # message that names the process's largest figure, and adds each process's figure to the summary. The workspace
 # receipt binds peak-rss.txt, and credit makes the same checks of the bytes it binds, as `peak_gap` of
-# scripts/verify-receipts.py does under the patterns and the bound it reads here, in `UNIT_TEST_PROCESSES` and in
+# the tool `verify-receipts` does under the patterns and the bound it reads here, in `UNIT_TEST_PROCESSES` and in
 # `LIBRARY_PEAK_MIB`.
 peak_bound() {
   local process verdict
@@ -851,7 +851,7 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
   # 275 s, 264 s of them the compile, at a peak of 5.1 GiB resident in its largest process. The step's deadline
   # holds twice that, as the build's holds twice the build. A run that selects no case exits 0, so the lane
   # also requires the case's passing line. The workspace receipt binds contract.txt, and credit requires the
-  # same whole line there, as `contract_passed` of scripts/verify-receipts.py reads it.
+  # same whole line there, as `contract_passed` of the tool `verify-receipts` reads it.
   step contract deadline 10m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
     CARGO_TARGET_DIR="$CARGO_TARGET_DIR-contract" "${STABLE_CARGO[@]}" test --locked -p kestrike --test sim_worker \
     -- --exact "$CONTRACT_CASE"
@@ -1490,9 +1490,9 @@ rc11() {
   unset HERDLIB
   work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rc11.XXXXXX")
   cd "$work"
-  step identity python3 "$root/scripts/judge-rc11.py" identity --herd7 "$herd" --libdir "$(herd7 -libdir)" \
+  step identity bash "$root/scripts/tool.sh" judge-rc11 identity --herd7 "$herd" --libdir "$(herd7 -libdir)" \
     --evidence "$EVIDENCE"
-  mapfile -t options < <(python3 "$root/scripts/judge-rc11.py" options)
+  mapfile -t options < <(bash "$root/scripts/tool.sh" judge-rc11 options)
   mkdir -p "$EVIDENCE/graphs"
   # The judge reads herd-<test>.argv, so the record and the run share one array.
   for test in "$root"/verification/rc11/litmus/*.litmus; do
@@ -1506,7 +1506,7 @@ rc11() {
   cd "$root"
   lock_check
   code=0
-  python3 scripts/judge-rc11.py judge --evidence "$EVIDENCE" > /dev/null || code=$?
+  bash scripts/tool.sh judge-rc11 judge --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the RC11 judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
@@ -1588,7 +1588,7 @@ kani() {
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.
-  judged batches python3 scripts/judge-kani.py batches --profile "$profile"
+  judged batches bash scripts/tool.sh judge-kani batches --profile "$profile"
   [ -n "${batches[0]:-}" ] || fail "the $profile profile names no Kani harness"
   # The scheduled profile runs at four workers, the CPUs of a runner
   # service's quota: a worker is one single-threaded CBMC process. The
@@ -1631,7 +1631,7 @@ kani() {
     export KANI_TOTAL="${KANI_TOTAL:-$((2 * KANI_MEASURED_SECONDS))s}"
   fi
   total=$(seconds_of "$KANI_TOTAL") || fail "KANI_TOTAL=$KANI_TOTAL is no positive deadline of N, Ns, Nm or Nh"
-  step identity python3 scripts/judge-kani.py identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
+  step identity bash scripts/tool.sh judge-kani identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE"
   (cd crates/kestrike && cargo "+$NIGHTLY" -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
@@ -1642,10 +1642,10 @@ kani() {
   mv crates/kestrike/kani-list.json "$EVIDENCE/kani-list.json"
   # A listing whose harnesses differ from the declaration credits no batch, so the run goes to the judgment, which
   # refuses it by name.
-  python3 scripts/judge-kani.py inventory --evidence "$EVIDENCE" > "$EVIDENCE/inventory.txt" 2>&1 || listed=0
+  bash scripts/tool.sh judge-kani inventory --evidence "$EVIDENCE" > "$EVIDENCE/inventory.txt" 2>&1 || listed=0
   # The declaration's CBMC arguments close each command: Kani passes everything
   # after --cbmc-args through, so no Kani option may follow them.
-  judged cbmc python3 scripts/judge-kani.py arguments
+  judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
   # Each batch is one `cargo kani` process, so kani-driver releases the parsed
   # CBMC output of a batch's harnesses when the batch exits. The batches run in
@@ -1662,20 +1662,20 @@ kani() {
   # the record began beside the total: the measure the total is judged by.
   count=${#batches[@]}
   [ "$listed" -eq 1 ] || count=0
-  python3 scripts/judge-kani.py record begin --profile "$profile" --evidence "$EVIDENCE" --workers "$jobs" \
+  bash scripts/tool.sh judge-kani record begin --profile "$profile" --evidence "$EVIDENCE" --workers "$jobs" \
     --cap "${CARGO_BUILD_JOBS:-}" --total "$total"
   opened=$SECONDS
   for ((index = 0; index < count; index++)); do
     stem=kani
     [ "$count" -eq 1 ] || stem=kani-$((index + 1))
-    judged left python3 scripts/judge-kani.py record remaining --evidence "$EVIDENCE"
+    judged left bash scripts/tool.sh judge-kani record remaining --evidence "$EVIDENCE"
     # The judge prints the whole seconds the total leaves and the seconds since `begin`, with three decimals. The
     # first is the batch's limit and the second its recorded start, so any other answer fails the lane here,
     # before a batch's argv is written.
     [[ "${left[0]:-}" =~ ^[0-9]+\ [0-9]+\.[0-9]+$ ]] || fail "record remaining printed no deadline: ${left[0]:-}"
     read -r remaining begun <<< "${left[0]:-}"
     if [ "$remaining" -le 0 ]; then
-      python3 scripts/judge-kani.py record timeout --evidence "$EVIDENCE" --index $((index + 1))
+      bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
     fi
     read -ra names <<< "${batches[index]}"
@@ -1689,19 +1689,19 @@ kani() {
     deadline --drain "$remaining" "${argv[@]}" > "$EVIDENCE/$stem.txt" 2>&1 || code=$?
     echo "$stem took $((SECONDS - started)) s of its ${remaining}s deadline"
     printf '%s\n' "$code" > "$EVIDENCE/$stem.exit"
-    python3 scripts/judge-kani.py record batch --evidence "$EVIDENCE" --index $((index + 1)) --start "$begun"
+    bash scripts/tool.sh judge-kani record batch --evidence "$EVIDENCE" --index $((index + 1)) --start "$begun"
     if [ "$code" -eq 124 ]; then
-      python3 scripts/judge-kani.py record timeout --evidence "$EVIDENCE" --index $((index + 1))
+      bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
     fi
     [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   echo "kani-run took $((SECONDS - opened)) s of its $KANI_TOTAL deadline"
-  python3 scripts/judge-kani.py record complete --evidence "$EVIDENCE"
+  bash scripts/tool.sh judge-kani record complete --evidence "$EVIDENCE"
   lock_check
   cp Cargo.lock "$EVIDENCE/Cargo.lock"
   code=0
-  python3 scripts/judge-kani.py judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
+  bash scripts/tool.sh judge-kani judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
@@ -1716,7 +1716,7 @@ kani_compare() {
   [ "$#" -gt 0 ] || fail "usage: rust-lane.sh kani-compare HARNESS..."
   kani_setup 2
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
-  judged cbmc python3 scripts/judge-kani.py arguments
+  judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
   rm -f "$EVIDENCE"/compare-* "$EVIDENCE/compare.json"
   for arm in without with; do
@@ -1732,7 +1732,7 @@ kani_compare() {
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
   done
   code=0
-  python3 scripts/judge-kani.py compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?
+  bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "$EVIDENCE/compare.txt") $(head -c 2000 "$EVIDENCE/compare.json")"
 }
@@ -1757,12 +1757,12 @@ genmc() {
     | sha256sum | cut -c1-16)
   prefix="$HOME/.cache/kestrike-genmc/$key"
   [ -f "$prefix/identity.json" ] || step provision deadline 40m bash verification/genmc/provision.sh "$prefix"
-  step identity python3 scripts/judge-genmc.py identity --toolchain "$prefix" --evidence "$EVIDENCE"
+  step identity bash scripts/tool.sh judge-genmc identity --toolchain "$prefix" --evidence "$EVIDENCE"
   std=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["genmc_std"]["path"])' "$EVIDENCE/identity.json")
   toolchain=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["rustc"]["toolchain"])' "$EVIDENCE/identity.json")
   ln -sfn "$std" "$package/genmc-std"
-  mapfile -t options < <(python3 scripts/judge-genmc.py options)
-  mapfile -t cases < <(python3 scripts/judge-genmc.py cases --profile "$profile")
+  mapfile -t options < <(bash scripts/tool.sh judge-genmc options)
+  mapfile -t cases < <(bash scripts/tool.sh judge-genmc cases --profile "$profile")
   [ "${#cases[@]}" -gt 0 ] || fail "the $profile profile names no GenMC case"
   for case in "$@"; do
     member=0
@@ -1793,7 +1793,7 @@ genmc() {
     | { grep -vxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } | cut -d= -f1 | sort | tr '\n' ' ')
   [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
   (cd "$package/kernels" && cargo -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
-  step config python3 scripts/judge-genmc.py config --evidence "$EVIDENCE"
+  step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   # Every case output goes, a wider profile's included, so the judge sees
   # this profile's runs alone.
   rm -f "$EVIDENCE"/genmc-*
@@ -1819,7 +1819,7 @@ genmc() {
   [ "$#" -eq 0 ] || return 0
   lock_check
   code=0
-  python3 scripts/judge-genmc.py judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
+  bash scripts/tool.sh judge-genmc judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the GenMC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
@@ -1995,7 +1995,7 @@ for tool, name in (("java", "jdk.tar.gz"), ("node", "node.tar.xz"), ("apalache",
   # The declared digest covers the installed packages alone, without npm's hidden lockfile.
   rm "$staging/npm/node_modules/.package-lock.json" "$staging/npm/quint.tgz"
   rm "$staging/jdk.tar.gz" "$staging/node.tar.xz" "$staging/apalache.tgz" "$staging/archives.sha256"
-  step trees python3 scripts/judge-quint.py trees --node "$staging/node" --modules "$staging/npm/node_modules"
+  step trees bash scripts/tool.sh judge-quint trees --node "$staging/node" --modules "$staging/npm/node_modules"
   mv "$staging" "$prefix"
 }
 
@@ -2022,12 +2022,12 @@ quint_tools() {
 # Judges the Quint evidence under EVIDENCE, a single run's or a join's, and records the verdict's code.
 quint_judge() {
   local verdict=0
-  python3 scripts/judge-quint.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
 
-# The Quint models' cases under the pinned tools, judged by scripts/judge-quint.py. With a shard's index it runs
+# `quint` runs model cases with pinned tools; `judge-quint` evaluates the evidence. Given a shard index, `quint` runs
 # that shard's cases under the run the environment names, GitHub's run and attempt or a host run's name, and
 # leaves the judgment to the join. With `join` it runs no case: EVIDENCE/shards holds a copy of each shard's
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
@@ -2038,7 +2038,7 @@ quint() {
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
   export GIT_NO_REPLACE_OBJECTS=1
   if [ "$shard" = join ]; then
-    # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
+    # The judge's writer and the tool `verify-receipts credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
     [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
     [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
@@ -2103,9 +2103,9 @@ quint() {
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.
-    judged artifact python3 scripts/judge-quint.py artifact --shard "$shard"
+    judged artifact bash scripts/tool.sh judge-quint artifact --shard "$shard"
     echo "Quint shard $shard's evidence joins as shards/${artifact[0]}"
-    names=$(python3 scripts/judge-quint.py shard --shard "$shard") || fail "could not select Quint shard $shard"
+    names=$(bash scripts/tool.sh judge-quint shard --shard "$shard") || fail "could not select Quint shard $shard"
     [ -n "$names" ] || fail "Quint shard $shard selected no cases"
     identity=(--shard "$shard")
   fi
@@ -2121,7 +2121,7 @@ quint() {
   # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
   export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   target_dir
-  step identity python3 scripts/judge-quint.py identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
+  step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
   [ ! -e .cargo/config ] || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
@@ -2768,7 +2768,7 @@ plants() {
 # the whole store due and the lane's run shows the runner's refusal. A changed file under a plant's directory, one that
 # a plant's record names in `files`, or the file that holds its proof makes that plant due. A record names its
 # proof by test ID, and the runner reruns it in its record's `target`, else in the library: the proof's file is the one that
-# `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from that target's root, through
+# `module_walk` of the tool `verify-receipts` reaches for the ID's module path from that target's root, through
 # each `mod` declaration and each `#[path]`, as the compiler looks a module up. A record without a `target` walks
 # from the library's and the binary's roots. The root of a record's `target` is the one Cargo names: the tool
 # `plant-runner roots` (scripts/tool.sh) starts `cargo metadata --no-deps` on the tree's manifest, with the Cargo
@@ -2804,92 +2804,7 @@ plants_due() {
   # The Cargo that names the roots is the pinned toolchain's, by the path rustup gives for STABLE. With STABLE
   # unset, or where rustup gives no such path, the path is empty and the tool answers for neither tree.
   cargo=$(rustup which --toolchain "${STABLE:-}" cargo 2> /dev/null) || cargo=
-  python3 - "$base" "$cargo" "${PLANTS_STORE_FILES[@]}" <<'PY'
-import importlib.util, io, json, os, shlex, subprocess, sys, tarfile, tempfile
-from pathlib import Path
-
-base, cargo, store_wide = sys.argv[1], sys.argv[2], sys.argv[3:]
-changed = [os.fsdecode(path) for path in subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
-                                                        capture_output=True, check=True).stdout.split(b"\0")[:-1]]
-root = Path("verification/plants")
-store = {}
-for path in sorted(root.glob("*/plant.json")):
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        continue
-    if isinstance(record, dict) and isinstance(record.get("files"), list) and isinstance(record.get("proof"), str):
-        store[path.parent.name] = record
-spec = importlib.util.spec_from_file_location("verify_receipts", "scripts/verify-receipts.py")
-receipts = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(receipts)
-top, library = receipts.ROOT.resolve(), "crates/kestrike"
-
-
-def named(tree):
-    """Each test target of the crate in `tree` as Cargo names it, from the tool: its root and whether the walk starts there."""
-    told = subprocess.run(["bash", "scripts/tool.sh", "plant-runner", "roots", f"--cargo={cargo}", str(tree), library],
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, check=False)
-    return json.loads(told.stdout) if told.returncode == 0 else None
-
-
-def place(plant, tree, roots):
-    """The proof's file in `tree`, and for a record with a `target` its root in `tree` and whether the walk starts there."""
-    target, held = plant.get("target"), None
-    root, sound = (roots or {}).get(target, (None, None if roots is None else False)) if isinstance(target, str) else (None, False)
-    try:
-        held = next((walked for source in ([tree / root] if sound else receipts.target_roots(tree / library))
-                     if (walked := receipts.module_walk(source, plant["proof"].split("::")[:-1], tree if sound else tree / library))), None)
-    except receipts.Unreadable: pass
-    return held and held[0].relative_to(tree).as_posix(), root, sound
-
-
-proofs = {name: [place(plant, top, roots)] for roots in [named(top)] for name, plant in store.items()}
-# The merge-base walk can locate a proof whose file was deleted or whose module declaration changed. For changes
-# under `library`, compare each proof's place with its place at the merge base. `moved` also flags a `target` that lacks a root.
-moved = {}
-if any(path.startswith(f"{library}/") for path in changed):
-    held = subprocess.run(["git", "merge-base", base, "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-    packed = subprocess.run(["git", "archive", held, "--", library], capture_output=True, check=False)
-    with tempfile.TemporaryDirectory() as before:
-        if packed.returncode == 0:
-            with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as tree:
-                tree.extractall(before, [entry for entry in tree if not entry.issym() or entry.name.startswith(f"{library}/src/")], **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
-        roots = named(Path(before).resolve())
-        for name, plant in store.items():
-            was, now = place(plant, Path(before).resolve(), roots), proofs[name][0]
-            if plant.get("target") is not None and not (was[2] and now[2]):
-                moved[name] = f"Cargo names no root file for the test target {json.dumps(plant['target'])}"
-            elif was[0] != now[0] or plant.get("target") is not None and not now[0]:
-                moved[name] = f"the proof's file was {was[0] or 'none'} and is {now[0] or 'none'}"
-            proofs[name].append(was)
-whole, due = [], {}
-for path in changed:
-    parts = Path(path).parts
-    if (any(path.startswith(name) if name.endswith("/") else path == name for name in store_wide)
-            or (parts[:2] == root.parts and len(parts) < 4)):
-        whole.append(path)
-    elif parts[:2] == root.parts and parts[2] in store:
-        due.setdefault(parts[2], []).append(path)
-    elif parts[:2] == root.parts and (Path(path).exists() or (root / parts[2]).is_dir()):
-        whole.append(path)
-    for name, plant in store.items():
-        if path in plant["files"] or any(path in found[:2] for found in proofs[name]) or plant.get("target") is not None and (path == f"{library}/Cargo.toml" or proofs[name][0][2] is None):
-            due.setdefault(name, []).append(path)
-for name, change in moved.items():
-    due.setdefault(name, [change])
-for path in whole:
-    print(f"due, the whole store: {path}")
-for name in sorted(due):
-    print(f"due, plant {name}: {', '.join(due[name])}")
-if whole:
-    print("run: bash scripts/rust-lane.sh plants")
-elif due:
-    print(f"run: bash scripts/rust-lane.sh plants {' '.join(shlex.quote(name) for name in sorted(due))}")
-else:
-    print(f"not due: {base}...HEAD changes no plant, no file a plant names, no file of the runner or its self-tests, "
-          "and not Cargo.lock")
-PY
+  bash scripts/tool.sh plants-due "$base" "$cargo" "${PLANTS_STORE_FILES[@]}"
 }
 
 report() {
