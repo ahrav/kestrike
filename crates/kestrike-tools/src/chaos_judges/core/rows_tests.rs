@@ -222,6 +222,7 @@ fn the_sweep_list_is_the_reference_up_to_its_first_semicolon_with_every_name_kep
             .collect::<Vec<_>>())
     };
     assert_eq!(listed(r#""alpha""#), names(&["alpha"]));
+    assert_eq!(listed(r#""alpha;\ud800""#), names(&["alpha"]));
     assert_eq!(
         listed(r#""alpha, beta ,alpha; note, with; more""#),
         names(&["alpha", "beta", "alpha"])

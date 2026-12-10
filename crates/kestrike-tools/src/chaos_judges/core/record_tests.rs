@@ -473,11 +473,8 @@ fn the_history_holds_one_line_for_each_swept_profile() {
     weighted.write("history.jsonl", format!("{other}\n{line}\n").as_bytes());
     let record = weighted.record_with(r#"{"profiles": ["alpha", "beta", "alpha"]}"#);
     let history = weighted.opened(&record).history().expect("each name once");
-    let held: Vec<_> = history.into_iter().collect();
-    let lines = [
-        ("alpha".to_owned(), object(line)),
-        ("beta".to_owned(), object(other)),
-    ];
+    let held: Vec<_> = history.iter().collect();
+    let lines = [("alpha", &object(line)), ("beta", &object(other))];
     assert_eq!(held, lines);
     let sentence = "history.jsonl does not hold one line for each swept profile";
     for lines in [

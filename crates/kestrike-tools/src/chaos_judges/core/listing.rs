@@ -5,11 +5,11 @@
 
 use crate::json::{MAX_INTEGER_DIGITS, Object, Text, Value};
 use crate::python;
-use crate::text::text;
+use crate::text::{try_format, try_text};
 
 use super::evidence::Evidence;
 use super::rows::is_decimal;
-use super::values::{cut, fault, held, member, object, quoted, shown, string};
+use super::values::{fault, held, member, object, string, try_cut, try_quoted, try_shown};
 use super::{INVALID, Verdict};
 
 /// What a listing line holds at `fails`.
@@ -73,7 +73,7 @@ pub fn listing_line<'a>(evidence: &'a Evidence, profile: &str) -> Result<Line<'a
         }),
         _ => {
             let rule = "run.json records no listing line for the swept profile ";
-            Err(Verdict::new(INVALID, text!(rule, profile)))
+            Err(Verdict::new(INVALID, try_text!(rule, profile)?))
         }
     }
 }
@@ -95,12 +95,12 @@ pub fn declaration(evidence: &Evidence, profile: &str) -> Result<Option<Declared
         Fails::Null => return Ok(None),
         Fails::Line(fails) => fails,
     };
-    let (word, rest) = fails.partition(b' ');
-    let (code, rule) = rest.partition(b' ');
+    let (word, rest) = fails.try_partition(b' ')?;
+    let (code, rule) = rest.try_partition(b' ')?;
     if *line.class != "history" {
-        let (class, rule) = (quoted(line.class), ", not history");
+        let (class, rule) = (try_quoted(line.class)?, ", not history");
         let head = "the listing declares a failure of ";
-        let detail = text!(head, profile, ", whose class is ", class, rule);
+        let detail = try_text!(head, profile, ", whose class is ", class, rule)?;
         return Err(Verdict::new(INVALID, detail));
     }
     let code = code.to_str().filter(|code| is_decimal(code));
@@ -109,10 +109,10 @@ pub fn declaration(evidence: &Evidence, profile: &str) -> Result<Option<Declared
             .map(str::len)
             .filter(|&digits| digits > MAX_INTEGER_DIGITS)
     {
-        let limit = format!(
+        let limit = try_format(format_args!(
             "ValueError: Exceeds the limit ({MAX_INTEGER_DIGITS}) for integer string conversion: \
              value has {digits} digits; use sys.set_int_max_str_digits() to increase the limit"
-        );
+        ))?;
         return Err(fault(&limit));
     }
     let code = code
@@ -124,15 +124,15 @@ pub fn declaration(evidence: &Evidence, profile: &str) -> Result<Option<Declared
         }
         _ if word == "unsuccessful" && !rest.is_empty() => Ok(Some(Declared::Unsuccessful(rest))),
         _ => {
-            let quoted = quoted(&cut(fails, 200));
+            let quoted = try_quoted(&try_cut(fails, 200)?)?;
             let forms = ", which is neither `violation <code> <rule>` nor `unsuccessful <witness>`";
-            let detail = text!(
+            let detail = try_text!(
                 "the listing declares ",
                 profile,
                 "'s failure as ",
                 quoted,
                 forms
-            );
+            )?;
             Err(Verdict::new(INVALID, detail))
         }
     }
@@ -157,7 +157,9 @@ pub fn kinds(evidence: &Evidence, status: &Object, profile: &str) -> Result<Kind
         Some(Value::Object(entries)) => entries,
         Some(other) => {
             let kind = python::type_name(other);
-            let words = format!("AttributeError: '{kind}' object has no attribute 'get'");
+            let words = try_format(format_args!(
+                "AttributeError: '{kind}' object has no attribute 'get'"
+            ))?;
             return Err(fault(&words));
         }
     };
@@ -166,29 +168,29 @@ pub fn kinds(evidence: &Evidence, status: &Object, profile: &str) -> Result<Kind
             None => absent == listed,
             Some(marker) => *marker == Value::Bool(listed),
         };
-        let marked = |key: &str| shown(held(entry, key));
+        let marked = |key: &str| try_shown(held(entry, key));
         if !agrees("failing_history", failing, false) {
             let declares = if failing { "declares" } else { "declares no" };
-            let detail = text!(
+            let detail = try_text!(
                 "the status marks ",
                 profile,
                 "'s failing_history ",
-                marked("failing_history"),
+                marked("failing_history")?,
                 " and the worker's listing ",
                 declares,
                 " failure of it"
-            );
+            )?;
             return Err(Verdict::new(INVALID, detail));
         }
         if !agrees("history", history, history) {
-            let detail = text!(
+            let detail = try_text!(
                 "the status marks ",
                 profile,
                 "'s history ",
-                marked("history"),
+                marked("history")?,
                 " and the worker's listing gives it class ",
-                quoted(line.class)
-            );
+                try_quoted(line.class)?
+            )?;
             return Err(Verdict::new(INVALID, detail));
         }
     }

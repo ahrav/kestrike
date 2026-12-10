@@ -6,7 +6,7 @@
 //! ([`locale::decode`]), as the script's interpreter decodes a listed name with the codec of its
 //! locale, and opens a file by the bytes [`locale::encode`] gives for its name.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
@@ -16,16 +16,18 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use sha2::{Digest as _, Sha256};
+
 use crate::chaos_contract::locale;
 use crate::json::{Object, Text, Value};
 use crate::paths::{join, normalize, pure_os, split};
-use crate::python::hexdigest;
-use crate::text::text;
+use crate::python::hex;
+use crate::text::{text, try_format, try_text};
 use crate::tools::chaos_validate_contract::fallible;
 
 use super::interpreter;
 use super::read::{Kind, class_of, listed_under, read_regular, words_of};
-use super::values::{cut, fault, quoted};
+use super::values::{fault, try_cut, try_quoted};
 use super::{
     Code, EVIDENCE_BYTES, INCOMPLETE, INVALID, ParseError, ReadError, Verdict, parse_within,
 };
@@ -94,6 +96,13 @@ pub(super) enum Unread {
     Refused(ReadError),
 }
 
+#[derive(Debug)]
+struct Regular {
+    name: Text,
+    digest: Option<[u8; 32]>,
+    refused: bool,
+}
+
 /// One run's evidence directory, opened and listed once. `open` keeps the first listed name in code
 /// point order that the listing did not identify as a regular file as an `INVALID` verdict, which
 /// [`Evidence::problem`] gives and [`Evidence::check`] returns ahead of its rules.
@@ -103,12 +112,10 @@ pub struct Evidence {
     name: Text,
     run: Record,
     pub(super) problem: Option<Verdict>,
-    regular: Vec<Text>,
+    regular: Vec<Regular>,
     links: Vec<Text>,
-    digests: BTreeMap<Text, String>,
-    refused: BTreeSet<Text>,
-    objects: BTreeMap<String, Rc<Object>>,
-    lines: BTreeMap<String, Rc<Vec<Value>>>,
+    objects: HashMap<String, Rc<Object>>,
+    lines: HashMap<String, Rc<Vec<Value>>>,
     /// [`Evidence::judged_as`] overrides the copied sweep status for `body` when given `Some(status)`.
     pub(super) status: Option<Object>,
     /// The depths of the interpreter's call stack at the first reads of the judge's script, which
@@ -122,8 +129,12 @@ pub struct Evidence {
 }
 
 fn unreadable(name: &str, class: &str, words: &Text) -> Verdict {
-    let detail = text!(name, " is unreadable: ", class, ": ", cut(words, 120));
-    Verdict::new(INVALID, detail)
+    match try_cut(words, 120) {
+        Ok(words) => try_text!(name, " is unreadable: ", class, ": ", words)
+            .map(|detail| Verdict::new(INVALID, detail))
+            .unwrap_or_else(Verdict::from),
+        Err(refused) => refused,
+    }
 }
 
 fn absent(error: &ReadError) -> bool {
@@ -135,7 +146,11 @@ fn refused(name: &str, error: &ReadError, descriptor: usize) -> Verdict {
     if matches!(error, ReadError::Memory) {
         return fault("MemoryError: ");
     }
-    let (class, words) = error.raised(&Text::from(name), descriptor);
+    let path = match try_text!(name) {
+        Ok(path) => path,
+        Err(error) => return error.into(),
+    };
+    let (class, words) = error.raised(&path, descriptor);
     unreadable(name, class, &words)
 }
 
@@ -144,7 +159,10 @@ fn unparsed(name: &str, error: &ParseError) -> Verdict {
         interpreter::exhaust();
         return fault("MemoryError: ");
     }
-    unreadable(name, error.class(), &Text::from(error.to_string()))
+    error
+        .try_words()
+        .map(|words| unreadable(name, error.class(), &Text::from(words)))
+        .unwrap_or_else(Verdict::from)
 }
 
 /// `listed` gives each entry's name with its kind, read without following a link, in code point order
@@ -171,7 +189,9 @@ fn run_name(pure: &[u8], here: impl FnOnce() -> io::Result<PathBuf>) -> Result<T
     } else {
         let here = here().map_err(|error| {
             let (class, words) = (class_of(&error), words_of(&error, None));
-            fault(&format!("{class}: {words}"))
+            try_format(format_args!("{class}: {words}"))
+                .map(|what| fault(&what))
+                .unwrap_or_else(Verdict::from)
         })?;
         normalize(&join(here.as_os_str().as_bytes(), pure))
     };
@@ -236,13 +256,18 @@ impl Evidence {
         })?;
         let is = |entry: &(Text, Option<Kind>), kind: Kind| entry.1 == Some(kind);
         let nonregular = |entry: &&(Text, Option<Kind>)| !is(entry, Kind::Regular);
-        let problem = entries.iter().find(nonregular).map(|(other, _)| {
+        let problem = if let Some((other, _)) = entries.iter().find(nonregular) {
             let (rule, kind) = (
                 "the evidence directory holds ",
                 ", which is no regular file",
             );
-            Verdict::new(INVALID, text!(rule, quoted(other), kind))
-        });
+            Some(Verdict::new(
+                INVALID,
+                try_text!(rule, try_quoted(other)?, kind)?,
+            ))
+        } else {
+            None
+        };
         match entries.iter().find(|(name, _)| *name == "run.json") {
             None => return Err(missing()),
             Some(entry) if nonregular(&entry) => {
@@ -251,21 +276,40 @@ impl Evidence {
             }
             Some(_) => {}
         }
-        let names = |kind: Kind| -> Vec<Text> {
-            let picked = entries.iter().filter(|entry| is(entry, kind));
-            picked.map(|entry| entry.0.clone()).collect()
-        };
+        let mut regular = Vec::new();
+        let mut links = Vec::new();
+        for (name, kind) in entries {
+            match kind {
+                Some(Kind::Regular) => {
+                    if regular
+                        .last()
+                        .is_some_and(|file: &Regular| file.name == name)
+                    {
+                        continue;
+                    }
+                    regular.try_reserve(1)?;
+                    regular.push(Regular {
+                        name,
+                        digest: None,
+                        refused: false,
+                    });
+                }
+                Some(Kind::Link) => {
+                    links.try_reserve(1)?;
+                    links.push(name);
+                }
+                _ => {}
+            }
+        }
         Ok(Self {
             directory,
             name,
             run: Record::View(Object::new()),
             problem,
-            regular: names(Kind::Regular),
-            links: names(Kind::Link),
-            digests: BTreeMap::new(),
-            refused: BTreeSet::new(),
-            objects: BTreeMap::new(),
-            lines: BTreeMap::new(),
+            regular,
+            links,
+            objects: HashMap::new(),
+            lines: HashMap::new(),
             status: None,
             frames: FRAMES,
             file_descriptor,
@@ -320,24 +364,29 @@ impl Evidence {
     /// A `read_regular` error other than [`ReadError::Memory`] marks `name` as refused. The first
     /// successful read fixes its digest.
     pub(super) fn read(&mut self, name: &Text) -> Result<Vec<u8>, Unread> {
-        let listed = |_: &_| self.regular.binary_search(name).is_ok();
-        let path = locale::encode(name).ok().filter(listed);
-        let Some(path) = path else {
-            return Err(Unread::Absent);
-        };
+        let index = self
+            .regular
+            .binary_search_by(|file| file.name.cmp(name))
+            .map_err(|_| Unread::Absent)?;
+        self.read_at(index)
+    }
+
+    fn read_at(&mut self, index: usize) -> Result<Vec<u8>, Unread> {
+        let file = &mut self.regular[index];
+        let path = locale::encode(&file.name).map_err(|_| Unread::Absent)?;
         match read_regular(
             Some(self.directory.as_fd()),
             Path::new(&path),
             EVIDENCE_BYTES,
         ) {
             Ok(data) => {
-                let digest = || hexdigest(&data);
-                self.digests.entry(name.clone()).or_insert_with(digest);
+                file.digest
+                    .get_or_insert_with(|| Sha256::digest(&data).into());
                 Ok(data)
             }
             Err(error) => {
                 if !matches!(error, ReadError::Memory) {
-                    self.refused.insert(name.clone());
+                    file.refused = true;
                 }
                 Err(Unread::Refused(error))
             }
@@ -365,10 +414,15 @@ impl Evidence {
         };
         let value = parse_within(&data, levels).map_err(|error| unparsed(name, &error))?;
         let Value::Object(value) = value else {
-            return Err(Verdict::new(INVALID, text!(name, " is not a JSON object")));
+            return Err(Verdict::new(
+                INVALID,
+                try_text!(name, " is not a JSON object")?,
+            ));
         };
+        self.objects.try_reserve(1)?;
         let kept = Rc::new(value);
-        self.objects.insert(name.to_owned(), Rc::clone(&kept));
+        self.objects
+            .insert(try_format(format_args!("{name}"))?, Rc::clone(&kept));
         Ok(kept)
     }
 
@@ -378,17 +432,17 @@ impl Evidence {
         missing: Code,
         reason: &Text,
     ) -> Result<Vec<u8>, Verdict> {
-        match self.read(&Text::from(name)) {
+        match self.read(&try_text!(name)?) {
             Ok(data) => Ok(data),
             Err(Unread::Refused(error)) if !absent(&error) => {
                 Err(refused(name, &error, self.descriptor()))
             }
-            Err(_) => Err(Verdict::new(missing, reason.clone())),
+            Err(_) => Err(Verdict::new(missing, reason.try_clone()?)),
         }
     }
 
     fn load_record(&mut self) -> Result<Record, Verdict> {
-        Record::read(self.document_bytes("run.json", INCOMPLETE, &Text::from(NO_RECORD))?)
+        Record::read(self.document_bytes("run.json", INCOMPLETE, &try_text!(NO_RECORD)?)?)
     }
 
     /// `lines` reads a file of one JSON value a line. A frame that holds only spaces, tabs, carriage
@@ -403,17 +457,16 @@ impl Evidence {
             return Ok(Rc::clone(kept));
         }
         let descriptor = self.descriptor();
-        let data = self
-            .read(&Text::from(name))
-            .map_err(|unread| match unread {
-                Unread::Absent => unreadable(name, "FileNotFoundError", &Text::from(name)),
-                Unread::Refused(error) => refused(name, &error, descriptor),
-            })?;
+        let path = try_text!(name)?;
+        let data = self.read(&path).map_err(|unread| match unread {
+            Unread::Absent => unreadable(name, "FileNotFoundError", &path),
+            Unread::Refused(error) => refused(name, &error, descriptor),
+        })?;
         let Some(framed) = data
             .strip_suffix(b"\n")
             .or(data.is_empty().then_some(&[][..]))
         else {
-            let words = Text::from("its last record has no line feed");
+            let words = try_text!("its last record has no line feed")?;
             return Err(unreadable(name, "ValueError", &words));
         };
         let blank = |frame: &&[u8]| frame.iter().all(|byte| b" \t\r\x0b\x0c".contains(byte));
@@ -431,8 +484,10 @@ impl Evidence {
             fallible(|| records.try_reserve(1)).map_err(|_| fault("MemoryError: "))?;
             records.push(record);
         }
+        self.lines.try_reserve(1)?;
         let kept = Rc::new(records);
-        self.lines.insert(name.to_owned(), Rc::clone(&kept));
+        self.lines
+            .insert(try_format(format_args!("{name}"))?, Rc::clone(&kept));
         Ok(kept)
     }
 
@@ -441,8 +496,10 @@ impl Evidence {
     pub fn read_digests(&self) -> Object {
         let mut named: BTreeMap<&Text, Value> =
             self.links.iter().map(|name| (name, Value::Null)).collect();
-        for (name, digest) in &self.digests {
-            named.insert(name, Value::String(Text::from(digest.as_str())));
+        for file in &self.regular {
+            if let Some(digest) = &file.digest {
+                named.insert(&file.name, Value::String(Text::from(hex(digest))));
+            }
         }
         let mut digests = Object::new();
         for (name, digest) in named {
@@ -462,13 +519,13 @@ impl Evidence {
     /// the text of [`ReadError::raised`].
     pub fn digests(&mut self) -> Result<Object, ReadError> {
         let descriptor = self.descriptor();
-        for name in self.regular.clone() {
-            if self.digests.contains_key(&name) || self.refused.contains(&name) {
+        for index in 0..self.regular.len() {
+            if self.regular[index].digest.is_some() || self.regular[index].refused {
                 continue;
             }
-            match self.read(&name) {
+            match self.read_at(index) {
                 Err(Unread::Refused(ReadError::System(error))) => {
-                    let named = words_of(&error, Some(&name)).to_string();
+                    let named = words_of(&error, Some(&self.regular[index].name)).to_string();
                     return Err(ReadError::System(io::Error::new(error.kind(), named)));
                 }
                 Err(Unread::Refused(ReadError::Opened(error))) => {
@@ -476,7 +533,7 @@ impl Evidence {
                     return Err(ReadError::Opened(io::Error::new(error.kind(), words)));
                 }
                 Err(Unread::Refused(error @ ReadError::Directory(_))) => {
-                    let (_, words) = error.raised(&name, descriptor);
+                    let (_, words) = error.raised(&self.regular[index].name, descriptor);
                     return Err(ReadError::System(io::Error::other(words.to_string())));
                 }
                 Err(Unread::Refused(error)) => return Err(error),

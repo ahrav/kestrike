@@ -69,8 +69,8 @@ fn status_with(changes: &str) -> Object {
 #[test]
 fn the_flags_are_the_totals_keys_that_stand_whatever_their_values() {
     let status = object(r#"{"unreached": null, "alarm": false, "no_window": [], "other": 1}"#);
-    assert_eq!(flags(&status), ["alarm", "no_window", "unreached"]);
-    assert!(flags(&Object::new()).is_empty());
+    assert_eq!(flags(&status).unwrap(), ["alarm", "no_window", "unreached"]);
+    assert!(flags(&Object::new()).unwrap().is_empty());
 }
 
 #[test]

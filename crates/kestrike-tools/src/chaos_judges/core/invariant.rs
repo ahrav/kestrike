@@ -11,24 +11,26 @@
 //! declared violation with caught runs under other texts each leave the row invalid where no break is
 //! shown.
 //!
-//! [`Validity`] delegates to [`validity`] for a scenario row.
+//! [`Validity`] delegates to [`validity`] for a scenario row. Both judges propagate a reservation
+//! error to the caller as an invalid verdict with a `MemoryError` detail.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::HashSet;
 
 use crate::json::{Integer, Object, Text, Value};
 use crate::python;
-use crate::text::text;
+use crate::text::{try_format, try_join_str, try_text};
 
 use super::evidence::{Evidence, Frames};
+use super::forms::{try_identity, try_rule_digest};
 use super::judge::{Family, Section};
 use super::listing::{Declared, declaration, kinds};
-use super::rows::{distinct, scenario_profiles};
+use super::rows::{scenario_profiles, try_distinct};
 use super::values::{
-    self, Count, count, counted, cut, fault, held, member, named, natural, object, string, total,
-    whole,
+    Count, count, counted, fault, held, member, object, string, try_cut, try_named, try_natural,
+    try_quoted, try_shown, try_total, whole,
 };
 use super::verdicts::{held_run, trusted, validity};
-use super::{BROKEN, Code, HELD, INVALID, Verdict, identity, rule_digest};
+use super::{BROKEN, Code, HELD, INVALID, Verdict};
 
 /// The judge of a history or state invariant on a run of a scenario that lists it.
 pub struct Invariant;
@@ -62,16 +64,17 @@ fn invalid(detail: Text) -> Verdict {
 /// an obligation code that is an integer from 1 through 255.
 fn rule_of(row: &Object) -> Result<(&Text, u8), Verdict> {
     let rule = string(member(held(row, "control"), "expect")).filter(|rule| !rule.is_empty());
-    let code = natural(member(held(row, "witness"), "obligation"));
+    let code = try_natural(member(held(row, "witness"), "obligation"))?;
     let code = code
         .and_then(|code| code.narrow())
         .and_then(|code| u8::try_from(code).ok())
         .filter(|&code| code > 0);
-    rule.zip(code).ok_or_else(|| {
+    let Some(pair) = rule.zip(code) else {
         let rule = ": the row needs its rule text as control.expect and its obligation code, 1 to 255, as \
                     witness.obligation";
-        invalid(text!(named(held(row, "id")), rule))
-    })
+        return Err(invalid(try_text!(try_named(held(row, "id"))?, rule)?));
+    };
+    Ok(pair)
 }
 
 /// `caught_under` gives how many caught runs the entry's `caught_rules` counts under `rule`, with the
@@ -82,22 +85,23 @@ fn caught_under<'a>(
     what: &Text,
 ) -> Result<(Count, &'a Object), Verdict> {
     let Some(rules) = object(member(entry, "caught_rules")) else {
-        return Err(invalid(text!(what, " records no caught_rules")));
+        return Err(invalid(try_text!(what, " records no caught_rules")?));
     };
     let mut counts = Vec::new();
+    counts.try_reserve_exact(rules.len())?;
     for (name, value) in rules.iter() {
         counts.push(counted(value, name, what)?);
     }
     let (caught, runs) = (count(entry, "caught", what)?, count(entry, "runs", what)?);
-    let sum = total(&counts);
+    let sum = try_total(&counts)?;
     if sum > caught || caught > runs {
         let sum = sum.printed()?;
-        let detail = format!(
+        let detail = try_format(format_args!(
             "{what} counts {sum} caught runs under its rules, {caught} caught runs and {runs} runs"
-        );
+        ))?;
         return Err(Verdict::new(INVALID, detail));
     }
-    let under = rules.get_text(rule).and_then(natural);
+    let under = rules.get_text(rule).map(try_natural).transpose()?.flatten();
     Ok((under.unwrap_or(Count::ZERO), rules))
 }
 
@@ -105,21 +109,23 @@ fn caught_under<'a>(
 /// suspects `lines`: the run's campaign, the suspect's profile, run number, build and seed, each count
 /// the run overrides at the run's value, and an observed identity that is the suspect's key. The lines
 /// form an index keyed by profile and run number; each finding reads the lines for its pair.
-fn reproduced(
+fn reproduced<'a>(
     campaign_name: &Value,
     run_counts: &Value,
     lines: &[&Value],
-    findings: &[Value],
-) -> Vec<Text> {
-    let mut by_run: BTreeMap<(&Text, &Integer), Vec<&Value>> = BTreeMap::new();
+    findings: &'a [Value],
+) -> Result<Vec<&'a Text>, Verdict> {
+    let mut by_run = Vec::new();
+    by_run.try_reserve_exact(lines.len())?;
     for line in lines {
         let job = string(member(line, "profile")).zip(whole(member(line, "run")));
         if let Some(job) = job {
-            by_run.entry(job).or_default().push(line);
+            by_run.push((job, *line));
         }
     }
+    by_run.sort_unstable_by_key(|(job, _)| *job);
     let mut found = Vec::new();
-    for finding in findings {
+    'finding: for finding in findings {
         let verified = member(finding, "verified");
         let job = member(member(verified, "admission"), "job");
         let experiment = member(job, "experiment");
@@ -147,50 +153,61 @@ fn reproduced(
         if !violation || campaign.is_none() || campaign != string(campaign_name) {
             continue;
         }
-        let overridden = object(run_counts).is_some_and(|set| {
-            let same = |(key, value): &(Text, Value)| {
-                let held = counts.get_text(key).filter(|held| whole(held).is_some());
-                held.is_some_and(|held| python::equal(held, value))
+        let Some(set) = object(run_counts) else {
+            continue;
+        };
+        for (key, value) in set.iter() {
+            let Some(held) = counts.get_text(key).filter(|held| whole(held).is_some()) else {
+                continue 'finding;
             };
-            set.iter().all(same)
-        });
-        let key = text!("violation: ", observed);
-        let confirms = |line: &&Value| {
+            if !python::try_equal(held, value)? {
+                continue 'finding;
+            }
+        }
+        let key = try_text!("violation: ", observed)?;
+        let confirms = |line: &Value| {
             string(member(line, "build"))
                 .is_some_and(|build| string(held(pins, "build")) == Some(build))
                 && whole(member(line, "seed")) == Some(seed)
                 && string(member(line, "key")) == Some(&key)
         };
-        let listed = || by_run.get(&(profile, number));
-        if overridden && listed().is_some_and(|lines| lines.iter().any(confirms)) {
-            found.extend(string(member(finding, "id")).cloned());
+        let job = (profile, number);
+        let start = by_run.partition_point(|(pair, _)| *pair < job);
+        let mut candidates = by_run[start..].iter().take_while(|(pair, _)| *pair == job);
+        if candidates.any(|(_, line)| confirms(line))
+            && let Some(id) = string(member(finding, "id"))
+        {
+            found.try_reserve(1)?;
+            found.push(id);
         }
     }
-    found
+    Ok(found)
 }
 
 /// `known_issues` gives `#<issue>` for each known-findings row of the status that lists a matched key
 /// under its profile and holds a positive integer issue.
-fn known_issues(status: &Object, matched: &BTreeSet<(String, Text)>) -> Vec<String> {
+fn known_issues(status: &Object, matched: &HashSet<(&str, &Text)>) -> Result<Vec<String>, Verdict> {
     let rows = match held(status, "known") {
         Value::Array(rows) => rows.as_slice(),
         _ => &[],
     };
+    let zero = Integer::from_digits(false, "0").expect("zero is a decimal integer");
     let mut issues = Vec::new();
     for row in rows {
         let keys = member(row, "keys");
-        let issue = whole(member(row, "issue")).filter(|issue| **issue > Integer::from(0u64));
-        let explains = |(profile, key): &(String, Text)| match member(keys, profile) {
+        let issue = whole(member(row, "issue")).filter(|issue| **issue > zero);
+        let explains = |(profile, key): &(&str, &Text)| match member(keys, profile) {
             Value::Array(listed) => listed.iter().any(|listed| string(listed) == Some(key)),
             _ => false,
         };
         if let Some(issue) =
             issue.filter(|_| object(keys).is_some() && matched.iter().any(explains))
         {
-            issues.push(format!("#{issue}"));
+            issues.try_reserve(1)?;
+            issues.push(try_format(format_args!("#{issue}"))?);
         }
     }
-    issues
+    Ok(issues)
 }
 
 impl Family for Invariant {
@@ -219,70 +236,83 @@ impl Family for Invariant {
                 .get(profile)
                 .ok_or_else(|| fault("the status lost a swept profile"))
         };
-        for profile in distinct(&evidence.profiles()) {
+        for profile in try_distinct(&evidence.try_profiles()?)? {
             kinds(evidence, &status, &profile)?;
         }
-        let quoted = text!("\"", rule, "\" (obligation ", i32::from(code), ")");
-        let expected = Some(Declared::Violation(code, rule.clone()));
+        let quoted = try_text!("\"", rule, "\" (obligation ", i32::from(code), ")")?;
+        let expected = Some(Declared::Violation(code, rule.try_clone()?));
         if !evidence.live() {
-            let defect = evidence.defect();
+            let defect = evidence.try_defect()?;
             let name = defect
                 .to_str()
                 .ok_or_else(|| fault("the control's name is no name"))?;
             let declared = declaration(evidence, name)?;
             let fails = string(member(member(evidence.field("listing")?, name), "fails"));
             if let Some(fails) = fails.filter(|_| declared != expected) {
-                let fails = values::quoted(&cut(fails, 300));
-                let head = text!("the control ", defect, " declares ", fails);
-                return Err(invalid(text!(
+                let fails = try_quoted(&try_cut(fails, 300)?)?;
+                let head = try_text!("the control ", defect, " declares ", fails)?;
+                return Err(invalid(try_text!(
                     head,
                     ", and the row checks the violation ",
                     quoted
-                )));
+                )?));
             }
-            let what = text!("the control ", defect);
+            let what = try_text!("the control ", defect)?;
             let (caught, rules) = caught_under(entry(name)?, rule, &what)?;
             if caught > 0 {
-                let times = format!(" was caught {caught} times under the row's rule ");
-                return Ok((BROKEN, text!(what, times, quoted)));
+                let times = try_format(format_args!(
+                    " was caught {caught} times under the row's rule "
+                ))?;
+                return Ok((BROKEN, try_text!(what, times, quoted)?));
             }
-            let mut names: Vec<&Text> = rules.iter().map(|(name, _)| name).collect();
-            names.sort();
-            let names = Value::Array(
-                names
-                    .into_iter()
-                    .map(|name| Value::String(name.clone()))
-                    .collect(),
-            );
-            let head = text!(what, " has no caught run under the row's rule ", quoted);
-            let detail = text!(head, "; it was caught under ", python::repr_3_9(&names));
-            return Err(invalid(cut(&detail, 600)));
+            let mut values = Vec::new();
+            values.try_reserve_exact(rules.len())?;
+            for (name, _) in rules.iter() {
+                values.push(Value::String(name.try_clone()?));
+            }
+            values.sort_unstable_by(|left, right| string(left).cmp(&string(right)));
+            let head = try_text!(what, " has no caught run under the row's rule ", quoted)?;
+            let detail = try_text!(
+                head,
+                "; it was caught under ",
+                try_shown(&Value::Array(values))?
+            )?;
+            return Err(invalid(try_cut(&detail, 600)?));
         }
-        let profiles = distinct(&scenario_profiles(scenario)?);
-        let digest = rule_digest(rule).ok_or_else(|| fault(&unencodable(rule)))?;
-        let mut matched: BTreeSet<(String, Text)> = BTreeSet::new();
+        let profiles = try_distinct(&scenario_profiles(scenario)?)?;
+        let Some(digest) = try_rule_digest(rule)? else {
+            return Err(fault(&unencodable(rule)?));
+        };
+        let mut matched = HashSet::new();
         // Each pending reason refuses held, and either path below that shows a break comes first. The
         // highest-priority pending reason supplies the invalid verdict's detail: the unreproduced
         // suspects, then the first unreadable key in profile and key order, then the first history
         // caught under other texts alone.
-        let mut pending: Vec<Text> = Vec::new();
+        let mut pending = None;
         let mut suspects = Vec::new();
         for profile in &profiles {
             let keys = object(member(entry(profile)?, "suspect_keys"))
                 .ok_or_else(|| fault("a status entry lost its suspect_keys"))?;
             for (key, counted) in keys.iter() {
-                match identity(key) {
+                match try_identity(key)? {
                     (class, None, _) if class == "violation" => {
                         let head = " counts a violation whose rule the judge cannot read: ";
-                        pending.push(text!(profile, head, values::quoted(&cut(key, 200))));
+                        if pending.is_none() {
+                            pending =
+                                Some(try_text!(profile, head, try_quoted(&try_cut(key, 200)?)?)?);
+                        }
                     }
                     (class, Some(obligation), Some(hash))
                         if class == "violation"
                             && obligation == u32::from(code)
                             && hash == digest =>
                     {
-                        matched.insert((profile.clone(), key.clone()));
-                        suspects.extend(natural(counted));
+                        matched.try_reserve(1)?;
+                        matched.insert((profile.as_str(), key));
+                        if let Some(count) = try_natural(counted)? {
+                            suspects.try_reserve(1)?;
+                            suspects.push(count);
+                        }
                     }
                     _ => {}
                 }
@@ -294,98 +324,109 @@ impl Family for Invariant {
                 let place = string(member(line, "profile"))
                     .and_then(Text::to_str)
                     .zip(string(member(line, "key")));
-                place.is_some_and(|(profile, key)| {
-                    matched.contains(&(profile.to_owned(), key.clone()))
-                })
+                place.is_some_and(|(profile, key)| matched.contains(&(profile, key)))
             };
-            let lines: Vec<&Value> = listed.iter().filter(of_key).collect();
+            let mut lines = Vec::new();
+            for line in listed.iter().filter(of_key) {
+                lines.try_reserve(1)?;
+                lines.push(line);
+            }
             let findings = evidence.findings()?;
             let found = reproduced(
                 evidence.field("campaign")?,
                 evidence.field("counts")?,
                 &lines,
                 &findings,
-            );
-            let names: BTreeSet<&str> = matched
-                .iter()
-                .map(|(profile, _)| profile.as_str())
-                .collect();
-            let names = names.into_iter().collect::<Vec<_>>().join(", ");
-            let suspects = total(&suspects);
+            )?;
+            let mut names = Vec::new();
+            names.try_reserve_exact(matched.len())?;
+            for &(profile, _) in &matched {
+                names.push(profile);
+            }
+            names.sort_unstable();
+            names.dedup();
+            let names = try_join_str(", ", names)?;
+            let suspects = try_total(&suspects)?;
             let suspects = suspects.printed()?;
-            let head = format!("{suspects} suspects of {names}");
+            let head = try_format(format_args!("{suspects} suspects of {names}"))?;
             if !found.is_empty() {
-                let issues = known_issues(&status, &matched);
+                let issues = known_issues(&status, &matched)?;
                 let cited = match issues.is_empty() {
                     true => String::new(),
-                    false => format!(
+                    false => try_format(format_args!(
                         "; the known-findings rows of {} explain them",
-                        issues.join(", ")
-                    ),
+                        try_join_str(", ", issues)?
+                    ))?,
                 };
-                let ids = cut(&Text::join(", ", &found), 300);
-                let confirmed =
-                    format!("; campaign confirm reproduced {} as findings ", found.len());
+                let ids = try_cut(&Text::try_join(", ", found.iter().copied())?, 300)?;
+                let confirmed = try_format(format_args!(
+                    "; campaign confirm reproduced {} as findings ",
+                    found.len()
+                ))?;
                 let rule = " ended in the violation of the row's rule ";
-                return Ok((BROKEN, text!(head, rule, quoted, confirmed, ids, cited)));
+                return Ok((
+                    BROKEN,
+                    try_text!(head, rule, quoted, confirmed, ids, cited)?,
+                ));
             }
-            let none = format!(
+            let none = try_format(format_args!(
                 ", and campaign confirm reproduced none of their {} listed runs as a finding",
                 lines.len()
-            );
-            pending.insert(0, text!(head, " carry the row's rule ", quoted, none));
+            ))?;
+            pending = Some(try_text!(head, " carry the row's rule ", quoted, none)?);
         }
         for profile in &profiles {
             if declaration(evidence, profile)? == expected {
-                let what = text!("history ", profile);
+                let what = try_text!("history ", profile)?;
                 let (caught, _) = caught_under(entry(profile)?, rule, &what)?;
                 if caught > 0 {
-                    let head = format!(
+                    let head = try_format(format_args!(
                         "the history {profile} of the scenario declares the row's violation and was caught \
                          {caught} times under the row's rule "
-                    );
-                    return Ok((BROKEN, text!(head, quoted)));
+                    ))?;
+                    return Ok((BROKEN, try_text!(head, quoted)?));
                 }
                 let caught = count(entry(profile)?, "caught", &what)?;
-                if caught > 0 {
-                    let head = format!("the history {profile} declares the row's violation ");
-                    let tail = format!(
+                if caught > 0 && pending.is_none() {
+                    let head = try_format(format_args!(
+                        "the history {profile} declares the row's violation "
+                    ))?;
+                    let tail = try_format(format_args!(
                         " and has {caught} caught runs, none of which caught_rules counts under the row's text"
-                    );
-                    pending.push(text!(head, quoted, tail));
+                    ))?;
+                    pending = Some(try_text!(head, quoted, tail)?);
                 }
             }
         }
-        if let Some(first) = pending.into_iter().next() {
+        if let Some(first) = pending {
             return Err(invalid(first));
         }
         let detail = held_run(scenario, evidence, &status)?;
-        let head = format!(
+        let head = try_format(format_args!(
             "no violation under the row's rule: no violation suspect of {} carries the rule ",
-            profiles.join(", ")
-        );
-        Ok((HELD, text!(head, quoted, "; ", detail)))
+            try_join_str(", ", &profiles)?
+        ))?;
+        Ok((HELD, try_text!(head, quoted, "; ", detail)?))
     }
 }
 
 /// `unencodable` gives the class and words of the `UnicodeEncodeError` that Python 3.9 raises when it
 /// encodes `text` as UTF-8: the first run of surrogates, by its code point offsets.
-fn unencodable(text: &Text) -> String {
-    let surrogate = |code: &u32| (0xd800..0xe000).contains(code);
-    let codes: Vec<u32> = text.code_points().collect();
-    let start = codes.iter().position(surrogate).unwrap_or(0);
-    let run = codes[start..]
-        .iter()
-        .take_while(|code| surrogate(code))
-        .count();
-    let place = match run {
-        0 | 1 => {
-            let code = codes.get(start).copied().unwrap_or(0);
-            format!("character '\\u{code:04x}' in position {start}")
-        }
-        _ => format!("characters in position {start}-{}", start + run - 1),
+fn unencodable(text: &Text) -> Result<String, Verdict> {
+    let mut codes = text.code_points().enumerate();
+    let surrogate = |(_, code): &(usize, u32)| (0xd800..0xe000).contains(code);
+    let (start, code) = codes
+        .find(surrogate)
+        .expect("text without UTF-8 contains a surrogate");
+    let place = match codes.take_while(surrogate).last() {
+        None => try_format(format_args!(
+            "character '\\u{code:04x}' in position {start}"
+        ))?,
+        Some((end, _)) => try_format(format_args!("characters in position {start}-{end}"))?,
     };
-    format!("UnicodeEncodeError: 'utf-8' codec can't encode {place}: surrogates not allowed")
+    Ok(try_format(format_args!(
+        "UnicodeEncodeError: 'utf-8' codec can't encode {place}: surrogates not allowed"
+    ))?)
 }
 
 #[cfg(test)]

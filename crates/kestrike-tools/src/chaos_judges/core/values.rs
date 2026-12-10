@@ -9,18 +9,33 @@ use std::fmt;
 
 use crate::json::{Integer, MAX_INTEGER_DIGITS, Object, Text, Value};
 use crate::python;
-use crate::text::text;
+use crate::text::{TryPiece, no_memory, try_format, try_text};
 
 use super::{INVALID, Verdict};
 
 static NULL: Value = Value::Null;
 
 /// A count of a record or a floor of a row: an integer of at least 0.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Count(Width);
 
+impl Clone for Count {
+    fn clone(&self) -> Self {
+        self.try_clone().unwrap_or_else(no_memory)
+    }
+}
+
+impl TryPiece for Count {
+    fn try_push_to(&self, text: &mut Text) -> Result<(), std::collections::TryReserveError> {
+        match &self.0 {
+            Width::Narrow(number) => number.try_push_to(text),
+            Width::Wide(integer) => integer.try_push_to(text),
+        }
+    }
+}
+
 /// `Wide` holds an integer above 2^64 - 1 alone, so the derived order is the numeric one.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Width {
     Narrow(u64),
     Wide(Integer),
@@ -44,28 +59,53 @@ impl Count {
     }
 
     pub fn integer(&self) -> Integer {
-        match &self.0 {
-            Width::Narrow(number) => Integer::from(*number),
-            Width::Wide(integer) => integer.clone(),
-        }
+        self.try_integer().unwrap_or_else(no_memory)
+    }
+
+    pub(crate) fn try_clone(&self) -> Result<Self, Verdict> {
+        Ok(match &self.0 {
+            Width::Narrow(number) => Self::from(*number),
+            Width::Wide(integer) => Self(Width::Wide(integer.try_clone()?)),
+        })
+    }
+
+    pub(crate) fn try_integer(&self) -> Result<Integer, Verdict> {
+        Ok(match &self.0 {
+            Width::Narrow(number) => Integer::try_unsigned((*number).into())?,
+            Width::Wide(integer) => integer.try_clone()?,
+        })
+    }
+
+    pub(crate) fn try_plus(&self, other: &Self) -> Result<Sum, Verdict> {
+        try_total([self, other])
     }
 
     pub fn plus(&self, other: &Self) -> Sum {
-        total([self, other])
+        self.try_plus(other).unwrap_or_else(no_memory)
     }
 
     pub fn at_most_times(&self, base: &Self, factor: u32) -> bool {
+        self.try_at_most_times(base, factor)
+            .unwrap_or_else(no_memory)
+    }
+
+    pub(crate) fn try_at_most_times(&self, base: &Self, factor: u32) -> Result<bool, Verdict> {
         if let (Some(count), Some(base)) = (self.narrow(), base.narrow()) {
-            return u128::from(count) <= u128::from(base) * u128::from(factor);
+            return Ok(u128::from(count) <= u128::from(base) * u128::from(factor));
         }
-        let (count, product) = (self.to_string(), scaled(&base.to_string(), factor));
-        (count.len(), count.as_str()) <= (product.len(), product.as_str())
+        if factor == 0 {
+            return Ok(*self == 0);
+        }
+        let count = try_format(format_args!("{self}"))?;
+        let product = scaled(&try_format(format_args!("{base}"))?, factor)?;
+        Ok((count.len(), count.as_str()) <= (product.len(), product.as_str()))
     }
 }
 
-/// `scaled` returns the shortest decimal representation of `digits` times `factor`.
-fn scaled(digits: &str, factor: u32) -> String {
-    let mut product = Vec::with_capacity(digits.len() + 10);
+/// Multiplies canonical unsigned decimal digits by a positive factor.
+fn scaled(digits: &str, factor: u32) -> Result<String, Verdict> {
+    let mut product = Vec::new();
+    product.try_reserve_exact(digits.len().saturating_add(10))?;
     let mut carry = 0_u64;
     for digit in digits.bytes().rev() {
         let step = u64::from(digit - b'0') * u64::from(factor) + carry;
@@ -77,11 +117,7 @@ fn scaled(digits: &str, factor: u32) -> String {
         carry /= 10;
     }
     product.reverse();
-    let product = String::from_utf8(product).expect("digits are ASCII");
-    match product.trim_start_matches('0') {
-        "" => "0".to_owned(),
-        trimmed => trimmed.to_owned(),
-    }
+    Ok(String::from_utf8(product).expect("digits are ASCII"))
 }
 
 impl From<u64> for Count {
@@ -144,17 +180,28 @@ pub fn whole(value: &Value) -> Option<&Integer> {
 /// `natural` reads a JSON integer of at least 0 as a count. The JSON reader bounds its width at
 /// [`MAX_INTEGER_DIGITS`] decimal digits.
 pub fn natural(value: &Value) -> Option<Count> {
-    let integer = whole(value)?;
-    let digits = integer.to_string();
-    match digits.parse() {
-        Ok(number) => Some(Count(Width::Narrow(number))),
-        Err(_) if digits.starts_with('-') => None,
-        Err(_) => Some(Count(Width::Wide(integer.clone()))),
+    try_natural(value).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_natural(value: &Value) -> Result<Option<Count>, Verdict> {
+    let Some(integer) = whole(value) else {
+        return Ok(None);
+    };
+    let (negative, digits) = integer.parts();
+    if negative {
+        return Ok(None);
     }
+    Ok(Some(match digits.parse() {
+        Ok(number) => Count(Width::Narrow(number)),
+        Err(_) => Count(Width::Wide(integer.try_clone()?)),
+    }))
 }
 
 pub fn equals(value: &Value, number: u64) -> bool {
-    natural(value).is_some_and(|count| count == number)
+    whole(value).is_some_and(|integer| {
+        let (negative, digits) = integer.parts();
+        !negative && digits.parse::<u64>() == Ok(number)
+    })
 }
 
 pub fn is_text(value: &Value, expected: &str) -> bool {
@@ -162,30 +209,52 @@ pub fn is_text(value: &Value, expected: &str) -> bool {
 }
 
 pub fn cut(text: &Text, most: usize) -> Text {
-    Text::from_code_points(text.code_points().take(most)).expect("the code points of a text")
+    try_cut(text, most).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_cut(text: &Text, most: usize) -> Result<Text, Verdict> {
+    Ok(text.try_prefix(most)?)
 }
 
 /// `shown` writes `null` as `None`, a boolean as `True` or `False`, a string between quotes, and a list
 /// or an object with its members in document order. A code point that Unicode 13.0 leaves unassigned
 /// stands as its `\u` or `\U` escape.
 pub fn shown(value: &Value) -> String {
-    python::repr_3_9(value)
+    try_shown(value).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_shown(value: &Value) -> Result<String, Verdict> {
+    Ok(python::try_repr_3_9(value)?)
 }
 
 /// `quoted` writes `text` as [`shown`] writes a string.
 pub fn quoted(text: &Text) -> String {
-    python::repr_3_9(&Value::String(text.clone()))
+    try_quoted(text).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_quoted(text: &Text) -> Result<String, Verdict> {
+    Ok(python::try_quoted_3_9(text)?)
 }
 
 /// `named` writes a string as it stands and every other value as [`shown`] writes it.
 pub fn named(value: &Value) -> Text {
-    python::str_3_9(value)
+    try_named(value).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_named(value: &Value) -> Result<Text, Verdict> {
+    Ok(python::try_str_3_9(value)?)
 }
 
 /// `fault` is the `INVALID` verdict for a failure of the judge's own run, with the detail
 /// `judge fault: <what>`.
 pub fn fault(what: &str) -> Verdict {
-    Verdict::new(INVALID, text!("judge fault: ", what))
+    if what == "MemoryError: " {
+        return Verdict::memory();
+    }
+    match try_text!("judge fault: ", what) {
+        Ok(detail) => Verdict::new(INVALID, detail),
+        Err(error) => error.into(),
+    }
 }
 
 /// `counted` reads `value`, the member `key` of the record `what`, as a count.
@@ -194,26 +263,31 @@ pub fn fault(what: &str) -> Verdict {
 ///
 /// When [`natural`] returns `None`, `counted` returns an `INVALID` verdict that quotes `value`.
 pub fn counted(value: &Value, key: &Text, what: &Text) -> Result<Count, Verdict> {
-    natural(value).ok_or_else(|| {
-        let detail = text!(
-            what,
-            " records ",
-            key,
-            " as ",
-            shown(value),
-            ", which is no count"
-        );
-        Verdict::new(INVALID, detail)
-    })
+    if let Some(natural) = try_natural(value)? {
+        return Ok(natural);
+    }
+    let detail = try_text!(
+        what,
+        " records ",
+        key,
+        " as ",
+        try_shown(value)?,
+        ", which is no count"
+    )?;
+    Err(Verdict::new(INVALID, detail))
 }
 
 /// A non-object `entry` produces an `INVALID` verdict.
 pub fn count(entry: &Value, key: &str, what: &Text) -> Result<Count, Verdict> {
-    counted(member(entry, key), &Text::from(key), what)
+    counted(member(entry, key), &try_text!(key)?, what)
 }
 
 /// `total` is the sum of `counts`. It adds the counts above 2^64 - 1 in ascending order.
 pub fn total<'a>(counts: impl IntoIterator<Item = &'a Count>) -> Sum {
+    try_total(counts).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_total<'a>(counts: impl IntoIterator<Item = &'a Count>) -> Result<Sum, Verdict> {
     let (mut narrow, mut wide) = (0_u128, Vec::new());
     for count in counts {
         match &count.0 {
@@ -221,16 +295,24 @@ pub fn total<'a>(counts: impl IntoIterator<Item = &'a Count>) -> Sum {
                 let sum = narrow.checked_add(u128::from(*number));
                 narrow = sum.expect("memory holds fewer than 2^64 counts");
             }
-            Width::Wide(integer) => wide.push(integer),
+            Width::Wide(integer) => {
+                wide.try_reserve(1)?;
+                wide.push(integer);
+            }
         }
     }
     if let (true, Ok(sum)) = (wide.is_empty(), u64::try_from(narrow)) {
-        return Sum(Some(Count::from(sum)));
+        return Ok(Sum(Some(Count::from(sum))));
     }
-    wide.sort();
-    let narrow = Integer::from_digits(false, &narrow.to_string());
-    let sum = narrow.and_then(|narrow| Integer::sum(std::iter::once(&narrow).chain(wide)));
-    Sum(sum.map(|sum| Count(Width::Wide(sum))))
+    wide.sort_unstable();
+    let mut sum = Integer::try_unsigned(narrow)?;
+    for integer in wide {
+        let Some(next) = sum.try_add_magnitudes(integer)? else {
+            return Ok(Sum(None));
+        };
+        sum = next;
+    }
+    Ok(Sum(Some(Count(Width::Wide(sum)))))
 }
 
 /// A sum of counts. A sum of more than [`MAX_INTEGER_DIGITS`] decimal digits holds no digits and
@@ -257,12 +339,14 @@ impl Sum {
     /// [`MAX_INTEGER_DIGITS`] digits, with the words of the `ValueError` that Python 3.9 raises when
     /// it writes such an integer in decimal.
     pub fn printed(&self) -> Result<&Count, Verdict> {
-        self.0.as_ref().ok_or_else(|| {
-            fault(&format!(
-                "ValueError: Exceeds the limit ({MAX_INTEGER_DIGITS}) for integer string \
-                 conversion; use sys.set_int_max_str_digits() to increase the limit"
-            ))
-        })
+        if let Some(count) = self.exact() {
+            return Ok(count);
+        }
+        let words = try_format(format_args!(
+            "ValueError: Exceeds the limit ({MAX_INTEGER_DIGITS}) for integer string \
+             conversion; use sys.set_int_max_str_digits() to increase the limit"
+        ))?;
+        Err(fault(&words))
     }
 }
 
