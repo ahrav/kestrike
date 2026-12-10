@@ -169,6 +169,10 @@ impl Trace {
     }
 
     /// `max_steps` bounds the run; `steps` specifies the trace length.
+    /// The styles `Format`, `FormatRecord`, `Record` and `Recipe` report a declared trace by its name.
+    /// A state count other than `steps + 1` reads `<name>: the trace holds <held> steps, not the <steps> declared`.
+    /// In those four styles `read_trace` reports UTF-8 decoding or JSON parsing failures of a declared trace as
+    /// `<name>: the trace quint wrote is not JSON: <error>`.
     ///
     /// # Panics
     ///
