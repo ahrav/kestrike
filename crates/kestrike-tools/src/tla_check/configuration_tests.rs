@@ -1,8 +1,7 @@
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -302,8 +301,9 @@ const SOURCE: &str = "<source>";
 /// `generated_from` runs [`configuration`] on the case that `named` builds from the first argument and,
 /// when present, the second. A third argument is the base, written under the case's `base` into a scratch
 /// directory that is then the source: a text as its UTF-8, a list as its bytes, or `null` for a source
-/// that holds no base. With one or two arguments, `generated_from` uses the checkout's `tla/` directory as
-/// the source.
+/// that holds no base. A written base must name one scratch leaf after path normalization skips `.`
+/// components and collapses repeated separators. The reader receives the original spelling. With one
+/// or two arguments, the source is the checkout's `tla/` directory.
 fn generated_from(arguments: &[Value]) -> Result<Value, Error> {
     let (case, base) = match arguments {
         [_] | [_, _] => (named(arguments), None),
@@ -324,12 +324,13 @@ fn generated_from(arguments: &[Value]) -> Result<Value, Error> {
         other => panic!("the base {} is no text, list or null", json::line(other)),
     };
     if let Some(bytes) = bytes {
+        let leaf = crate::paths::pure(&case.base);
         assert!(
-            crate::paths::single(case.base.as_ref()),
+            crate::paths::single(leaf.as_ref()),
             "a made base names one scratch leaf: {:?}",
             case.base
         );
-        write_fixture(&scratch.0.join(&case.base), &bytes);
+        write_fixture(&scratch.0.join(leaf), &bytes);
     }
     let shown = Text::from_os(scratch.0.as_os_str()).to_string();
     configuration(&case, &scratch.0)
@@ -340,6 +341,40 @@ fn generated_from(arguments: &[Value]) -> Result<Value, Error> {
             }
             other => other,
         })
+}
+
+#[test]
+fn a_made_base_keeps_its_read_spelling_and_writes_one_owned_leaf() {
+    let row = made_case(
+        &[("base", value(".//Malformed.cfg"))],
+        Some(Value::Array(vec![Value::Integer(255_u64.into())])),
+        "unused",
+    );
+    assert_refused(
+        "malformed made base behind dot components",
+        generated_from(&row.arguments),
+        "<source>/Malformed.cfg is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0",
+    );
+
+    let scratch = Scratch::new("tlc-config-leaf");
+    let outside = scratch.0.join("Outside.cfg");
+    let row = made_case(
+        &[("base", value(outside.to_str().unwrap()))],
+        Some(value("SPECIFICATION Spec\n")),
+        "unused",
+    );
+    let result = std::panic::catch_unwind(|| generated_from(&row.arguments))
+        .expect_err("an absolute base refuses fixture setup");
+    assert!(
+        result
+            .downcast_ref::<String>()
+            .unwrap()
+            .starts_with("a made base names one scratch leaf:")
+    );
+    assert_eq!(
+        fs::symlink_metadata(outside).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
 }
 
 fn byte(item: &Value) -> u8 {
@@ -560,13 +595,7 @@ fn a_failed_close_outranks_the_read_and_the_decoder() {
         ("good.cfg", &b"SPECIFICATION Spec\n"[..]),
         ("bad.cfg", &[0xff][..]),
     ] {
-        let mut made = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(scratch.0.join(name))
-            .expect("the made file is created");
-        made.write_all(bytes).expect("the made file is written");
+        write_fixture(&scratch.0.join(name), bytes);
         let failing = |file: File| {
             fixtures::close(file)?;
             Err(io::Error::from_raw_os_error(libc::EIO))

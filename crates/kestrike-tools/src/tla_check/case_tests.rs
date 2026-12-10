@@ -559,62 +559,59 @@ fn made_action_name_spellings_match_the_recorded_case_shape() {
     }
     mutated.expected = "xError: Invariant Capacity is violated.".into();
     assert_eq!(killing(&mutated).unwrap(), None);
-    for (outcome, written) in [
+    for (kind, label, tail, escaped) in [
         (
-            "Error: Invariant Capacity\u{301} is violated.",
-            "Error: Invariant Capacity\u{301} is violated.",
+            "Invariant",
+            "combining mark",
+            "Capacity\u{301} is violated.",
+            None,
         ),
+        ("Invariant", "hyphen", "Capacity-1 is violated.", None),
         (
-            "Error: Invariant Capacity-1 is violated.",
-            "Error: Invariant Capacity-1 is violated.",
-        ),
-        (
-            "Error: Invariant Capacity is violated.\n",
-            r"Error: Invariant Capacity is violated.\n",
-        ),
-    ] {
-        mutated.expected = outcome.into();
-        assert_refused(
-            written,
-            killing(&mutated),
-            format!(
-                "admit-over-share: the kill rules read no violated property in the outcome '{written}'"
-            ),
-        );
-    }
-    for (label, tail, written) in [
-        (
-            "two words",
-            "Capacity Two is violated.",
-            "Capacity Two is violated.",
-        ),
-        (
-            "hyphen",
-            "Capacity-1 is violated.",
-            "Capacity-1 is violated.",
-        ),
-        (
-            "missing period",
-            "Capacity is violated",
-            "Capacity is violated",
-        ),
-        (
+            "Invariant",
             "trailing line feed",
             "Capacity is violated.\n",
-            r"Capacity is violated.\n",
+            Some(r"Capacity is violated.\n"),
         ),
         (
+            "Invariant",
             "initial state",
+            "Capacity is violated by the initial state:",
+            None,
+        ),
+        (
+            "Action property",
+            "two words",
+            "Capacity Two is violated.",
+            None,
+        ),
+        ("Action property", "hyphen", "Capacity-1 is violated.", None),
+        (
+            "Action property",
+            "missing period",
+            "Capacity is violated",
+            None,
+        ),
+        (
+            "Action property",
+            "trailing line feed",
+            "Capacity is violated.\n",
+            Some(r"Capacity is violated.\n"),
+        ),
+        (
+            "Action property",
+            "initial-state wording",
             "Capacity is violated by the initial state",
-            "Capacity is violated by the initial state",
+            None,
         ),
     ] {
-        mutated.expected = format!("Error: Action property {tail}");
+        mutated.expected = format!("Error: {kind} {tail}");
+        let written = escaped.unwrap_or(tail);
         assert_refused(
-            format!("action property: {label}"),
+            format!("{kind}: {label}"),
             killing(&mutated),
             format!(
-                "admit-over-share: the kill rules read no violated property in the outcome 'Error: Action property {written}'"
+                "admit-over-share: the kill rules read no violated property in the outcome 'Error: {kind} {written}'"
             ),
         );
     }
