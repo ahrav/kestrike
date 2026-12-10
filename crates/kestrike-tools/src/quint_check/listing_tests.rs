@@ -154,3 +154,108 @@ fn a_case_of_a_family_the_run_table_leaves_out_ends_the_listing_by_name() {
         )))
     );
 }
+
+fn words(words: &[&str]) -> Vec<OsString> {
+    words.iter().map(OsString::from).collect()
+}
+
+/// No operand selects the whole listing, the one word `--fields` the fields, and `--case NAME`
+/// pairs the named cases in the pairs' order. Every other form, and a name given twice, is refused.
+#[test]
+fn the_operands_select_the_whole_listing_the_fields_or_named_cases() {
+    assert_eq!(chosen(&[]), Ok(Listing::Whole));
+    assert_eq!(chosen(&words(&["--fields"])), Ok(Listing::Fields));
+    let pairs = words(&["--case", "b", "--case", "--fields", "--case", "a"]);
+    let names = ["b", "--fields", "a"].map(OsStr::new).to_vec();
+    assert_eq!(chosen(&pairs), Ok(Listing::Named(names)));
+    for refused in [
+        &["--fields", "--fields"][..],
+        &["--fields", "--case", "a"],
+        &["--case", "a", "--fields"],
+        &["--case"],
+        &["--case", "a", "--case"],
+        &["--case=a"],
+        &["a"],
+        &[""],
+    ] {
+        assert_eq!(
+            chosen(&words(refused)),
+            Err(Unlisted::Failed(OPERANDS.into())),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(
+        chosen(&words(&["--case", "a", "--case", "b", "--case", "a"])),
+        Err(Unlisted::Failed("cases names 'a' twice".into()))
+    );
+}
+
+/// A listing of named cases holds those cases alone, in the runner's order whatever the order of
+/// the names, each as the frozen listing records it. The list of fields holds the same case with
+/// empty inputs and a null module. A name that no case holds ends the listing with the unknown
+/// names, sorted and each once.
+#[test]
+fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
+    use crate::python::hexdigest;
+    use crate::quint_check::case_tests::{array, object, text};
+    use crate::quint_check::recorded_tests;
+
+    const RECORD: &str = include_str!("sweep_listing_recorded.json");
+    let digests = recorded_tests::rows(RECORD, "rows").unwrap();
+    let projections = recorded_tests::rows(RECORD, "joins").unwrap();
+    let [_, joined, _] = array(&projections[0]) else {
+        panic!("a projection row has a position, name and module");
+    };
+    let wanted = [text(joined), "read-safety", "typecheck"].map(OsStr::new);
+    let recorded: Vec<_> = digests
+        .iter()
+        .map(|row| {
+            let [name, digest] = array(row) else {
+                panic!("a digest row has a name and digest");
+            };
+            (text(name), text(digest))
+        })
+        .filter(|(name, _)| wanted.contains(&OsStr::new(name)))
+        .collect();
+    assert_eq!(recorded.len(), wanted.len());
+    assert_ne!(
+        recorded[0].0, wanted[0],
+        "the names are out of the runner's order"
+    );
+
+    let named = gathered(top(), RUN_TABLE, &Listing::Named(wanted.to_vec())).unwrap();
+    let listed: Vec<_> = named
+        .iter()
+        .map(|case| {
+            let digest = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
+            (text_of(object(case), "name").to_owned(), digest)
+        })
+        .collect();
+    let recorded: Vec<_> = recorded
+        .iter()
+        .map(|(name, digest)| ((*name).to_owned(), (*digest).to_owned()))
+        .collect();
+    assert_eq!(listed, recorded);
+
+    let fields = listed_fields(top()).unwrap();
+    assert_eq!(fields.len(), digests.len());
+    for case in &named {
+        let Value::Object(mut emptied) = case.clone() else {
+            panic!("a listed case is an object");
+        };
+        assert_ne!(emptied.get("inputs"), Some(&Value::Object(Object::new())));
+        emptied.insert("inputs", Value::Object(Object::new()));
+        emptied.insert("module", Value::Null);
+        let name = text_of(object(case), "name");
+        let field = fields
+            .iter()
+            .find(|field| text_of(object(field), "name") == name);
+        assert_eq!(field, Some(&Value::Object(emptied)), "{name}");
+    }
+
+    let unknown = ["nope", "read-safety", "absent", "nope"].map(OsStr::new);
+    assert_eq!(
+        gathered(top(), RUN_TABLE, &Listing::Named(unknown.to_vec())),
+        Err(Unlisted::Failed("unknown cases: ['absent', 'nope']".into()))
+    );
+}
