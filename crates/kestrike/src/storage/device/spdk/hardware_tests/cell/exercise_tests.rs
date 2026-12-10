@@ -1274,6 +1274,27 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
 }
 
 #[test]
+fn the_usage_text_says_stop_can_recover_state_paths_with_control_characters() {
+    let (_, after_state) = USAGE.split_once("  KESTRIKE_CELL_STATE ").unwrap();
+    let (state, _) = after_state.split_once("  KESTRIKE_CELL_LIMIT_S ").unwrap();
+    assert!(state.contains(
+        "stop accepts control characters in the state path for recovery; other commands refuse them."
+    ));
+}
+
+#[test]
+fn the_usage_text_says_which_commands_refuse_noncharacters_in_state_paths() {
+    assert!(
+        USAGE.contains("Commands other than stop refuse Unicode noncharacters in the state path.")
+    );
+}
+
+#[test]
+fn the_usage_text_says_a_failed_open_write_exits_one() {
+    assert!(USAGE.contains("start exits 1 if writing or flushing its OPEN line fails."));
+}
+
+#[test]
 fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     assert!(
         USAGE.contains("The owner runs from the kestrike test build under a fixture authority")
@@ -1304,7 +1325,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it",
         "Where the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and writes the mark again each second, and ending it there is a killed owner",
         "Over a state directory of another identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's end failed, and 2 where it ended none and no custody mark holds it at 1",
-        "While a start of the state directory runs, stop ends the cycle's units and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases nothing",
+        "While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing.",
         "appends each acknowledged refill to the ledger and reads those keys again",
         "An owner whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a replace then exits 1.",
         "answers an accepted open under another session than its open record's",
@@ -1342,7 +1363,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "or standard output refuses RESULT or CLOCK",
         "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
-        "2 for a unit of the cycle still active or a start or stop of the state directory still running",
+        "2 if a unit of the cycle is still active or the state directory's lifecycle lock is held",
         "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a standing identity record is a refused state directory, exit 2, and so is an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync",
         "its path spelled as its components, with no parent step, no final link",
         "/var/run as spelled and as resolved",
@@ -1351,6 +1372,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "check exits 2 too behind a warm or cold open with no pattern record, which it reads ahead of the end record",
         "start exits 1 where the test executable's path is unreadable or not UTF-8.",
+        "start's wait for the open record fails where the owner's confirmed ready record holds another digest than the SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.",
         "fill and check exit 2 too where the pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count",
         "The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit, which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole limit for the unit's end",
     ] {
@@ -1379,6 +1401,10 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         budget = super::exercise::SCAN_ENTRIES
     );
     assert!(words.contains(&unbounded), "{unbounded}");
+    let stable = "a regular file of 1 MiB at most. Keep the file unchanged from start's read through the owner's open.";
+    assert!(words.contains(stable), "{stable}");
+    let digest = "The owner records the SHA-256 of the file it loaded in its ready record, which stays pending until the owner confirms it. start's wait fails on a confirmed record of another digest than the file start read, and fill and check refuse a file of another digest than the last start's owner recorded";
+    assert!(words.contains(digest), "{digest}");
     let unspelled = "failed(\"the test executable's path is unreadable or not UTF-8\")";
     assert_eq!(include_str!("commands.rs").matches(unspelled).count(), 1);
     for name in [
