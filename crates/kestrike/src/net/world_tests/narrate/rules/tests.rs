@@ -506,7 +506,8 @@ fn test_ranges(code: Code<'_>, uncommented: &str) -> Vec<std::ops::RangeInclusiv
 /// Each source path's module, as a `/`-separated path with a trailing
 /// `/`: empty for the crate root, `src/mod.rs` included; a `#[path]` file
 /// under the module its declaration names; else the file's own path, a
-/// `mod.rs` file its directory's.
+/// `mod.rs` file its directory's. Macro invocations and definitions
+/// contribute opaque token trees to this walk.
 fn modules(sources: &[Source]) -> std::collections::HashMap<String, String> {
     let mut declared = std::collections::HashMap::new();
     for source in sources {
@@ -940,7 +941,7 @@ fn close(text: &str, open: usize) -> usize {
 
 /// Splits nonempty comma-separated parts at bracket and angle depth zero.
 /// At bracket depth zero, `<` opens an angle group in types, after `::`,
-/// at the start of a part after any `&`, `*` or `!` prefixes, or inside
+/// at the start of a part after `&`, `*`, `!` or `-` prefixes, or inside
 /// another angle group. A `>` in `->` belongs to the arrow.
 fn split(text: &str, types: bool) -> Vec<&str> {
     let mut parts = Vec::new();
@@ -969,7 +970,7 @@ fn comma_or_end(text: &str, start: usize, types: bool) -> usize {
                     || angles > 0
                     || text[start..at]
                         .chars()
-                        .all(|c| is_pattern_space(c) || matches!(c, '&' | '*' | '!'))
+                        .all(|c| is_pattern_space(c) || matches!(c, '&' | '*' | '!' | '-'))
                     || text[..at]
                         .trim_end_matches(is_pattern_space)
                         .ends_with("::")) =>
@@ -1240,7 +1241,9 @@ impl Scan {
             text,
             spans: &spans,
         };
-        if code.keyword(0, "if").is_some() {
+        let condition =
+            text.trim_start_matches(|c| is_pattern_space(c) || matches!(c, '&' | '*' | '!' | '-'));
+        if code.keyword(text.len() - condition.len(), "if").is_some() {
             return self
                 .failures
                 .push(format!("{site}: unsupported if condition"));
@@ -2887,13 +2890,14 @@ fn qualified_generic_paths_keep_the_rule_argument_slot() {
 fn caller() {
     emit(<T as Kind<A, B>>::FIRST, "decoy", "qualified");
     emit(&<T as Kind<A, B>>::FIRST, "decoy", "borrowed");
+    emit(-<T as Kind<A, B>>::FIRST, "decoy", "negated");
     emit(left < right, "decoy", "comparison");
     Failure::Violation(<T as Kind<A, B>>::FIRST, "direct");
 }"#;
     let scan = scan(&[Source::new("fixture.rs", text.into())]);
     assert_eq!(
         scan.rules,
-        ["qualified", "borrowed", "comparison", "direct"]
+        ["qualified", "borrowed", "negated", "comparison", "direct"]
             .map(String::from)
             .into()
     );
@@ -3059,12 +3063,16 @@ fn scrutinee_and_condition_blocks_do_not_supply_rule_bodies() {
         arms("match x { 0 => pick::<A, B>(), _ => <T as Kind<A, B>>::FIRST }"),
         Some(vec!["pick::<A, B>()", "<T as Kind<A, B>>::FIRST"])
     );
-    let text = "fn f() { Failure::Violation(0, if if cond { true } else { false } { \"then\" } else { \"else\" }); }";
-    let scan = scan(&[Source::new("fixture.rs", text.into())]);
-    assert_eq!(scan.rules, BTreeSet::new());
-    assert!(
-        matches!(scan.failures.as_slice(), [failure] if failure.ends_with(": unsupported if condition"))
-    );
+    for prefix in ["", "!"] {
+        let text = format!(
+            "fn f() {{ Failure::Violation(0, if {prefix}if cond {{ true }} else {{ false }} {{ \"then\" }} else {{ \"else\" }}); }}"
+        );
+        let scan = scan(&[Source::new("fixture.rs", text)]);
+        assert_eq!(scan.rules, BTreeSet::new());
+        assert!(
+            matches!(scan.failures.as_slice(), [failure] if failure.ends_with(": unsupported if condition"))
+        );
+    }
 }
 
 #[test]
