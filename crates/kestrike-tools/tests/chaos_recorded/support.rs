@@ -31,12 +31,10 @@ pub const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
 pub const PYTHON: &str = "3.9.25";
 
 /// Each recorded script with its blob at [`COMMIT`].
-pub const SCRIPTS: [(&str, &str); 1] = [
-    (
-        "chaos/tools/validate_contract.py",
-        "d25884c62ff4a0389e8f8b58c4a849f9a544354f",
-    ),
-];
+pub const SCRIPTS: [(&str, &str); 1] = [(
+    "chaos/tools/validate_contract.py",
+    "d25884c62ff4a0389e8f8b58c4a849f9a544354f",
+)];
 
 /// The word that stands for a row's tree in its arguments, its streams and its files.
 pub const PLACE: &str = "<scratch>";
@@ -140,7 +138,8 @@ fn is_blob(text: &str) -> bool {
 
 impl Document {
     /// `read` parses `text` as the recorded file `name` and checks it against `rows`, the pinned
-    /// count of its rows.
+    /// count of its rows. For the project, approval policy and fence receipts stored by blob ID, it reads the
+    /// bytes from [`COMMIT`] and checks that ID before decoding the text.
     ///
     /// # Errors
     ///
@@ -158,7 +157,15 @@ impl Document {
             return Err(format!("{name} is no JSON object"));
         };
         if let Some(Value::Object(texts)) = value.get_mut("texts") {
-            for path in ["chaos/project.yaml", "chaos/approval-policy.md"] {
+            for path in [
+                "chaos/project.yaml",
+                "chaos/approval-policy.md",
+                "chaos/receipts/fences/ks-fleet-compute-is-unreachable.json",
+                "chaos/receipts/fences/ks-fleet-object-storage-is-unreachable.json",
+                "chaos/receipts/fences/ks-no-new-paid-resource.json",
+                "chaos/receipts/fences/ks-no-workflow-file-push.json",
+                "chaos/receipts/fences/ks-run-keeps-earlier-runs.json",
+            ] {
                 let Some(Value::Object(held)) = texts.get_mut(path) else {
                     continue;
                 };

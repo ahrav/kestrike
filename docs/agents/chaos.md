@@ -41,7 +41,7 @@ A chaos point is an existing `chaos!` point of `crates/kestrike/src/sim/chaos.rs
 | The system, the environment, the differences from production, the budgets, the trusted base and the frozen paths | `chaos/project.yaml` |
 | What ships without asking and what stops for the owner | `chaos/approval-policy.md` |
 | The fences, invariants, scenarios and excluded properties, edited by hand | `chaos/ledger.json` |
-| The pinned validator, its SHA-256 and the skill's release | `chaos/tools/` |
+| The contract validator, the tool `chaos-validate-contract` | `crates/kestrike-tools/src/chaos_contract/` |
 | The probe of each credential fence | `chaos/harness/reach.py` |
 | One probe receipt for each fence | `chaos/receipts/fences/` |
 | The scenario harness: one run of a scenario row, its evidence and its judges | `chaos/harness/run_scenario.py` |
@@ -73,27 +73,18 @@ the sweep's workers, its batch seconds and its `--for` seconds.
 
 ## Validate the contract
 
-Run the pinned validator from the repository root, in python3's isolated mode:
+Run the validator from the repository root:
 
 ```sh
-python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . \
+bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . \
   --project chaos/project.yaml --receipts chaos/receipts
 ```
 
-With `-I`, the module path leaves out the script's directory and the user's site
-directory, and the `PYTHON*` variables have no effect. The validator's imports then
-come from the interpreter's installation, and a file beside the validator stays
-unread. The result is that of the pinned file, whose SHA-256 `chaos/tools/README.md`
-checks.
+The launcher builds the Rust validator from the checkout and passes it the arguments above.
 
 It prints one finding a line as `<row>: <code>: <detail>` and exits 1, or prints
 nothing and exits 0. Exit 2 means an input was unreadable, a flag lacks its
 companion, or the check itself failed.
-At M0-2 of #297 it exits 1 with exactly four findings: `witness-missing` and
-`control-missing` for each of the two invariants, which M0-3 clears. From M0-3 on it
-prints nothing and exits 0.
-`chaos/tools/README.md` gives the commands that check the copy's SHA-256 against its
-record and its bytes against the installed skill.
 
 A fence probe runs with the installed skill's probe script, probe_fence.py, as
 the identity the campaign runs as, and writes the fence's receipt. The script starts
@@ -152,11 +143,11 @@ check that the committed claim is the one they render:
   test -d chaos && test ! -L chaos || exit 1
   new=$(mktemp chaos/.READINESS.XXXXXX) || exit 1
   trap 'rm -f -- "$new"' EXIT
-  python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . \
+  LC_ALL=C.UTF-8 bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . \
     --project chaos/project.yaml --receipts chaos/receipts --claim > "$new" \
     && chmod 644 "$new" && mv -T -- "$new" chaos/READINESS.md
 )
-python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . \
+bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . \
   --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md
 ```
 
@@ -443,14 +434,13 @@ rules come from the briefs that skill renders.
 
 ### Render the briefs
 
-Run the render from the repository root, with the installed skill's script, the pinned
-validator, the freeze commit's full id and the tool text, into a directory outside the
-checkout:
+The render requires a release of the skill whose `--validator` accepts a command.
+With that release, run it from the repository root with the full freeze commit ID:
 
 ```sh
 python3 <chaos-loop skill>/scripts/render_loop.py --ledger chaos/ledger.json \
   --project chaos/project.yaml --freeze-commit <freeze id> \
-  --tools chaos/loop/driver-tools.txt --validator chaos/tools/validate_contract.py \
+  --tools chaos/loop/driver-tools.txt --validator 'bash scripts/tool.sh chaos-validate-contract' \
   --out <directory outside the checkout>
 ```
 
@@ -482,7 +472,7 @@ renders with that file and its directory:
 python3 <chaos-loop skill>/scripts/render_loop.py --ledger chaos/ledger.json \
   --project chaos/project.yaml --freeze-commit <freeze id> \
   --tools chaos/loop/<campaign>/driver-tools.txt --loop-dir chaos/loop/<campaign>/ \
-  --validator chaos/tools/validate_contract.py --out <directory outside the checkout>
+  --validator 'bash scripts/tool.sh chaos-validate-contract' --out <directory outside the checkout>
 ```
 
 Then it starts a new coordinator session. `chaos/approval-policy.md`, a frozen path, names

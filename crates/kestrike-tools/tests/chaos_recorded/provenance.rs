@@ -1,6 +1,5 @@
 //! `DOCUMENTS` lists each `*_recorded.json` file in `tests/chaos_recorded` with its pinned row
-//! count. Each checkout file a base reads is the blob its file names, each script that stands in
-//! the checkout is its pinned blob, and `Document::read` refuses a file with a missing row, a
+//! count. Each checkout file a base reads must match its recorded blob, and `Document::read` refuses a file with a missing row, a
 //! missing output, another commit, another blob or zero rows.
 
 use std::collections::BTreeMap;
@@ -21,7 +20,7 @@ fn an_edit_through_a_link_or_a_parent_component_is_refused() {
     let row = document
         .rows()
         .next()
-        .expect("the probe's file holds a row");
+        .expect("the validator's file holds a row");
     let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
     let outside = fresh(&parent, "chaos-recorded-outside-");
     let sentinel = outside.join("sentinel");
@@ -78,7 +77,7 @@ fn a_path_that_names_no_entry_below_the_tree_is_refused() {
     let row = document
         .rows()
         .next()
-        .expect("the probe's file holds a row");
+        .expect("the validator's file holds a row");
     let tree = Tree::build(&document, row);
     assert_eq!(
         tree.below("chaos/ledger.json"),
@@ -127,20 +126,20 @@ fn each_checkout_file_a_base_reads_is_the_blob_its_file_names() {
             read += 1;
         }
     }
-    assert!(read > 0, "the judges' bases read the stored runs");
+    assert!(read > 0, "the validator's bases read the stored runs");
     let wrong = "0000000000000000000000000000000000000000";
     let refused = from_checkout("chaos/runs/cluster-live/run.json", wrong);
     assert!(refused.is_err_and(|why| why.contains("is not the blob")));
 }
 
-/// `altered` gives the text of the fence probe's recorded file with `change` applied to it.
+/// `altered` gives the text of the validator's recorded file with `change` applied to it.
 fn altered(change: impl FnOnce(&mut Object)) -> String {
     let (_, text, _) = DOCUMENTS
         .iter()
         .find(|(name, _, _)| *name == "contract_recorded.json")
-        .expect("the list holds the probe's file");
+        .expect("the list holds the validator's file");
     let Ok(Value::Object(mut value)) = json::parse(text) else {
-        panic!("the probe's file is a JSON object");
+        panic!("the validator's file is a JSON object");
     };
     change(&mut value);
     json::dump(&Value::Object(value))
@@ -209,9 +208,9 @@ fn an_embedded_text_of_another_blob_is_refused() {
     let (name, text, rows) = DOCUMENTS
         .iter()
         .find(|(name, _, _)| *name == "contract_recorded.json")
-        .expect("the list holds the harness's file");
+        .expect("the list holds the validator's file");
     let Ok(Value::Object(mut value)) = json::parse(text) else {
-        panic!("the harness's file is a JSON object");
+        panic!("the validator's file is a JSON object");
     };
     let Some(Value::Object(texts)) = value.get_mut("texts") else {
         panic!("the file holds its texts");

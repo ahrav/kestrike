@@ -215,7 +215,7 @@ fn an_armed_allocator_whose_line_cannot_be_written_ends_120() {
 
 /// Under Python 3.9.25 and `LC_ALL=zh_TW.EUC-TW`, the interpreter of each frozen script writes
 /// its path configuration and `LookupError: unknown encoding: EUC-TW` on standard error and
-/// exits 1 (rows `codec.contract.euc-tw`, `codec.harness.euc-tw` and `codec.probe.euc-tw`).
+/// exits 1 (row `codec.contract.euc-tw`).
 #[test]
 fn a_root_names_a_codeset_in_its_own_line_unless_the_interpreter_ends_at_it() {
     use crate::chaos_contract::locale::Unknown;

@@ -57,12 +57,8 @@ def load_module(name: str, path: Path):
 
 
 sys.dont_write_bytecode = True
-# shared.py imports the core judges' common.py as "common".
 common = load_module("common", CHAOS / "judges" / "core" / "common.py")
 shared = load_module("reach_shared", CHAOS / "judges" / "reach" / "shared.py")
-validator = load_module("chaos_validator", CHAOS / "tools" / "validate_contract.py")
-# The harness keeps a judge's receipt only if its receipt_accepted returns True for the receipt bytes,
-# the expected binding and the judge's exit code.
 harness = load_module("chaos_harness", CHAOS / "harness" / "run_scenario.py")
 LEDGER = json.loads((CHAOS / "ledger.json").read_text(encoding="utf-8"))
 ROW = next(row for row in LEDGER["invariants"] if row["id"] == INVARIANT)
@@ -957,12 +953,17 @@ class Falsifiers(Judged):
                     self.assertIn("hold no scope sentence", output)
 
 
+def project_items(key):
+    source = (CHAOS / "project.yaml").read_text(encoding="utf-8")
+    section = re.search(rf"(?ms)^{key}:[ \t]*\n(.*?)(?=^[^\s#]|\Z)", source)
+    return [item.strip() for item in re.findall(r"(?m)^[ \t]+-[ \t]+(\S.*)$", section[1])] if section else []
+
+
 class Scope(unittest.TestCase):
     """The scope sentence, the receipt writer and the required-event table agree with the files they stand for."""
 
     def test_the_scope_sentence_is_the_line_of_the_project_file(self) -> None:
-        project = (CHAOS / "project.yaml").read_text(encoding="utf-8")
-        self.assertIn(shared.SCOPE, validator.yaml_list(project, "differs_from_production"))
+        self.assertIn(shared.SCOPE, project_items("differs_from_production"))
 
     def test_the_readiness_claim_prints_the_scope_sentence(self) -> None:
         claim = (CHAOS / "READINESS.md").read_text(encoding="utf-8").splitlines()
@@ -1068,8 +1069,7 @@ class Scope(unittest.TestCase):
         declared = re.findall(r"(?m)^const NO_PASS_RUNS: u64 = (\d+);$", source)
         self.assertEqual(len(declared), 1, "seeds.rs declares no single NO_PASS_RUNS the test can read")
         self.assertEqual(int(declared[0]), shared.NO_PASS_RUNS)
-        project = (CHAOS / "project.yaml").read_text(encoding="utf-8")
-        printed = [line for line in validator.yaml_list(project, "trusted_base") if "the no_pass floor of " in line]
+        printed = [line for line in project_items("trusted_base") if "the no_pass floor of " in line]
         self.assertEqual(len(printed), 1, "chaos/project.yaml prints no single no_pass floor")
         self.assertIn("ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026: "
                       f"the no_pass floor of {declared[0]} runs of a profile", printed[0])

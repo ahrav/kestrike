@@ -124,9 +124,9 @@ pub const ORDER: [Row; 12] = [
     Row {
         check: Check::Contract,
         argv: &[
-            "python3",
-            "-I",
-            "chaos/tools/validate_contract.py",
+            "bash",
+            "scripts/tool.sh",
+            "chaos-validate-contract",
             CONTRACT,
             "--root",
             ".",
@@ -138,7 +138,7 @@ pub const ORDER: [Row; 12] = [
             "chaos/READINESS.md",
         ],
         held: Some(CONTRACT),
-        tools_target: false,
+        tools_target: true,
         image: false,
     },
     Row {
@@ -354,15 +354,22 @@ const RESTART: [&str; 3] = [
 const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 
 /// The directories whose change, at or under them, selects the judges' test.
-const JUDGES_DIRS: [&str; 5] = [
+const JUDGES_DIRS: [&str; 6] = [
     "chaos/harness/",
     "chaos/judges/",
     "chaos/tests/",
-    "chaos/tools/",
+    "crates/kestrike-tools/src/chaos_contract/",
+    "crates/kestrike-tools/src/chaos_judges/",
     "chaos/receipts/",
 ];
 
-const JUDGES_FILES: [&str; 3] = [CONTRACT, "chaos/project.yaml", "chaos/approval-policy.md"];
+const VALIDATOR: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
+const JUDGES_FILES: [&str; 4] = [
+    CONTRACT,
+    "chaos/project.yaml",
+    "chaos/approval-policy.md",
+    VALIDATOR,
+];
 
 /// The Rust sources that the judges' test reads, which select it only at a tip that holds it.
 pub(super) const JUDGES_SOURCES: [&str; 4] = [
@@ -630,7 +637,18 @@ pub fn checks_for<S: AsRef<str>>(
         checks.push(Check::LinksSelfTest);
     }
     let chaos = chaos_change(paths);
-    if chaos {
+    if chaos
+        || any(&|path| {
+            path == VALIDATOR
+                || at_or_under(
+                    &[
+                        "crates/kestrike-tools/src/chaos_contract/",
+                        "crates/kestrike-tools/src/chaos_judges/",
+                    ],
+                    path,
+                )
+        })
+    {
         checks.push(Check::Contract);
     }
     if held.replay && chaos {

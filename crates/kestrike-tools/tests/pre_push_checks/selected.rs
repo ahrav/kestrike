@@ -42,7 +42,7 @@ fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     fs::remove_file(fx.bin.join("python3")).expect("the stand-in is removed");
     let run = fx.push(&[(&head, &held)]);
     let guarded = fs::read_to_string(fx.logged(".unguarded")).expect("the guard's record reads");
-    let record = format!("-I chaos/tools/{CONTRACT_CHECK}\n-I {JUDGES_TEST}\n");
+    let record = format!("chaos/tools/{CONTRACT_CHECK}\n-I {JUDGES_TEST}\n");
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(guarded, record);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());

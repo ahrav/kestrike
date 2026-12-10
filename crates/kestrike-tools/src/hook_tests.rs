@@ -34,9 +34,9 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "model_links::",
         ],
         &[
-            "python3",
-            "-I",
-            "chaos/tools/validate_contract.py",
+            "bash",
+            "scripts/tool.sh",
+            "chaos-validate-contract",
             "chaos/ledger.json",
             "--root",
             ".",

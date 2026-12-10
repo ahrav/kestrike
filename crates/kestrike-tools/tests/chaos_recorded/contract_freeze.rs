@@ -24,6 +24,9 @@ use crate::pre_push_checks::push::fresh;
 use crate::restart::{Start, started_again};
 use crate::scratch_support::scratch_root;
 
+#[path = "contract_freeze_inputs.rs"]
+mod inputs;
+
 use super::contract_host::installed;
 use super::support::{COMMIT, PYTHON};
 
@@ -505,7 +508,7 @@ fn the_rows_stand_under_their_items_and_under_installed_locales() {
 }
 
 #[test]
-fn the_built_tool_gives_each_row_of_the_script_and_of_the_amendment() {
+fn the_built_tool_gives_the_recorded_result_for_judges_named_by_path() {
     let rows = recorded();
     let (plain, _) = split(&rows);
     settled(&replayed(&plain, tool), plain.len());

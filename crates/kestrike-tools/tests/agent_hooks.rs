@@ -17,8 +17,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::pre_push_checks::chaos_checks::CONTRACT_CHECK;
 use crate::pre_push_checks::push::{
-    BINARY, Fixture, RUN_LIMIT, Run, STUB, State, VALIDATOR, cases, changed, entries, executable,
-    finished, hunks, index_and_worktree, probed_root, records, spawn_with_input, split_hunks, top,
+    BINARY, Fixture, LAUNCHER_STUB, RUN_LIMIT, Run, STUB, State, VALIDATOR, cases, changed,
+    entries, executable, finished, hunks, index_and_worktree, probed_root, records,
+    spawn_with_input, split_hunks, top,
 };
 
 /// The override marker the cases plant. Splitting its literal keeps the scan from matching this
@@ -849,6 +850,7 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         ("obligations.json", &records()),
         ("test_cases.py", &cases()),
         ("flagged.txt", "flagged\n"),
+        ("scripts/tool.sh", LAUNCHER_STUB),
         (VALIDATOR, &format!("{STUB}# env\n")),
     ]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &base]);
@@ -868,6 +870,24 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
     }
     executable(&hooks.join("pre-push"), &hook_text());
     fs::write(scripts.join("tool.sh"), LAUNCHER).expect("the launcher's stand-in is written");
+    // The contract check builds the tools, so its first push makes these entries in the checkout; each
+    // arm compares the checkout's entries before and after its push.
+    for (dir, mode) in [
+        ("target", 0o755),
+        ("target/tools", 0o755),
+        ("target/pre-push.d", 0o700),
+    ] {
+        DirBuilder::new()
+            .mode(mode)
+            .create(fx.top.join(dir))
+            .expect("the directory is made");
+    }
+    std::os::unix::fs::OpenOptionsExt::mode(
+        fs::OpenOptions::new().write(true).create_new(true),
+        0o600,
+    )
+    .open(fx.top.join("target/tools/pre-push.lock"))
+    .expect("the lock file is made");
     fx.set("TOOLS_BINARY", BINARY);
     fx.set("TOOLS_TOP", fx.top.clone());
     fx.git(&[
@@ -947,8 +967,8 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         (
             "a check fails",
             None,
-            &[("STUB_VALIDATE_CONTRACT", "3")],
-            "pre-push: failed: python3 -I chaos/tools/validate_contract.py",
+            &[("STUB_CHAOS_VALIDATE_CONTRACT", "3")],
+            "pre-push: failed: bash scripts/tool.sh chaos-validate-contract",
         ),
     ];
     let refuse = |arm: &str, user_wide: Option<&Path>, env: &[(&str, &str)], text: &str| {
@@ -969,9 +989,12 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         assert_eq!(fx.ran(), [CONTRACT_CHECK], "{arm}: {done}");
         let place = fs::read_to_string(fx.logged(".where")).expect("the check's place reads");
         let place = Path::new(place.lines().next().unwrap_or_default());
-        let physical = fs::canonicalize(&fx.tmp).expect("the tool's TMPDIR resolves");
+        let rows = fx.top.join("target/pre-push.d");
+        let physical = fs::canonicalize(&fx.top)
+            .expect("the checkout's top resolves")
+            .join("target/pre-push.d");
         assert!(
-            [&fx.tmp, &physical]
+            [&rows, &physical]
                 .iter()
                 .any(|tmp| place.starts_with(tmp) && place != *tmp),
             "{arm}: {place:?}"
