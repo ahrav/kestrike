@@ -6,7 +6,7 @@ use std::io;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
-use super::dispatch::{DETECT_WITNESS_REPLAY, Family, Module};
+use super::dispatch::{DETECT_WITNESS_REPLAY, Family, Module, read_within};
 use super::{
     Case, CaseFields, Command, Depth, Expected, InputTexts, Refusal, Settings, Traces, forms,
 };
@@ -16,7 +16,6 @@ use crate::fixtures::{
 };
 use crate::json::{Integer, Object, Value};
 use crate::paths;
-use crate::text::newlines;
 
 #[path = "loss_replay_recipes.rs"]
 mod replay_recipes;
@@ -1474,15 +1473,14 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     ))));
     let failed = |e: io::Error| Refusal(format!("{}: {e}", path.display()));
     let file = super::traces::open_for_read(&path).map_err(failed)?;
-    let bytes = super::traces::whole(&file, &path);
-    crate::fixtures::close(file).map_err(failed)?;
-    let text = String::from_utf8(bytes?).map_err(|_| {
-        failed(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "stream did not contain valid UTF-8",
-        ))
-    })?;
-    let model = forms::mutate(case, newlines(text))?;
+    let text = match super::traces::bounded(&file, &path) {
+        Ok(size) => read_within(file, size, crate::fixtures::close).map_err(failed)?,
+        Err(refusal) => {
+            crate::fixtures::close(file).map_err(failed)?;
+            return Err(refusal);
+        }
+    };
+    let model = forms::mutate(case, text)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let limit = f

@@ -355,14 +355,34 @@ pub(super) fn read_model_closing(
 /// A packet-mode pipe discards the unread tail of a packet.
 /// On a pipe containing only packet-mode writes, a 64 KiB read request can hold any single packet.
 pub(super) fn read_opened(
+    file: File,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<String> {
+    read_within(file, u64::MAX, close)
+}
+
+/// [`read_opened`] on a file that holds at most `limit` bytes: a read that takes the bytes read
+/// past `limit` ends the read with `FileTooLarge`.
+pub(super) fn read_within(
     mut file: File,
+    limit: u64,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> io::Result<String> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 1 << 16];
+    let past = |held: usize, n: usize| {
+        let read = held
+            .checked_add(n)
+            .and_then(|read| u64::try_from(read).ok());
+        read.is_none_or(|read| read > limit)
+    };
     let read = loop {
         match file.read(&mut chunk) {
             Ok(0) => break Ok(()),
+            Ok(n) if past(bytes.len(), n) => {
+                let grown = "the file holds more bytes than its bound";
+                break Err(io::Error::new(io::ErrorKind::FileTooLarge, grown));
+            }
             Ok(n) if bytes.try_reserve(n).is_err() => break Err(io::ErrorKind::OutOfMemory.into()),
             Ok(n) => bytes.extend_from_slice(&chunk[..n]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}

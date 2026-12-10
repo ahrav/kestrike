@@ -415,7 +415,13 @@ pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-pub(super) fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
+fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
+    let size = bounded(file, path)?;
+    sized(file, size, path)
+}
+
+/// The size of `file`, which is a regular file of at most [`LIMIT`] bytes.
+pub(super) fn bounded(file: &File, path: &Path) -> Result<u64, Refusal> {
     let info = file.metadata().map_err(|e| unread(path, &e))?;
     if !info.is_file() {
         return Err(Refusal(format!("{} is no regular file", path.display())));
@@ -427,7 +433,7 @@ pub(super) fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
             path.display()
         )));
     }
-    sized(file, size, path)
+    Ok(size)
 }
 
 /// `sized` attempts to reserve `size.saturating_add(1)` bytes and reads at most that many from `reader`;

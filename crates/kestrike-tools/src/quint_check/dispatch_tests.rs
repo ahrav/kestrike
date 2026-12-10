@@ -719,3 +719,23 @@ fn detect_and_route_keep_one_interleaved_generation_slot() {
         [forms::typecheck("route").unwrap()]
     );
 }
+
+#[test]
+fn a_bounded_read_takes_a_file_of_its_bound_and_refuses_one_byte_more() {
+    let scratch = Scratch::new("dispatch-read-within");
+    let path = scratch.0.join("model.qnt");
+    std::fs::write(&path, "a\r\nb\n").unwrap();
+    let read = |limit| read_within(File::open(&path).unwrap(), limit, crate::fixtures::close);
+    assert_eq!(read(5).unwrap(), "a\nb\n");
+    assert_eq!(read(u64::MAX).unwrap(), "a\nb\n");
+    for limit in [0, 4] {
+        let error = read(limit).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge, "{limit}");
+    }
+    let failing = |file: File| {
+        crate::fixtures::close(file)?;
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let error = read_within(File::open(&path).unwrap(), 4, failing).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EIO));
+}

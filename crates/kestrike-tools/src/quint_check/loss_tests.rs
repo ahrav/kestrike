@@ -13,6 +13,7 @@ use super::super::recorded_tests;
 use super::*;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
+use crate::text::newlines;
 use crate::{classes, python};
 
 const RECORDING: &str = include_str!("loss_recorded.json");
@@ -572,6 +573,13 @@ fn the_loss_model_read_requires_a_bounded_regular_file() {
             .starts_with(&format!("{}: ", model.display()))
     );
     std::fs::remove_file(&model).unwrap();
+    std::fs::create_dir(&model).unwrap();
+    let refusal = inputs(&case, &scratch.0).unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        format!("{} is no regular file", model.display())
+    );
+    std::fs::remove_dir(&model).unwrap();
     std::fs::File::create_new(&model)
         .unwrap()
         .set_len((64 << 20) + 1)
