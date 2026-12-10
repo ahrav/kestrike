@@ -76,7 +76,7 @@ fn copy_directory(from: &Path, to: &Path, depth: usize) -> Result<(), PathError>
 /// `copy_file` opens `source` once and checks its kind, copies its bytes and reads its mode through that
 /// descriptor. `O_NOFOLLOW` rejects a replacement link at the open, and `O_NONBLOCK` lets the open of a
 /// FIFO complete without a writer, so the kind check refuses it.
-fn copy_file(source: &Path, target: &Path) -> Result<(), PathError> {
+pub(super) fn copy_file(source: &Path, target: &Path) -> Result<(), PathError> {
     let mut reader = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
