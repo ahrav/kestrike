@@ -4,6 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::process::Child;
@@ -25,6 +26,7 @@ mod tests;
 pub(crate) const CASE_SECONDS: u64 = 1100;
 pub(crate) const KILL_GRACE: Duration = Duration::from_secs(10);
 const PORT_DRAWS: usize = 128;
+const LOG_NAME: &str = "quint.log";
 pub(super) const WORKING_LOG_LIMIT: u64 = 256 * 1024 * 1024;
 pub(super) const WORKING_INPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -195,6 +197,15 @@ fn create_log(path: &Path) -> io::Result<File> {
         .write(true)
         .create_new(true)
         .open(path)
+}
+
+/// Reopen the same log inode with an offset independent of the case's writers.
+fn read_case_log(log: &File, path: &Path) -> Result<Vec<u8>, String> {
+    let mut reader = File::open(format!("/proc/self/fd/{}", log.as_raw_fd()))
+        .map_err(|error| at(path, error))?;
+    let bytes = read_opened(&mut reader, Path::new(LOG_NAME), WORKING_LOG_LIMIT);
+    close(reader).map_err(|error| at(path, error))?;
+    bytes.map_err(|error| at(path, error))
 }
 
 fn incomplete(status: i32) -> bool {
@@ -431,9 +442,8 @@ impl<'a> Runner<'a> {
             deadline(f.deadline.as_ref(), self.seconds).map_err(|e| format!("{}: {e}", f.name))?;
         let started = Instant::now();
         line(self.out, format_args!("RUN  {}", f.name)).map_err(RunError::Progress)?;
-        let log_name = Path::new("quint.log");
-        let log_path = directory.join(log_name);
-        let mut log = create_log(&log_path).map_err(|e| at(&log_path, e))?;
+        let log_path = directory.join(LOG_NAME);
+        let log = create_log(&log_path).map_err(|e| at(&log_path, e))?;
         let ended = run_bounded(
             &started_argv,
             cwd,
@@ -454,7 +464,7 @@ impl<'a> Runner<'a> {
         let retained = if let Ok(Bounded::Exited(status)) = &ended
             && !incomplete(*status)
         {
-            read_opened(&mut log, log_name, WORKING_LOG_LIMIT)
+            read_case_log(&log, &log_path)
         } else {
             Ok(Vec::new())
         };
@@ -472,7 +482,7 @@ impl<'a> Runner<'a> {
                 f.name
             )));
         }
-        let log = retained.map_err(|e| at(&log_path, e))?;
+        let log = retained?;
         let log = newlines(String::from_utf8(log).map_err(|e| at(&log_path, e))?);
         let status = Value::Integer(Integer::from(
             u64::try_from(status).map_err(|e| e.to_string())?,

@@ -820,11 +820,13 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     ordered(
         "\npub(crate) fn start_by<",
         &[
-            "let (word, _) = worded(&exercise)?;",
+            "outside_state(&exercise.base.state, &given)?;",
+            "reserved(&exercise.base.state, \"start\", START_RESERVE)?;",
+            "let (word, workload_sha256) = worded(&exercise)?;",
             "let binder = kind(binder(&exercise.base), Some(&word))?;",
             "Err(reason) => return usage(&reason),",
             "idle(&mut units, &exercise.base)",
-            "launch(&exercise, &manifest, &mut units, &*binder)",
+            "launch(&exercise, &manifest, &mut units, &*binder, &workload_sha256)",
         ],
     );
     ordered(
@@ -2164,7 +2166,9 @@ fn unrecorded_start(
         let hand = |whole: Option<&Recorded>| handed(handed_serial(&device.serial, made), whole);
         held_or_kept(made.or(wrote.as_ref()), hand)
     };
-    let exit = prelaunch(bound, || Ok(()), release).err();
+    let exit = prelaunch(bound, || Ok(()), release)
+        .err()
+        .map(|why| super::super::super::commands::exit_told(Err(vec![why])));
     let started = told.steps.take();
     let written = |name: &str, text: String| {
         let mut opened = std::fs::OpenOptions::new();
