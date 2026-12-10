@@ -1,10 +1,10 @@
 //! [`Runner`] reads the Quint runner's cases for one command through starts of `quint-check
 //! cases`, each through [`Starts::output`] under [`LISTING`]. The first judgment that reads a
 //! case starts `quint-check cases --fields`, which lists the fields of every family's cases in
-//! the runner's order and reads no input text; the runner keeps that list for the judgments
-//! behind it, since the committed runner and models stay unchanged for one command. A judgment
-//! that reads the texts of passing cases starts `quint-check cases` with one `--case` pair for
-//! each of them, so the runner writes the input texts of those cases alone.
+//! the runner's order from their declarations alone; the runner keeps that list for the
+//! judgments behind it, since the committed runner and models stay unchanged for one command. A
+//! judgment that reads the texts of passing cases starts `quint-check cases` with one `--case`
+//! pair for each of them, so the runner writes the input texts of those cases alone.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -165,7 +165,7 @@ impl Runner {
 
     /// `passing` returns the texts of each case of `chosen`, in the order of `chosen`, from one
     /// start that names each of those cases once. `chosen` holds cases of [`Runner::cases`] that
-    /// pass, in the runner's order, and an empty `chosen` starts nothing.
+    /// pass, in the runner's order, and the start happens where it holds at least one case.
     ///
     /// # Errors
     ///

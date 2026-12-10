@@ -415,8 +415,8 @@ that made the tool `judge-kani` the one implementation of the Kani judge.
 The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner selects all 45
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
-projection. `cases --fields` prints every case with empty `inputs` and a null `module` and reads no
-input text, and `cases --case NAME`, with one pair for each case, prints the named cases alone with
+projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
+null `module`, and `cases --case NAME`, with one pair for each case, prints the named cases alone with
 their input texts and modules. A case whose family is outside the run table makes each form refuse
 with exit 2, as do operands of another form, a name given twice and a name that no case holds.
 
@@ -424,9 +424,9 @@ The Rust library and family CLI tests compare the declarations, outputs and refu
 recorded runs.
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
 and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that
-list. For a Quint model pointer it starts `quint-check cases` once more under the same bounds, with one `--case` pair
-for each passing case of the model's family, and reads the model's properties from those cases' texts; a model whose
-family lists no passing case starts nothing (`Runner` of `crates/kestrike-tools/src/verify_receipts/quint_cases.rs`).
+list. For a Quint model pointer whose family lists a passing case it starts `quint-check cases` once more under the
+same bounds, with one `--case` pair for each passing case of that family, and reads the model's properties from those
+cases' texts (`Runner` of `crates/kestrike-tools/src/verify_receipts/quint_cases.rs`).
 
 The tool `judge-quint` is the Quint judge's one implementation: the Python judge left with the
 change that turned the workflow's join, the `quint` lane's five starts and the receipt verifier's five uses

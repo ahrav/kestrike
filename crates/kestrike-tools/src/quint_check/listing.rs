@@ -2,10 +2,10 @@
 //! case object holds the members of [`FIELDS`] in that order; `module` names the projection module
 //! of a join case other than its typecheck, and `null` stands for every other `module` and for an
 //! unset field. The operands behind `cases` select what the array holds: none lists every case
-//! with its input texts and its module, `--fields` lists every case with empty `inputs` and a null
-//! `module` and reads no input text, and `--case NAME` pairs list the named cases alone, each with
-//! its input texts and its module. Every form refuses a listing that holds a case whose family the
-//! run table leaves out.
+//! with its input texts and its module, `--fields` lists every case from its declaration alone,
+//! with empty `inputs` and a null `module`, and `--case NAME` pairs list the named cases alone,
+//! each with its input texts and its module. Every form refuses a listing that holds a case whose
+//! family the run table leaves out.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -127,7 +127,8 @@ pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
 ///
 /// `gathered` returns `Unlisted::Refused` with the library's sentence for cases it cannot load
 /// and for input texts it refuses, and `Unlisted::Failed` for a name of `Listing::Named` that no
-/// case holds, for a family the run table leaves out and for a case [`case_value`] rejects.
+/// case holds, for a family the run table leaves out and for a case that [`case_value`] or
+/// [`case_fields`] rejects.
 fn gathered(top: &Path, run_table: &[&str], listing: &Listing<'_>) -> Result<Vec<Value>, Unlisted> {
     let source = top.join("quint");
     let refused = |refusal: super::Refusal| Unlisted::Refused(refusal.to_string());
