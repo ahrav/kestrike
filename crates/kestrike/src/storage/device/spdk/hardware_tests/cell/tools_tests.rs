@@ -1746,7 +1746,29 @@ fn refuse_sockets() {
         statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
         statement(libc::BPF_RET, 0, refused),
     ];
-    crate::seccomp::install(&filter, 0);
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("the filter's statements fit a u16 count"),
+        filter: filter.as_ptr().cast_mut(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `prctl` reads four `unsigned long` operands after the option. `PR_SET_NO_NEW_PRIVS` takes the scalar values 1, 0, 0, 0.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(
+        unprivileged,
+        0,
+        "premise: this thread sets no_new_privs: {}",
+        io::Error::last_os_error()
+    );
+    let mode = libc::c_ulong::from(libc::SECCOMP_MODE_FILTER);
+    // SAFETY: `PR_SET_SECCOMP` with `SECCOMP_MODE_FILTER` takes the address of a `sock_fprog`. `program` and its statements live through the call, during which the kernel copies both.
+    let installed = unsafe { libc::prctl(libc::PR_SET_SECCOMP, mode, &raw const program) };
+    assert_eq!(
+        installed,
+        0,
+        "premise: this thread installs the filter: {}",
+        io::Error::last_os_error()
+    );
 }
 
 fn digest_of(path: &str) -> String {
