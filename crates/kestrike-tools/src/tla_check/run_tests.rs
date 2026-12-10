@@ -1092,7 +1092,10 @@ fn java_launch_pins_the_child_and_supervision_reaps_its_exit_status() {
             },
         )
         .unwrap();
-    assert_eq!(job.supervise(&mut launched, None).unwrap().code(), Some(7));
+    assert_eq!(
+        job.supervise(&mut launched, None).unwrap().0.code(),
+        Some(7)
+    );
     let descriptor = witness.expect("launch passed the child to the descriptor opener");
     assert!(matches!(
         process::answered(
@@ -1162,7 +1165,7 @@ fn supervision_ends_java_where_its_descriptor_refuses_the_wait_and_the_signal() 
     assert!(
         matches!(&ended, Err(RunFailure::Io(error)) if error.raw_os_error() == Some(libc::EBADF)),
         "{:?}",
-        ended.map(|status| status.code())
+        ended.map(|(status, _)| status.code())
     );
     let id = started.expect("launch passed the child to the descriptor opener");
     assert_eq!(process::held(id).unwrap(), process::Held::Gone);
@@ -1510,7 +1513,7 @@ fn the_supervisor_returns_while_capture_writer_close_is_held() {
 }
 
 #[test]
-fn a_terminal_capture_wakes_the_final_wait_at_the_original_cutoff() {
+fn the_last_capture_wait_is_clipped_to_the_original_cutoff() {
     use std::cell::Cell;
     use std::os::unix::process::ExitStatusExt;
 
@@ -1531,43 +1534,27 @@ fn a_terminal_capture_wakes_the_final_wait_at_the_original_cutoff() {
         (cutoff, true),
         (cutoff + tick, false),
     ] {
-        let (send, ended) = mpsc::channel();
-        let mut capture = Capture {
-            cancel: Arc::default(),
-            task: None,
-            ended,
-            ready: None,
-            bytes: None,
-        };
+        let capture: CaptureResult = Arc::default();
+        let publisher = Arc::clone(&capture);
         let mut status = Some((exit, started));
         let clock = Cell::new(cutoff - tick - tick);
-        let woke = Cell::new(false);
-        let mut send = Some(send);
         let outcome = job.observe(
             started,
             &mut status,
             || panic!("the child has already been reaped"),
-            Some(&mut capture),
+            Some(&capture),
             (
                 || clock.get(),
                 |pending, span| {
+                    assert!(pending);
                     assert_eq!(span, tick + tick);
-                    send.take()
-                        .unwrap()
-                        .send((finished, Ok(b"captured".to_vec())))
-                        .unwrap();
-                    if let Some(pending) = pending {
-                        pending.wait(Duration::ZERO);
-                        woke.set(true);
-                    }
+                    *publisher.lock().unwrap() = Some((finished, Ok(b"captured".to_vec())));
                     clock.set(cutoff + tick);
                 },
             ),
         );
         if timely {
-            assert_eq!(outcome.unwrap(), exit);
-            assert!(woke.get());
-            assert_eq!(capture.bytes.as_deref(), Some(b"captured".as_slice()));
+            assert_eq!(outcome.unwrap(), (exit, Some(b"captured".to_vec())));
         } else {
             assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
         }
@@ -1575,7 +1562,7 @@ fn a_terminal_capture_wakes_the_final_wait_at_the_original_cutoff() {
 }
 
 #[test]
-fn the_cutoff_rechecks_capture_published_after_the_last_receive() {
+fn the_cutoff_rechecks_capture_published_after_the_last_probe() {
     use std::os::unix::process::ExitStatusExt;
 
     let job = Java {
@@ -1596,25 +1583,19 @@ fn the_cutoff_rechecks_capture_published_after_the_last_receive() {
         (Some(cutoff + tick), false),
         (None, false),
     ] {
-        let (send, ended) = mpsc::channel();
-        let mut capture = Capture {
-            cancel: Arc::default(),
-            task: None,
-            ended,
-            ready: None,
-            bytes: None,
-        };
+        let capture: CaptureResult = Arc::default();
+        let publisher = Arc::clone(&capture);
         let mut status = Some((exit, started));
         let mut remaining = stamp;
         let outcome = job.observe(
             started,
             &mut status,
             || panic!("the child has already been reaped"),
-            Some(&mut capture),
+            Some(&capture),
             (
                 || {
                     if let Some(finished) = remaining.take() {
-                        send.send((finished, Ok(b"captured".to_vec()))).unwrap();
+                        *publisher.lock().unwrap() = Some((finished, Ok(b"captured".to_vec())));
                     }
                     cutoff + tick
                 },
@@ -1622,13 +1603,157 @@ fn the_cutoff_rechecks_capture_published_after_the_last_receive() {
             ),
         );
         if timely {
-            assert_eq!(outcome.unwrap(), exit);
-            assert_eq!(capture.bytes.as_deref(), Some(b"captured".as_slice()));
+            assert_eq!(outcome.unwrap(), (exit, Some(b"captured".to_vec())));
         } else {
             assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
-            assert!(capture.bytes.is_none());
         }
     }
+}
+
+#[test]
+fn a_capture_at_the_cutoff_requires_a_timely_exit_and_no_interrupt() {
+    for (child_exits, interrupted) in [(false, false), (true, false), (true, true)] {
+        let signal = process::Interrupt::new();
+        let job = Java {
+            args: &[],
+            directory: None,
+            environ: &Vec::new(),
+            limit: Duration::from_secs(1),
+            interrupt: Some(&signal),
+            expiry: "capture deadline",
+        };
+        let started = Instant::now();
+        let cutoff = started + job.limit;
+        let after = cutoff + Duration::from_nanos(1);
+        let capture: CaptureResult = Arc::default();
+        let publisher = Arc::clone(&capture);
+        let mut status = interrupted.then_some((ExitStatus::from_raw(0), started));
+        let outcome = job.observe(
+            started,
+            &mut status,
+            || Ok(child_exits.then_some(ExitStatus::from_raw(0))),
+            Some(&capture),
+            (
+                || {
+                    *publisher.lock().unwrap() = Some((cutoff, Ok(b"kept".to_vec())));
+                    if interrupted {
+                        signal.record(libc::SIGINT);
+                    }
+                    after
+                },
+                |_, _| panic!("the cutoff has passed"),
+            ),
+        );
+        if interrupted {
+            assert!(matches!(
+                outcome,
+                Err(RunFailure::Interrupted(libc::SIGINT))
+            ));
+        } else {
+            assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+            assert_eq!(status.map(|(_, stamp)| stamp), child_exits.then_some(after));
+        }
+    }
+}
+
+#[test]
+fn a_reserved_capture_slot_cannot_hold_the_cutoff() {
+    const ROLE: &str = "KESTRIKE_TLC_BUSY_CAPTURE_SLOT";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_reserved_capture_slot_cannot_hold_the_cutoff",
+            ROLE,
+        );
+        return;
+    }
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &Vec::new(),
+        limit: Duration::from_secs(1),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let started = Instant::now();
+    let capture: CaptureResult = Arc::default();
+    let _held = capture.lock().unwrap();
+    let mut status = Some((ExitStatus::from_raw(0), started));
+    let result = job.observe(
+        started,
+        &mut status,
+        || panic!("Java is reaped"),
+        Some(&capture),
+        (
+            || started + job.limit,
+            |_, _| panic!("the cutoff has passed"),
+        ),
+    );
+    assert!(matches!(result, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+}
+
+#[test]
+fn capture_handoff_uses_one_writer_under_a_descriptor_limit() {
+    const ROLE: &str = "KESTRIKE_TLC_CAPTURE_DESCRIPTOR_BUDGET";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "capture_handoff_uses_one_writer_under_a_descriptor_limit",
+            ROLE,
+        );
+        return;
+    }
+    let scratch = Scratch::new("tlc-capture-fd-budget");
+    let env = java(&scratch.0, "#!/bin/sh\nprintf captured\n");
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &env,
+        limit: Duration::from_secs(2),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is writable for the getter and initialized for the setter.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit), 0);
+        limit.rlim_cur = limit.rlim_max.min(64);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit), 0);
+    }
+    let mut held = Vec::new();
+    loop {
+        match File::open("/dev/null") {
+            Ok(file) => held.push(file),
+            Err(error) => {
+                assert_eq!(error.raw_os_error(), Some(libc::EMFILE));
+                break;
+            }
+        }
+    }
+    assert!(held.len() >= 8);
+    held.truncate(held.len() - 2);
+    let (exit, bytes) = job
+        .captured_with(
+            16,
+            "stand-in output",
+            |reader| {
+                assert_eq!(
+                    File::open("/dev/null").unwrap_err().raw_os_error(),
+                    Some(libc::EMFILE)
+                );
+                drop(held);
+                reader
+            },
+            drop,
+        )
+        .unwrap();
+    assert_eq!(exit.code(), Some(0));
+    assert_eq!(bytes, b"captured");
 }
 
 #[test]
