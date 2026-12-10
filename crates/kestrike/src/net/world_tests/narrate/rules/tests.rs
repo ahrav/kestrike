@@ -506,17 +506,24 @@ fn test_ranges(code: Code<'_>, uncommented: &str) -> Vec<std::ops::RangeInclusiv
 /// Each source path's module, as a `/`-separated path with a trailing
 /// `/`: empty for the crate root, `src/mod.rs` included; a `#[path]` file
 /// under the module its declaration names; else the file's own path, a
-/// `mod.rs` file its directory's. Macro invocations and definitions
-/// contribute opaque token trees to this walk.
+/// `mod.rs` file its directory's. A path-attributed module declaration
+/// inside a macro invocation, a macro definition or an attribute is a
+/// panic: that text can declare the module, and the walk reads module
+/// edges from attached attributes alone.
 fn modules(sources: &[Source]) -> std::collections::HashMap<String, String> {
     let mut declared = std::collections::HashMap::new();
     for source in sources {
         let dir = source.path.rsplit_once('/').map_or("", |(dir, _)| dir);
         let code = source.code();
         let mut consumed = 0;
+        let mut visible = Vec::new();
         for span in declaration_tokens(code) {
             let at = span.start;
-            if at < consumed || &code.text[at..span.end] != "#" {
+            if &code.text[at..span.end] != "#" {
+                continue;
+            }
+            visible.push(at);
+            if at < consumed {
                 continue;
             }
             let Some((after, path)) = path_declaration(code, at) else {
@@ -534,6 +541,16 @@ fn modules(sources: &[Source]) -> std::collections::HashMap<String, String> {
                     .entry(target.clone())
                     .or_insert_with(|| owner.clone());
                 assert_eq!(first, &owner, "{target}: conflicting path module owners");
+            }
+        }
+        for at in code.matches(0..code.text.len(), "#") {
+            if visible.binary_search(&at).is_err()
+                && let Some((_, Some((_, name)))) = path_declaration(code, at)
+            {
+                panic!(
+                    "{}: path attribute for module {name} inside a macro or an attribute",
+                    source.path
+                );
             }
         }
     }
@@ -1029,19 +1046,28 @@ struct Scan {
 
 impl Scan {
     /// The string constant `name` names from `path`: the one `path`
-    /// declares, else the only one any source declares.
+    /// declares, else the only one any source declares. Unless `path`
+    /// declares exactly one, a header of `name` inside a macro invocation,
+    /// a macro definition or an attribute is a failure, whichever source
+    /// holds it: that text can declare the constant the site names.
     fn constant(&mut self, sources: &[Source], path: &str, name: &str, site: &str) {
         let mut found = Vec::new();
+        let mut hidden = false;
         for source in sources {
             let code = source.code();
             if !code.text.contains(name) || !code.text.contains("const") {
                 continue;
             }
-            for at in constant_starts(code) {
+            let visible: Vec<usize> = constant_starts(code).collect();
+            for at in code.matches(0..code.text.len(), "const") {
                 let Some((word, ty)) = code.constant_header(at) else {
                     continue;
                 };
                 if word != name {
+                    continue;
+                }
+                if visible.binary_search(&at).is_err() {
+                    hidden = true;
                     continue;
                 }
                 let literal = code
@@ -1051,6 +1077,12 @@ impl Scan {
             }
         }
         let own: Vec<_> = found.iter().filter(|(own, _)| *own).collect();
+        if hidden && own.len() != 1 {
+            self.failures.push(format!(
+                "{site}: {name} is declared inside a macro or an attribute"
+            ));
+            return;
+        }
         match (own.as_slice(), found.as_slice()) {
             ([(_, literal)], _) | ([], [(_, literal)]) => match literal.map(unescape) {
                 Some(Ok(text)) => {
@@ -2290,10 +2322,6 @@ fn only_attached_path_attributes_supply_module_edges() {
     let child = "pub fn run() { super::send(\"child rule\"); }";
     let owner = "#[allow(dead_code)] #[path = \"child.rs\"] mod real;\nfn send(rule: &str) { Failure::Violation(0, rule); }";
     for other in [
-        "const NOTE: &str = stringify!(#[path = r\"child.rs\"] mod decoy;);",
-        "#[doc = stringify!(#[path = r\"child.rs\"] mod decoy;)] pub fn hold() {}",
-        "macro_rules! note { () => { #[path = r\"child.rs\"] mod decoy; }; }",
-        "note! { #[path = r\"child.rs\"] mod decoy; }",
         "#[cfg(any())] #[path = \"child.rs\"] mod decoy;",
         "#[path = r\"child.rs\"] #[cfg(any())] mod decoy;",
         "#[path = \"child.rs\"] pub fn hold() {} mod decoy;",
@@ -2693,6 +2721,96 @@ fn an_unsupported_alias_typed_constant_shadows_a_remote_literal() {
         scan.failures,
         ["fixture.rs:3: \"RULE_TEXT\": unsupported initializer for RULE_TEXT"]
     );
+}
+
+#[test]
+fn a_constant_header_inside_a_macro_or_an_attribute_blocks_the_remote_fallback() {
+    let sink = "fn caller() { Failure::Violation(0, RULE_TEXT); }";
+    let remote = "const RULE_TEXT: &str = \"remote\";";
+    for hidden in [
+        "wrap! { const RULE_TEXT: &str = \"hidden\"; }",
+        "macro_rules! declare { () => { const RULE_TEXT: &str = \"hidden\"; }; }",
+        "#[doc = stringify!(const RULE_TEXT: &str = \"hidden\";)] fn note() {}",
+    ] {
+        let own = [
+            ("fixture.rs", format!("{hidden}\n{sink}")),
+            ("remote.rs", remote.into()),
+        ];
+        let third = [
+            ("fixture.rs", format!("\n{sink}")),
+            ("remote.rs", remote.into()),
+            ("z.rs", hidden.into()),
+        ];
+        for files in [&own[..], &third[..]] {
+            for reversed in [false, true] {
+                let mut sources: Vec<_> = files
+                    .iter()
+                    .map(|(path, text)| Source::new(path, text.clone()))
+                    .collect();
+                if reversed {
+                    sources.reverse();
+                }
+                let scan = scan(&sources);
+                assert!(scan.rules.is_empty(), "{hidden}: {:?}", scan.rules);
+                assert_eq!(
+                    scan.failures,
+                    [
+                        "fixture.rs:2: \"RULE_TEXT\": RULE_TEXT is declared inside a macro or an attribute"
+                    ],
+                    "{hidden}"
+                );
+            }
+        }
+        let declared = format!("const RULE_TEXT: &str = \"own\";\n{sink}");
+        let scan = scan(&[
+            Source::new("z.rs", hidden.into()),
+            Source::new("fixture.rs", declared),
+        ]);
+        assert_eq!(scan.rules, [String::from("own")].into(), "{hidden}");
+        assert!(scan.failures.is_empty(), "{hidden}: {:?}", scan.failures);
+    }
+}
+
+#[test]
+fn a_path_attribute_inside_a_macro_or_an_attribute_is_diagnosed() {
+    let child = "pub fn run() { super::send(\"child rule\"); }";
+    let send = "fn send(rule: &str) { Failure::Violation(0, rule); }";
+    let message = |sources: &[Source]| {
+        *std::panic::catch_unwind(|| modules(sources))
+            .unwrap_err()
+            .downcast::<String>()
+            .unwrap()
+    };
+    for hidden in [
+        "wrap! { #[path = \"child.rs\"] mod real; }",
+        "macro_rules! declare { () => { #[path = \"child.rs\"] mod real; }; }",
+        "const NOTE: &str = stringify!(#[path = r\"child.rs\"] mod real;);",
+        "#[doc = stringify!(#[path = r\"child.rs\"] mod real;)] pub fn hold() {}",
+    ] {
+        let sources = [
+            Source::new("parent.rs", format!("{hidden}\n{send}")),
+            Source::new("child.rs", child.into()),
+        ];
+        assert_eq!(
+            message(&sources),
+            "parent.rs: path attribute for module real inside a macro or an attribute",
+            "{hidden}"
+        );
+        let owner = format!("#[path = \"child.rs\"] mod real;\n{send}");
+        let mut sources = [
+            Source::new("parent.rs", owner),
+            Source::new("child.rs", child.into()),
+            Source::new("z.rs", hidden.into()),
+        ];
+        for _ in 0..2 {
+            assert_eq!(
+                message(&sources),
+                "z.rs: path attribute for module real inside a macro or an attribute",
+                "{hidden}"
+            );
+            sources.reverse();
+        }
+    }
 }
 
 #[test]
