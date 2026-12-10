@@ -33,13 +33,16 @@ use super::state;
 use super::tools::{Clock, children_awaited, limits_as_errors, sha256_of};
 use super::units::{
     OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
-    ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit, unit_name,
+    digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
+    unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
 use crate::storage::owner_fixture::TestPlatform;
 
 const ORDINAL: &str = "ORDINAL";
+/// The unit variable that carries the SHA-256 of the workload snapshot `start` chose the owner by.
+const CHOSEN: &str = "WORKLOAD_SHA256";
 const PASSED: [&str; 10] = [
     "RUN",
     "CYCLE",
@@ -262,12 +265,35 @@ impl Owner for Binder {
     }
 }
 
-pub(crate) fn unit_env(var: Var<'_>, ordinal: u64) -> Vec<(String, String)> {
+/// `unit_env` is the owner unit's launch data: the starter's variables, the start's ordinal and `workload_sha256`,
+/// the digest of the workload snapshot `start` chose the owner by.
+pub(crate) fn unit_env(var: Var<'_>, ordinal: u64, workload_sha256: &str) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = (PASSED.iter())
         .filter_map(|short| Some((Reader::name(short), Reader(var).set(short).ok()??)))
         .collect();
     env.push((Reader::name(ORDINAL), ordinal.to_string()));
+    env.push((Reader::name(CHOSEN), workload_sha256.to_owned()));
     env
+}
+
+/// `chosen` holds the owner to the workload `start` chose it by: `loaded`, the SHA-256 of the bytes the owner
+/// admitted, equals the digest `start` passed as launch data. The owner calls it ahead of its entry, so a refusal
+/// leaves the device, the owner file and the cycle's records as they stood.
+///
+/// # Errors
+///
+/// `chosen` returns the variable's name where it is unset, is not UTF-8 or is not 64 lowercase hexadecimal digits,
+/// and the name with the reason where it holds another digest than `loaded`.
+pub(crate) fn chosen(var: Var<'_>, ordinal: u64, loaded: &str) -> Result<(), String> {
+    let passed = Reader(var).text(CHOSEN)?;
+    Reader::held(CHOSEN, digest_formed(&passed))?;
+    if passed != loaded {
+        return Err(format!(
+            "{}: the owner of start {ordinal} admitted another workload than start chose it by",
+            Reader::name(CHOSEN)
+        ));
+    }
+    Ok(())
 }
 
 /// `blank` rejects a ledger that already holds acts because each cycle's pattern is written once.
@@ -1304,6 +1330,8 @@ pub(crate) fn owner_by(
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
             super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
             let workload = admitted_workload(&exercise)?;
+            let loaded = sha256_of(&workload);
+            chosen(var, ordinal, &loaded)?;
             let (word, _, mut shape) = exercise.kinded(&workload)?;
             let binder = kind(binder(&exercise.base), Some(&word))?;
             let serial = identity_serial(&exercise.base.state, &exercise.base)?;
@@ -1313,7 +1341,7 @@ pub(crate) fn owner_by(
             let pair = cpus()?;
             startable(&pair)?;
             shape.cpus = Some(pair);
-            Ok((ordinal, shape, (serial, sha256_of(&workload)), binder))
+            Ok((ordinal, shape, (serial, loaded), binder))
         });
         match read {
             Ok((ordinal, shape, (serial, loaded), binder)) => {
@@ -1796,7 +1824,7 @@ pub(crate) fn submitted(
     release: impl FnOnce(u64) -> bool,
 ) -> Result<(), Vec<String>> {
     let dir = base.state.as_path();
-    let mut env = unit_env(var, ordinal);
+    let mut env = unit_env(var, ordinal, workload_sha256);
     env.extend(binder.passed());
     if no_iommu_allowed() {
         env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));

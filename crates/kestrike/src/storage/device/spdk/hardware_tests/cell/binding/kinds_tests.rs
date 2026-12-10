@@ -1046,11 +1046,12 @@ struct Cycle {
     guarded: bool,
 }
 
+/// The temporary candidate stands where the commands admit it as a state path's root with room for the longest
+/// socket of their matrix; else the scratch stands beside the test executable.
 fn private_scratch() -> Scratch {
-    let private =
-        |scratch: &Scratch| super::super::private_state_dir(scratch.path(), euid()).is_ok();
+    use super::super::super::commands_tests::scratch_admitted;
     let scratch = Scratch::new();
-    if private(&scratch) {
+    if scratch_admitted(scratch.path()).is_ok() {
         return scratch;
     }
     let executable = std::env::current_exe().unwrap();
@@ -1078,11 +1079,13 @@ impl Cycle {
             "{word}"
         );
         let path = scratch.path().join("workload.json");
-        std::fs::write(&path, workload).unwrap();
+        std::fs::write(&path, &workload).unwrap();
         let mut vars = variables(&state);
         let named = |short: &str| Reader::name(short);
         vars.insert(named("WORKLOAD"), path.to_str().unwrap().to_owned());
         vars.insert(named("ORDINAL"), "1".to_owned());
+        let chosen = super::super::super::tools::sha256_of(workload.as_bytes());
+        vars.insert(named("WORKLOAD_SHA256"), chosen);
         vars.extend(
             pairs
                 .iter()
