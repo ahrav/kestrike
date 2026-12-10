@@ -3245,8 +3245,8 @@ require:
   lacks. On a host that is not Linux the row prints that this host does not
   run the replay and starts nothing, and the tool run by hand exits 1; neither
   is a replay that passed, so the replay of a tree pushed from such a host
-  runs on a Linux host. A change at or under `chaos/harness`,
-  `chaos/judges`, `chaos/tests` or `chaos/receipts`, in the validator libraries or its tool root, or to
+  runs on a Linux host. A change at or under `chaos/judges`, `chaos/tests` or `chaos/receipts`, in the harness or validator libraries,
+  to the scenario, probe or validator tool root, or to
   `chaos/ledger.json`, `chaos/project.yaml` or `chaos/approval-policy.md`,
   also runs the judges' test, `python3 -I chaos/tests/test_judges.py`, which
   reads each of them;

@@ -461,7 +461,6 @@ fn each_admission_input_runs_its_checks() {
         "scripts/test-registry.json",
         "verification/obligations.json",
         "verification/control-less.json",
-        ".github/workflows/agent-checks.yml",
         "verification/atomics/census.json",
         "quint/session.qnt",
         "verification/intake/dsw-4.json",
@@ -478,6 +477,14 @@ fn each_admission_input_runs_its_checks() {
         let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
         assert_eq!(checks, both, "{path:?}");
     }
+    assert_eq!(
+        selected(
+            &[".github/workflows/agent-checks.yml"],
+            Some(&none),
+            Some(&none)
+        ),
+        [Check::SelectTests, Check::Admit, Check::Contract]
+    );
     for path in [
         "crates/kestrike-tools/src/verify_receipts/catalog.rs",
         "crates/kestrike-tools/src/control_text/walk.rs",
@@ -536,8 +543,6 @@ fn each_admission_input_runs_its_checks() {
         "crates/kestrike-tools/src/control_text/reader.rs",
         "crates/kestrike-tools/src/tools/classify_atomics.rs",
         "crates/kestrike-tools/src/production_text.rs",
-        "crates/kestrike-tools/src/rust_text.rs",
-        "crates/kestrike-tools/src/bounded_start.rs",
         "crates/kestrike-tools/src/tools/bounded_start.rs",
     ] {
         let checks = selected(&[path], Some(&none), Some(&none));
@@ -555,13 +560,36 @@ fn each_admission_input_runs_its_checks() {
         assert_eq!(checks, expected, "{path:?}");
     }
     for path in [
+        "crates/kestrike-tools/src/rust_text.rs",
+        "crates/kestrike-tools/src/bounded_start.rs",
+    ] {
+        let checks = selected(&[path], Some(&none), Some(&none));
+        assert_eq!(
+            checks,
+            [
+                Check::SelectTests,
+                Check::Admit,
+                Check::Links,
+                Check::Contract
+            ],
+            "{path:?}"
+        );
+    }
+    for path in [
         "crates/kestrike-tools/src/classify_atomics_x.rs",
-        "crates/kestrike-tools/src/classes.rs",
         "crates/kestrike-tools/src/bounded_start_tests.rs",
     ] {
         let checks = selected(&[path], Some(&none), Some(&none));
         assert_eq!(checks, [Check::Links], "{path:?}");
     }
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/src/classes.rs"],
+            Some(&none),
+            Some(&none)
+        ),
+        [Check::Links, Check::Contract]
+    );
     let outside = selected(
         &["verification/intake-old/dsw-4.json"],
         Some(&none),
@@ -722,7 +750,7 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     );
     for path in [
         "crates/kestrike-tools/src",
-        "crates/kestrike-tools/src/classes.rs",
+        "crates/kestrike-tools/src/acceptance/mod.rs",
         "crates/kestrike-tools/src/linksx/check.rs",
         "crates/kestrike-tools/src/links_tests.rs.orig",
         "crates/kestrike-tools/src/tools/model_linksx/a.rs",
@@ -735,7 +763,6 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     }
     for path in [
         "crates/kestrike-tools/srcx/classes.rs",
-        "crates/kestrike-tools/Cargo.toml",
         "crates/kestrike-tools/tests/model_links.rs",
         "crates/kestrike-tools/tests/linksx/a.rs",
         "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
@@ -744,6 +771,22 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     ] {
         assert_eq!(selected(&[path], Some(&none), Some(&links)), [], "{path}");
     }
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/src/classes.rs"],
+            Some(&none),
+            Some(&links)
+        ),
+        [Check::Links, Check::Contract]
+    );
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/Cargo.toml"],
+            Some(&none),
+            Some(&links)
+        ),
+        [Check::Contract]
+    );
 }
 
 /// A change at or under either directory of the start helper selects the links cases at any tip and

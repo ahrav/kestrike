@@ -2,11 +2,13 @@
 //! [`checks_for`] names rows of [`ORDER`] and no command's words, so a check that changes its command
 //! changes its row and the path lists that name its script.
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use crate::classes::{WORD, compiled};
+use crate::judges;
 
 use super::Members;
 
@@ -355,7 +357,7 @@ const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 
 /// The directories whose change, at or under them, selects the judges' test.
 const JUDGES_DIRS: [&str; 6] = [
-    "chaos/harness/",
+    "crates/kestrike-tools/src/chaos_harness/",
     "chaos/judges/",
     "chaos/tests/",
     "crates/kestrike-tools/src/chaos_contract/",
@@ -364,11 +366,13 @@ const JUDGES_DIRS: [&str; 6] = [
 ];
 
 const VALIDATOR: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
-const JUDGES_FILES: [&str; 4] = [
+const JUDGES_FILES: [&str; 6] = [
     CONTRACT,
     "chaos/project.yaml",
     "chaos/approval-policy.md",
     VALIDATOR,
+    "crates/kestrike-tools/src/tools/chaos_run_scenario.rs",
+    "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
 ];
 
 /// The Rust sources that the judges' test reads, which select it only at a tip that holds it.
@@ -560,6 +564,29 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
         .any(|path| path.as_ref() == "chaos" || path.as_ref().starts_with("chaos/"))
 }
 
+/// The validator and harness share these library sources.
+const CHAOS_LIBRARIES: [&str; 3] = [
+    "crates/kestrike-tools/src/chaos_contract/",
+    "crates/kestrike-tools/src/chaos_harness/",
+    "crates/kestrike-tools/src/chaos_judges/",
+];
+
+pub(super) fn contract_change<S: AsRef<str>>(paths: &[S]) -> bool {
+    chaos_change(paths)
+        || paths.iter().any(|path| {
+            at_or_under(&CHAOS_LIBRARIES, path.as_ref()) || CHAOS_HASHED.contains(path.as_ref())
+        })
+}
+
+/// The harness digest covers its shared source and build inputs.
+static CHAOS_HASHED: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    judges::files("chaos_harness")
+        .expect("the build hashes the harness")
+        .iter()
+        .map(|file| judges::below_top(file))
+        .collect()
+});
+
 /// Whether the tip holds the script of a check that a change to one of its inputs runs only where it is
 /// held. [`super::Plan`] reads each field from the tip, and a field may be
 /// `false` wherever none of its check's inputs changed, since the selection then asks nothing of it.
@@ -636,19 +663,8 @@ pub fn checks_for<S: AsRef<str>>(
     if any(&links_own) {
         checks.push(Check::LinksSelfTest);
     }
-    let chaos = chaos_change(paths);
-    if chaos
-        || any(&|path| {
-            path == VALIDATOR
-                || at_or_under(
-                    &[
-                        "crates/kestrike-tools/src/chaos_contract/",
-                        "crates/kestrike-tools/src/chaos_judges/",
-                    ],
-                    path,
-                )
-        })
-    {
+    let chaos = contract_change(paths);
+    if chaos {
         checks.push(Check::Contract);
     }
     if held.replay && chaos {

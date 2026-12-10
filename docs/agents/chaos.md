@@ -42,9 +42,9 @@ A chaos point is an existing `chaos!` point of `crates/kestrike/src/sim/chaos.rs
 | What ships without asking and what stops for the owner | `chaos/approval-policy.md` |
 | The fences, invariants, scenarios and excluded properties, edited by hand | `chaos/ledger.json` |
 | The contract validator, the tool `chaos-validate-contract` | `crates/kestrike-tools/src/chaos_contract/` |
-| The probe of each credential fence | `chaos/harness/reach.py` |
+| The probe of each credential fence | `crates/kestrike-tools/src/tools/chaos_reach_probe.rs` |
 | One probe receipt for each fence | `chaos/receipts/fences/` |
-| The scenario harness: one run of a scenario row, its evidence and its judges | `chaos/harness/run_scenario.py` |
+| The scenario harness: one run of a scenario row, its evidence and its judges | `crates/kestrike-tools/src/tools/chaos_run_scenario.rs` |
 | The core judges, validity and invariant, and the module a later judge family loads | `chaos/judges/core/` |
 | The reach judges of the scenario `ks-reach-required-events`, validity and invariant, and the module both load | `chaos/judges/reach/` |
 | The judge tests, the test's own ledger, and the recorded runs with their receipts | `chaos/tests/`, described in [its README](../../chaos/tests/README.md) |
@@ -90,33 +90,29 @@ A fence probe runs with the installed skill's probe script, probe_fence.py, as
 the identity the campaign runs as, and writes the fence's receipt. The script starts
 the row's `probe.identity` and `probe.command` as written, with the campaign's
 credentials, and removes the earlier receipt first. For the four credential fences
-of the contract's base both strings start `python3 -I chaos/harness/reach.py` from the working tree. With
-`-I`, that script's own imports come from the interpreter's installation: a file
-beside the script, the user's site directory and the `PYTHON*` variables have no
-effect on them. The commands the script starts, `id`, `aws` and `gh`, inherit the
-environment, which `trusted_base` lists.
+of the contract's base both strings start `bash scripts/tool.sh chaos-reach-probe` from the
+working tree, which builds the probe from the checkout's sources. The commands the probe
+starts, `id`, `aws` and `gh`, inherit the environment, which `trusted_base` lists.
 
 The fifth fence, `ks-run-keeps-earlier-runs`, is a boundary of the harness. It is
 probed by the harness's dry-run form on an existing run id,
-`python3 chaos/harness/run_scenario.py ks-upload-no-fault fences --dry-run`, with its
-identity read without `-I` as `python3 chaos/harness/reach.py identity`. Both start without `-I`, so
-the files beside the two scripts, the user's site directory and the `PYTHON*`
-variables reach their imports. Probe this fence from a shell that sets no `PYTHON*`
-variable, with `chaos/harness/` holding its tracked files alone.
+`bash scripts/tool.sh chaos-run-scenario ks-upload-no-fault fences --dry-run`, with its
+identity read as `bash scripts/tool.sh chaos-reach-probe identity`.
 
 Run the probe script only when both of these hold:
 
 - both strings equal the row at the pull request's base, or at the freeze once one
-  exists, and either start with `python3 -I chaos/harness/reach.py` or are the two
+  exists, and either start with `bash scripts/tool.sh chaos-reach-probe` or are the two
   strings of `ks-run-keeps-earlier-runs` given above;
-- every tracked file under `chaos/harness/` equals that base or freeze, which this
-  command shows by exit 0, with the commit as `<base>`:
+- every tracked file the probe's launcher builds or runs equals that base or freeze, which
+  this command shows by exit 0, with the commit as `<base>`, and no untracked file stands
+  among them:
 
 ```sh
-git diff --quiet <base> -- chaos/harness/
+git diff --quiet <base> -- scripts/tool.sh Cargo.toml Cargo.lock .cargo crates/kestrike-tools .github/workflows
 ```
 
-A new or changed probe string, and a new or changed file under `chaos/harness/`, wait
+A new or changed probe string, and a new or changed file among those paths, wait
 for review of that exact revision before the probe script runs; the reviewed commit
 then serves as `<base>`. This rule binds an operator, and a deliberate edit by the
 same identity stays the reach that `trusted_base` lists:
@@ -127,9 +123,12 @@ python3 <skill-dir>/scripts/probe_fence.py chaos/ledger.json <fence-id>
 
 Exit 0 means refused with the expected text, and only then does the fence stand.
 On any other exit, stop that step and ask the workstream's lead. A receipt records
-no digest of `chaos/harness/reach.py`, so a change to that file or to a fence row is
-reviewed first. Then every fence's probe runs again at the reviewed commit, and the
-new receipts land in a commit that leaves `chaos/harness/` and the probe strings as
+no digest of the probe's sources: `scripts/tool.sh` builds the whole tools crate,
+`crates/kestrike-tools/`, with the workspace's `Cargo.toml`, `Cargo.lock` and `.cargo/`,
+and runs the probe from that build, so a change to any of those files or to a fence row is
+reviewed first. Then every fence's probe runs
+again at the reviewed commit, and the new receipts land in a commit that leaves
+`crates/kestrike-tools/src/chaos_harness/` and the probe strings as
 reviewed. Between the two commits the validator also reports `stale-probe` for each
 fence whose strings changed.
 
@@ -164,8 +163,8 @@ after its run. Restore what changed, or retire the old run with the owner and ma
 runs and receipts, then render again. An edit under `frozen_paths` waits for the owner
 first, as `chaos/approval-policy.md` says.
 
-The receipt of a run records the SHA-256 of each file under `chaos/harness/`, of each
-judge file and of each ledger row it names. Before you make a run whose receipt is to
+A new run records the harness build digest under `chaos-run-scenario`. Its receipts bind that digest,
+the SHA-256 of each file in the Python judge's family and shared core, and each ledger row's digest. Before you make a run whose receipt is to
 merge, merge the destination branch into the branch that makes the run, so that a
 later merge changes none of them. The check is the second command above at the merged
 tip: it prints nothing.
@@ -236,7 +235,7 @@ echo '+cpu +memory +pids' > "$D/cgroup.subtree_control"
 mkdir -p "$D/campaign"
 export CAMPAIGN_CGROUP_ROOT="$D/campaign"
 cd <checkout>
-exec python3 chaos/harness/run_scenario.py "$@" \
+exec bash scripts/tool.sh chaos-run-scenario "$@" \
   --archive <archive> --campaign <campaign binary> --roots <roots directory>
 ```
 
@@ -266,11 +265,10 @@ or the workstream's lead. Otherwise record again the probe of each fence that me
 conditions of "Validate the contract", with the probe command there, since the probe
 replaces the fence's receipt. While their strings equal the row at the base or the freeze,
 all five fences meet the first condition: the four credential fences, whose probe strings
-start `python3 -I chaos/harness/reach.py`, and the harness fence
+start `bash scripts/tool.sh chaos-reach-probe`, and the harness fence
 `ks-run-keeps-earlier-runs` with its two strings. Probe the harness fence as "Validate
-the contract" says, from a shell that sets no `PYTHON*` variable, with `chaos/harness/`
-holding its tracked files alone; its probe is the harness's dry run on an existing run
-id, which starts no sweep. Start no run until each of those probes exits 0 and the
+the contract" says; its probe is the harness's dry run on an existing run id, which
+starts no sweep. Start no run until each of those probes exits 0 and the
 contract check, run again, reports no finding on a fence. Commit the new fence receipts
 before the session's first run, so
 the history of `chaos/receipts/fences/` keeps each session's refusals and their times

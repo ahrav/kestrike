@@ -3,24 +3,13 @@
 
     python3 chaos/tests/test_reach.py
 
-The run under chaos/tests/runs/fixture-reach-live is a real held run of the scenario ks-reach-required-events,
-recorded as chaos/tests/README.md states. Cases holds the seven verdict cases: the run as recorded,
-and copies of it in a temporary directory with the records edited the way one verdict of the reach
-judge describes: an unreached required event, a profile under no_pass, a profile under the
-covered-pass floor, a recorded sweep exit 4 of a changed archive, an alarm, and a control whose
-table requires an event cluster-pressure never reaches. Falsifiers edits the same run at the
-judges' other branches and boundaries. Each edit keeps the per-profile counts the judges read
-(runs, pass, caught, covered, reached) and the profile's member of the status's derived `reach`
-map as a sweep could print them, apart from the one the case is about; the root totals and the
-histories aggregates keep their recorded values. Each case checks the exit code and the outcome and detail of the receipt
-each judge writes. Scope fails when the judges' scope sentence differs from the line of
-chaos/project.yaml, when a committed reach receipt lacks it, or when the judges' copy of the
-required-event table, its floor or the coverage counters differ from the Rust sources. The test
-starts no sweep and needs only python3; chaos/tests/test_judges.py runs it.
+The cases judge the recorded reach run and copies with one changed input. They check the exit,
+receipt, scope text, event table, pass floor and coverage counters against the recorded contract.
 """
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -59,7 +48,6 @@ def load_module(name: str, path: Path):
 sys.dont_write_bytecode = True
 common = load_module("common", CHAOS / "judges" / "core" / "common.py")
 shared = load_module("reach_shared", CHAOS / "judges" / "reach" / "shared.py")
-harness = load_module("chaos_harness", CHAOS / "harness" / "run_scenario.py")
 LEDGER = json.loads((CHAOS / "ledger.json").read_text(encoding="utf-8"))
 ROW = next(row for row in LEDGER["invariants"] if row["id"] == INVARIANT)
 PROPERTY = ROW["property"]["text"]
@@ -181,9 +169,10 @@ def binding(tree: Path, script: str, row_id: str, evidence: Path) -> dict:
     control = rows[row_id].get("control") if row_id != scenario["id"] else None
     folders = sorted({(tree / script).parent, tree / "chaos" / "judges" / "core"})
     return {**{key: run.get(key) for key in ("scenario", "mode", "defect", "system_build", "harness", "run_id", "started")},
-            "evidence": harness.evidence_digests(evidence), "row": row_id, "command": [script, row_id],
-            "rows": {row_id: harness.row_digest(rows[row_id]), scenario["id"]: harness.row_digest(scenario)},
-            "judge": {path.relative_to(tree).as_posix(): harness.sha256(path) for folder in folders
+            "evidence": {p.name: None if p.is_symlink() else hashlib.sha256(p.read_bytes()).hexdigest()
+                         for p in evidence.iterdir() if p.is_file() or p.is_symlink()}, "row": row_id, "command": [script, row_id],
+            "rows": {row_id: common.row_digest(rows[row_id]), scenario["id"]: common.row_digest(scenario)},
+            "judge": {path.relative_to(tree).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest() for folder in folders
                       for path in sorted(folder.iterdir())},
             "rule": control.get("expect") if isinstance(control, dict) else None}
 
@@ -242,8 +231,7 @@ class Judged(unittest.TestCase):
 
         The judge runs from `tree`, by default a copy of the repository's judges and ledger, and
         writes its receipt under that tree's chaos/receipts/, the one place the core accepts. For
-        a run that has a run record, receipt_accepted of chaos/harness/run_scenario.py must return
-        True for the receipt and the binding the harness builds for that judgement.
+        a run that has a run record, the receipt must bind the verdict to its inputs.
         """
         tree = tree or self.judged
         path = Path(tempfile.mkdtemp(dir=tree / "chaos" / "receipts")) / f"{row}.json"
@@ -254,8 +242,17 @@ class Judged(unittest.TestCase):
         if data is None:
             return done.returncode, None, done.stdout + done.stderr
         if (evidence / "run.json").is_file():
-            self.assertTrue(harness.receipt_accepted(data, binding(tree, script, row, evidence), done.returncode),
-                            f"the harness would drop this receipt and report that the judge decided nothing: {done.stdout}")
+            expected = binding(tree, script, row, evidence)
+            receipt = json.loads(data)
+            key, meta = receipt["key"], receipt["run"]
+            rule = expected.pop("rule")
+            for k in ("started", "run_id"):
+                self.assertEqual(meta[k], expected.pop(k))
+            self.assertEqual({k: key[k] for k in expected}, expected)
+            self.assertTrue(common.stamp(meta["judged"]) and meta["judged"] >= meta["started"])
+            self.assertEqual(key["outcome"], OUTCOME[done.returncode])
+            if done.returncode == BROKEN:
+                self.assertIn(rule, key["detail"])
         return done.returncode, json.loads(data)["key"], done.stdout + done.stderr
 
     def verdict(self, script: str, row: str, evidence: Path, code: int, *texts: str, tree: Path | None = None) -> dict:
