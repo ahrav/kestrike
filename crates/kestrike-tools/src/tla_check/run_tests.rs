@@ -873,6 +873,51 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
 }
 
 #[test]
+fn java_launch_pins_the_child_and_supervision_reaps_its_exit_status() {
+    let scratch = Scratch::new("tlc-pinned-java");
+    let env = java(&scratch.0, "#!/bin/sh\nexit 7\n");
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(5),
+        interrupt: None,
+        expiry: "TLC deadline",
+    };
+    let mut witness = None;
+    let launched = job
+        .spawn_with(
+            || Ok(Stdio::null()),
+            |id| {
+                let descriptor = process::pidfd(id)?;
+                witness = Some(descriptor.try_clone()?);
+                Ok(descriptor)
+            },
+        )
+        .unwrap();
+    assert_eq!(job.supervise(launched, None).unwrap().code(), Some(7));
+    let descriptor = witness.expect("launch passed the child to the descriptor opener");
+    assert!(matches!(
+        process::answered(
+            libc::P_PIDFD,
+            descriptor.as_raw_fd() as libc::id_t,
+            libc::WNOHANG
+        ),
+        Ok(process::Held::Gone)
+    ));
+    let ended = job.supervise(
+        LaunchedJava {
+            descriptor,
+            started: Instant::now(),
+        },
+        None,
+    );
+    assert!(
+        matches!(ended, Err(RunFailure::Io(error)) if error.raw_os_error() == Some(libc::ECHILD))
+    );
+}
+
+#[test]
 fn a_traced_tlc_stop_is_not_a_terminal_status() {
     use std::os::unix::process::CommandExt;
 
@@ -880,7 +925,11 @@ fn a_traced_tlc_stop_is_not_a_terminal_status() {
     command.arg("30").env_clear();
     // SAFETY: try_trace_me must use only async-signal-safe operations between fork and exec, including on error paths.
     unsafe { command.pre_exec(crate::restart::try_trace_me) };
-    let mut child = command.spawn().unwrap();
+    #[expect(
+        clippy::zombie_processes,
+        reason = "the supervisor reaps through its process descriptor"
+    )]
+    let child = command.spawn().unwrap();
     let pin = crate::process_support::Pinned::child(&child);
     let pid = pin.pid;
     let id = child.id();
@@ -912,7 +961,13 @@ fn a_traced_tlc_stop_is_not_a_terminal_status() {
         interrupt: None,
         expiry: "TLC deadline",
     };
-    let result = job.supervise(&mut child, None, Instant::now());
+    let result = job.supervise(
+        LaunchedJava {
+            descriptor: process::pidfd(id).unwrap(),
+            started: Instant::now(),
+        },
+        None,
+    );
     let reaped = pin.reaped();
     if !reaped {
         pin.signal(libc::SIGKILL).unwrap();
