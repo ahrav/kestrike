@@ -2746,15 +2746,15 @@ fn a_start_owns_no_descriptor_that_an_answer_wrote_with_the_childs_thread_id() {
 
 /// The filter ends the process at each signal call that takes a process or
 /// thread ID, at `pidfd_open`, at `wait4` and at a `waitid` that names its
-/// process by anything but a descriptor. Behind it a kill, a deadline and
-/// a drop each send one `SIGKILL` and reap their child, so each signal and
-/// each wait goes through the child's process descriptor.
+/// process by anything but a descriptor. Behind it a started child is
+/// credited, and of three more a kill, a deadline and a drop each send one
+/// `SIGKILL` and reap their child, so each start, each signal and each
+/// wait goes through the child's process descriptor. A wait through a copy
+/// of each descriptor then finds no child.
 #[test]
 fn a_supervisor_signals_and_reaps_its_child_by_no_process_id() {
     let id = "child::tests::a_supervisor_signals_and_reaps_its_child_by_no_process_id";
     run(id, DEADLINE, || {
-        let [killed, stalled, dropped] = [(); 3].map(|()| control("stall"));
-        let running = [killed.id(), stalled.id(), dropped.id()];
         answered(
             &[
                 libc::SYS_kill,
@@ -2773,6 +2773,15 @@ fn a_supervisor_signals_and_reaps_its_child_by_no_process_id() {
             libc::P_PIDFD,
             libc::SECCOMP_RET_KILL_PROCESS,
         );
+        let outcome = control("pass").finish(Instant::now() + DEADLINE);
+        assert!(credited(CONTROL, &outcome), "{outcome:?}");
+        let [killed, stalled, dropped] = [(); 3].map(|()| control("stall"));
+        let running = [killed.id(), stalled.id(), dropped.id()];
+        let kept = [&killed, &stalled, &dropped].map(|child| {
+            descriptor(child)
+                .try_clone()
+                .expect("premise: the case copies a supervisor's descriptor")
+        });
 
         let sent = signals_sent();
         let outcome = killed.kill();
@@ -2790,9 +2799,10 @@ fn a_supervisor_signals_and_reaps_its_child_by_no_process_id() {
         assert!(matches!(outcome, Outcome::Stalled { .. }), "{outcome:?}");
         drop(dropped);
         assert_eq!(signals_sent() - sent, 3);
+        let reaped = kept.map(|kept| waits(kept.as_raw_fd()).map_err(|error| error.raw_os_error()));
         assert_eq!(
-            running.map(state_of),
-            [None; 3],
+            reaped,
+            [Err(Some(libc::ECHILD)); 3],
             "a child of {running:?} stays unreaped behind its supervisor's end"
         );
     });
