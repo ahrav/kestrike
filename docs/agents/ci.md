@@ -3174,7 +3174,15 @@ require:
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`), the contract check
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
-  then, for a chaos tree change at a tip that holds `chaos/ledger.json`, the receipt replay
+  which builds the validator at the tip. Shared inputs are the tools crate's sources and
+  build inputs from the build inventory, including the launcher, manifests, lockfile,
+  Cargo configuration, toolchain file and workflow pin, the checked claim `chaos/READINESS.md`, and
+  every path covered by `frozen_paths` in the pushed tip's `chaos/project.yaml`. A change
+  to any shared input selects the contract check where the tip holds the ledger and the
+  judges' test where it holds the self-test. A tip with neither ledger nor project
+  uses the pre-contract triggers. An unreadable project or malformed frozen list,
+  or a ledger with no project, stops the plan with a nonzero exit.
+  For a chaos tree change at a tip that holds `chaos/ledger.json`, the separate receipt replay
   `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence and fails a receipt
   that differs from the one the judge writes, in the verdict or in any other
@@ -3249,8 +3257,7 @@ require:
   runs on a Linux host. A change at or under `chaos/harness`,
   `chaos/judges`, `chaos/tests` or `chaos/receipts`, in the validator libraries or its tool root, or to
   `chaos/ledger.json`, `chaos/project.yaml` or `chaos/approval-policy.md`,
-  also runs the judges' test, `python3 -I chaos/tests/test_judges.py`, which
-  reads each of them;
+  also runs the judges' test, `python3 -I chaos/tests/test_judges.py`;
 - the judges' test, at a tip that holds it, for a change to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
   `crates/campaign-supervisor/src/campaign/seeds/required.rs`,
