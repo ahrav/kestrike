@@ -331,11 +331,8 @@ impl Drop for Substituted<'_> {
 fn a_build_scratch_whose_name_holds_another_directory_empties_the_directory_it_holds_and_leaves_the_name()
  {
     for holding in [false, true] {
-        let (scratch, aside, other) = (
-            BuildScratch::new(),
-            BuildScratch::new(),
-            BuildScratch::new(),
-        );
+        let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+        let scratch = BuildScratch::made(aside.path(), "cell-store");
         let root = scratch.path().to_owned();
         std::fs::create_dir(root.join("below")).unwrap();
         put(&root.join("below/made"), b"made").unwrap();
@@ -384,7 +381,7 @@ fn a_link_planted_at_state_is_refused_and_its_target_receives_no_byte() {
     assert_eq!(entries.ok(), Some(0), "the link's target");
 }
 
-/// The child runs this test alone, so the descriptor table the thread copies and the table `dup3` changes belong to this test's process.
+/// Running this test alone in the child isolates its descriptor allocations from other tests.
 #[test]
 fn a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child() {
     crate::exact_child::run(
@@ -416,12 +413,15 @@ fn written_on_each_side_of_a_split_descriptor_table() {
     let split = split.unwrap();
     let number = split.file_name().and_then(|number| number.to_str());
     let number: libc::c_int = number.unwrap().parse().unwrap();
-    // SAFETY: `dup3` takes its descriptors and its flag by value. The thread's table held `number`, and this function owns the descriptor `dup3` places at that number of the leader's table.
-    let leader = unsafe { libc::dup3(other.root.as_raw_fd(), number, libc::O_CLOEXEC) };
-    assert_eq!(leader, number);
-    // SAFETY: `dup3` returned `number`, an open descriptor of the leader's table, and `_leader` is the one owner of that descriptor.
-    let _leader = unsafe { std::fs::File::from_raw_fd(leader) };
-    assert_ne!(written("leader"), Ok(split), "the leader's own descriptor");
+    // SAFETY: `fcntl` takes the descriptor, command, and `number` by value. On success, `F_DUPFD_CLOEXEC` allocates the lowest free descriptor at or above `number` in the leader's table.
+    let placed = unsafe { libc::fcntl(other.root.as_raw_fd(), libc::F_DUPFD_CLOEXEC, number) };
+    assert!(placed >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `placed` is the open descriptor `fcntl` allocated, and `_leader` is the one owner of that descriptor.
+    let _leader = unsafe { std::fs::File::from_raw_fd(placed) };
+    let free = "premise: the split writer's number is free in the leader's table";
+    assert_eq!(placed, number, "{free}");
+    let leader = written("leader").unwrap();
+    assert_ne!(leader, split, "the leader's own descriptor");
     assert_eq!(listed(&state), ["leader", "split"], "the state child");
     drop(scratch);
     let named = std::fs::metadata(format!("/proc/self/fd/{number}"));
