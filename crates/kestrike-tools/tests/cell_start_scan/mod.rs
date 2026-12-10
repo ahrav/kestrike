@@ -115,7 +115,25 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 struct Through {
     function: String,
     quiet: bool,
+    blocks: usize,
     paths: Vec<String>,
+}
+
+fn tree(used: &syn::UseTree) -> String {
+    match used {
+        syn::UseTree::Path(path) => format!("{}::{}", path.ident, tree(&path.tree)),
+        syn::UseTree::Name(leaf) => leaf.ident.to_string(),
+        syn::UseTree::Rename(leaf) => format!("{} as {}", leaf.ident, leaf.rename),
+        syn::UseTree::Glob(_) => "*".to_owned(),
+        syn::UseTree::Group(group) => {
+            let items: Vec<String> = group.items.iter().map(tree).collect();
+            format!("{{{}}}", items.join(", "))
+        }
+    }
+}
+
+fn through(word: &str) -> bool {
+    matches!(word, "child" | "kept_threads")
 }
 
 impl<'ast> Visit<'ast> for Through {
@@ -127,6 +145,37 @@ impl<'ast> Visit<'ast> for Through {
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
         self.function = item.sig.ident.to_string();
         visit::visit_impl_item_fn(self, item);
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.blocks += 1;
+        visit::visit_block(self, block);
+        self.blocks -= 1;
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let used = tree(&item.tree);
+        let word = |sign: char| !(sign.is_alphanumeric() || sign == '_');
+        if used.split(word).any(through) {
+            let function = format!("{} ", self.function);
+            let place = if self.blocks > 0 { &function } else { "" };
+            let public = matches!(item.vis, syn::Visibility::Inherited);
+            let public = if public { "" } else { "pub " };
+            let rooted = item.leading_colon.as_ref().map_or("", |_| "::");
+            let used = format!("{place}{public}use {rooted}{used}");
+            self.paths.push(used);
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        let mut found = Vec::new();
+        scan::idents(mac.tokens.clone(), &mut found);
+        let named = found.iter().map(|ident| ident.to_string());
+        let named = named.filter(|named| through(named));
+        let function = &self.function;
+        self.paths
+            .extend(named.map(|named| format!("{function} macro {named}")));
+        visit::visit_macro(self, mac);
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
@@ -152,30 +201,43 @@ impl<'ast> Visit<'ast> for Through {
     }
 }
 
+fn read(text: &str) -> Vec<String> {
+    let starts = scan::starts(text).unwrap_or_else(|error| panic!("{error}"));
+    let starts = starts
+        .iter()
+        .map(|start| format!("{} {} {:?}", start.function, start.token, start.credit));
+    let mut through = Through::default();
+    through.visit_file(&syn::parse_file(text).unwrap_or_else(|error| panic!("{error}")));
+    starts.chain(through.paths).collect()
+}
+
 /// The directory scan credits the spawner by path, so this test checks `exact_child.rs` directly.
 #[test]
 fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_guard() {
     let spawner = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/exact_child.rs");
     let text = fs::read_to_string(&spawner).unwrap_or_else(|error| panic!("{error}"));
-    let read = scan::starts(&text).unwrap_or_else(|error| panic!("{error}"));
-    let starts: Vec<String> = read
-        .iter()
-        .map(|start| format!("{} {} {:?}", start.function, start.token, start.credit))
-        .collect();
     let expected = [
         " kept_threads None",
         " kept_threads None",
         "quiet .spawn() Some(Guard(\"quiet\"))",
-    ];
-    assert_eq!(starts, expected);
-    let mut through = Through::default();
-    through.visit_file(&syn::parse_file(&text).unwrap_or_else(|error| panic!("{error}")));
-    let expected = [
+        "use kept_threads::child",
+        "pub use kept_threads::child::{DRAINS, Outcome, credited, entered, is_child, report, signals_sent}",
         "run child::run_through quiet",
         "spawn child::ExactChild::spawn_through quiet",
         "spawn_under child::ExactChild::spawn_under_through quiet",
     ];
-    assert_eq!(through.paths, expected);
+    assert_eq!(read(&text), expected);
+    assert_eq!(read(rows::SPAWNER), expected);
+    let mut failed = Vec::new();
+    for (held, planted, gained) in rows::SPAWNER_PLANTS {
+        let planted = rows::SPAWNER.replacen(held, planted, 1);
+        let mut added = read(&planted);
+        added.retain(|line| !expected.contains(&line.as_str()));
+        if planted == rows::SPAWNER || added != [gained] {
+            failed.push(format!("the plant of {gained}: read {added:?}"));
+        }
+    }
+    assert_eq!(failed, Vec::<String>::new());
 }
 
 type Plant = fn(&Path) -> std::io::Result<String>;
@@ -280,27 +342,11 @@ pub fn planted_trees() -> Vec<String> {
         };
         let read = scanned(&case).err();
         fs::set_permissions(case.join("shut"), fs::Permissions::from_mode(0o700)).ok();
-        match probe {
-            Some(Ok(())) => {
-                eprintln!("the {named} row did not run: this process reads its fixture");
-                continue;
-            }
-            Some(Err(error)) if error.kind() != ErrorKind::PermissionDenied => {
-                failed.push(format!("refused entry {named}: the probe read {error}"));
-                continue;
-            }
-            _ => {}
-        }
-        let refused = |error: &String| {
-            expected
-                .as_ref()
-                .is_ok_and(|start| error.starts_with(start))
-        };
-        if !read.as_ref().is_some_and(refused) {
-            failed.push(format!(
-                "refused entry {named}: read {read:?}, expected {expected:?}"
-            ));
-        }
+        failed.extend(judged(named, &expected, probe, read.as_ref()));
+    }
+    let unmade = Err(std::io::Error::other("planted"));
+    if judged("sealed", &unmade, Some(Ok(())), None).is_none() {
+        failed.push("a row whose plant failed has no failure".to_owned());
     }
     failed.extend(verdict_tree(&top.join("verdict")));
     failed.extend(limit_tree(&top.join("limit")));
@@ -308,6 +354,30 @@ pub fn planted_trees() -> Vec<String> {
         failed.push(format!("{}: {error}", top.display()));
     }
     failed
+}
+
+fn judged(
+    named: &str,
+    expected: &std::io::Result<String>,
+    probe: Option<std::io::Result<()>>,
+    read: Option<&String>,
+) -> Option<String> {
+    let expected = match expected {
+        Ok(expected) => expected,
+        Err(error) => return Some(format!("refused entry {named}: the plant failed: {error}")),
+    };
+    match probe {
+        Some(Ok(())) => {
+            eprintln!("the {named} row did not run: this process reads its fixture");
+            return None;
+        }
+        Some(Err(error)) if error.kind() != ErrorKind::PermissionDenied => {
+            return Some(format!("refused entry {named}: the probe read {error}"));
+        }
+        _ => {}
+    }
+    let refused = read.is_some_and(|error| error.starts_with(expected));
+    (!refused).then(|| format!("refused entry {named}: read {read:?}, expected {expected:?}"))
 }
 
 /// The scan's size limit is inclusive: a source of exactly [`LIMIT`] bytes yields its guarded start.

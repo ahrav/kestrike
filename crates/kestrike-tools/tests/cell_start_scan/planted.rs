@@ -376,6 +376,7 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
                 (19, ".status()", false),
                 (24, ".status()", false),
                 (29, ".status()", false),
+                (33, "ext", false),
                 (34, ".status()", false),
                 (39, ".status()", false),
                 (44, ".status()", true),

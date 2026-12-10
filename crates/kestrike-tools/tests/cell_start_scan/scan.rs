@@ -72,7 +72,11 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
     Ok(scan.found.into_values().collect())
 }
 
-type Guards = Vec<(String, bool)>;
+/// Each guard holds its name, whether it credits a start and whether its function still holds it.
+/// Naming a guard ends its credit. A hold ends at the guard's scope or at its drop: a statement
+/// `PATH(NAME)` of the guard's own block with `PATH` ending in `drop`. A `let` of the guard's own
+/// block that binds its name again clears the name, so the hold lasts to the scope's end.
+type Guards = Vec<(String, bool, bool)>;
 fn at(ident: &Ident) -> LineColumn {
     ident.span().start()
 }
@@ -81,7 +85,7 @@ fn name(ident: &Ident) -> String {
     ident.unraw().to_string().replace('\u{212A}', "K")
 }
 
-fn idents(tokens: TokenStream, found: &mut Vec<Ident>) {
+pub fn idents(tokens: TokenStream, found: &mut Vec<Ident>) {
     for tree in tokens {
         match tree {
             TokenTree::Ident(ident) => found.push(ident),
@@ -213,6 +217,20 @@ fn guard(local: &Local) -> Option<String> {
     (plain && unmarked && ascii && helper(&init.expr, &[HELPER], false)).then(|| name(&bound.ident))
 }
 
+fn dropped(stmt: &Stmt) -> Option<String> {
+    let Stmt::Expr(Expr::Call(call), _) = stmt else {
+        return None;
+    };
+    let (Expr::Path(called), Some(Expr::Path(dropped))) = (&*call.func, call.args.first()) else {
+        return None;
+    };
+    let whole = call.args.len() == 1 && call.attrs.is_empty() && dropped.attrs.is_empty();
+    let named = dropped.path.get_ident().filter(|_| dropped.qself.is_none());
+    named
+        .filter(|_| whole && ends(called, &["drop"], false))
+        .map(name)
+}
+
 #[derive(Default)]
 struct Names(Vec<Ident>);
 
@@ -241,6 +259,9 @@ struct Scan {
     globbed: bool,
     /// The opening position of each [`attributed`] group.
     attributed: Vec<LineColumn>,
+    /// Inside an `extern` block, the visitor treats the identifier after `fn` as a name token when
+    /// `shape` returns `None`.
+    foreign: bool,
 }
 
 impl Scan {
@@ -292,7 +313,7 @@ impl Scan {
     fn record(&mut self, ident: &Ident, token: String, creditable: bool) {
         let body = self.bodies.last();
         let open = body.filter(|(_, _, hushed)| !hushed);
-        let live = open.and_then(|(_, guards, _)| guards.iter().rev().find(|(_, alive)| *alive));
+        let live = open.and_then(|(_, guards, _)| guards.iter().rev().find(|guard| guard.1));
         let guard = live.filter(|_| creditable && !listed(FORKS, &token));
         let guard = guard.map(|guard| Credit::Guard(guard.0.clone()));
         self.credit(ident, token, guard);
@@ -360,7 +381,7 @@ impl<'ast> Visit<'ast> for Scan {
             names.visit_stmt(stmt);
             let outer = self.bodies.last_mut().map(|(_, guards, hushed)| {
                 let outer = *hushed;
-                for (guard, alive) in guards {
+                for (guard, alive, _) in guards {
                     let named = *alive && names.0.iter().any(|ident| name(ident) == *guard);
                     (*alive, *hushed) = (*alive && !named, *hushed || named);
                 }
@@ -370,10 +391,24 @@ impl<'ast> Visit<'ast> for Scan {
             if let (Some(outer), Some(body)) = (outer, self.bodies.last_mut()) {
                 body.2 = outer;
             }
+            if let (Some(base), Some(body)) = (base, self.bodies.last_mut()) {
+                let own = body.1[base..].iter_mut();
+                if let Stmt::Local(local) = stmt {
+                    let mut bound = Names::default();
+                    bound.visit_pat(&local.pat);
+                    let again = |guard: &&mut (String, bool, bool)| {
+                        bound.0.iter().any(|ident| name(ident) == guard.0)
+                    };
+                    own.filter(again).for_each(|guard| guard.0.clear());
+                } else if let Some(dropped) = dropped(stmt) {
+                    own.filter(|guard| guard.0 == dropped)
+                        .for_each(|guard| guard.2 = false);
+                }
+            }
             if let Stmt::Local(local) = stmt
                 && let (Some(bound), Some(body)) = (guard(local), self.bodies.last_mut())
             {
-                body.1.push((bound, true));
+                body.1.push((bound, true, true));
             }
         }
         if let (Some(base), Some(body)) = (base, self.bodies.last_mut()) {
@@ -387,23 +422,23 @@ impl<'ast> Visit<'ast> for Scan {
             return visit::visit_expr_call(self, call);
         };
         let plain = !self.attributed(&call.paren_token);
-        if let Some(last) = path.path.segments.last().filter(|_| plain) {
+        if let Some(last) = path.path.segments.last() {
             let named = name(&last.ident);
             let [root, module, spawner] = SPAWNER;
-            let live = |(_, guards, hushed): &(String, Guards, bool)| {
-                *hushed || guards.iter().any(|guard| guard.1)
-            };
-            let (spawns, held) = (listed(SPAWNS, &named), self.bodies.iter().any(live));
-            let spawned = spawns && !held && ends(path, &[root, module, spawner, &named], true);
-            let waits = spawns && held && ends(path, &[spawner, &named], false);
+            let held = |body: &(String, Guards, bool)| body.1.iter().any(|guard| guard.2);
+            let (spawns, held) = (listed(SPAWNS, &named), self.bodies.iter().any(held));
+            let whole = ends(path, &[root, module, spawner, &named], true);
+            let spawned = plain && spawns && !held && whole;
+            let waits = spawns && (held || !plain) && ends(path, &[spawner, &named], false);
             let number = named == "syscall" && !self.globbed && unlisted(call.args.first());
-            let exact = !self.globbed && ends(path, &["libc", "syscall"], true);
+            let exact = plain && !self.globbed && ends(path, &["libc", "syscall"], true);
             let mark = exact.then(|| self.marked(call)).flatten();
             if spawned || waits {
                 let credit = spawned.then_some(Credit::Spawner);
                 self.credit(&last.ident, named.clone(), credit);
             }
-            if spawned || waits || named == HELPER || number || mark.is_some() {
+            let exempt = plain && (named == HELPER || number || mark.is_some());
+            if spawned || waits || exempt {
                 self.places.remove(&at(&last.ident));
             }
             mark.and_then(|mark| self.places.remove(&mark));
@@ -435,7 +470,9 @@ impl<'ast> Visit<'ast> for Scan {
             return;
         };
         let (words, attribute) = &self.levels[level];
-        let (token, attribute) = (shape(words, place, self.strict, *attribute), *attribute);
+        let declared = self.foreign && place > 0 && words[place - 1] == "fn";
+        let token = shape(words, place, self.strict, *attribute);
+        let (token, attribute) = (token.or_else(|| declared.then(|| name(ident))), *attribute);
         if let Some(token) = token {
             let creditable = !(self.strict || self.value || attribute) && token != HELPER;
             self.record(ident, token, creditable);
@@ -469,10 +506,20 @@ impl<'ast> Visit<'ast> for Scan {
             let bound = found.iter().filter(|ident| name(ident) == "libc");
             bound.for_each(|ident| self.record(ident, "libc".to_owned(), false));
         }
-        let outer = self.strict;
+        let (outer, foreign) = (self.strict, self.foreign);
         self.strict |= matches!(item, Use(_) | ExternCrate(_) | Type(_) | ForeignMod(_));
+        self.foreign = matches!(item, ForeignMod(_));
         visit::visit_item(self, item);
-        self.strict = outer;
+        (self.strict, self.foreign) = (outer, foreign);
+    }
+
+    fn visit_foreign_item(&mut self, item: &'ast syn::ForeignItem) {
+        if let syn::ForeignItem::Verbatim(tokens) = item {
+            let mut found = Vec::new();
+            idents(tokens.clone(), &mut found);
+            found.iter().for_each(|ident| self.visit_ident(ident));
+        }
+        visit::visit_foreign_item(self, item);
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {

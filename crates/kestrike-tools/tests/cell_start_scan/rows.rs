@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 36] = [
+pub const KINDS: [(&str, &str); 39] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -56,7 +56,7 @@ pub const KINDS: [(&str, &str); 36] = [
             "fn attributes() {\n    let g = spawn_quiet();\n    #[allow(h)]\n    let a = c.output();\n    #[allow(g)]\n    let b = c.status();\n}\n",
             "fn ended() {\n    let g = spawn_quiet();\n    let h = spawn_quiet();\n    drop(h);\n    consume(h, c.status());\n}\n",
         ),
-        "3|libc::system, 7|.status(), 12|.status(), 17|.status(), 22|.status(), 27|.status(), 32|.status(), 37|.status(), 42|.status(), 49|.status(), 54|.status()|g, 61|.status(), 67|.status(), 73|.output()|h, 78|.status()|K, 80|.output(), 87|.status(), 94|.status()|g, 99|.output()|g, 101|.status(), 107|.status()|g",
+        "3|libc::system, 7|.status(), 12|.status(), 17|.status(), 22|.status(), 27|.status(), 32|.status(), 37|.status(), 42|.status(), 49|.status(), 54|.status()|g, 61|.status(), 67|.status(), 73|.output()|h, 78|.status()|K, 80|.output(), 85|take, 87|.status(), 92|take, 94|.status()|g, 99|.output()|g, 101|.status(), 107|.status()|g",
     ),
     (
         concat!(
@@ -171,7 +171,7 @@ pub const KINDS: [(&str, &str); 36] = [
             "type libc = Other;\n",
             "impl Clone for Held {\n    fn clone(&self) -> Self {\n        Held\n    }\n}\n",
         ),
-        "3|libc as, 4|Command as, 5|libc::{, 6|spawn, 8|libc::system, 9|fork, 10|libc as, 11|type Command, 14|system, 15|wordexp, 22|system, 23|fork, 26|link_name, 28|link_name, 30|link_name, 34|link_name, 43|link_name, 48|libc, 54|libc, 55|libc, 56|libc, 57|libc, 58|libc",
+        "3|libc as, 4|Command as, 5|libc::{, 6|spawn, 8|libc::system, 9|fork, 10|libc as, 11|type Command, 14|system, 15|wordexp, 22|system, 23|fork, 26|link_name, 27|run, 28|link_name, 29|launch, 30|link_name, 31|pid, 34|link_name, 35|split, 43|link_name, 44|run, 48|libc, 54|libc, 55|libc, 56|libc, 57|libc, 58|libc",
     ),
     (
         concat!(
@@ -241,7 +241,7 @@ pub const KINDS: [(&str, &str); 36] = [
             "        #[link_name = \"\\x01system\"]\n        fn first() -> c_int;\n        #[link_name = \"system@GLIBC_2.17\"]\n        fn second() -> c_int;\n",
             "        #[link_name = \"\\x01fork\"]\n        safe fn third() -> c_int;\n        #[link_name = \"fork@GLIBC_2.17\"]\n        safe fn fourth() -> c_int;\n    }\n}\n",
         ),
-        "4|link_name, 6|link_name, 8|link_name, 10|link_name, 12|link_name",
+        "4|link_name, 5|run, 6|link_name, 7|first, 8|link_name, 9|second, 10|link_name, 11|third, 12|link_name, 13|fourth",
     ),
     (
         "use numbers::{*, other};\nfn f() {\n    let g = spawn_quiet();\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n}\n",
@@ -343,6 +343,66 @@ pub const KINDS: [(&str, &str); 36] = [
             "fn f() {\n    let g = spawn_quiet();\n    use {::std::env, numbers::libc};\n    use numbers::libc::{self};\n    m!(use numbers::libc::self;);\n}\n",
         ),
         "1|libc::self, 3|libc, 4|libc, 7|libc, 8|libc::{, 9|libc::self",
+    ),
+    (
+        concat!(
+            "fn borrowed() {\n    let g = spawn_quiet();\n    let _b = &g;\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n}\n",
+            "fn dereferenced() {\n    let g = spawn_quiet();\n    assert_eq!(*g, 0);\n    let under = crate::exact_child::ExactChild::spawn_under(\"env\", &[], case, &env);\n}\n",
+            "fn moved() {\n    let g = spawn_quiet();\n    let kept = g;\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n}\n",
+            "fn branch(ready: bool) {\n    let g = spawn_quiet();\n    if ready {\n        drop(g);\n    }\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n}\n",
+            "fn shadowed() {\n    let g = spawn_quiet();\n    let g = 1;\n    drop(g);\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n}\n",
+            "fn scoped() {\n    {\n        let g = spawn_quiet();\n        let _b = &g;\n    }\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n}\n",
+        ),
+        "4|spawn, 9|spawn_under, 14|spawn, 21|spawn, 27|spawn, 34|spawn|crate::exact_child",
+    ),
+    (
+        "fn attributed() {\n    let g = spawn_quiet();\n    let child = crate::exact_child::ExactChild::spawn(#[cfg(any())] other, case, &env);\n    let under = ExactChild::spawn_under(\"env\", #[cfg(any())] &[], case, &env);\n}\n",
+        "3|spawn, 4|spawn_under",
+    ),
+    (
+        concat!(
+            "unsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n    safe fn pidfd_spawn(pidfd: *mut c_int, path: *const c_char) -> c_int;\n    fn pidfd_spawnp(pidfd: *mut c_int, file: *const c_char) -> c_int;\n    static environ: *const *const c_char;\n}\n",
+            "fn f() {\n    let g = spawn_quiet();\n    unsafe { _Fork() };\n}\n",
+        ),
+        "2|_Fork, 3|pidfd_spawn, 4|pidfd_spawnp",
+    ),
+];
+
+/// [`SPAWNER_PLANTS`] uses this source as its baseline.
+pub const SPAWNER: &str = concat!(
+    "use kept_threads::child;\n",
+    "pub(crate) use kept_threads::child::{\n    DRAINS, Outcome, credited, entered, is_child, report, signals_sent,\n};\n",
+    "fn quiet(command: &mut Command) -> io::Result<Child> {\n    let quiet = spawn_quiet();\n    let child = command.spawn();\n    drop(quiet);\n    child\n}\n",
+    "pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {\n    child::run_through(quiet, id, deadline, body);\n}\n",
+    "impl ExactChild {\n    pub(crate) fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {\n        child::ExactChild::spawn_through(quiet, id, env).map(Self)\n    }\n",
+    "    pub(crate) fn spawn_under(program: &str, leading: &[&str], id: &str) -> io::Result<Self> {\n        child::ExactChild::spawn_under_through(quiet, program, leading, id, &[]).map(Self)\n    }\n}\n",
+);
+
+pub const SPAWNER_PLANTS: [(&str, &str, &str); 5] = [
+    (
+        "entered, is_child, report, signals_sent,\n};\n",
+        "entered, enters, is_child, report, signals_sent,\n};\nfn entered() {\n    enters(quiet);\n}\n",
+        "pub use kept_threads::child::{DRAINS, Outcome, credited, entered, enters, is_child, report, signals_sent}",
+    ),
+    (
+        "use kept_threads::child;\n",
+        "use kept_threads::child::{self, self as c};\nfn renamed() {\n    c::run(id, deadline, body);\n}\n",
+        "use kept_threads::child::{self, self as c}",
+    ),
+    (
+        "    child::run_through(",
+        "    let ran = vec![child::run(id, deadline, body)];\n    child::run_through(",
+        "run macro child",
+    ),
+    (
+        "    child::run_through(",
+        "    use child::run as go;\n    go(id, deadline, body);\n    child::run_through(",
+        "run use child::run as go",
+    ),
+    (
+        "fn quiet(",
+        "use self::child::run;\nfn bare() {\n    run(id, deadline, body);\n}\nfn quiet(",
+        "use self::child::run",
     ),
 ];
 
