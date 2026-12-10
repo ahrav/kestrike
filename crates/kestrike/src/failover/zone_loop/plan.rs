@@ -150,6 +150,12 @@
 //!   out of the queue before `admit`, so it takes no in-flight unit, start credit, host tally or census place from
 //!   the tick's other starts, and its entry counts as no place a release frees. Its other steps and its state stay
 //!   as `Zone::assess` gives them.
+//! - MOVE-EXCLUDED: a host in [`Context::moving`], under a move outside the deploy gate, is no candidate where the
+//!   plan chooses a host for a role that leads to ownership: a standby or a fresh takeover host for a shard with no
+//!   census entry (`Zone::choose` with no fixed host), and the host of a replacement volume with no attach event
+//!   (`Zone::replacement_host`). The plan chooses among the other hosts, and a shard whose one candidate is under
+//!   a move reads as a shard with none until the move ends. A census entry and a replacement's attach event keep
+//!   the host they name; `ZoneLoop::promote` defers that replacement's flip.
 //! - REPLACE: one `Replace` per shard that reads `Replacing` or `ReplacementHeld` with no held receipt, in shard
 //!   order after the releases. Each unheld receipt of a later generation at an issued or created attempt holds one
 //!   of `replacements_inflight_max` units, also when a release puts the count above the limit; an open receipt over
@@ -357,6 +363,8 @@ pub struct Context<'a> {
     pub units: &'a [(Shard, Host, Target)],
     /// The shards an unreleased transfer of the deploy phase holds at its admitted tenure.
     pub withheld: &'a BTreeSet<Shard>,
+    /// The hosts under a move outside the deploy gate (MOVE-EXCLUDED).
+    pub moving: &'a BTreeSet<Host>,
 }
 
 #[cfg(test)]
@@ -671,6 +679,7 @@ struct Zone<'a> {
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeSet<Shard>,
+    moving: &'a BTreeSet<Host>,
     /// END-BINDS: an `End` of each stuck entry `Zone::ends` has left out so far because its end has no instance
     /// to bind, in the order it met them: by rising shard number and by attach in entry order, since `plan`
     /// calls `Zone::ends` once for each shard it read, ascending by shard. `Zone::ends_stuck` is the one place
@@ -733,6 +742,7 @@ impl<'a> Zone<'a> {
             overdue: context.overdue,
             units: context.units,
             withheld: context.withheld,
+            moving: context.moving,
             refused: Vec::new(),
         }
     }
@@ -1319,7 +1329,10 @@ impl<'a> Zone<'a> {
                     || (state == DirectoryState::Draining && keeps(view.entry.host))
             })
             .filter(|view| view.verdict == HostEvidence::Live && view.entry.host != record.owner)
-            .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
+            .filter(|view| match fixed {
+                Some(host) => view.entry.host == host,
+                None => !self.moving.contains(&view.entry.host),
+            })
             .filter(|view| !self.stuck(records, view.entry.host));
         let mut hosts: Vec<&HostView> = presized(bound, eligible);
         if hosts.is_empty() {
@@ -1641,7 +1654,8 @@ impl<'a> Zone<'a> {
     }
 
     /// The host that attaches `records`' replacement volume: the one its record's attach event names, else the shard
-    /// record's owner while it reads live, is active in the directory, reports an era of `MIN_ERA` or later, holds no
+    /// record's owner while it reads live, is active in the directory, stands under no move outside the deploy gate
+    /// (MOVE-EXCLUDED), reports an era of `MIN_ERA` or later, holds no
     /// device-failure hold of the shard and shows attachment and recovery headroom, else the host of fewest roles that
     /// meets the same conditions and that `fits_owner` admits, lowest first among equals. A host the census or a shard
     /// record names standby holds that role in the count (`Zone::roles`). `picked` tallies the hosts this plan chose
@@ -1661,6 +1675,7 @@ impl<'a> Zone<'a> {
             let era = view.report.as_ref().map(|report| report.host.build.era);
             view.entry.state == DirectoryState::Active
                 && view.verdict == HostEvidence::Live
+                && !self.moving.contains(&view.entry.host)
                 && era.is_some_and(|era| era >= MIN_ERA)
                 && !self.holds_device(view.entry.host, records)
                 && self.attachable(view, record.shard, extra(view.entry.host))
@@ -2362,6 +2377,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
+        let moving = super::deploy::moving(self.deploy.as_ref());
         let config = self.bounds.config();
         let memory = &mut self.survey;
         let started_us = *memory.started_us.get_or_insert(now_us);
@@ -2405,6 +2421,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             overdue: &overdue,
             units: &memory.units,
             withheld: &withheld,
+            moving: &moving,
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);

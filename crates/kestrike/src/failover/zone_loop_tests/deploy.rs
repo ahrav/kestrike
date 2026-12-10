@@ -1588,6 +1588,34 @@ fn a_survey_plans_no_designation_of_a_host_under_a_move_for_an_owner_in_flight()
     assert!(designated(&free), "{:?}", free.plan.steps);
 }
 
+/// The survey hands its plan the hosts of the open phase's standing moves: with the host a survey reserves as the
+/// shard's new standby under a move, the next survey reserves another host.
+#[test]
+fn a_survey_reserves_no_host_under_a_move_as_a_shard_s_new_standby() {
+    let mut cell = Actuated::new(6, 1);
+    let reserved = |survey: &Survey| {
+        (survey.plan.steps.iter()).find_map(|step| match *step {
+            Step::Reserve { host, .. } => Some(host),
+            _ => None,
+        })
+    };
+    let first = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+    let chosen = reserved(&first).unwrap();
+    let gate = StandbyGate::qualified();
+    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    let moves = vec![(chosen, MoveId::new([7; 16]))];
+    let restored = cell.zone.rebuild_deploy(Vec::new(), moves, cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
+    let beside = cell.survey();
+    let other = reserved(&beside);
+    assert!(
+        other.is_some_and(|other| other != chosen),
+        "{:?}",
+        beside.plan.steps
+    );
+}
+
 /// A zone of six hosts and two shards with a deploy phase open at a cap of two hosts and two transfers. Shard 1 of
 /// host 2 names host 1 standby and shard 2 of host 3 names host 5. Hosts 1 and 5 alone differ from both owners in
 /// color, and host 5 shares host 2's partition, so host 1 is shard 1's one candidate and, once host 5 is lost,

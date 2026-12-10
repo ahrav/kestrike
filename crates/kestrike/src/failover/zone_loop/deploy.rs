@@ -610,6 +610,15 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeS
         .collect()
 }
 
+/// The hosts under a move outside the gate of the open phase ([`Gate::host_moves`]), which the plan leaves out of
+/// its choices (MOVE-EXCLUDED in `zone_loop::plan`).
+pub(super) fn moving(deploy: Option<&Deploy>) -> BTreeSet<Host> {
+    let moves = deploy
+        .into_iter()
+        .flat_map(|deploy| deploy.gate.host_moves());
+    moves.map(|held| held.host).collect()
+}
+
 /// Drops each designation that would pair an owner host in flight with a standby host that is in flight or is the
 /// target of another owner's unreleased transfer, unless the owner reads lost. A host is in flight while it holds an
 /// unreleased action, its report shows an exit in progress or an active roll, it holds a slot of the installed
