@@ -19,7 +19,9 @@ The harness is six things:
 The kind's dependency set comes from the `Cargo.lock` the repository tracks at its root. The start commit tracks
 none, so the start checkout takes a copy of the head's tracked file and lets Cargo adapt it once to the start
 tree's manifests. The adapted file is kept as `start-form.lock` in the kind's directory, and every later build
-of the kind is held to the first build's listing of the executable's packages.
+of the kind is held to the first build's listing of the executable's packages. The first build writes a receipt of
+both files beside the kind's directory, and every later run holds the two files to it, as the section "The
+kind's receipt" states.
 
 Two files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
 binding file's head form, and `cell/binding/kinds.rs`, the other kinds' file that the one line `mod kinds;` of
@@ -416,6 +418,15 @@ regular() {
   local name
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
+original() {
+  local seed="$kind.seed" text sums
+  regular "$seed" "$kind/start-form.lock" "$kind/closure.txt" || {
+    printf 'original: %s, or start-form.lock or closure.txt in %s, is no regular file\n' "$seed" "$kind" >&2; return 1; }
+  text="$(head -c 4096 -- "$seed" | tr '\0' '\001' && printf x)" || return 1
+  sums="$(cd -- "$kind" && sha256sum -- start-form.lock closure.txt && printf x)" || return 1
+  [[ "$text" =~ ^seeded\ [0123456789abcdef]{40}([0123456789abcdef]{24})?$'\n' ]] && test "${text#*$'\n'}" = "$sums" || {
+    printf 'original: %s is not the receipt of start-form.lock and closure.txt in %s\n' "$seed" "$kind" >&2; return 1; }
+}
 undo() {
   if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
     if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
@@ -461,9 +472,11 @@ exec 9>> "$kind/.publish.lock"
 flock -n 9 || { echo "another run holds $kind" >&2; false; }
 if test -e "$kind/start-form.lock"; then
   regular "$kind/start-form.lock" "$kind/closure.txt"
+  original
   (set -C; cat "$kind/start-form.lock" > Cargo.lock)
   listing | cmp - "$kind/closure.txt"
 else
+  test ! -e "$kind.seed" && test ! -L "$kind.seed" || { printf '%s stands, the receipt of an earlier seeding\n' "$kind.seed" >&2; false; }
   (set -C; git -C "$root" cat-file blob "$head:Cargo.lock" > Cargo.lock)
   cargo metadata --format-version 1 > /dev/null
   adapted
@@ -477,6 +490,8 @@ else
   mv -T "$closure" "$kind/closure.txt"
   mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }
   trap - EXIT
+  (set -C; { printf 'seeded %s\n' "$head"; cd -- "$kind"; sha256sum -- start-form.lock closure.txt; } > "$kind.seed")
+  original
   printf 'start-form.lock is seeded from the tracked Cargo.lock of %s\n' "$head"
 fi
 
@@ -523,6 +538,7 @@ overlaid
 configured "$tree" "$start"
 cmp Cargo.lock "$kind/start-form.lock"
 sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")"
+original
 if regular "$copy" "$kept" "$pair"; then
   (cd "$kind" && sha256sum -- "${copy##*/}" "${kept##*/}" | cmp -s -- - "${pair##*/}") \
     && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2
@@ -685,6 +701,15 @@ regular() {
   local name
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
+original() {
+  local seed="$kind.seed" text sums
+  regular "$seed" "$kind/start-form.lock" "$kind/closure.txt" || {
+    printf 'original: %s, or start-form.lock or closure.txt in %s, is no regular file\n' "$seed" "$kind" >&2; return 1; }
+  text="$(head -c 4096 -- "$seed" | tr '\0' '\001' && printf x)" || return 1
+  sums="$(cd -- "$kind" && sha256sum -- start-form.lock closure.txt && printf x)" || return 1
+  [[ "$text" =~ ^seeded\ [0123456789abcdef]{40}([0123456789abcdef]{24})?$'\n' ]] && test "${text#*$'\n'}" = "$sums" || {
+    printf 'original: %s is not the receipt of start-form.lock and closure.txt in %s\n' "$seed" "$kind" >&2; return 1; }
+}
 undo() {
   if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
     if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
@@ -740,6 +765,7 @@ printf '%s  the whole listing of %s\n' "${whole%% *}" "$head"
 depends unit-test-attribute ''
 depends kept-threads 'libc v0.2.191,loom v0.7.2'
 regular "$kind/closure.txt"
+original
 grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
   | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
   | cmp - "$kind/closure.txt"
@@ -784,6 +810,7 @@ locked
 configured "$root" "$head"
 regular "$kind/start-form.lock" "$kind/closure.txt"
 sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")"
+original
 if regular "$copy" "$kept" "$pair"; then
   (cd "$kind" && sha256sum -- "${copy##*/}" "${kept##*/}" | cmp -s -- - "${pair##*/}") \
     && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2
@@ -814,6 +841,36 @@ printf 'trees %s\n%s  %s\n%s  %s\n%s  codegen-units=1\n' "${copy##*/measure-}" "
 )
 ```
 
+## The kind's receipt
+
+The first build of a kind writes a receipt of its seeding outside the kind's directory: the file
+`kestrike-kind.seed` beside that directory, `$kind.seed` in a block. It holds three lines: `seeded` and the
+full id of the commit whose recipe seeded the kind; the SHA-256 of `start-form.lock`, two spaces and that
+name; and the SHA-256 of `closure.txt`, two spaces and that name. The first block ends, ahead of its working
+copy of the lock file, where an entry stands at the receipt's name while the kind holds no `start-form.lock`.
+Behind both renames of the seeding it creates the receipt exclusively, from the two files under their final
+names, and holds them to it once.
+
+The function `original` holds the kind's two files to the receipt. It ends the block, with a message, where
+the receipt, `start-form.lock` or `closure.txt` is missing, is a symbolic link or is no regular file, and
+where the receipt's bytes, read once through `head -c 4096` with each NUL turned into a byte of value 1, are
+not exactly those three lines for the digests it takes of the two files as they stand: a first line of
+another form, a digest that differs and a fourth line each end it. A further tree of the start form calls it
+ahead of its copy of the kept lock. A later build calls it ahead of its compare with the kind's listing.
+Each publishing block calls it again at its second read, behind the three SHA-256 values it prints at its
+end. The block of the section "Reading a pair" makes the same comparison under its lock, ahead of its read
+of the pair file.
+
+A kind whose `start-form.lock` and `closure.txt` were replaced together therefore passes no later build and
+no reader while the receipt stands as the seeding wrote it. A kind seeded before this receipt existed holds
+none and passes neither: such a kind is seeded again in fresh state. The receipt stands in the directory
+that holds the kind's directory, so it holds against a writer of the kind's directory alone: a writer of
+that parent directory can replace the receipt with the two files, which the recorded administration of the
+kind's directory and its parents covers. The comparison reads the three files by name, one after another,
+so an exchange made and taken back between two reads is not seen. A seeding that ends between its last
+rename and the receipt's creation leaves a kind with no receipt, which every later run refuses; the kind's
+directory, the start tree and any receipt are then removed by hand ahead of the next seeding.
+
 ## Reading a pair
 
 A publishing block that succeeds, the first block or a later build, ends by printing its receipt, the last
@@ -832,7 +889,7 @@ holds the receipt of that pair's publishing block:
 (
 trap '' PIPE XFSZ
 set -e -o pipefail
-set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held
+set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held seed sums
 unset -n "${@:5}"
 unset -v "${@:5}"
 test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
@@ -853,6 +910,13 @@ for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$
 test -f "$kind/.publish.lock"; test ! -L "$kind/.publish.lock"
 exec 9< "$kind/.publish.lock"
 flock -n -s 9 || { echo "a run holds $kind" >&2; false; }
+for name in "$held.seed" "$held/start-form.lock" "$held/closure.txt"; do
+  test -f "$name" && test ! -L "$name" || { printf '%s is no regular file\n' "$name" >&2; false; }
+done
+seed="$(head -c 4096 -- "$held.seed" | tr '\0' '\001' && printf x)"
+sums="$(cd -- "$held" && sha256sum -- start-form.lock closure.txt && printf x)"
+[[ "$seed" =~ ^seeded\ [0123456789abcdef]{40}([0123456789abcdef]{24})?$'\n' ]] && test "${seed#*$'\n'}" = "$sums" || {
+  printf '%s is not the receipt of start-form.lock and closure.txt in %s\n' "$held.seed" "$kind" >&2; false; }
 for name in "$pair" "$measure" "$binder"; do
   test -f "$kind/$name" && test ! -L "$kind/$name" || { printf '%s is no regular file\n' "$kind/$name" >&2; false; }
 done
@@ -928,9 +992,17 @@ of the first row's digest. A pair file whose names carry other commits than the 
 whose digest differs from the receipt's and a receipt whose last line is another count line each end there,
 with no copy in `$into`. The count file is compared, behind the copies' check, with that same line.
 
+Under the lock and ahead of its read of the pair file the block holds the kind's kept lock and listing to
+the receipt of the kind's seeding, which the section "The kind's receipt" gives: the file whose name is the
+physical path of the kind's directory, read with `realpath`, and `.seed`. It ends, with a message that names
+the entry, where that receipt, `start-form.lock` or `closure.txt` is missing, is a symbolic link or is no
+regular file, and, with a message, where the receipt's bytes are not its three lines for the digests of the
+two files as they stand. No copy stands in `$into` then.
+
 A pass says that the two files in `$into` hold the bytes whose SHA-256 values the writer recorded in the
 pair file, for as long as those files stand unchanged, and that the count file held, while the reader held
-the lock, the line of the measure copy's digest and the count 1. It says that the pair file's rows and the
+the lock, the line of the measure copy's digest and the count 1. It says that the kind's kept lock and listing held,
+while the reader held the lock, the digests that the receipt of the kind's seeding names. It says that the pair file's rows and the
 count line are the ones of the receipt the caller gave, under the two commits of `trees`: where that file
 holds the four lines that the publishing block for those commits printed, kept unchanged outside the kind's
 directory, the copies are the bytes that block installed, so a pair of another build stored under the asked
@@ -1056,6 +1128,7 @@ as no pair.
   message. It stages
   the adapted file and the listing of the executable's packages under fresh names in `$kind`, then renames
   the listing to `$kind/closure.txt` and the lock file last to `$kind/start-form.lock`, outside every tree,
+  creates the kind's receipt beside the kind's directory, as the section "The kind's receipt" states,
   and prints the commit whose tracked file seeded it. A kind directory that holds `start-form.lock` therefore
   holds the whole listing. A block that ends between those steps removes what it staged, and the listing
   where the lock file's rename failed. The next run then ends at `git worktree add`, since the start tree
@@ -1063,7 +1136,8 @@ as no pair.
   Every Cargo command behind that carries `--locked`, so Cargo writes no lock file, and at its second read
   the block compares the working copy with the kept file byte for byte and ends where they differ; a change
   of the working copy made and taken back ahead of that comparison is not seen.
-- Where `$kind/start-form.lock` stands, the first block builds a further tree of the start form: it creates
+- Where `$kind/start-form.lock` stands, the first block builds a further tree of the start form: it holds
+  the kept lock and the listing to the kind's receipt, creates
   the working copy exclusively from the kept file, runs no `cargo metadata`, and compares the tree's listing
   with `$kind/closure.txt` in place of writing it. Its Cargo commands all carry `--locked`, and its second
   read compares the working copy with the kept file as the first build's does.
