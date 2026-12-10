@@ -5483,7 +5483,10 @@ fn a_store_is_kept_aside_only_where_the_admission_admits_the_live_and_the_kept_e
     assert!(!store.exists());
     let mark = std::fs::read(kept.join("watermark")).unwrap();
     assert_eq!(mark, b"the live store");
-    assert_eq!(keep_marker(dir), Some(identity_of(&kept)));
+    let first = keep_marker(dir).unwrap();
+    let (moved, earlier) = first.split_at(identity_of(&kept).len());
+    assert_eq!(moved, identity_of(&kept));
+    assert!(earlier.ends_with('\n') && earlier != moved, "{first:?}");
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 2);
 }
 
@@ -5819,6 +5822,135 @@ fn a_recovery_cut_at_the_sync_behind_the_install_leaves_the_replaced_records_at_
     assert!(recovered.is_err());
     behind_install(&reached);
     assert_eq!(stores(dir), replaced);
+}
+
+/// A keep beside an earlier kept store, cut at any directory sync, leaves the live store's records at the live or the kept name. The recovery that follows leaves those records at the live name with no kept entry, no staged store and no marker. A keep that is tried again in place of the recovery leaves them at the kept name under the marker. Neither installs the earlier kept store.
+#[test]
+fn a_keep_cut_at_any_sync_beside_an_earlier_kept_store_never_lets_that_store_be_installed() {
+    let (earlier, live) = (
+        b"the earlier kept store".to_vec(),
+        b"the live store".to_vec(),
+    );
+    let mut cuts = 0;
+    for (passed, recovered) in (0..8).flat_map(|passed| [(passed, true), (passed, false)]) {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        kept_at(dir, &earlier);
+        store_at(&dir.join(crate::soak::STORE_DIR), &live);
+        let keep = || owner::keep_store(dir);
+        let (cut, reached) = store_cut_behind(dir, Some(passed), keep);
+        let failed = cut_step(&reached).is_some();
+        assert_eq!(cut.is_err(), failed, "{passed}");
+        cuts += usize::from(failed && recovered);
+        let view = stores(dir);
+        let held = [&view.live, &view.kept].contains(&&Some(live.clone()));
+        assert!(held, "{passed} {view:?}");
+        let ended = match recovered {
+            true => {
+                assert_eq!(owner::recover_store(dir), Ok(()), "{passed}");
+                Stores {
+                    live: Some(live.clone()),
+                    staged: None,
+                    kept: None,
+                    marker: false,
+                }
+            }
+            false => {
+                assert_eq!(owner::keep_store(dir), Ok(()), "{passed}");
+                Stores {
+                    live: None,
+                    staged: None,
+                    kept: Some(live.clone()),
+                    marker: true,
+                }
+            }
+        };
+        assert_eq!(stores(dir), ended, "{passed} {recovered}");
+        let entries = if recovered { 1 } else { 2 };
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), entries, "{passed}");
+    }
+    assert!(cuts >= 6, "{cuts} syncs of a keep were cut");
+}
+
+/// A removal beside a retirement marker that names the live store, with no store at the staging name, leaves that marker in place until the store has left the live name. At every record step of a removal cut at any directory sync, and behind the removal, the store reads condemned or stands at the live name no longer.
+#[test]
+fn a_removal_cut_at_any_sync_keeps_the_marker_that_names_the_live_store_while_it_stands() {
+    let sync = RecordStep::DirectorySync;
+    let mut cuts = 0;
+    for passed in 0..8 {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let store = dir.join(crate::soak::STORE_DIR);
+        store_at(&store, b"the condemned store");
+        retiring(dir, &store);
+        assert_eq!(owner::condemned(dir), Ok(true));
+        let mut script = vec![(sync, Scripted::Pass); passed];
+        script.push((sync, Scripted::Errno(libc::EIO)));
+        let views = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (seen, root, live) = (views.clone(), dir.to_path_buf(), store.clone());
+        let marked = move || !live.exists() || owner::condemned(&root) == Ok(true);
+        let observed = marked.clone();
+        let observe = move |_| seen.borrow_mut().push(observed());
+        let remove = || owner::remove_store(dir);
+        let (removed, reached) = scripted(script, Box::new(observe), remove);
+        let failed = |(_, outcome): &(RecordStep, Option<Scripted>)| {
+            matches!(outcome, Some(Scripted::Errno(_)))
+        };
+        let cut = reached.iter().any(failed);
+        assert_eq!(removed.is_err(), cut, "{passed}");
+        cuts += usize::from(cut);
+        let views = views.take();
+        assert_eq!(views.len(), reached.len());
+        for (held, step) in views.iter().zip(&reached) {
+            assert!(held, "{passed}: unmarked at {step:?} of {reached:?}");
+        }
+        assert!(marked(), "{passed}: unmarked behind the removal");
+        assert_eq!(owner::remove_store(dir), Ok(()), "{passed}");
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0, "{passed}");
+    }
+    assert!(cuts >= 4, "{cuts} syncs of a removal were cut");
+}
+
+/// A recovery that finds the keep marker with no entry at the kept name removes the keep marker and leaves a retirement marker that names the live store, so that store still reads condemned.
+#[test]
+fn a_recovery_with_no_kept_entry_leaves_the_retirement_marker_that_names_the_live_store() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let store = dir.join(crate::soak::STORE_DIR);
+    store_at(&store, b"the condemned store");
+    state::publish(dir, owner::KEEPING, identity_of(&store).as_bytes()).unwrap();
+    retiring(dir, &store);
+    assert_eq!(owner::recover_store(dir), Ok(()));
+    assert_eq!(keep_marker(dir), None);
+    assert_eq!(owner::condemned(dir), Ok(true));
+    assert_eq!(
+        state::read(dir, RETIRING).unwrap(),
+        Some(identity_of(&store))
+    );
+}
+
+/// While a retirement marker names the live store, the removal of a kept store and a keep are refused with every entry of the state directory as it stood, so the one retirement marker keeps naming the live store.
+#[test]
+fn a_kept_store_is_not_retired_and_no_store_is_kept_while_the_marker_names_the_live_store() {
+    type Taken = fn(&std::path::Path) -> Result<(), Cut>;
+    let takers: [(&str, Taken); 2] = [
+        ("a removal of the kept store", owner::remove_kept_store),
+        ("a keep", owner::keep_store),
+    ];
+    for (taker, take) in takers {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let store = dir.join(crate::soak::STORE_DIR);
+        kept_at(dir, b"the kept store");
+        store_at(&store, b"the condemned store");
+        retiring(dir, &store);
+        let before = standing(dir);
+        let cut = take(dir).unwrap_err();
+        let named = "the retirement marker names the soak-store";
+        assert!(cut.what.starts_with(named), "{taker}: {cut:?}");
+        assert_eq!(standing(dir), before, "{taker}");
+        assert_eq!(owner::condemned(dir), Ok(true), "{taker}");
+    }
 }
 
 /// The usage text states the helper pool's wait as the tenures of this harness hold it: the 60 seconds bound one receive of a terminal, and one poll of the owner makes as many receives as the adoption bound of a cold and of a warm plan.
