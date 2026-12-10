@@ -17,6 +17,8 @@ struct rte_mbuf;
 struct rte_mempool;
 struct rte_ipv4_hdr;
 
+void spdk_sys_log_disable_syslog(void);
+
 /* The calling thread's DPDK error number, its reset, and lcore identity. */
 int spdk_sys_rte_errno(void);
 void spdk_sys_rte_errno_clear(void);
