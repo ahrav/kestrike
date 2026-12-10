@@ -4444,3 +4444,25 @@ fn a_removal_counts_an_absent_record_as_removed_only_behind_a_sync_of_the_locked
     assert_eq!(local.release_refusal(&record()), Ok(()));
     assert_eq!(local.local(), Ok(record()));
 }
+
+/// The lock reads the mappings record of the directory it holds. The state path is re-pointed, as a link and as a
+/// directory, at a stand-in that holds another valid record; the read returns the locked directory's record.
+#[test]
+fn the_owner_lock_reads_the_mappings_of_the_directory_it_holds_behind_a_re_pointed_state_path() {
+    for (row, link) in StandIn::ROWS {
+        let setup = Setup::new();
+        let stand_in = StandIn::new(&setup, link);
+        let other = mappings_tests::sample(Some("another-driver"));
+        other.write(&stand_in.stand_in.join("mappings")).unwrap();
+        stand_in.re_point();
+        let named = Mappings::read(&setup.state.join("mappings"));
+        let read = setup.lock.mappings();
+        stand_in.restore();
+        assert_eq!(
+            named.unwrap(),
+            other,
+            "{row}: the premise: the path names the stand-in's record"
+        );
+        assert_eq!(read.unwrap(), mappings_tests::sample(None), "{row}");
+    }
+}

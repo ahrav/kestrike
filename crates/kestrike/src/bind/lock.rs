@@ -149,17 +149,16 @@ impl OwnerLock {
         &self.directory
     }
 
-    /// Reads the mappings file of the locked directory, so the binding a
-    /// driver attaches is the one this lock serializes.
+    /// Reads the `mappings` entry of the directory the lock holds, through the lock's descriptor of that
+    /// directory, so the binding a driver attaches is the one this lock serializes. Each call reads the entry as
+    /// it then stands.
     ///
     /// # Errors
     ///
-    /// `Mappings::read_regular`'s errors: `Io` for an absent or unreadable
-    /// file, `ELOOP` for a final symbolic link, `InvalidData` for a
-    /// non-regular, oversized or non-UTF-8 file, then the parse errors of
-    /// [`Mappings::read`].
+    /// `Io` for an absent or unreadable file, with `ELOOP` for a final symbolic link and `InvalidData` for a
+    /// non-regular, oversized or non-UTF-8 file, then the parse errors of [`Mappings::read`].
     pub fn mappings(&self) -> Result<Mappings, MappingsError> {
-        Mappings::read_regular(&self.state_dir.join(MAPPINGS_NAME))
+        Mappings::read_in(&self.directory, OsStr::new(MAPPINGS_NAME))
     }
 }
 
