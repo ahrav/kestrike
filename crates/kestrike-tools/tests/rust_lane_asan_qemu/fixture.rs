@@ -11,7 +11,7 @@ use kestrike_tools::python::hexdigest;
 use super::*;
 use crate::pre_push_checks::push::Run;
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::{cancel::cancel, own_path, receipt::credit_command};
+use crate::rust_lane::{cancel::cancel, receipt::credit_command};
 use crate::rust_lane_hosts::uname;
 use crate::rust_lane_workflows::workflow::lane_commands;
 
@@ -219,8 +219,7 @@ impl Fixture {
     }
 
     pub fn credit(&self, job: &str, expected: i32, env: &[(&str, OsString)]) -> Value {
-        let mut command = credit_command(&self.lane, self.lane.dir(), job);
-        command.envs(env.iter().cloned()).env("PATH", own_path());
+        let command = credit_command(&self.lane, job, env);
         let ran = self.lane.run_within(command, TWO_MINUTES);
         assert_eq!(ran.code, Some(expected), "credit: {ran:?}");
         let credit = parsed(&ran.stdout);
