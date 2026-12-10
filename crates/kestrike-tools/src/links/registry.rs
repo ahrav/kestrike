@@ -299,6 +299,10 @@ pub(super) fn open_model(root: &Path, name: &Path) -> io::Result<Option<File>> {
                 && let Ok(relative) = link.strip_prefix(root)
                 && !relative.as_os_str().is_empty()
             {
+                let spelling = link.as_os_str().as_bytes();
+                let directory = (spelling.ends_with(b"/") || spelling.ends_with(b"/."))
+                    .then(|| relative.join("."));
+                let relative = directory.as_deref().unwrap_or(relative);
                 match confined(&dir, relative, 0) {
                     Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {}
                     Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => {

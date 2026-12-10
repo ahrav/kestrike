@@ -120,6 +120,30 @@ fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long()
 }
 
 #[test]
+fn an_absolute_model_alias_preserves_its_directory_marker() {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    let scratch = Scratch::new("model-directory-marker");
+    let root = scratch.0.canonicalize().unwrap();
+    let regular = root.join("Regular.tla");
+    fs::File::create_new(&regular).unwrap();
+    symlink(&regular, root.join("plain.tla")).unwrap();
+    assert!(
+        super::registry::open_model(&root, Path::new("plain.tla"))
+            .unwrap()
+            .is_some()
+    );
+    for (alias, marker) in [("slash.tla", "/"), ("dot.tla", "/.")] {
+        let mut target = regular.clone().into_os_string();
+        target.push(marker);
+        symlink(target, root.join(alias)).unwrap();
+        let found = super::registry::open_model(&root, Path::new(alias)).unwrap_err();
+        assert_eq!(found.kind(), std::io::ErrorKind::NotADirectory, "{marker}");
+    }
+}
+
+#[test]
 fn a_nonregular_model_descriptor_supplies_no_bytes() {
     let (reader, writer) = std::io::pipe().unwrap();
     drop(writer);
