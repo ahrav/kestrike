@@ -9,10 +9,12 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use unicode_ident::{is_xid_continue, is_xid_start};
+
 /// The crate roots this crate's `Cargo.toml` dependencies bind;
 /// `external_crates_list_every_manifest_dependency` holds the list equal
 /// to the manifest's dependency keys.
-pub(crate) const EXTERNAL_CRATES: [&str; 15] = [
+pub(crate) const EXTERNAL_CRATES: [&str; 16] = [
     "libc",
     "memchr",
     "polyval",
@@ -26,6 +28,7 @@ pub(crate) const EXTERNAL_CRATES: [&str; 15] = [
     "quint_connect",
     "serde",
     "serde_json",
+    "unicode_ident",
     "unit_test_attribute",
     "campaign_supervisor",
 ];
@@ -41,7 +44,14 @@ pub(crate) const FORBIDDEN_TOKENS: [&str; 4] =
     ["macro_rules", "include", "include_str", "include_bytes"];
 
 fn is_ident(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    is_xid_continue(c)
+}
+
+fn is_pattern_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t'..='\r' | ' ' | '\u{85}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+    )
 }
 
 /// Raw string lexemes include their `r`, `br` or `cr` prefix. Closed string
@@ -56,9 +66,8 @@ pub(crate) enum Lexeme {
     /// comments nested in it. A block comment that stays open ends at the
     /// source's end.
     Comment,
-    /// A closed string. A raw string starts at its prefix, any other
-    /// string at its quote.
-    Str,
+    /// A closed string with the byte offset past its closing delimiter.
+    Str { delimiter_end: usize },
     /// A character literal from its first tick.
     Char,
     /// A string that stays open at the source's end.
@@ -87,8 +96,8 @@ pub(crate) fn lexeme(source: &str, at: usize) -> (Lexeme, usize) {
     let first = char_at(source, at).expect("a lexeme starts inside the source");
     let second = || source.as_bytes().get(at + 1);
     match first {
-        c if c.is_whitespace() => (Lexeme::Space, space_end(source, at)),
-        c if is_ident(c) => word(source, at),
+        c if is_pattern_space(c) => (Lexeme::Space, space_end(source, at)),
+        c if c.is_ascii_digit() || c == '_' || is_xid_start(c) => word(source, at),
         '"' => cooked(source, at),
         '\'' => ticked(source, at),
         '/' if second() == Some(&b'/') => {
@@ -113,7 +122,7 @@ fn space_end(source: &str, mut at: usize) -> usize {
     loop {
         match char_at(source, at) {
             Some('\n') => return at + 1,
-            Some(c) if c.is_whitespace() => at += c.len_utf8(),
+            Some(c) if is_pattern_space(c) => at += c.len_utf8(),
             _ => return at,
         }
     }
@@ -128,12 +137,19 @@ fn ident_end(source: &str, mut at: usize) -> usize {
     }
 }
 
+fn suffix_end(source: &str, at: usize) -> usize {
+    match char_at(source, at) {
+        Some(c) if c == '_' || is_xid_start(c) => ident_end(source, at + c.len_utf8()),
+        _ => at,
+    }
+}
+
 /// Returns the end of the name at `at`: a run of identifier characters, or
 /// the raw form `r#name`.
 fn name_end(source: &str, at: usize) -> usize {
     let (bytes, end) = (source.as_bytes(), ident_end(source, at));
     if bytes[at..end] == *b"r" && bytes.get(end) == Some(&b'#') {
-        let name = ident_end(source, end + 1);
+        let name = suffix_end(source, end + 1);
         if name > end + 1 {
             return name;
         }
@@ -167,7 +183,7 @@ fn raw(source: &str, from: usize, marks: usize) -> (Lexeme, usize) {
         .windows(marks + 1)
         .position(closes)
     {
-        Some(quote) => (Lexeme::Str, ident_end(source, from + quote + marks + 1)),
+        Some(quote) => string(source, from + quote + marks + 1),
         None => (Lexeme::Unclosed, source.len()),
     }
 }
@@ -181,10 +197,17 @@ fn cooked(source: &str, at: usize) -> (Lexeme, usize) {
         end += if bytes[end] == b'\\' { 2 } else { 1 };
     }
     if end < bytes.len() {
-        (Lexeme::Str, ident_end(source, end + 1))
+        string(source, end + 1)
     } else {
         (Lexeme::Unclosed, bytes.len())
     }
+}
+
+fn string(source: &str, delimiter_end: usize) -> (Lexeme, usize) {
+    (
+        Lexeme::Str { delimiter_end },
+        suffix_end(source, delimiter_end),
+    )
 }
 
 /// A character literal holds one character, or a backslash escape that
@@ -202,7 +225,7 @@ fn ticked(source: &str, at: usize) -> (Lexeme, usize) {
         _ => None,
     };
     match close {
-        Some(end) => (Lexeme::Char, ident_end(source, end)),
+        Some(end) => (Lexeme::Char, suffix_end(source, end)),
         None => match name_end(source, at + 1) {
             end if end == at + 1 => (Lexeme::Punct, end),
             end => (Lexeme::Lifetime, end),
@@ -239,7 +262,7 @@ pub(crate) fn tokens(source: &str) -> Vec<&str> {
         let text = &source[at..end];
         match kind {
             Lexeme::Space | Lexeme::Comment => {}
-            Lexeme::Str => out.push("\"\""),
+            Lexeme::Str { .. } => out.push("\"\""),
             Lexeme::Char => out.push("''"),
             Lexeme::Unclosed => out.push(UNTERMINATED),
             Lexeme::Word => out.push(text.strip_prefix("r#").unwrap_or(text)),
@@ -285,7 +308,26 @@ pub(crate) fn depth(file: &str) -> usize {
 }
 
 fn violations(file: &str, source: &str) -> Vec<String> {
-    let tokens = tokens(source);
+    let mut tokens = tokens(source);
+    if file == "guard_tests.rs" {
+        let lexer_import = [
+            "use",
+            "unicode_ident",
+            "::",
+            "{",
+            "is_xid_continue",
+            ",",
+            "is_xid_start",
+            "}",
+            ";",
+        ];
+        if let Some(at) = tokens
+            .windows(lexer_import.len())
+            .position(|window| window == lexer_import)
+        {
+            tokens.drain(at..at + lexer_import.len() - 1);
+        }
+    }
     let depth = depth(file);
     let roots: &[&str] = if depth == 0 { &MOD_ROOTS } else { &CHILD_ROOTS };
     let at = |i: usize| tokens.get(i).copied().unwrap_or("");
@@ -638,6 +680,42 @@ fn a_quote_behind_a_suffix_or_a_lifetimes_name_starts_an_ordinary_string() {
     ] {
         assert_eq!(tokens(source), expected, "{source}");
     }
+}
+
+#[test]
+fn pattern_whitespace_separates_source_tokens() {
+    assert_eq!(
+        tokens("use\u{200e}std::mem;\u{200f}next"),
+        ["use", "std", "::", "mem", ";", "next"]
+    );
+}
+
+#[test]
+fn identifier_continuation_keeps_raw_prefixes_in_their_own_lexeme() {
+    assert_eq!(
+        tokens("a\u{301}r\"\\\"\" tail"),
+        ["a\u{301}r", "\"\"", "tail"]
+    );
+    assert_eq!(
+        tokens("\"a\"s\u{301}r\"\\\"\" tail"),
+        ["\"\"", "\"\"", "tail"]
+    );
+    assert_eq!(tokens("\"a\"4"), ["\"\"", "4"]);
+}
+
+#[test]
+fn the_identifier_table_import_is_scoped_to_the_test_lexer() {
+    let import = "use unicode_ident::{is_xid_continue, is_xid_start};";
+    assert!(violations("guard_tests.rs", import).is_empty());
+    assert!(!violations("row.rs", import).is_empty());
+    assert!(!violations("guard_tests.rs", "use unicode_ident::UnicodeVersion;").is_empty());
+    assert!(
+        !violations(
+            "guard_tests.rs",
+            &format!("{import} use unicode_ident::UnicodeVersion;")
+        )
+        .is_empty()
+    );
 }
 
 #[test]
