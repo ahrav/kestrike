@@ -51,7 +51,7 @@ use crate::failover::report::{
     Restart, Resume, VolumeEntry,
 };
 use crate::failover::retire::Stale;
-use crate::failover::rollout::{Bounds, Command, Decision, Reason, State};
+use crate::failover::rollout::{Bounds, Command, Decision, MoveId, Reason, State};
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::ZoneLoop;
@@ -1491,17 +1491,18 @@ fn a_survey_plans_no_designation_of_a_host_under_a_move_for_an_owner_in_flight()
         "{:?}",
         beside_the_exit.plan.steps
     );
-    let recorded = decided(&mut cell, Command::HostMove { host: named });
+    let id = MoveId::new([7; 16]);
+    let recorded = decided(&mut cell, Command::HostMove { host: named, id });
     assert_eq!(recorded, [Decision::Accepted]);
     let moves: Vec<_> = (cell.zone.gate().unwrap().host_moves())
-        .map(|(host, _)| host)
+        .map(|held| (held.host, held.id))
         .collect();
-    assert_eq!(moves, [named]);
+    assert_eq!(moves, [(named, id)]);
     let at_rest = surveyed_with(&mut cell, None);
     assert!(designated(&at_rest), "{:?}", at_rest.plan.steps);
     let paired = surveyed_with(&mut cell, draining());
     assert!(!designated(&paired), "{:?}", paired.plan.steps);
-    let ended = decided(&mut cell, Command::HostMoved { host: named });
+    let ended = decided(&mut cell, Command::HostMoved { host: named, id });
     assert_eq!(ended, [Decision::Accepted]);
     let free = surveyed_with(&mut cell, draining());
     assert!(designated(&free), "{:?}", free.plan.steps);

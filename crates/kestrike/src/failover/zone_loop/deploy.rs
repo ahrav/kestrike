@@ -635,7 +635,7 @@ pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan:
     let flying: BTreeSet<_> = (deploy.gate.unreleased().map(|action| action.host))
         .chain(exiting)
         .chain(slotted)
-        .chain(deploy.gate.host_moves().map(|(host, _)| host))
+        .chain(deploy.gate.host_moves().map(|held| held.host))
         .collect();
     // The target of an unreleased transfer runs that shard's warm takeover, so the gate refuses it as the standby of
     // another owner in flight. A shard of the transfer's own host takes the designation: the gate admits that pair,

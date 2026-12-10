@@ -945,6 +945,7 @@
             "failover::rollout::tests::gate::the_spacing_bound_delays_a_host_s_next_shard",
             "failover::rollout::tests::gate::the_state_and_reason_tables_list_each_variant_once",
             "failover::rollout::tests::gate::two_gates_exceed_the_cap_only_by_actions_no_report_shows_yet",
+            "failover::rollout::tests::host_move::a_copy_of_an_ended_move_s_commands_neither_records_nor_ends_a_move_of_its_host",
             "failover::rollout::tests::host_move::a_handoff_onto_a_host_under_a_move_outside_the_gate_is_refused_until_the_move_ends",
             "failover::rollout::tests::host_move::a_host_move_is_refused_for_an_owner_and_for_a_host_the_view_does_not_list",
             "failover::rollout::tests::host_move::a_host_move_is_refused_while_a_restored_action_holds_its_host",

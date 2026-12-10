@@ -16,7 +16,8 @@
 //!   shows its exit, so one controller per zone serializes admissions, and a successor gate rebuilds from the complete
 //!   action log before it takes commands.
 //! - OUTSIDE: the gate refuses a `Handoff` whose target is under a move outside the gate ([`Gate::host_moves`]),
-//!   and accepts a [`Command::HostMove`] only for a host that owns no shard.
+//!   and accepts a [`Command::HostMove`] only for a host that owns no shard. A move stands under the [`MoveId`] of
+//!   its `HostMove`, and only a `HostMoved` of that identity ends it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -122,6 +123,22 @@ impl Action {
     }
 }
 
+/// The opaque identity of one move outside the gate. The controller mints one per move and names it in the move's
+/// [`Command::HostMove`] and [`Command::HostMoved`], so a copy of either command acts on that move alone.
+/// Identities carry no order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveId([u8; 16]);
+
+impl MoveId {
+    pub const fn new(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+
 /// A controller or operator command. A repeated command returns the decision of its first effect; a `Start` or
 /// `Rollback` of an earlier color of the installed release returns `Accepted` and leaves the installed wave.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,10 +170,14 @@ pub enum Command {
     /// action of the release stays in flight while it owns the shard. An abandoned canary stays its release's canary,
     /// so the release admits no further action in the zone; a `Start` or `Rollback` of another release id proceeds.
     Abandon { id: ExitOperation },
-    /// Records the controller's move of `host` outside the gate ([`Gate::host_moves`]).
-    HostMove { host: Host },
-    /// Ends the move of `host` outside the gate and returns `Accepted`.
-    HostMoved { host: Host },
+    /// Records the controller's move of `host` outside the gate under the identity `id` ([`Gate::host_moves`]). A
+    /// copy while that move stands returns `Accepted`. A copy that follows the move's `HostMoved` is refused
+    /// [`Reason::Unknown`] and records no move, and a `HostMove` under another identity while a move of `host`
+    /// stands is refused [`Reason::HostMove`].
+    HostMove { host: Host, id: MoveId },
+    /// Ends the move of `host` that stands under `id` and returns `Accepted`, as does a copy while no later move of
+    /// `host` stands. A `HostMoved` under any other identity is refused [`Reason::Unknown`] and ends no move.
+    HostMoved { host: Host, id: MoveId },
 }
 
 /// A command's decision. A replayed `Handoff` answers `Admitted` with the action its first effect admitted, which
@@ -284,6 +305,9 @@ pub enum Reason {
     /// `Store` ahead of every check ([`Gate::advance`]).
     Moved,
     /// The command names no action of the gate, or a `Handoff` reuses the id of an action of another kind or tenure.
+    /// For a `HostMove`: the view does not list the host, or the identity names a move of the host that a
+    /// `HostMoved` ended. For a `HostMoved`: the identity names neither the standing move of the host nor, while
+    /// none stands, the last one ended.
     Unknown,
     /// A reported digest has no format set in the release.
     Digest,
@@ -313,7 +337,8 @@ pub enum Reason {
     Halted,
     /// The gate holds [`MAX_HOSTS`] handoff receipts, its bound; a handoff under a new id waits for a rebuilt gate.
     Receipts,
-    /// A `Handoff`'s target is under a move outside the gate ([`Command::HostMove`]).
+    /// A `Handoff`'s target is under a move outside the gate ([`Command::HostMove`]), or a `HostMove` names a host
+    /// that stands under a move of another identity.
     HostMove,
     /// The host named in a `HostMove` owns a shard.
     Owns,
@@ -854,9 +879,29 @@ pub struct Gate {
     halt: Option<Reason>,
     held_us: Option<u64>,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
-    /// For each host under a move outside the gate, the time of the last tick whose whole store reads named
-    /// other hosts the owner of every shard.
-    moves: BTreeMap<Host, u64>,
+    /// The standing move of each host under a move outside the gate.
+    moves: BTreeMap<Host, Move>,
+    /// The identity of the last move of each listed host that a `HostMoved` ended: the receipt a copy of either
+    /// command of that move answers from. [`Gate::remember`] keeps the receipts of the hosts the view lists.
+    ended: BTreeMap<Host, MoveId>,
+}
+
+/// One standing move outside the gate: its identity, and the time of the last tick whose whole store reads named
+/// other hosts the owner of every shard.
+#[derive(Debug, Clone, Copy)]
+struct Move {
+    id: MoveId,
+    read_us: u64,
+}
+
+/// One standing move outside the gate as [`Gate::host_moves`] lists it: the host, the identity its `HostMoved`
+/// must name, and the time of the last tick that read the zone's store whole ([`Inputs::store`]) and every shard
+/// record naming another host owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moving {
+    pub host: Host,
+    pub id: MoveId,
+    pub read_us: u64,
 }
 
 impl Gate {
@@ -870,6 +915,7 @@ impl Gate {
             held_us: None,
             owners: BTreeMap::new(),
             moves: BTreeMap::new(),
+            ended: BTreeMap::new(),
         }
     }
 
@@ -1049,10 +1095,13 @@ impl Gate {
         self.halt
     }
 
-    /// The hosts under a move outside the gate, ascending, each with the time of the last tick that read the zone's
-    /// store whole ([`Inputs::store`]) and every shard record naming another host owner.
-    pub fn host_moves(&self) -> impl Iterator<Item = (Host, u64)> + '_ {
-        self.moves.iter().map(|(&host, &read_us)| (host, read_us))
+    /// The standing moves outside the gate, ascending by host.
+    pub fn host_moves(&self) -> impl Iterator<Item = Moving> + '_ {
+        (self.moves.iter()).map(|(&host, held)| Moving {
+            host,
+            id: held.id,
+            read_us: held.read_us,
+        })
     }
 
     /// Grades the actions, latches a halt input, takes `commands` in order, latches again when it took any (a halt
@@ -1125,17 +1174,19 @@ impl Gate {
             self.moves.remove(&record.owner);
         }
         let whole = observation.inputs.store;
-        self.moves.retain(|&host, read_us| {
+        self.moves.retain(|&host, held| {
             if whole {
-                *read_us = observation.now_us;
+                held.read_us = observation.now_us;
             }
             observation.host(host).is_some()
         });
     }
 
     /// Keeps each listed shard's last read owner and tenure: a tick that reads the record replaces it, an unread
-    /// record keeps it, and a shard the observation no longer lists drops it.
+    /// record keeps it, and a shard the observation no longer lists drops it. Keeps the receipt of an ended move
+    /// while the observation lists its host, so the receipts number at most the view's hosts.
     fn remember(&mut self, observation: &Observation<'_>) {
+        (self.ended).retain(|host, _| observation.host(*host).is_some());
         (self.owners).retain(|shard, _| observation.shard(*shard).is_some());
         for fact in &observation.shards {
             if let Some(record) = fact.record {
@@ -1434,19 +1485,39 @@ impl Gate {
                 }
                 Decision::Accepted
             }
-            Command::HostMove { host } => self.host_move(host, observation),
-            Command::HostMoved { host } => {
-                self.moves.remove(&host);
-                Decision::Accepted
-            }
+            Command::HostMove { host, id } => self.host_move(host, id, observation),
+            Command::HostMoved { host, id } => self.host_moved(host, id),
         }
     }
 
-    /// A repeat for a host whose move stands returns `Accepted` before `open` runs, so a halt or a hold that began
-    /// after the move was recorded leaves the repeat's answer equal to the first.
-    fn host_move(&mut self, host: Host, observation: &Observation<'_>) -> Decision {
-        if self.moves.contains_key(&host) {
-            return Decision::Accepted;
+    /// Ends the move of `host` that stands under `id` and keeps `id` as the host's receipt. While no move of the
+    /// host stands, a copy that names the receipt returns `Accepted`. Any other identity is refused and leaves the
+    /// standing move as it is, so a copy of an earlier move's `HostMoved` ends no later move.
+    fn host_moved(&mut self, host: Host, id: MoveId) -> Decision {
+        let standing = self.moves.get(&host).map(|held| held.id);
+        match standing {
+            Some(held) if held == id => {
+                self.moves.remove(&host);
+                self.ended.insert(host, id);
+                Decision::Accepted
+            }
+            None if self.ended.get(&host) == Some(&id) => Decision::Accepted,
+            _ => Decision::Refused(Reason::Unknown),
+        }
+    }
+
+    /// A repeat under the identity of the host's standing move returns `Accepted` before `open` runs, so a halt or
+    /// a hold that began after the move was recorded leaves the repeat's answer equal to the first. Another identity
+    /// while a move of the host stands is refused, and so is the identity of the host's last ended move, so a late
+    /// copy of that move's command records no move.
+    fn host_move(&mut self, host: Host, id: MoveId, observation: &Observation<'_>) -> Decision {
+        match self.moves.get(&host) {
+            Some(held) if held.id == id => return Decision::Accepted,
+            Some(_) => return Decision::Refused(Reason::HostMove),
+            None => {}
+        }
+        if self.ended.get(&host) == Some(&id) {
+            return Decision::Refused(Reason::Unknown);
         }
         if let Err(reason) = self.open(observation) {
             return Decision::Refused(reason);
@@ -1468,7 +1539,8 @@ impl Gate {
         if let Err(reason) = room(&pairs, (&flight.hosts, flight.transfers), host, false, caps) {
             return Decision::Refused(reason);
         }
-        self.moves.insert(host, observation.now_us);
+        let read_us = observation.now_us;
+        self.moves.insert(host, Move { id, read_us });
         Decision::Accepted
     }
 

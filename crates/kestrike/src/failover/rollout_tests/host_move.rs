@@ -14,16 +14,31 @@ fn ownerless() -> World {
 
 fn moves(gate: &Gate) -> Vec<(u64, u64)> {
     (gate.host_moves())
-        .map(|(host, read_us)| (host.get(), read_us))
+        .map(|held| (held.host.get(), held.read_us))
         .collect()
 }
 
+/// The identity the cases give the one move of host `number` they record.
+fn first(number: u64) -> MoveId {
+    MoveId::new([number as u8; 16])
+}
+
 fn host_move(number: u64) -> Command {
-    Command::HostMove { host: host(number) }
+    host_move_as(number, first(number))
 }
 
 fn host_moved(number: u64) -> Command {
-    Command::HostMoved { host: host(number) }
+    host_moved_as(number, first(number))
+}
+
+fn host_move_as(number: u64, id: MoveId) -> Command {
+    let host = host(number);
+    Command::HostMove { host, id }
+}
+
+fn host_moved_as(number: u64, id: MoveId) -> Command {
+    let host = host(number);
+    Command::HostMoved { host, id }
 }
 
 /// The gate refuses the shard 5 handoff with `Reason::HostMove` while host 4's move stands, and admits it on the
@@ -224,7 +239,8 @@ fn a_host_under_a_move_counts_in_the_flight_and_a_full_host_cap_refuses_a_move()
     let flight = gate.flight(&world.observation());
     assert_eq!((flight.hosts, flight.transfers), (Vec::new(), 0));
     world.entry(3).exit = exit(operation(9), ExitStatus::Draining);
-    let full = tick(&mut gate, &mut world, vec![host_move(4)]);
+    let second = host_move_as(4, MoveId::new([9; 16]));
+    let full = tick(&mut gate, &mut world, vec![second]);
     assert_eq!(full.decisions, [Decision::Refused(Reason::HostCap)]);
     assert_eq!(moves(&gate), []);
     let flight = gate.flight(&world.observation());
@@ -416,9 +432,66 @@ fn a_repeated_host_move_and_every_host_moved_answer_accepted() {
     let ended = tick(&mut gate, &mut world, vec![host_moved(4), host_moved(4)]);
     assert_eq!(ended.decisions, [Decision::Accepted, Decision::Accepted]);
     assert_eq!(moves(&gate), []);
-    let again = tick(&mut gate, &mut world, vec![host_move(4)]);
+    let second = MoveId::new([9; 16]);
+    let again = tick(&mut gate, &mut world, vec![host_move_as(4, second)]);
     assert_eq!(again.decisions, [Decision::Refused(Reason::Store)]);
     assert_eq!(moves(&gate), []);
+}
+
+/// Host 4 moves twice, under the identities `a` and then `b`. A copy of the first move's `HostMove` that follows its
+/// `HostMoved` records no move. A copy of the first move's `HostMoved` beside the second move leaves that move
+/// standing, so the shard 5 handoff, whose record names host 4 standby, stays refused until the `HostMoved` of `b`.
+#[test]
+fn a_copy_of_an_ended_move_s_commands_neither_records_nor_ends_a_move_of_its_host() {
+    let mut world = ownerless();
+    let mut gate = gate();
+    let (a, b) = (MoveId::new([1; 16]), MoveId::new([2; 16]));
+    let listed = |gate: &Gate| -> Vec<(u64, MoveId)> {
+        (gate.host_moves())
+            .map(|held| (held.host.get(), held.id))
+            .collect()
+    };
+    let unknown = Decision::Refused(Reason::Unknown);
+    let commands = vec![host_move_as(4, a), host_move_as(4, a), host_move_as(4, b)];
+    let recorded = tick(&mut gate, &mut world, commands);
+    let other = Decision::Refused(Reason::HostMove);
+    assert_eq!(
+        recorded.decisions,
+        [Decision::Accepted, Decision::Accepted, other]
+    );
+    assert_eq!(listed(&gate), [(4, a)]);
+    world.later(1);
+    let commands = vec![host_moved_as(4, b), host_moved_as(4, a), host_move_as(4, a)];
+    let ended = tick(&mut gate, &mut world, commands);
+    assert_eq!(ended.decisions, [unknown, Decision::Accepted, unknown]);
+    assert_eq!(listed(&gate), []);
+    world.later(1);
+    let late = tick(&mut gate, &mut world, vec![host_move_as(4, a)]);
+    assert_eq!(late.decisions, [unknown]);
+    assert_eq!(listed(&gate), []);
+    world.later(1);
+    let command = handoff(&world, 5, 7);
+    let commands = vec![host_move_as(4, b), host_moved_as(4, a), command];
+    let replayed = tick(&mut gate, &mut world, commands);
+    let refused = Decision::Refused(Reason::HostMove);
+    assert_eq!(replayed.decisions, [Decision::Accepted, unknown, refused]);
+    assert_eq!(replayed.admitted, []);
+    assert_eq!(listed(&gate), [(4, b)]);
+    assert_eq!(gate.unreleased().count(), 0);
+    world.later(1);
+    let command = handoff(&world, 5, 8);
+    let commands = vec![host_moved_as(4, b), host_moved_as(4, b), command];
+    let freed = tick(&mut gate, &mut world, commands);
+    assert!(matches!(
+        freed.decisions[..],
+        [
+            Decision::Accepted,
+            Decision::Accepted,
+            Decision::Admitted(_)
+        ]
+    ));
+    assert_eq!(admitted_pairs(&freed), [(1, 5)]);
+    assert_eq!(listed(&gate), []);
 }
 
 #[test]
