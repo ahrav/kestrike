@@ -1781,7 +1781,7 @@ whose receipt names the judged revision through the tool `verify-receipts` of th
 campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
 receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`. `judge` checks the
 manifest's registry rows in its own process, through `registry_rows` of
-`crates/kestrike-tools/src/hardware_host/registry.rs` and the loaders of
+`crates/kestrike-tools/src/hardware_lane/registry.rs` and the loaders of
 `crates/kestrike-tools/src/selector/`, at the first judgment that reaches the manifest, and keeps a
 manifest the check admits; behind a
 refusal or a fault of that check the next judgment that reaches the manifest runs the check again.
@@ -2614,13 +2614,15 @@ Each start of the tool `verify-receipts` that judges the atomic-site census, `ad
 starts `classify-atomics check` from its own image through the tool `bounded-start`, under
 60 seconds and 1 MiB of standard output, with the catalog cut to its
 shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
-path. The start needs `rustup` with the workflow's pinned stable, so the `rc11` job installs it ahead of
-its oracle step and the `quint` job ahead of its credit step, each under `always()`; without it the launcher exits 127 and the verifier reports a crash with the
-launcher's last line. The first start in a checkout builds the tools binary into `target/tools`: from an
-empty `target/tools` on an aarch64 worker of 32 processors that build took 53.1 s, 54.7 s and 55.1 s at two
-Cargo jobs and 37.0 s, 36.7 s and 36.7 s at four; a hosted runner's own time is read once the workflow is
-enabled. A built tool's `check` over the committed census takes about 5 s. A pre-push run that selects the
-admission pays that one cold build in the pushed tip's worktree.
+path. That start runs the verifier's own image, so it needs no toolchain and builds nothing. The
+credit step's own `bash scripts/tool.sh verify-receipts credit` needs `rustup` with the workflow's
+pinned stable, so the `rc11` job installs it ahead of its `Judge build` step and the `quint` job ahead
+of its judgment step, each under `always()`; without it the step's launcher exits 127 before the
+verifier starts and the step writes no credit report. The launcher's first start in a checkout builds
+the tools binary into `target/tools`: from an empty `target/tools` on an aarch64 worker of 32
+processors that build took 53.1 s, 54.7 s and 55.1 s at two Cargo jobs and 37.0 s, 36.7 s and 36.7 s
+at four; a hosted runner's own time is read once the workflow is enabled. A built tool's `check` over
+the committed census takes about 5 s.
 
 ## Pre-push checks
 

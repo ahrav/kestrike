@@ -495,6 +495,26 @@ impl Kernel for Restoring<'_> {
     fn group_status(&self, group: &File) -> io::Result<u32> {
         self.kernel.group_status(group)
     }
+
+    fn open_device(&self, node: &Path, claim: bool) -> io::Result<File> {
+        self.kernel.open_device(node, claim)
+    }
+
+    fn device_geometry(&self, device: &File) -> io::Result<(u32, u64)> {
+        self.kernel.device_geometry(device)
+    }
+
+    fn block_size(&self, device: &File) -> io::Result<u32> {
+        self.kernel.block_size(device)
+    }
+
+    fn set_block_size(&self, device: &File, size: u32) -> io::Result<()> {
+        self.kernel.set_block_size(device, size)
+    }
+
+    fn sync_device(&self, device: &File) -> io::Result<()> {
+        self.kernel.sync_device(device)
+    }
 }
 
 fn owned(var: Var<'_>, binder: Binder, word: Option<&str>) -> Result<Box<dyn Owner>, String> {

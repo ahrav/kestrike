@@ -293,7 +293,18 @@ struct Judged {
 }
 
 /// `judged` derives or imports the lane's receipt and credits the lane's records from it, in
-/// the steps and the order of the script's `credit` command.
+/// this order:
+///
+/// 1. It opens the evidence directory, for writing unless the lane is read-only.
+/// 2. It reads the inventory and takes the lane's evidence files from it.
+/// 3. With a receipt path it imports that receipt and adds one refusal for each way the receipt
+///    differs from the one derived from the evidence; with none it derives the receipt and saves
+///    it. The command `receipt` returns here with the receipt alone.
+/// 4. It returns the refusals of `admission` where that holds any, and the barrier scan's
+///    refusals for the job `barriers`.
+/// 5. Otherwise it credits the records through [`credited`] over the receipt. Where the credit of
+///    an imported receipt that differs from the derived one faults with a class other than
+///    `Refusal`, it credits the derived receipt in its place.
 fn judged(
     checkout: &Checkout<'_>,
     lane: (&str, &Text, Option<&Text>, &Path, Option<&OsStr>, bool),
