@@ -555,14 +555,24 @@ fn links_checks_registry_parent_removal_and_unbased_presence() {
         let absent = fx.git(&["rev-parse", "HEAD"]);
         let run = fx.push(&[(&absent, &linked)]);
         assert!(run.linked(&absent), "{}", run.stderr);
-        assert!(run.stderr.contains("unreadable verification/models/links.json"), "{}", run.stderr);
+        assert!(
+            run.stderr
+                .contains("unreadable verification/models/links.json"),
+            "{}",
+            run.stderr
+        );
         assert_eq!(run.code, Some(1));
         fx.clear();
         fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
         tracks_an_unrelated_root(|args| fx.git(args));
         let run = fx.push(&[(&linked, ZERO)]);
         assert!(run.linked(&linked), "{}", run.stderr);
-        assert!(run.stdout.contains("maps every action of its enrolled models"), "{}", run.stderr);
+        assert!(
+            run.stdout
+                .contains("maps every action of its enrolled models"),
+            "{}",
+            run.stderr
+        );
         let run = fx.push(&[(&absent, ZERO)]);
         assert!(!run.linked(&absent), "{}", run.stderr);
     }
@@ -573,11 +583,19 @@ fn links_checks_registry_parent_removal_and_unbased_presence() {
 fn checkout_attributes_for_a_registry_dependency_run_links() {
     let fx = Fixture::new();
     let base = links(&fx);
-    let tip = fx.commit(&[("verification/models/.gitattributes", "links.json working-tree-encoding=UTF-16\n")]);
+    let tip = fx.commit(&[(
+        "verification/models/.gitattributes",
+        "links.json working-tree-encoding=UTF-16\n",
+    )]);
     let run = fx.push(&[(&tip, &base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(run.linked(&tip), "{}", run.stderr);
-    assert!(run.stderr.contains("unreadable verification/models/links.json"), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("unreadable verification/models/links.json"),
+        "{}",
+        run.stderr
+    );
 }
 
 /// Among the TLA fixtures, only enrolled models select a links row: the links check.

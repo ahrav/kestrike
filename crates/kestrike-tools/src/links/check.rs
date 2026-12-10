@@ -64,7 +64,9 @@ fn judge(
     live(stop)?;
     let root_valid = crate::paths::root(root.as_os_str().as_encoded_bytes()) == "/"
         && !root.components().any(|part| part == Component::ParentDir)
-        && root.canonicalize().map_err(|error| End::Line(text!("the root cannot be resolved: ", error.to_string())))? == root;
+        && root.canonicalize().map_err(|error| {
+            End::Line(text!("the root cannot be resolved: ", error.to_string()))
+        })? == root;
     let mut refusals = Vec::new();
     let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
     for model in &registry.models {
