@@ -96,7 +96,7 @@ impl Run {
     }
 
     fn check(self) -> Result<(), Fault> {
-        let identity = evidence::Identity::read(&self)?;
+        let identity = evidence::Identity::read(&self, std::env::vars_os())?;
         let before = evidence::trees(&self)?;
         evidence::write(&self.out.join("before.sha256"), before.join("\n") + "\n")?;
         let result = trace::run(&self);

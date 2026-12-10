@@ -1,5 +1,6 @@
 //! `record` requires exactly one `RECORD` line matching the checkout commit and the SHA-256 digests of `run.exe` and `run.tools`.
 
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -17,30 +18,15 @@ pub(super) struct Identity {
     pub(super) tools: String,
 }
 
+/// `REASON` limits how many leading bytes of Git's standard error `head` decodes for an error.
+const REASON: usize = 1024;
+
 impl Identity {
-    pub(super) fn read(run: &Run) -> Result<Self, Fault> {
-        let output = Command::new("/usr/bin/timeout")
-            .args([
-                "--kill-after=2s",
-                "15s",
-                "/usr/bin/git",
-                "rev-parse",
-                "--verify",
-                "HEAD",
-            ])
-            .current_dir(&run.checkout)
-            .env_clear()
-            .stdin(Stdio::null())
-            .output()?;
-        if !output.status.success() {
-            return Err(format!("git rev-parse: {}", output.status).into());
-        }
-        let output = std::str::from_utf8(&output.stdout)?;
-        let commit = output
-            .strip_suffix('\n')
-            .filter(|s| s.len() == 40 && crate::git::is_object_id(s))
-            .ok_or("git returned no commit id")?
-            .to_owned();
+    pub(super) fn read(
+        run: &Run,
+        environ: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Result<Self, Fault> {
+        let commit = head(Path::new("/usr/bin/git"), &run.checkout, environ)?;
         let (exe, tools) = (digest_file(&run.exe)?, digest_file(&run.tools)?);
         write(
             &run.out.join("identity.txt"),
@@ -48,6 +34,34 @@ impl Identity {
         )?;
         Ok(Self { commit, exe, tools })
     }
+}
+
+pub(super) fn head(
+    git: &Path,
+    checkout: &Path,
+    environ: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Result<String, Fault> {
+    let sudo_uid = environ.into_iter().find(|(name, _)| name == "SUDO_UID");
+    let output = Command::new("/usr/bin/timeout")
+        .args(["--kill-after=2s", "15s"])
+        .arg(git)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .current_dir(checkout)
+        .env_clear()
+        .envs(sudo_uid)
+        .stdin(Stdio::null())
+        .output()?;
+    if !output.status.success() {
+        let reason = &output.stderr[..output.stderr.len().min(REASON)];
+        let reason = String::from_utf8_lossy(reason);
+        return Err(format!("git rev-parse: {}: {}", output.status, reason.trim()).into());
+    }
+    let output = std::str::from_utf8(&output.stdout)?;
+    let commit = output
+        .strip_suffix('\n')
+        .filter(|s| s.len() == 40 && crate::git::is_object_id(s))
+        .ok_or("git returned no commit id")?;
+    Ok(commit.to_owned())
 }
 
 pub(super) fn create(path: &Path) -> io::Result<File> {
