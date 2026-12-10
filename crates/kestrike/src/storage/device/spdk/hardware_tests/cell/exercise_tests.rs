@@ -3051,6 +3051,7 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         event: Event::Successor,
         peer: beside(&before, &theirs),
         boundary: Some(Boundary {
+            here: false,
             former: before.session.unwrap(),
             successor: after.session.unwrap(),
             last_seq: theirs.lines.last().map(|line| line.seq),
@@ -3115,6 +3116,7 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         event: Event::Successor,
         peer: beside(&before, &cut),
         boundary: Some(Boundary {
+            here: false,
             former: before.session.unwrap(),
             successor: after.session.unwrap(),
             last_seq: cut.lines.last().map(|line| line.seq),

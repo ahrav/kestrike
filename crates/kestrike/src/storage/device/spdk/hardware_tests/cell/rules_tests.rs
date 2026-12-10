@@ -6,8 +6,8 @@ use super::owner::Opened;
 use super::owner_tests::Scratch;
 use super::pattern::{Act, DEFAULT_KEYS, Fate, Pattern};
 use super::rules::{
-    Answer, Boundary, Case, Event, Opening, Peer, Six, admitted, covered, filled, follows,
-    superseded, unjudged, unwritten,
+    Answer, Boundary, Case, Cell, Event, Opening, Peer, Six, Takeover, Tenure, admitted, covered,
+    filled, follows, superseded, unjudged, unwritten,
 };
 
 pub(crate) const SEED: u64 = 11;
@@ -80,12 +80,31 @@ fn hit(pattern: &Pattern, key: u64, version: u64) -> Answer {
     )
 }
 
-fn observed(former: &Ledger, pair: (u64, u64)) -> Boundary<'static> {
+fn observed(former: &Ledger, pair: (u64, u64), here: bool) -> Boundary<'static> {
     Boundary {
+        here,
         former: pair.0,
         successor: pair.1,
         last_seq: former.lines.last().map(|line| line.seq),
         replies: &[],
+    }
+}
+
+const A: Cell<'static> = Cell("a");
+const B: Cell<'static> = Cell("b");
+
+fn takeover(pair: (u64, u64), last_seq: Option<u64>, replies: &[(Op, Outcome)]) -> Takeover<'_> {
+    Takeover {
+        former: Tenure {
+            cell: A,
+            session: pair.0,
+        },
+        successor: Tenure {
+            cell: B,
+            session: pair.1,
+        },
+        last_seq,
+        replies,
     }
 }
 
@@ -344,7 +363,7 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
         ledger: &above,
         event: Event::Successor,
         peer: beside(&peer, &former),
-        boundary: Some(observed(&former, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&former, (session(3, 2), session(3, 6)), false)),
         ..plain
     };
     assert_eq!(successor.verdict(&risen), None);
@@ -416,7 +435,7 @@ fn rule_6_holds_rule_2_over_both_ledgers_and_a_successor_issues_versions_above_t
         clean: false,
         event: Event::Successor,
         peer: beside(&peer, &theirs),
-        boundary: Some(observed(&theirs, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&theirs, (session(3, 2), session(3, 6)), false)),
     };
     assert_eq!(
         unwritten.verdict(&answers),
@@ -475,7 +494,7 @@ fn rule_6_holds_rule_2_over_both_ledgers_and_a_successor_issues_versions_above_t
         clean: true,
         event: Event::Successor,
         peer: beside(&later, &empty),
-        boundary: Some(observed(&first, (session(3, 6), session(3, 8)))),
+        boundary: Some(observed(&first, (session(3, 6), session(3, 8)), true)),
     };
     assert_eq!(
         behind.verdict(&misses()),
@@ -515,6 +534,7 @@ fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
         event: Event::Successor,
         peer: beside(&peer, &former),
         boundary: Some(Boundary {
+            here: false,
             former: session(3, 2),
             successor: session(3, 6),
             last_seq: Some(KEYS),
@@ -550,7 +570,10 @@ fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
             clean: scene.clean,
             event: scene.event,
             peer: beside(&warm, &empty),
-            boundary: scene.boundary,
+            boundary: scene.boundary.map(|boundary| Boundary {
+                here: true,
+                ..boundary
+            }),
         };
         (formers.verdict(&misses()), case(&formers))
     };
@@ -571,6 +594,7 @@ fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
         let moved = Scene {
             peer: beside(&peer, theirs),
             boundary: Some(Boundary {
+                here: false,
                 former: session(3, 2),
                 successor: session(3, 6),
                 last_seq: Some(last_seq),
@@ -591,6 +615,7 @@ fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
     ] {
         let answered = Scene {
             boundary: Some(Boundary {
+                here: false,
                 former: session(3, 2),
                 successor: session(3, 6),
                 last_seq: Some(KEYS),
@@ -826,7 +851,7 @@ fn a_case_refuses_answers_and_ledgers_outside_its_preconditions() {
         ledger: &empty,
         event: Event::Successor,
         peer: beside(&peer, &first),
-        boundary: Some(observed(&first, (session(3, 2), session(3, 4)))),
+        boundary: Some(observed(&first, (session(3, 2), session(3, 4)), false)),
         ..plain
     };
     assert_eq!(successor.judged(&misses()), Ok(None));
@@ -1293,7 +1318,7 @@ fn a_case_refuses_answers_and_records_its_rules_cannot_judge() {
     let successor = Scene {
         event: Event::Successor,
         peer: beside(&peer, &off),
-        boundary: Some(observed(&off, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&off, (session(3, 2), session(3, 6)), false)),
         ..plain
     };
     assert!(
@@ -1348,7 +1373,7 @@ fn rule_3_lifts_for_a_former_alone_behind_a_peer_that_opened() {
         clean: true,
         event: Event::Successor,
         peer: beside(&later, &unwritten),
-        boundary: Some(observed(&first, (session(3, 6), session(3, 8)))),
+        boundary: Some(observed(&first, (session(3, 6), session(3, 8)), true)),
     };
     assert_eq!(behind.verdict(&misses()), Some("3"), "a refused peer");
     let unbounded = Scene {
@@ -1459,7 +1484,7 @@ fn rule_6_decides_each_clause_and_a_cover_split_across_the_two_ledgers() {
         clean: false,
         event: Event::Successor,
         peer: beside(&peer, &former),
-        boundary: Some(observed(&former, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&former, (session(3, 2), session(3, 6)), false)),
     };
     assert_eq!(six(&successor, &misses()), Ok(()));
     let mut stale = misses();
@@ -1497,7 +1522,7 @@ fn rule_6_decides_each_clause_and_a_cover_split_across_the_two_ledgers() {
     ));
     let sharing = Scene {
         peer: beside(&peer, &shared),
-        boundary: Some(observed(&shared, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&shared, (session(3, 2), session(3, 6)), false)),
         ..successor
     };
     assert_eq!(six(&sharing, &misses()), Err(Six::Sessions));
@@ -1524,7 +1549,7 @@ fn rule_6_decides_each_clause_and_a_cover_split_across_the_two_ledgers() {
         pattern: &pattern,
         ledger: &first,
         peer: beside(&newer, &empty),
-        boundary: Some(observed(&first, (session(3, 6), session(3, 8)))),
+        boundary: Some(observed(&first, (session(3, 6), session(3, 8)), true)),
         ..successor
     };
     assert_eq!(six(&old, &misses()), Ok(()));
@@ -1555,7 +1580,7 @@ fn rule_6_refuses_a_line_of_one_owner_under_the_other_owners_open_session() {
         clean: false,
         event: Event::Successor,
         peer: beside(&cold, &empty),
-        boundary: Some(observed(&empty, (old, new))),
+        boundary: Some(observed(&empty, (old, new), false)),
     };
     assert_eq!(
         six(&successor(&shared), &misses()),
@@ -1571,7 +1596,7 @@ fn rule_6_refuses_a_line_of_one_owner_under_the_other_owners_open_session() {
         clean: false,
         event: Event::Successor,
         peer: beside(&later_open, theirs),
-        boundary: Some(observed(&empty, (old, new))),
+        boundary: Some(observed(&empty, (old, new), true)),
     };
     assert_eq!(
         six(&former(&shared), &misses()),
@@ -1587,7 +1612,7 @@ fn rule_6_refuses_a_line_of_one_owner_under_the_other_owners_open_session() {
     let earlier = ledger_of(lines(&pattern.acts()[..1], &[session(2, 2)]));
     let behind = |ledger| Scene {
         peer: beside(&cold, &earlier),
-        boundary: Some(observed(&earlier, (old, new))),
+        boundary: Some(observed(&earlier, (old, new), false)),
         ..successor(ledger)
     };
     assert_eq!(
@@ -1638,7 +1663,7 @@ fn each_admissibility_term_refuses_its_own_case() {
         clean: false,
         event: Event::Successor,
         peer: beside(&peer, &former),
-        boundary: Some(observed(&former, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&former, (session(3, 2), session(3, 6)), false)),
     };
     assert!(successor.judged(&misses()).is_ok());
     let mut unactivated = former.clone();
@@ -1692,7 +1717,7 @@ fn rule_6_holds_the_successors_versions_above_the_formers_and_rule_1_credits_a_f
         clean: false,
         event: Event::Successor,
         peer: beside(&peer, &former),
-        boundary: Some(observed(&former, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&former, (session(3, 2), session(3, 6)), false)),
     };
     assert_eq!(above.verdict(&misses()), None);
     let repeated = ledger_of(lines(&pattern.acts()[..keys], &vec![session(3, 6); keys]));
@@ -1739,7 +1764,7 @@ fn rule_6_holds_the_successors_versions_above_the_formers_and_rule_1_credits_a_f
     let one = ledger_of(lines(&pattern.acts()[..1], &[session(3, 2)]));
     let unissued = Scene {
         peer: beside(&peer, &one),
-        boundary: Some(observed(&one, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&one, (session(3, 2), session(3, 6)), false)),
         ..empty
     };
     assert_eq!(
@@ -1803,7 +1828,7 @@ fn rule_6_counts_the_formers_first_unwritten_act_in_the_version_floor() {
             answers: &answers,
             event: Event::Successor,
             peer: beside(&peer, &former),
-            boundary: Some(observed(&former, (session(3, 2), session(3, 6)))),
+            boundary: Some(observed(&former, (session(3, 2), session(3, 6)), false)),
         }
         .successor()
     };
@@ -1836,7 +1861,7 @@ fn rule_6_counts_the_formers_first_unwritten_act_in_the_version_floor() {
             answers: &answers,
             event: Event::Successor,
             peer: beside(&warm, &theirs),
-            boundary: Some(observed(&former, (session(3, 2), session(3, 6)))),
+            boundary: Some(observed(&former, (session(3, 2), session(3, 6)), true)),
         }
         .successor()
     };
@@ -1863,7 +1888,7 @@ fn rule_6_counts_the_formers_first_unwritten_act_in_the_version_floor() {
                 ledger: &none,
                 base,
             }),
-            boundary: Some(observed(&none, (session(3, 2), session(3, 6)))),
+            boundary: Some(observed(&none, (session(3, 2), session(3, 6)), false)),
         }
         .verdict()
     };
@@ -1918,6 +1943,7 @@ fn a_former_acknowledgment_behind_the_mark_fails_rule_6_and_one_ahead_of_it_pass
         event: Event::Successor,
         peer: beside(&peer, &former),
         boundary: Some(Boundary {
+            here: false,
             former: session(3, 2),
             successor: session(3, 6),
             last_seq: Some(last_seq),
@@ -1949,7 +1975,7 @@ fn a_mark_past_the_former_ledgers_last_line_is_refused_ahead_of_rule_6() {
         clean: false,
         event: Event::Successor,
         peer: beside(&peer, &whole),
-        boundary: Some(observed(&whole, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&whole, (session(3, 2), session(3, 6)), false)),
     };
     let mut stale = misses();
     stale[key as usize] = hit(&based, key, 1);
@@ -1979,7 +2005,7 @@ fn a_mark_past_the_former_ledgers_last_line_is_refused_ahead_of_rule_6() {
     };
     assert_eq!(case.history(), Err(refused));
     let held = Scene {
-        boundary: Some(observed(&cut, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&cut, (session(3, 2), session(3, 6)), false)),
         ..marked
     };
     assert_eq!(
@@ -1990,6 +2016,7 @@ fn a_mark_past_the_former_ledgers_last_line_is_refused_ahead_of_rule_6() {
     let unwritten = Scene {
         peer: beside(&peer, &empty),
         boundary: Some(Boundary {
+            here: false,
             former: session(3, 2),
             successor: session(3, 6),
             last_seq: Some(0),
@@ -2012,7 +2039,7 @@ fn a_mark_past_the_former_ledgers_last_line_is_refused_ahead_of_rule_6() {
         clean: false,
         event: Event::Successor,
         peer: beside(&second, &empty),
-        boundary: Some(observed(&whole, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&whole, (session(3, 2), session(3, 6)), true)),
     };
     assert_eq!(
         former.judged(&misses()),
@@ -2020,10 +2047,70 @@ fn a_mark_past_the_former_ledgers_last_line_is_refused_ahead_of_rule_6() {
         "the case's own ledger is the former's"
     );
     let held = Scene {
-        boundary: Some(observed(&cut, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&cut, (session(3, 2), session(3, 6)), true)),
         ..former
     };
     assert_eq!(held.verdict(&misses()), None);
+    let mark = "the takeover boundary marks a line the former's ledger does not hold";
+    let alone = Scene {
+        peer: None,
+        ..former
+    };
+    assert_eq!(
+        alone.judged(&misses()),
+        Err(mark.to_owned()),
+        "a lone former's own ledger does not hold the mark"
+    );
+    let alone = Scene { peer: None, ..held };
+    assert_eq!(
+        alone.judged(&misses()),
+        Ok(Some("3")),
+        "a lone former's own ledger holds the mark, and rule 3 lifts for no peer"
+    );
+    let alone = Scene {
+        peer: None,
+        ..successor
+    };
+    assert_eq!(
+        alone.judged(&misses()),
+        Ok(Some("6")),
+        "a lone successor holds no former ledger"
+    );
+}
+
+#[test]
+fn a_takeover_gives_each_of_its_two_cells_its_boundary_and_refuses_a_third_cell_and_one_cell_named_twice()
+ {
+    let replies = [(Op::Get, Outcome::Miss)];
+    let pair = (session(3, 2), session(3, 6));
+    let record = takeover(pair, Some(4), &replies);
+    let seen = |here| Boundary {
+        here,
+        former: pair.0,
+        successor: pair.1,
+        last_seq: Some(4),
+        replies: &replies,
+    };
+    assert_eq!(record.boundary(A), Ok(seen(true)), "the former's cell");
+    assert_eq!(record.boundary(B), Ok(seen(false)), "the successor's cell");
+    assert_eq!(
+        record.boundary(Cell("c")),
+        Err("the takeover names another pair of cells than the judged cell's".to_owned())
+    );
+    let twice = Takeover {
+        successor: Tenure {
+            cell: A,
+            session: pair.1,
+        },
+        ..record
+    };
+    for cell in [A, B] {
+        assert_eq!(
+            twice.boundary(cell),
+            Err("the takeover names one cell as its former and its successor".to_owned()),
+            "{cell:?}"
+        );
+    }
 }
 
 #[test]
@@ -2044,7 +2131,7 @@ fn a_former_ledger_whose_sessions_fall_as_its_sequence_rises_is_refused_ahead_of
             answers: &answers,
             event: Event::Successor,
             peer: beside(&peer, &former),
-            boundary: Some(observed(&former, (session(3, 4), session(3, 6)))),
+            boundary: Some(observed(&former, (session(3, 4), session(3, 6)), false)),
         };
         (case.successor(), case.history())
     };
@@ -2103,7 +2190,7 @@ fn rule_6_refuses_a_former_line_under_a_session_above_the_successors() {
             clean: false,
             event: Event::Successor,
             peer: beside(&cold, &former),
-            boundary: Some(observed(&former, (old, new))),
+            boundary: Some(observed(&former, (old, new), false)),
         };
         six(&scene, &misses())
     };
@@ -2143,7 +2230,7 @@ fn rule_6_holds_the_successor_ledgers_versions_above_the_formers_by_the_ledger_a
             answers: &answers,
             event: Event::Successor,
             peer: beside(&warm, &theirs),
-            boundary: Some(observed(&own, (old, new))),
+            boundary: Some(observed(&own, (old, new), true)),
         }
         .successor()
     };
@@ -2255,7 +2342,7 @@ fn a_peer_ledger_with_an_invalidation_off_the_pattern_is_refused() {
             clean: false,
             event: Event::Successor,
             peer: beside(&peer, theirs),
-            boundary: Some(observed(theirs, (session(3, 2), session(3, 6)))),
+            boundary: Some(observed(theirs, (session(3, 2), session(3, 6)), false)),
         };
         assert_eq!(scene.judged(&misses()).is_ok(), admitted, "{theirs:?}");
     }
@@ -2565,7 +2652,7 @@ fn the_checker_reads_a_pattern_at_the_key_bound_as_far_as_its_ledgers_lines() {
         answers: &[],
         event: Event::Successor,
         peer: beside(&cold, &ledger),
-        boundary: Some(observed(&ledger, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&ledger, (session(3, 2), session(3, 6)), false)),
     };
     assert_eq!(case.history(), Ok(()));
     let off = filled(1..3, 2, session(3, 6));
@@ -2603,6 +2690,7 @@ fn a_boundary_refuses_a_reply_no_operation_produces_and_counts_a_formers_hit_or_
             event: Event::Successor,
             peer: beside(&peer, &former),
             boundary: Some(Boundary {
+                here: false,
                 former: session(3, 2),
                 successor: session(3, 6),
                 last_seq: Some(5),
@@ -2651,6 +2739,7 @@ fn a_boundary_refuses_a_reply_no_operation_produces_and_counts_a_formers_hit_or_
     assert_eq!(refused, all, "a pair no operation produces");
     let late = |reply: (Op, Outcome)| {
         let boundary = Boundary {
+            here: false,
             former: session(3, 2),
             successor: session(3, 6),
             last_seq: None,
@@ -2690,7 +2779,7 @@ fn rule_6_holds_each_successor_line_above_the_formers_open_and_line_sessions() {
             clean: false,
             event: Event::Successor,
             peer: beside(&old, &former),
-            boundary: Some(observed(&former, (session(3, 4), session(3, 10)))),
+            boundary: Some(observed(&former, (session(3, 4), session(3, 10)), false)),
         };
         let predecessor = Scene {
             pattern: &pattern,
@@ -2699,7 +2788,7 @@ fn rule_6_holds_each_successor_line_above_the_formers_open_and_line_sessions() {
             clean: false,
             event: Event::Successor,
             peer: beside(&new, &successors),
-            boundary: Some(observed(&former, (session(3, 4), session(3, 10)))),
+            boundary: Some(observed(&former, (session(3, 4), session(3, 10)), true)),
         };
         (six(&successor, &misses()), six(&predecessor, &misses()))
     };
@@ -2726,7 +2815,7 @@ fn rule_6_holds_each_successor_line_above_the_formers_open_and_line_sessions() {
             clean: false,
             event: Event::Successor,
             peer: beside(&old, &earlier),
-            boundary: Some(observed(&earlier, (session(3, 4), session(3, 10)))),
+            boundary: Some(observed(&earlier, (session(3, 4), session(3, 10)), false)),
         };
         six(&successor, &misses())
     };
@@ -2863,7 +2952,7 @@ fn a_case_refuses_a_typed_open_record_that_the_records_reader_refuses() {
             answers: &[],
             event: Event::Successor,
             peer: beside(peer, &theirs),
-            boundary: Some(observed(&theirs, (session(3, 2), session(3, 6)))),
+            boundary: Some(observed(&theirs, (session(3, 2), session(3, 6)), false)),
         }
         .history()
         .is_ok()
@@ -2884,7 +2973,7 @@ fn a_case_refuses_a_typed_open_record_that_the_records_reader_refuses() {
         answers: &[],
         event: Event::Successor,
         peer: beside(&nameless, &unnamed),
-        boundary: Some(observed(&unnamed, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&unnamed, (session(3, 2), session(3, 6)), false)),
     };
     assert!(
         paired.history().is_err() && paired.verdict().is_err(),
@@ -3043,7 +3132,7 @@ fn rule_3_holds_a_successor_to_a_hit_of_each_key_it_filled_and_lifts_for_the_for
         clean: true,
         event: Event::Successor,
         peer: beside(&before, &former),
-        boundary: Some(observed(&former, (old, new))),
+        boundary: Some(observed(&former, (old, new), false)),
     };
     let mut answers: Vec<Answer> = (0..KEYS).map(|key| hit(&based, key, 2)).collect();
     assert_eq!(successor.verdict(&answers), None);
@@ -3060,7 +3149,7 @@ fn rule_3_holds_a_successor_to_a_hit_of_each_key_it_filled_and_lifts_for_the_for
         clean: true,
         event: Event::Successor,
         peer: beside(&after, &own),
-        boundary: Some(observed(&former, (old, new))),
+        boundary: Some(observed(&former, (old, new), true)),
     };
     assert_eq!(
         predecessor.verdict(&misses()),
@@ -3127,7 +3216,7 @@ fn rule_1_credits_a_formers_fill_beside_the_successors_own_lines() {
         clean: false,
         event: Event::Successor,
         peer: beside(&before, &former),
-        boundary: Some(observed(&former, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&former, (session(3, 2), session(3, 6)), false)),
     };
     let at = |key: usize, version| {
         let mut answers = misses();
@@ -3196,7 +3285,7 @@ fn rule_1_credits_a_formers_fill_beside_the_successors_own_lines() {
         clean: false,
         event: Event::Successor,
         peer: beside(&after, &later),
-        boundary: Some(observed(&first, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&first, (session(3, 2), session(3, 6)), true)),
     };
     let mut answers = misses();
     answers[5] = hit(&pattern, 5, 2);
@@ -3240,6 +3329,7 @@ fn rule_6_reads_every_former_line_late_under_a_mark_of_no_line() {
             event: Event::Successor,
             peer: beside(&before, &former),
             boundary: Some(Boundary {
+                here: false,
                 former: session(3, 2),
                 successor: session(3, 6),
                 last_seq: None,
@@ -3270,15 +3360,11 @@ fn a_former_that_reopened_above_its_successor_is_refused_by_the_boundarys_pair()
     let lawful = ledger_of(lines(&based.acts()[..1], &[session(3, 6)]));
     let answers = misses();
     let pair = (session(3, 2), session(3, 6));
-    let boundary = Boundary {
-        former: pair.0,
-        successor: pair.1,
-        last_seq: None,
-        replies: &[],
-    };
+    let takeover = takeover(pair, None, &[]);
     let refusal = pair_refusal(pair);
-    type Owner<'o> = (&'o Pattern, &'o Opening, &'o Ledger);
-    let judge = |plant: &str, (pattern, open, ledger): Owner<'_>, (_, peer, theirs): Owner<'_>| {
+    type Owner<'o> = (Cell<'static>, &'o Pattern, &'o Opening, &'o Ledger);
+    let judge = |plant: &str, own: Owner<'_>, (_, _, peer, theirs): Owner<'_>| {
+        let (cell, pattern, open, ledger) = own;
         let case = Case {
             pattern,
             ledger,
@@ -3287,7 +3373,7 @@ fn a_former_that_reopened_above_its_successor_is_refused_by_the_boundarys_pair()
             answers: &answers,
             event: Event::Successor,
             peer: beside(peer, theirs),
-            boundary: Some(boundary),
+            boundary: Some(takeover.boundary(cell).unwrap()),
         };
         (
             plant.to_owned(),
@@ -3296,10 +3382,10 @@ fn a_former_that_reopened_above_its_successor_is_refused_by_the_boundarys_pair()
             case.verdict(),
         )
     };
-    let (a_plant, b_plant) = ((&based, &a, &reopened), (&based, &b, &lawful));
-    let (a_empty, b_empty) = ((&pattern, &a, &empty), (&pattern, &b, &empty));
+    let (a_plant, b_plant) = ((A, &based, &a, &reopened), (B, &based, &b, &lawful));
+    let (a_empty, b_empty) = ((A, &pattern, &a, &empty), (B, &pattern, &b, &empty));
     let tenured = opening(Opened::Cold, session(3, 2));
-    let a_tenured = (&pattern, &tenured, &empty);
+    let a_tenured = (A, &pattern, &tenured, &empty);
     assert_eq!(
         [
             judge("", b_plant, a_tenured).2,
@@ -3349,13 +3435,28 @@ fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
             answers: &answers,
             event,
             peer: peer.and_then(|peer| beside(peer, &former)),
-            boundary: Some(observed(&former, pair)),
+            boundary: Some(observed(&former, pair, false)),
         };
         (case.history(), case.successor(), case.verdict())
     };
     let judged = |open, peer, pair| read(open, peer, pair, Event::Successor).1;
     let named = (session(3, 2), session(3, 6));
     assert_eq!(judged(&after, Some(&before), named), Ok(Ok(())));
+    let inverted = Case {
+        pattern: &based,
+        ledger: &own,
+        open: &after,
+        clean: false,
+        answers: &answers,
+        event: Event::Successor,
+        peer: beside(&before, &former),
+        boundary: Some(observed(&own, named, true)),
+    };
+    assert_eq!(
+        inverted.successor(),
+        Err(pair_refusal(named)),
+        "the pair's two sessions, with the higher session's cell named as the former"
+    );
     let reopened = opening(Opened::Cold, session(3, 8));
     let unrelated = (session(3, 4), session(3, 10));
     for (what, open, pair) in [
@@ -3434,7 +3535,7 @@ fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
     };
     let at = |pair, last_seq| Boundary {
         last_seq,
-        ..observed(&former, pair)
+        ..observed(&former, pair, false)
     };
     assert_eq!(
         ordered(&off, at(unrelated, None)),
@@ -3458,7 +3559,7 @@ fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
     );
 }
 
-/// With a refused open, `histories` requires `boundary.former < boundary.successor`. If exactly one open session equals `boundary.former`, `histories` checks `last_seq` against that participant's ledger; otherwise `last_seq` may exceed both ledgers. `histories` checks `replies` in either case.
+/// Beside a refused open, a takeover boundary passes the mark check only if the former cell's ledger contains the marked line.
 #[test]
 fn a_refused_open_holds_the_mark_to_the_boundarys_former_alone() {
     let pattern = pattern();
@@ -3469,12 +3570,8 @@ fn a_refused_open_holds_the_mark_to_the_boundarys_former_alone() {
     let answers = misses();
     let named = (session(3, 2), session(3, 6));
     let judge = |a: &Opening, b: &Opening, theirs: &Ledger, last_seq, replies| {
-        let boundary = Boundary {
-            last_seq,
-            replies,
-            ..observed(&former, named)
-        };
-        let read = |pattern, open, ledger, peer, theirs| {
+        let takeover = takeover(named, last_seq, replies);
+        let read = |cell, pattern, open, ledger, peer, theirs| {
             let case = Case {
                 pattern,
                 ledger,
@@ -3483,13 +3580,13 @@ fn a_refused_open_holds_the_mark_to_the_boundarys_former_alone() {
                 answers: &answers,
                 event: Event::Successor,
                 peer: beside(peer, theirs),
-                boundary: Some(boundary),
+                boundary: Some(takeover.boundary(cell).unwrap()),
             };
             (case.history(), case.successor(), case.verdict())
         };
         [
-            read(&based, b, theirs, a, &former),
-            read(&pattern, a, &former, b, theirs),
+            read(B, &based, b, theirs, a, &former),
+            read(A, &pattern, a, &former, b, theirs),
         ]
     };
     let reopened = opening(Opened::Refused, session(3, 8));
@@ -3522,24 +3619,50 @@ fn a_refused_open_holds_the_mark_to_the_boundarys_former_alone() {
     );
     assert_eq!(
         judge(&reopened, &b, &empty, Some(9), &[]),
-        held("6", "open"),
-        "a mark past both ledgers where neither open is the named former's"
+        marked(mark),
+        "a mark past the former's ledger, where the former reopened refused under a new session beside the named successor"
+    );
+    let rows = ledger_of(lines(&based.acts()[..3], &[session(3, 6); 3]));
+    assert_eq!(
+        judge(&reopened, &b, &rows, Some(2), &[]),
+        marked(mark),
+        "a mark that the named successor's ledger alone holds, beside the former's refused reopen"
     );
     assert_eq!(
-        judge(
-            &gone,
-            &opening(Opened::Cold, session(3, 2)),
-            &empty,
-            Some(9),
-            &[]
-        ),
+        judge(&collided, &other, &empty, Some(9), &[]),
+        marked(mark),
+        "a mark past the former's ledger, where its later refused open carries the successor's session"
+    );
+    let level = opening(Opened::Cold, session(3, 2));
+    assert_eq!(
+        judge(&gone, &level, &empty, Some(1), &[]),
         held("6", "open"),
-        "a mark past both ledgers where both opens carry the former's session"
+        "a mark the former's ledger holds where both opens carry the former's session"
+    );
+    assert_eq!(
+        judge(&gone, &level, &empty, Some(9), &[]),
+        marked(mark),
+        "a mark past the former's ledger where both opens carry the former's session"
+    );
+    assert_eq!(
+        judge(&reopened, &level, &empty, Some(1), &[]),
+        held("6", "open"),
+        "a mark the former's ledger holds where the other cell's open carries the former's session"
+    );
+    assert_eq!(
+        judge(&reopened, &level, &rows, Some(2), &[]),
+        marked(mark),
+        "a mark that the ledger of the cell under the former's session number alone holds"
+    );
+    assert_eq!(
+        judge(&reopened, &other, &empty, Some(1), &[]),
+        held("6", "open"),
+        "a mark the former's ledger holds where neither open names a session of the pair"
     );
     assert_eq!(
         judge(&reopened, &other, &empty, Some(9), &[]),
-        held("6", "open"),
-        "a mark past both ledgers where neither open names a session of the pair"
+        marked(mark),
+        "a mark past the former's ledger where neither open names a session of the pair"
     );
     let unproduced = "the takeover boundary holds a reply no operation produces";
     assert_eq!(
@@ -3547,7 +3670,7 @@ fn a_refused_open_holds_the_mark_to_the_boundarys_former_alone() {
             &reopened,
             &other,
             &empty,
-            Some(9),
+            Some(1),
             &[(Op::Get, Outcome::Acked)]
         ),
         marked(unproduced),
@@ -3560,7 +3683,6 @@ fn a_refused_open_holds_the_mark_to_the_boundarys_former_alone() {
         held("open", "6"),
         "the successor reopened under a refused open; the mark is the named former's"
     );
-    let rows = ledger_of(lines(&based.acts()[..3], &[session(3, 6); 3]));
     assert_eq!(
         judge(&tenured, &lifted, &rows, Some(2), &[]),
         marked(mark),
@@ -3592,9 +3714,14 @@ fn a_refused_open_holds_the_mark_to_the_boundarys_former_alone() {
         "a mark the named former's ledger holds beside a refused open with no session"
     );
     assert_eq!(
-        judge(&shut, &b, &empty, Some(9), &[]),
+        judge(&shut, &b, &empty, Some(1), &[]),
         held("6", "open"),
-        "a mark past both ledgers beside a refused open with no session, where neither open is the named former's"
+        "a mark the former's ledger holds, where the former's refused open names no session"
+    );
+    assert_eq!(
+        judge(&shut, &b, &empty, Some(9), &[]),
+        marked(mark),
+        "a mark past the former's ledger, where the former's refused open names no session"
     );
     let low = opening(Opened::Refused, session(2, 2));
     assert_eq!(
@@ -3623,12 +3750,7 @@ fn each_admission_term_refuses_the_cases_own_ledger_and_the_peers() {
     let own = ledger_of(lines(&based.acts()[..3], &[new; 3]));
     let (before, after) = (opening(Opened::Cold, old), opening(Opened::Cold, new));
     let admitted = |own: &Ledger, theirs: &Ledger, last_seq: Option<u64>| {
-        let boundary = Some(Boundary {
-            former: old,
-            successor: new,
-            last_seq,
-            replies: &[],
-        });
+        let takeover = takeover((old, new), last_seq, &[]);
         let successor = Case {
             pattern: &based,
             ledger: own,
@@ -3637,7 +3759,7 @@ fn each_admission_term_refuses_the_cases_own_ledger_and_the_peers() {
             answers: &[],
             event: Event::Successor,
             peer: beside(&before, theirs),
-            boundary,
+            boundary: Some(takeover.boundary(B).unwrap()),
         };
         let predecessor = Case {
             pattern: &pattern,
@@ -3647,7 +3769,7 @@ fn each_admission_term_refuses_the_cases_own_ledger_and_the_peers() {
             answers: &[],
             event: Event::Successor,
             peer: beside(&after, own),
-            boundary,
+            boundary: Some(takeover.boundary(A).unwrap()),
         };
         (successor.history(), predecessor.history())
     };
@@ -3750,13 +3872,9 @@ fn a_successor_whose_two_cells_name_two_runs_or_cycles_is_refused_from_either_ce
     let (before, after) = (opening(Opened::Cold, old), opening(Opened::Cold, new));
     let blank = ledger_of(Vec::new());
     let histories = |(before, former): (&Opening, &Ledger), (after, own): (&Opening, &Ledger)| {
-        let boundary = Some(Boundary {
-            former: old,
-            successor: new,
-            last_seq: former.lines.last().map(|line| line.seq),
-            replies: &[],
-        });
-        let case = |pattern, (open, ledger), peer: (&Opening, &Ledger)| {
+        let last_seq = former.lines.last().map(|line| line.seq);
+        let takeover = takeover((old, new), last_seq, &[]);
+        let case = |cell, pattern, (open, ledger), peer: (&Opening, &Ledger)| {
             let case = Case {
                 pattern,
                 ledger,
@@ -3765,12 +3883,12 @@ fn a_successor_whose_two_cells_name_two_runs_or_cycles_is_refused_from_either_ce
                 answers: &[],
                 event: Event::Successor,
                 peer: beside(peer.0, peer.1),
-                boundary,
+                boundary: Some(takeover.boundary(cell).unwrap()),
             };
             case.history()
         };
-        let successor = case(&based, (after, own), (before, former));
-        let predecessor = case(&pattern, (before, former), (after, own));
+        let successor = case(B, &based, (after, own), (before, former));
+        let predecessor = case(A, &pattern, (before, former), (after, own));
         (successor, predecessor)
     };
     let named = (Ok(()), Ok(()));
@@ -3854,7 +3972,7 @@ fn rule_1_credits_the_formers_unwritten_second_fill_to_an_owner_above_it_alone()
         clean: false,
         event: Event::Successor,
         peer: beside(&before, &former),
-        boundary: Some(observed(&former, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&former, (session(3, 2), session(3, 6)), false)),
     };
     let at_version = |version| {
         let mut answers = misses();
@@ -3880,7 +3998,7 @@ fn rule_1_credits_the_formers_unwritten_second_fill_to_an_owner_above_it_alone()
     );
     let earlier = opening(Opened::Cold, session(2, 2));
     let first = Scene {
-        boundary: Some(observed(&own, (session(2, 2), session(3, 2)))),
+        boundary: Some(observed(&own, (session(2, 2), session(3, 2)), true)),
         ..scene(&earlier)
     };
     assert_eq!(
@@ -3930,7 +4048,7 @@ fn rule_1_credits_the_formers_first_unwritten_fill_behind_a_refill_tail() {
         clean: false,
         event: Event::Successor,
         peer: beside(&before, &former),
-        boundary: Some(observed(&former, (session(3, 2), session(3, 6)))),
+        boundary: Some(observed(&former, (session(3, 2), session(3, 6)), false)),
     };
     let at_version = |key: u64, version| {
         let mut answers = misses();
@@ -3977,7 +4095,7 @@ fn rule_6_covers_a_hit_at_the_formers_first_unwritten_fill_behind_the_successors
             answers,
             event: Event::Successor,
             peer: beside(&before, &former),
-            boundary: Some(observed(&former, (session(3, 2), session(3, 6)))),
+            boundary: Some(observed(&former, (session(3, 2), session(3, 6)), false)),
         };
         (case.successor(), case.verdict())
     };
@@ -4049,7 +4167,7 @@ fn the_first_unwritten_act_names_its_key_and_its_version() {
             answers: &answers,
             event: Event::Successor,
             peer: beside(&before, &former),
-            boundary: Some(observed(&former, (session(3, 2), session(3, 6)))),
+            boundary: Some(observed(&former, (session(3, 2), session(3, 6)), false)),
         }
         .successor()
     };
