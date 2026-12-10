@@ -372,6 +372,14 @@ impl Mappings {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)?;
+        Self::read_opened(file, bound, accept)
+    }
+
+    fn read_opened(
+        file: File,
+        bound: u64,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> io::Result<Vec<u8>> {
         let meta = file.metadata()?;
         if !meta.is_file() || !accept(&meta) || meta.len() > bound {
             return Err(io::ErrorKind::InvalidData.into());
@@ -478,6 +486,21 @@ impl Mappings {
 
     pub(crate) fn read_regular(path: &Path) -> Result<Self, MappingsError> {
         let bytes = Self::read_bytes(path, MAPPINGS_BYTES, |_| true).map_err(MappingsError::Io)?;
+        Self::decoded(bytes)
+    }
+
+    /// `read_in` resolves `name` relative to the held directory even if its path now names a different
+    /// directory.
+    pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Self, MappingsError> {
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        let bytes = directory
+            .entry(name, flags, 0)
+            .and_then(|file| Self::read_opened(file, MAPPINGS_BYTES, |_| true))
+            .map_err(MappingsError::Io)?;
+        Self::decoded(bytes)
+    }
+
+    fn decoded(bytes: Vec<u8>) -> Result<Self, MappingsError> {
         let text = String::from_utf8(bytes)
             .map_err(|_| MappingsError::Io(io::ErrorKind::InvalidData.into()))?;
         Self::parse(&text)

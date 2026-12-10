@@ -1854,6 +1854,98 @@ fn a_record_published_between_the_first_lookup_and_the_read_refuses_with_other_o
     );
 }
 
+/// Another owner's directory holds a record of the ENI. Between the bind's first lookup of that directory and its
+/// read of the record, the directory moves aside, or the link that names it is retargeted, and a directory whose
+/// record names another device takes the name. The bind refuses with `Mappings(Format("state directory"))` ahead
+/// of any driver write: the replacement's record is never read as the other owner's.
+#[test]
+fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuses_the_bind() {
+    let mut seen = Vec::new();
+    for row in ["the directory moved aside", "the link retargeted"] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let metadata = FakeMetadata::new();
+        let owner = fixture.root.join("owner-2");
+        let replacement = fixture.root.join("owner-2-replacement");
+        fs::create_dir_all(&owner).unwrap();
+        fs::create_dir_all(&replacement).unwrap();
+        let named = fixture.root.join("owner-2-link");
+        let other = if row == "the link retargeted" {
+            symlink(&owner, &named).unwrap();
+            named.clone()
+        } else {
+            owner.clone()
+        };
+        let bound = bind_eni(&binder, None, &metadata).is_ok();
+        let copied = fs::copy(mappings_path(&fixture.state_dir()), mappings_path(&owner)).is_ok();
+        let released = binder.release(&[]).is_ok();
+        let names_the_eni = bounded_record(&mappings_path(&owner))
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .is_some_and(|text| {
+                text.lines()
+                    .any(|line| line == format!("eni.bdf={ENI_BDF}"))
+            });
+        let elsewhere = super::mappings_tests::sample(None);
+        let names_another = elsewhere.first_bdf() != ENI_BDF
+            && elsewhere.write(&mappings_path(&replacement)).is_ok();
+        let writes = binder.kernel.writes.borrow().len();
+        let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false)));
+        let (ran, link, aside) = (
+            std::rc::Rc::clone(&acted),
+            named.clone(),
+            fixture.root.join("owner-2-aside"),
+        );
+        let (from, with) = (owner.clone(), replacement.clone());
+        let ahead = super::replay_control::ahead_of("consultRead", move || {
+            let (runs, _) = ran.get();
+            let swapped = if row == "the link retargeted" {
+                fs::remove_file(&link).is_ok() && symlink(&with, &link).is_ok()
+            } else {
+                fs::rename(&from, &aside).is_ok() && fs::rename(&with, &from).is_ok()
+            };
+            ran.set((runs + 1, swapped));
+        });
+        let manifest = Fixture::manifest_of(&fixture.host);
+        let result = binder.bind(&request(
+            false,
+            true,
+            &metadata,
+            &manifest,
+            std::slice::from_ref(&other),
+        ));
+        drop(ahead);
+        let wrote = binder.kernel.writes.borrow().len() != writes;
+        let recorded = mappings_path(&fixture.state_dir()).exists();
+        let driver = observed(&fixture, ENI_BDF).0;
+        if recorded {
+            drop(binder.release(&[]));
+        }
+        seen.push((
+            row,
+            (bound, copied, released, names_the_eni, names_another),
+            acted.get(),
+            (refusal_of(&result), wrote, recorded, driver),
+        ));
+    }
+    let refused = || {
+        (
+            "Format(state directory)".to_owned(),
+            false,
+            false,
+            Some("ena".to_owned()),
+        )
+    };
+    let premise = (true, true, true, true, true);
+    assert_eq!(
+        seen,
+        [
+            ("the directory moved aside", premise, (1, true), refused()),
+            ("the link retargeted", premise, (1, true), refused()),
+        ],
+        "(row, premise (a bind staged the ENI's record, copied into the other owner's directory, released, the copy names the ENI, the replacement's record names another device), (act runs, swapped), (result, driver written, recorded, ENI driver)): a directory replaced behind the first lookup refuses the bind, and the replacement's record is not read in the other owner's place"
+    );
+}
+
 /// If the first lookup of another owner's record returns an error other than
 /// `NotFound` and the reader then answers `NotFound`, the bind refuses with
 /// the lookup's error.

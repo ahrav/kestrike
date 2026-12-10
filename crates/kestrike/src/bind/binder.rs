@@ -17,7 +17,7 @@
 //! restores anything.
 
 use std::cell::Cell;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
 use std::io;
@@ -31,6 +31,7 @@ use super::checkpoint;
 use super::count::recount;
 use super::eni::{ENA_DRIVER, ENA_PCI, Eni, EniError, IpShows, NetState, Sighting, replay_order};
 use super::group::GroupError;
+use super::held_directory::HeldDirectory;
 use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED};
 use super::kind::DeviceRequest;
@@ -899,51 +900,57 @@ impl<K: Kernel> Binder<K> {
     /// meanwhile. An entry naming this binder's own state directory, by
     /// device and inode, is skipped, so one list of every owner's directory
     /// serves each owner.
+    ///
+    /// `check_unrecorded` looks up and reads each record through one directory descriptor, and refuses with
+    /// `Mappings(Format("state directory"))` when the entry of `others` names another directory once the record
+    /// is read or confirmed absent.
     fn check_unrecorded(&self, bdfs: &[&str], others: &[PathBuf]) -> Result<(), BindError> {
+        let io = |error| BindError::Mappings(MappingsError::Io(error));
+        let replaced = || BindError::Mappings(MappingsError::Format("state directory"));
+        let changed = || BindError::Mappings(MappingsError::Format("record changed"));
+        let absent = |lookup: &io::Result<fs::Metadata>| matches!(lookup, Err(error) if error.kind() == io::ErrorKind::NotFound);
         let own = fs::metadata(&self.state_dir).ok();
+        let name = OsStr::new(MAPPINGS_NAME);
         for state_dir in others {
-            let directory =
-                fs::metadata(state_dir).map_err(|e| BindError::Mappings(MappingsError::Io(e)))?;
-            if !directory.is_dir() {
-                return Err(BindError::Mappings(MappingsError::Format(
-                    "state directory",
-                )));
-            }
-            let identity = |meta: &fs::Metadata| (meta.dev(), meta.ino());
-            if own.as_ref().map(identity) == Some(identity(&directory)) {
+            let held =
+                HeldDirectory::open(state_dir).map_err(|error| match fs::metadata(state_dir) {
+                    Ok(_) if error.kind() == io::ErrorKind::NotADirectory => replaced(),
+                    _ => io(error),
+                })?;
+            if let Some(own) = &own
+                && held.is(own).map_err(io)?
+            {
                 continue;
             }
-            let path = mappings_path(state_dir);
-            let ahead = fs::symlink_metadata(&path);
+            let ahead = held.entry_metadata(name, false);
             #[cfg(test)]
             super::replay_control::act_ahead_of("consultRead");
-            let mappings = match Mappings::read(&path) {
-                Ok(mappings) => mappings,
+            let mappings = match Mappings::read_in(&held, name) {
+                Ok(mappings) => Some(mappings),
                 Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                    let changed = BindError::Mappings(MappingsError::Format("record changed"));
                     match ahead {
-                        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
-                        Err(lookup) => return Err(BindError::Mappings(MappingsError::Io(lookup))),
-                        Ok(_) => return Err(changed),
+                        lookup if absent(&lookup) => {}
+                        Err(lookup) => return Err(io(lookup)),
+                        Ok(_) => return Err(changed()),
                     }
                     #[cfg(test)]
                     super::replay_control::act_ahead_of("confirmAbsent");
-                    match fs::symlink_metadata(&path) {
-                        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
-                            let still = fs::metadata(state_dir)
-                                .map_err(|e| BindError::Mappings(MappingsError::Io(e)))?;
-                            if identity(&still) != identity(&directory) {
-                                return Err(BindError::Mappings(MappingsError::Format(
-                                    "state directory",
-                                )));
-                            }
-                            continue;
-                        }
-                        Err(lookup) => return Err(BindError::Mappings(MappingsError::Io(lookup))),
-                        Ok(_) => return Err(changed),
+                    match held.entry_metadata(name, false) {
+                        lookup if absent(&lookup) => None,
+                        Err(lookup) => return Err(io(lookup)),
+                        Ok(_) => return Err(changed()),
                     }
                 }
                 Err(error) => return Err(BindError::Mappings(error)),
+            };
+            let still = HeldDirectory::open(state_dir)
+                .and_then(|still| still.metadata())
+                .map_err(io)?;
+            if !held.is(&still).map_err(io)? {
+                return Err(replaced());
+            }
+            let Some(mappings) = mappings else {
+                continue;
             };
             let mut recorded = mappings
                 .nvme
