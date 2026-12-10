@@ -26,7 +26,7 @@ use crate::genmc::refusal::{Error, member, text, tool_failure};
 use crate::hit_gate::write_receipt;
 use crate::json::{self, Object, Value};
 use crate::paths::{join, pure_os};
-use crate::process::{Interrupt, captured, refuse_ignored_sigchld, spawned};
+use crate::process::{Interrupt, Overlong, captured, refuse_ignored_sigchld, spawned};
 use crate::python::{equal, iterated, repr, str_of};
 use crate::text::{Text, newlines, strip_str};
 
@@ -141,7 +141,7 @@ fn write(path: &Path, text: &str) -> Result<(), Error> {
 /// standard output stripped, whatever its exit.
 fn version(herd7: &OsStr, environ: &Environ) -> Result<Text, Error> {
     refuse_ignored_sigchld().map_err(tool_failure)?;
-    let child = spawned(herd7, environ, &mut |command| {
+    let child = spawned(herd7, environ, Overlong::Refused, &mut |command| {
         command
             .arg("-version")
             .stdin(Stdio::inherit())
