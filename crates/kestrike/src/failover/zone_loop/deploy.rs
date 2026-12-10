@@ -29,7 +29,8 @@
 //!   reservation, designation, release or attach start and charges its start to none of the tick's admission
 //!   budgets (TRANSFER-HOLD in `zone_loop::plan`). `withhold` applies the gate's APART rule to the survey's
 //!   designations. It reads a host in flight by each form [`Gate::flight`] counts: the host holds an unreleased
-//!   action, reports an exit in progress or an active roll, or holds a slot of the installed wave
+//!   action, reports an exit in progress or an active roll, appears in [`Gate::host_moves`], or holds a slot of the
+//!   installed wave
 //!   ([`Gate::slotted`]). It drops a designation for a shard whose owner host is in flight when the designated host
 //!   is in flight too or is the target of another owner's unreleased transfer. A designation for an owner that reads
 //!   lost goes ahead, so a fresh takeover's designation does. When a shard's owner is lost and its named standby is
@@ -604,8 +605,8 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeS
 
 /// Drops each designation that would pair an owner host in flight with a standby host that is in flight or is the
 /// target of another owner's unreleased transfer, unless the owner reads lost. A host is in flight while it holds an
-/// unreleased action, its report shows an exit in progress or an active roll, or it holds a slot of the installed
-/// wave ([`Gate::slotted`]).
+/// unreleased action, its report shows an exit in progress or an active roll, it holds a slot of the installed
+/// wave ([`Gate::slotted`]), or the gate lists it in [`Gate::host_moves`].
 pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan: &mut Plan) {
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
         return;
@@ -634,6 +635,7 @@ pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan:
     let flying: BTreeSet<_> = (deploy.gate.unreleased().map(|action| action.host))
         .chain(exiting)
         .chain(slotted)
+        .chain(deploy.gate.host_moves().map(|(host, _)| host))
         .collect();
     // The target of an unreleased transfer runs that shard's warm takeover, so the gate refuses it as the standby of
     // another owner in flight. A shard of the transfer's own host takes the designation: the gate admits that pair,

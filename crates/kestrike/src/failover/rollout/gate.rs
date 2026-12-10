@@ -1458,14 +1458,14 @@ impl Gate {
         }
         let occupied =
             (self.unreleased()).any(|action| action.host == host || target(action) == Some(host));
-        let arriving = (observation.hosts.iter())
-            .filter_map(|fact| fact.report)
-            .flat_map(|report| &report.entries)
-            .filter(|entry| entry.exit.as_ref().is_some_and(active))
-            .filter_map(|entry| observation.shard(entry.shard)?.record)
-            .any(|record| record.standby == Some(host));
-        if occupied || fact.report.is_some_and(exiting) || arriving {
+        if occupied || fact.report.is_some_and(exiting) {
             return Decision::Refused(Reason::Busy);
+        }
+        let flight = self.flight(observation);
+        let caps = (self.bounds.hosts.get(), self.bounds.handoffs.get());
+        let pairs = observation.pairs();
+        if let Err(reason) = room(&pairs, (&flight.hosts, flight.transfers), host, false, caps) {
+            return Decision::Refused(reason);
         }
         self.moves.insert(host, observation.now_us);
         Decision::Accepted
@@ -2133,7 +2133,8 @@ impl Gate {
             })
     }
 
-    /// The hosts in flight: each host of an unreleased action, each host whose report shows an exit in progress or an
+    /// The hosts in flight: each host of an unreleased action, each host of `self.moves`, each host whose report
+    /// shows an exit in progress or an
     /// active roll, and each host of the wave's color that both holds a verified action of the wave's release and owns
     /// a shard holding the host's slot. A shard holds its owner's slot while no evidence of the release counts for its
     /// record and the release has either verified no restart of the shard on that host or admitted an action for the
@@ -2153,6 +2154,7 @@ impl Gate {
     ) -> Flight {
         let others = || (self.unreleased()).filter(move |action| Some(action.id) != except);
         let mut hosts: Vec<Host> = others().map(|action| action.host).collect();
+        hosts.extend(self.moves.keys());
         // An operation id is unique within one tenure, so a reported exit is keyed by its host and shard as well, and
         // an action of the gate accounts only for the exit its own host reports for its own shard.
         let mut foreign: BTreeSet<(u64, u32, [u8; 16])> = BTreeSet::new();

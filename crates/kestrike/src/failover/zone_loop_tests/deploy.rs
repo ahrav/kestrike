@@ -1449,6 +1449,64 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
     }
 }
 
+#[test]
+fn a_survey_plans_no_designation_of_a_host_under_a_move_for_an_owner_in_flight() {
+    let mut cell = Actuated::new(6, 1);
+    let gate = StandbyGate::qualified();
+    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    assert_eq!(
+        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        Some(Ok(()))
+    );
+    let planned = cell.planned(|step| matches!(step, Step::Designate { .. }));
+    let named = (planned.plan.steps.iter())
+        .find_map(|step| match *step {
+            Step::Designate { host, .. } => Some(host),
+            _ => None,
+        })
+        .expect("a planned designation");
+    assert_ne!(named, cell.shard(1).owner);
+    let designated = |survey: &Survey| {
+        let designates =
+            |step: &Step| matches!(*step, Step::Designate { host, .. } if host == named);
+        survey.plan.steps.iter().any(designates)
+    };
+    let draining = || {
+        let operation = ExitOperation::new([9; 16]).unwrap();
+        let status = ExitStatus::Draining;
+        Some(Exit { operation, status })
+    };
+    let decided = |cell: &mut Actuated, command: Command| {
+        assert_eq!(cell.zone.command(command), Ok(()));
+        let mut survey = surveyed_with(cell, None);
+        survey.plan.steps.clear();
+        cell.actuate(&survey);
+        cell.now_us += 10 * S;
+        cell.zone.deployed().unwrap().decisions.clone()
+    };
+    let beside_the_exit = surveyed_with(&mut cell, draining());
+    assert!(
+        designated(&beside_the_exit),
+        "{:?}",
+        beside_the_exit.plan.steps
+    );
+    let recorded = decided(&mut cell, Command::HostMove { host: named });
+    assert_eq!(recorded, [Decision::Accepted]);
+    let moves: Vec<_> = (cell.zone.gate().unwrap().host_moves())
+        .map(|(host, _)| host)
+        .collect();
+    assert_eq!(moves, [named]);
+    let at_rest = surveyed_with(&mut cell, None);
+    assert!(designated(&at_rest), "{:?}", at_rest.plan.steps);
+    let paired = surveyed_with(&mut cell, draining());
+    assert!(!designated(&paired), "{:?}", paired.plan.steps);
+    let ended = decided(&mut cell, Command::HostMoved { host: named });
+    assert_eq!(ended, [Decision::Accepted]);
+    let free = surveyed_with(&mut cell, draining());
+    assert!(designated(&free), "{:?}", free.plan.steps);
+}
+
 /// A zone of six hosts and two shards with a deploy phase open at a cap of two hosts and two transfers. Shard 1 of
 /// host 2 names host 1 standby and shard 2 of host 3 names host 5. Hosts 1 and 5 alone differ from both owners in
 /// color, and host 5 shares host 2's partition, so host 1 is shard 1's one candidate and, once host 5 is lost,
