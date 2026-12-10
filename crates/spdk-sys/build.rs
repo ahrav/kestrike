@@ -50,7 +50,8 @@ mod select;
 
 const DEFAULT_PKG_CONFIG_PATH: &str = "/usr/local/lib/pkgconfig";
 const PREREQUISITE: &str = "spdk-sys needs the SPDK v25.05.1 install with its bundled DPDK 25.03.0 \
-     static archives, headers and pkg-config metadata (see crates/spdk-sys/src/lib.rs)";
+     static archives (with the Kestrike native patch applied), headers and pkg-config metadata \
+     (see crates/spdk-sys/src/lib.rs)";
 const SPDK_MODULES: [&str; 2] = ["spdk_nvme", "spdk_env_dpdk"];
 /// SPDK's record of the system libraries its archives call.
 const SPDK_SYSTEM_MODULE: &str = "spdk_syslibs";
@@ -135,6 +136,8 @@ fn main() {
 
     let plan = metadata::link_plan(&spdk_libs, &dpdk_libs, &libdir, sanitizer)
         .unwrap_or_else(|reason| fail(&reason));
+    let nvme_archive = libdir.join("libspdk_nvme.a");
+    check_nvme_listener(&nvme_archive).unwrap_or_else(|reason| fail(&reason));
     println!("cargo::rustc-link-search=native={}", libdir.display());
     let mut recorded = String::new();
     for archive in &plan.archives {
@@ -491,6 +494,43 @@ fn check_generation_inputs(
         recorded("// SPDK "),
         recorded("// Bundled DPDK "),
     );
+}
+
+fn check_nvme_listener(archive: &Path) -> Result<(), String> {
+    let output = Command::new("nm")
+        .arg(bfd_target())
+        .arg("--format=posix")
+        .arg(archive)
+        .output()
+        .map_err(|e| format!("running nm on {}: {e}", archive.display()))?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(format!(
+            "reading symbols of {}: {}: {}",
+            archive.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim(),
+        ));
+    }
+    let symbols = std::str::from_utf8(&output.stdout)
+        .map_err(|e| format!("reading symbols of {}: {e}", archive.display()))?;
+    let mut driver = false;
+    for record in symbols.lines() {
+        let mut fields = record.split_whitespace();
+        match (fields.next(), fields.next()) {
+            (Some("nvme_driver_init"), Some("T")) => driver = true,
+            (Some("spdk_pci_event_listen"), Some(_)) => {
+                return Err(format!(
+                    "{} holds the PCI uevent listener symbol; rebuild with crates/spdk-sys/native/install.sh",
+                    archive.display(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    if !driver {
+        return Err(format!("{} defines no nvme_driver_init", archive.display()));
+    }
+    Ok(())
 }
 
 /// The size of the exported `rte_pci_bus` object, which the registry

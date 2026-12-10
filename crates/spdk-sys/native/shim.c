@@ -12,9 +12,12 @@
 #include <rte_mempool.h>
 #include <rte_version.h>
 #include <spdk/env.h>
+#include <spdk/log.h>
 #include <spdk/nvme.h>
 
 #include "shim.h"
+
+void spdk_sys_log_disable_syslog(void) { spdk_log_set_level(SPDK_LOG_DISABLED); }
 
 int spdk_sys_rte_errno(void) { return rte_errno; }
 void spdk_sys_rte_errno_clear(void) { rte_errno = 0; }
