@@ -224,6 +224,24 @@ fn test_named(name: &[u8]) -> bool {
 
 fn judges(package: &Path) -> Result<String, String> {
     let mut met = Vec::new();
+    // These paths are relative to the repository root. The source directory includes files
+    // added or removed between the hook build and the pushed tip.
+    let mut inputs = std::collections::BTreeSet::from(
+        [
+            "crates/kestrike-tools/src/",
+            "crates/kestrike-tools/Cargo.toml",
+            "crates/kestrike-tools/build.rs",
+            "Cargo.toml",
+            "Cargo.lock",
+            "build.rs",
+            ".cargo/",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            ".github/workflows/agent-checks.yml",
+            "scripts/tool.sh",
+        ]
+        .map(str::to_owned),
+    );
     let mut text = format!(
         "const JUDGES: [(&str, &str, &[&str]); {}] = [\n",
         JUDGES.len()
@@ -313,6 +331,10 @@ fn judges(package: &Path) -> Result<String, String> {
         hashed.sort_unstable();
         let mut lines = String::new();
         for path in &hashed {
+            inputs.insert(match path.strip_prefix("../../") {
+                Some(above) => above.to_owned(),
+                None => format!("crates/kestrike-tools/{path}"),
+            });
             let absolute = package.join(path);
             println!("cargo::rerun-if-changed={}", absolute.display());
             let failed = |error: io::Error| format!("{}: {error}", absolute.display());
@@ -348,6 +370,10 @@ fn judges(package: &Path) -> Result<String, String> {
          &[&str] = &{CHAOS_DIRECTORIES:?};\nconst SHARED_FILES: &[&str] = &{CHAOS_FILES:?};\nconst \
          SHARED_INPUTS: &[&str] = &{CHAOS_INPUTS:?};\nconst SHARED_ABSENT: &[&str] = \
          &{CHAOS_ABSENT:?};\n"
+    ));
+    let inputs: Vec<_> = inputs.into_iter().collect();
+    text.push_str(&format!(
+        "pub(crate) const TOOL_BUILD_INPUTS: &[&str] = &{inputs:?};\n"
     ));
     Ok(text)
 }

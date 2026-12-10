@@ -395,14 +395,15 @@ names the missing prerequisite. Every gate summary reports them as pending with 
 lanes does not establish AArch64 barrier or ISA qualification.
 Activation restores the job condition, moves `barriers` to `FAST_JOBS` and
 `isa-aarch64` to `HEAVY_JOBS`, and removes their `PENDING_JOBS` entries after
-the native prerequisites and receipts have been validated. Aggregation of a
-barrier receipt starts `bash scripts/tool.sh scan-barriers judge`, so the
-`rust-gate` job, which aggregates, needs the pinned stable toolchain before
-`barriers` moves to `FAST_JOBS`. The first judgment of a job builds the tools
-binary, so the build and the judge's start are first measured on that runner,
-cold and with the binary built by an earlier step, against aggregation's
-allowance for one artifact, its address-space limit for the forked reader and
-the job's `timeout-minutes`. Before the
+the native prerequisites and receipts have been validated. Aggregation judges
+a barrier receipt in the process of the bounded child that reads the lane's
+artifact (`barrier_judgment` of
+`crates/kestrike-tools/src/verify_receipts/barrier.rs`), and that judgment's
+one start is `scan-tag-compare callers-gaps` from the verifier's own image,
+so it needs no toolchain and builds nothing. The `rust-gate` job, which
+aggregates, needs the pinned stable toolchain for its own
+`bash scripts/tool.sh verify-receipts` launcher, and its step
+`Pinned toolchain` installs it ahead of the job's first start. Before the
 condition of `isa-aarch64` is restored, each step the job runs beside its
 lane is measured on the runner from a cold target directory at the job's
 Cargo job and test-thread counts, its peak memory is checked against the
@@ -1781,7 +1782,7 @@ whose receipt names the judged revision through the tool `verify-receipts` of th
 campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
 receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`. `judge` checks the
 manifest's registry rows in its own process, through `registry_rows` of
-`crates/kestrike-tools/src/hardware_host/registry.rs` and the loaders of
+`crates/kestrike-tools/src/hardware_lane/registry.rs` and the loaders of
 `crates/kestrike-tools/src/selector/`, at the first judgment that reaches the manifest, and keeps a
 manifest the check admits; behind a
 refusal or a fault of that check the next judgment that reaches the manifest runs the check again.
@@ -3173,7 +3174,15 @@ require:
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`), the contract check
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
-  then, for a chaos tree change at a tip that holds `chaos/ledger.json`, the receipt replay
+  which builds the validator at the tip. Shared inputs are the tools crate's sources and
+  build inputs from the build inventory and the files in the harness digest, including the launcher, manifests, lockfile,
+  Cargo configuration, toolchain file and workflow pin, the checked claim `chaos/READINESS.md`, and
+  every path covered by `frozen_paths` in the pushed tip's `chaos/project.yaml`. A change
+  to any shared input selects the contract check where the tip holds the ledger and the
+  judges' test where it holds the self-test. A tip with neither ledger nor project
+  uses the pre-contract triggers. An unreadable project or malformed frozen list,
+  or a ledger with no project, stops the plan with a nonzero exit.
+  For a chaos tree change at a tip that holds `chaos/ledger.json`, the separate receipt replay
   `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence and fails a receipt
   that differs from the one the judge writes, in the verdict or in any other
@@ -3248,8 +3257,7 @@ require:
   runs on a Linux host. A change at or under `chaos/judges`, `chaos/tests` or `chaos/receipts`, in the harness or validator libraries,
   to the scenario, probe or validator tool root, or to
   `chaos/ledger.json`, `chaos/project.yaml` or `chaos/approval-policy.md`,
-  also runs the judges' test, `python3 -I chaos/tests/test_judges.py`, which
-  reads each of them;
+  also runs the judges' test, `python3 -I chaos/tests/test_judges.py`;
 - the judges' test, at a tip that holds it, for a change to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
   `crates/campaign-supervisor/src/campaign/seeds/required.rs`,

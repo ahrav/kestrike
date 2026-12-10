@@ -472,7 +472,7 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
 
 /// Each input of the links check runs it, and a model or file the registry names nowhere runs no check. A
 /// change under the links module or the tool's root runs the check and the links cases, a change to
-/// `crates/kestrike-tools/src/acceptance/mod.rs` runs the links check alone, and a change under the tool's cases
+/// `crates/kestrike-tools/src/classes.rs` runs the links check alone, and a change under the tool's cases
 /// runs the links cases alone. No row runs the receipt admission.
 #[cfg(target_os = "linux")]
 #[test]
@@ -496,12 +496,7 @@ fn each_links_input_runs_its_checks() {
             strings(&[LINKS_RUN]),
             true,
         ),
-        (
-            "crates/kestrike-tools/src/acceptance/mod.rs",
-            false,
-            vec![],
-            true,
-        ),
+        ("crates/kestrike-tools/src/classes.rs", false, vec![], true),
         (LINKS_CASES, false, strings(&[LINKS_RUN]), false),
     ];
     for (path, admits, expected, links) in cases {

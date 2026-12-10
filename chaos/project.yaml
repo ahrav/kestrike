@@ -163,4 +163,4 @@ frozen_paths:
   - chaos/judges/
   - chaos/project.yaml
   - chaos/approval-policy.md
-freeze: the owner's merge of a change to chaos/, named by its full commit id
+freeze: the full commit id of the owner's merge that changes any frozen path

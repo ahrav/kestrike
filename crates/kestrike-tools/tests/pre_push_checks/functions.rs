@@ -16,8 +16,46 @@ const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/cont
 /// `selected` is `checks_for` of one path with no Verus source, no links input and `held`.
 fn selected(path: &str, held: Held) -> Vec<Check> {
     let none = Members::default();
-    checks_for(&[path], Some(&none), Some(&none), false, held)
-        .expect("the build lists the harness inputs")
+    checks_for(&[path], Some(&none), Some(&none), false, false, held)
+}
+
+#[test]
+fn every_frozen_path_outside_chaos_selects_the_contract_and_judges() {
+    let project = fs::read_to_string(super::push::top().join("chaos/project.yaml"))
+        .expect("the project reads");
+    let frozen =
+        kestrike_tools::chaos_contract::yaml_list(&Text::from(project), "frozen_paths", None);
+    let mut tested = 0;
+    for entry in &frozen {
+        let path = entry
+            .to_str()
+            .expect("a project path is UTF-8")
+            .trim_end_matches('/');
+        if path.starts_with("chaos/") {
+            continue;
+        }
+        let changed =
+            kestrike_tools::hook::validator_change(&[path], &frozen).expect("the build inventory");
+        let none = Members::default();
+        let checks = checks_for(
+            &[path],
+            Some(&none),
+            Some(&none),
+            false,
+            changed,
+            Held {
+                replay: true,
+                ..Held::default()
+            },
+        );
+        assert!(
+            checks.contains(&Check::Contract) && checks.contains(&Check::Judges),
+            "{path}: {checks:?}"
+        );
+        assert!(!checks.contains(&Check::Replay), "{path}");
+        tested += 1;
+    }
+    assert!(tested > 0);
 }
 
 fn argv(check: Check) -> Vec<&'static str> {
@@ -32,9 +70,12 @@ fn each_contract_input_selects_its_checks() {
     let contract = vec![Check::Contract];
     let both = vec![Check::Contract, Check::Judges];
     for (path, expected) in [
-        ("chaos/READINESS.md", &contract),
         (
             "crates/kestrike-tools/src/chaos_harness/run.rs",
+            &vec![Check::Links, Check::Contract, Check::Judges],
+        ),
+        (
+            "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
             &vec![Check::Links, Check::Contract, Check::Judges],
         ),
         ("chaos/judges/core/common.py", &both),
@@ -53,10 +94,6 @@ fn each_contract_input_selects_its_checks() {
         ("chaos/project.yaml", &both),
         ("chaos/approval-policy.md", &both),
         ("chaos/judges", &both),
-        (
-            "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
-            &vec![Check::Links, Check::Contract, Check::Judges],
-        ),
         (
             "crates/kestrike-tools/src/chaos_harness",
             &vec![Check::Links, Check::Contract, Check::Judges],
@@ -477,6 +514,8 @@ fn fleet_bound_paths() -> Vec<String> {
     paths
 }
 
+/// `owning_paths` returns, for each judge of `OWNING.judges`, its script's path, its module's
+/// directory and every entry below that directory.
 #[cfg(target_os = "linux")]
 fn owning_paths() -> Vec<String> {
     let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

@@ -27,6 +27,29 @@ use crate::scratch_support::scratch_root;
 /// The commit of `main` whose scripts the recorder ran.
 pub const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
 
+#[test]
+fn the_recording_commit_is_present_in_the_checkout_history() {
+    let output = Command::new("git")
+        .args([
+            "--no-replace-objects",
+            "merge-base",
+            "--is-ancestor",
+            COMMIT,
+            "HEAD",
+        ])
+        .current_dir(top())
+        .env_clear()
+        .envs(GIT)
+        .output()
+        .expect("git starts for the recording ancestry check");
+    assert!(
+        output.status.success(),
+        "the checkout needs the recording commit {COMMIT} in HEAD's history; git returned {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// The Python release the recorder used to run the scripts.
 pub const PYTHON: &str = "3.9.25";
 

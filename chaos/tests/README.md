@@ -134,7 +134,11 @@ in no CI suite.
 push that changes the Rust harness or either entry point, or a path under `chaos/judges/`, `chaos/tests/`,
 `chaos/receipts/`, in the validator libraries or its tool root listed in `AGENTS.md`, or `chaos/ledger.json`, `chaos/project.yaml` or
 `chaos/approval-policy.md`, and on a push that changes `controls.rs`, `required.rs`, `seeds.rs` or
-`summary.rs` under `crates/campaign-supervisor/src/`. In a clone without the hook, run
+`summary.rs` under `crates/campaign-supervisor/src/`. At a tip holding this self-test,
+the hook also selects it for shared inputs: the tools crate's sources and build inputs, the files in the harness digest,
+the launcher, manifests, lockfile, Cargo configuration, toolchain file and workflow pin, the checked
+claim `chaos/READINESS.md`, and every path covered by `frozen_paths` of the pushed project.
+Receipt replay keeps its separate trigger under `chaos/`. In a clone without the hook, run
 `test_judges.py` by hand after such a change, as `AGENTS.md` says.
 
 `runs/fixture-reach-live` is one harness invocation on the worker of the session of 25 November

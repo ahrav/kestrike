@@ -8,7 +8,7 @@
 use std::io;
 use std::path::Path;
 
-use crate::hardware_lane;
+use super::Error;
 use crate::json::{Object, Value};
 use crate::python::repr;
 use crate::selector::{self, Registry, load_inventory, load_registry};
@@ -27,22 +27,22 @@ const CLASS: &str = "hardware-privileged";
 ///
 /// # Errors
 ///
-/// [`hardware_lane::Error::Refused`] with `the registry was refused: <sentence>` for a refusal of
+/// [`Error::Refused`] with `the registry was refused: <sentence>` for a refusal of
 /// either loader, and with `the profiles and the hardware-privileged registry rows differ: <list>`,
 /// the ids one set alone holds, sorted, where the two sets differ.
-/// [`hardware_lane::Error::System`] for a `scripts` directory that cannot be resolved, a fault of a
+/// [`Error::System`] for a `scripts` directory that cannot be resolved, a fault of a
 /// loader, and `profiles` of another shape: a value that is no object where a profile, its `roles`,
 /// a role or a case stands, `cases` that is no array, and an `id` that is absent or no text.
-pub fn registry_rows(root: &Path, profiles: &Value) -> Result<Object, hardware_lane::Error> {
+pub fn registry_rows(root: &Path, profiles: &Value) -> Result<Object, Error> {
     rows_through(root, profiles, load_inventory, load_registry)
 }
 
-fn rows_through(
+pub(crate) fn rows_through(
     root: &Path,
     profiles: &Value,
     load_inventory: impl FnOnce(&Path, &Path, &Path) -> Result<Value, selector::Error>,
     load_registry: impl FnOnce(&Path, &str) -> Result<Registry, selector::Error>,
-) -> Result<Object, hardware_lane::Error> {
+) -> Result<Object, Error> {
     let scripts = std::fs::canonicalize(root.join("scripts")).map_err(|error| {
         system(text!(
             "the scripts directory of ",
@@ -60,7 +60,7 @@ fn rows_through(
         .join("obligations.json");
     let loaded = |error: selector::Error| match error {
         selector::Error::Refused(refusal) => {
-            hardware_lane::Error::Refused(text!("the registry was refused: ", refusal.reason()))
+            Error::Refused(text!("the registry was refused: ", refusal.reason()))
         }
         selector::Error::Fault(sentence) => {
             system(text!("the registry's check failed: ", sentence))
@@ -117,33 +117,25 @@ fn rows_through(
     differing.sort_by(|a, b| a.code_points().cmp(b.code_points()));
     differing.dedup();
     let listed = Value::Array(differing.into_iter().cloned().map(Value::String).collect());
-    Err(hardware_lane::Error::Refused(text!(
+    Err(Error::Refused(text!(
         "the profiles and the hardware-privileged registry rows differ: ",
         repr(&listed)
     )))
 }
 
-fn members<'v>(value: &'v Value, at: &Text) -> Result<&'v Object, hardware_lane::Error> {
+fn members<'v>(value: &'v Value, at: &Text) -> Result<&'v Object, Error> {
     match value {
         Value::Object(object) => Ok(object),
         _ => Err(system(text!(at, " is no object"))),
     }
 }
 
-fn member<'v>(
-    object: &'v Object,
-    name: &str,
-    at: &Text,
-) -> Result<&'v Value, hardware_lane::Error> {
+fn member<'v>(object: &'v Object, name: &str, at: &Text) -> Result<&'v Value, Error> {
     object
         .get(name)
         .ok_or_else(|| system(text!(at, " holds no ", name)))
 }
 
-fn system(sentence: Text) -> hardware_lane::Error {
-    hardware_lane::Error::System(io::Error::other(sentence.to_string()))
+fn system(sentence: Text) -> Error {
+    Error::System(io::Error::other(sentence.to_string()))
 }
-
-#[cfg(test)]
-#[path = "registry_tests.rs"]
-pub(super) mod tests;
