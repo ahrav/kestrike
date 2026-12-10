@@ -1538,7 +1538,7 @@ The tool `fis-controller` and its cases name Python in these places:
   interpreter.
 - The registry check: `judge` in `crates/kestrike-tools/src/fis_controller/judge.rs` calls the library's
   `judge_launch`. Once the manifest passes its checks, `registry_rows` of
-  `crates/kestrike-tools/src/hardware_host/registry.rs` checks the profiles in the controller's process
+  `crates/kestrike-tools/src/hardware_lane/registry.rs` checks the profiles in the controller's process
   through `load_inventory` and `load_registry` of `crates/kestrike-tools/src/selector/`. The controller
   reads its signal record at the judgment's entry and behind it; `--aws-seconds` bounds no step of the
   check, whose reads the selector's reader bounds. The receipt and the launch identity stay in the

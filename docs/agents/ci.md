@@ -415,14 +415,15 @@ names the missing prerequisite. Every gate summary reports them as pending with 
 lanes does not establish AArch64 barrier or ISA qualification.
 Activation restores the job condition, moves `barriers` to `FAST_JOBS` and
 `isa-aarch64` to `HEAVY_JOBS`, and removes their `PENDING_JOBS` entries after
-the native prerequisites and receipts have been validated. Aggregation of a
-barrier receipt starts `bash scripts/tool.sh scan-barriers judge`, so the
-`rust-gate` job, which aggregates, needs the pinned stable toolchain before
-`barriers` moves to `FAST_JOBS`. The first judgment of a job builds the tools
-binary, so the build and the judge's start are first measured on that runner,
-cold and with the binary built by an earlier step, against aggregation's
-allowance for one artifact, its address-space limit for the forked reader and
-the job's `timeout-minutes`. Before the
+the native prerequisites and receipts have been validated. Aggregation judges
+a barrier receipt in the process of the bounded child that reads the lane's
+artifact (`barrier_judgment` of
+`crates/kestrike-tools/src/verify_receipts/barrier.rs`), and that judgment's
+one start is `scan-tag-compare callers-gaps` from the verifier's own image,
+so it needs no toolchain and builds nothing. The `rust-gate` job, which
+aggregates, needs the pinned stable toolchain for its own
+`bash scripts/tool.sh verify-receipts` launcher, and its step
+`Pinned toolchain` installs it ahead of the job's first start. Before the
 condition of `isa-aarch64` is restored, each step the job runs beside its
 lane is measured on the runner from a cold target directory at the job's
 Cargo job and test-thread counts, its peak memory is checked against the
@@ -1820,7 +1821,7 @@ whose receipt names the judged revision through the tool `verify-receipts` of th
 campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
 receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`. `judge` checks the
 manifest's registry rows in its own process, through `registry_rows` of
-`crates/kestrike-tools/src/hardware_host/registry.rs` and the loaders of
+`crates/kestrike-tools/src/hardware_lane/registry.rs` and the loaders of
 `crates/kestrike-tools/src/selector/`, at the first judgment that reaches the manifest, and keeps a
 manifest the check admits; behind a
 refusal or a fault of that check the next judgment that reaches the manifest runs the check again.

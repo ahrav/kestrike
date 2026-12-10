@@ -524,11 +524,11 @@ fn group(pgid: u32, members: &str) -> String {
     format!(r#"{{{WHERE}, "pgid": {pgid}, "boot": "{BOOT}", "members": {{{members}}}}}"#)
 }
 
-/// The leader of a thread group reads `Z` once its own thread ends, while other threads of it run, and
-/// the read counts it as ended: a marker whose group holds only such a leader is removed, as one whose
-/// leader is a single-thread zombie is, while the same leader in state `S` holds the marker.
+/// A leader that reads `Z` and has no listable `task` directory counts as ended, whatever thread count
+/// field 20 of its record states: custody reads the task records and never that count. A marker whose
+/// group holds only such a leader is removed, while the same leader in state `S` holds the marker.
 #[test]
-fn a_zombie_leader_with_running_threads_counts_as_ended() {
+fn a_zombie_leader_with_no_task_records_counts_as_ended() {
     for (state, threads, held) in [("Z", 2, false), ("Z", 1, false), ("S", 2, true)] {
         let one = One::new("custody-threads", &group(300, r#""300": 8000"#));
         threaded(&one.proc(), "300", "z", state, 300, 8000, threads);

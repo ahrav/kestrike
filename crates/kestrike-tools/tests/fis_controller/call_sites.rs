@@ -9,6 +9,9 @@ const DIRECTORIES: [&str; 2] = ["src/fis_controller", "src/hardware_host"];
 
 const ROOT: &str = "src/tools/fis_controller.rs";
 
+/// The file of the registry check, which the controller's judgment runs in its own process.
+const REGISTRY: &str = "src/hardware_lane/registry.rs";
+
 const SHAPES: [(&str, &str); 9] = [
     ("ec2", "describe-volume-status"),
     ("ec2", "describe-volumes"),
@@ -85,7 +88,7 @@ fn sources() -> (Vec<(String, String)>, Vec<String>) {
             }
         }
     }
-    let mut files = vec![package().join(ROOT)];
+    let mut files = vec![package().join(ROOT), package().join(REGISTRY)];
     for dir in DIRECTORIES {
         walk(&package().join(dir), &mut files);
     }
@@ -1102,12 +1105,12 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
         ),
         (
             "a registry child",
-            "src/hardware_host/registry.rs",
+            "src/hardware_lane/registry.rs",
             "    let mut rows = Object::new();\n",
             "    let _ = std::process::Command::new(\"python3\").spawn();\n",
             Change {
-                launch: Some(("src/hardware_host/registry.rs", "rows_through")),
-                start: Some(("src/hardware_host/registry.rs", "rows_through", "spawn")),
+                launch: Some(("src/hardware_lane/registry.rs", "rows_through")),
+                start: Some(("src/hardware_lane/registry.rs", "rows_through", "spawn")),
                 ..Change::default()
             },
         ),
