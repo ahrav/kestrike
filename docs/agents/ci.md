@@ -3885,7 +3885,11 @@ list or an object, runs reconciliation on any change; a tip whose links
 registry is a directory or holds bytes that are no UTF-8 JSON object, that lack
 `models` or `rows`, or whose models, rows or anchors cannot be iterated or
 hold an item of another shape than the selector reads, runs the links check
-on any change; and a
+on any change, and so does a tip whose registry names a path that the tip's
+tree holds as anything other than a regular file or whose named paths pass
+65,536 bytes of path arguments, and a tip that lacks the
+registry and holds `verification` or `verification/models` as a symbolic
+link; and a
 changed Rust path that holds a line feed runs the selection and admission
 checks. The first two apply on any nonempty diff from the comparison base,
 whatever path changed, and the third to `.rs` paths alone. A line with a
@@ -3913,12 +3917,17 @@ A listed blob that Git fails to print ends the push with the
 nonzero, Git
 that cannot start,
 output that cannot be read and a recorded signal end the plan too: an absent inventory names no
-source, an absent registry names the registry alone at every tip, and an absent Rust file reads as an
+source, an absent registry names the registry and its two parent directories, `verification` and
+`verification/models`, where the tip holds neither as a symbolic link, and an absent Rust file reads as an
 empty text. A line so starts one more Git command for each file it reads this
 way that the commit lacks: the inventory and the registry on a line with a
 comparison base, and for the Rust files one listing for each run of each commit's
-missed paths, as where the push adds or removes one. A line with no comparison
-base lists the registry once and reads neither file's bytes, and a changed
+missed paths, as where the push adds or removes one. A line with a comparison
+base also lists the paths the tip's registry names, the registry among them,
+in one `git ls-tree` of the same form where they fit 65,536 bytes of path
+arguments, and where the tip lacks the registry it lists the two parent
+directories in a second listing. A line with no comparison
+base lists the registry and its two parent directories in one listing and reads neither file's bytes, and a changed
 Rust path that holds a line feed selects the checks ahead of the batch read. The
 selector reads no further schema:
 an inventory with no `sources`, or whose `sources` is an object or a string,
@@ -3990,7 +3999,8 @@ tool's own is not taken first, it ends there with exit 120; and a refusal, a
 failed step of the tool's own or a recorded signal behind the scan ends it with
 its own exit, as for any push. No such push exits 0. A ref line with no comparison base prints
 that its scan was skipped and runs every worktree check: the links check only
-at a tip that holds the registry or the tool's root
+at a tip that holds an entry at the registry's path, holds `verification` or
+`verification/models` as a symbolic link, or holds the tool's root
 `crates/kestrike-tools/src/tools/model_links/mod.rs`, its Rust cases only at a
 tip that holds `crates/kestrike-tools/tests/model_links/mod.rs`, the contract
 check only

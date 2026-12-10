@@ -635,7 +635,10 @@ impl Default for Held {
 /// `checks_for` returns the checks that the changed `paths` require, in run order.
 ///
 /// `sources` are the paths the Verus inventory names and `links` the paths whose change needs the links
-/// check; `None` stands for a file whose bytes Git printed but the selector cannot decode or iterate, and
+/// check; `None` for `sources` indicates a decoding or iteration failure for the inventory bytes Git
+/// printed, and `None` for `links` indicates a registry parse failure, a registry dependency whose entry
+/// in one listing of the tip is missing or of another type than a regular blob, or a missing registry
+/// beneath a symbolic link, and
 /// then any change runs that check, which reports the defect. `ignore_changed` says an ignore attribute of a Rust test, or the name of the fn it
 /// marks, changed. `validator_changed` is [`validator_change`] for a tip with a project and false
 /// for a pre-contract tip. It selects the contract and judges' rows where the tip holds their files.
