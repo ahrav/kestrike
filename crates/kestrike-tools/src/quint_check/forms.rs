@@ -81,12 +81,25 @@ pub fn mutate(case: &Case, text: String) -> Result<String, Refusal> {
 
 pub(super) fn mutated<'m>(
     case: &str,
-    mut text: String,
+    text: String,
     mutations: impl IntoIterator<Item = &'m (String, String)>,
 ) -> Result<String, Refusal> {
+    replaced(text, mutations).map_err(|_| Refusal(format!("{case}: mutation target is not unique")))
+}
+
+/// Applies `mutations` in order, each to the text the earlier ones leave.
+///
+/// # Errors
+///
+/// The count of non-overlapping matches of the first target that does not occur exactly once.
+pub(super) fn replaced<'m>(
+    mut text: String,
+    mutations: impl IntoIterator<Item = &'m (String, String)>,
+) -> Result<String, usize> {
     for (old, new) in mutations {
-        if text.matches(old.as_str()).count() != 1 {
-            return Err(Refusal(format!("{case}: mutation target is not unique")));
+        let count = text.matches(old.as_str()).count();
+        if count != 1 {
+            return Err(count);
         }
         text = text.replace(old.as_str(), new);
     }
