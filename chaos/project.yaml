@@ -133,6 +133,7 @@ frozen_paths:
   - crates/kestrike-tools/src/hook/reads.rs
   - crates/kestrike-tools/src/hook/table.rs
   - crates/kestrike-tools/src/json.rs
+  - crates/kestrike-tools/src/judges.rs
   - crates/kestrike-tools/src/lib.rs
   - crates/kestrike-tools/src/links/mod.rs
   - crates/kestrike-tools/src/links/registry.rs
@@ -154,4 +155,4 @@ frozen_paths:
   - Cargo.lock
   - Cargo.toml
   - scripts/tool.sh
-freeze: the owner's merge of a change to chaos/, named by its full commit id
+freeze: the full commit id of the owner's merge that changes any frozen path
