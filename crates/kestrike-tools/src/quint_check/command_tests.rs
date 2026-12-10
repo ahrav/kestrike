@@ -954,6 +954,17 @@ fn a_recorded_signal_ends_a_stalled_start_with_the_signal_s_exit_and_leaves_no_r
     }
 }
 
+fn on_a_live_command_line(path: &Path) -> bool {
+    let path = path.as_os_str().as_encoded_bytes();
+    fs::read_dir("/proc")
+        .expect("the process table lists")
+        .flatten()
+        .any(|entry| {
+            fs::read(entry.path().join("cmdline"))
+                .is_ok_and(|line| line.windows(path.len()).any(|window| window == path))
+        })
+}
+
 #[test]
 fn a_signal_recorded_ahead_of_the_first_start_starts_no_program() {
     let absent = row("a-quint-path-that-names-nothing");
@@ -963,6 +974,26 @@ fn a_signal_recorded_ahead_of_the_first_start_starts_no_program() {
     let (exit, err, scratch, calls) = signalled(absent, Sent::AheadOfTheFirstStart);
     assert_eq!((exit, err), (128 + 2, Vec::new()));
     assert_eq!(calls, Vec::<String>::new());
+    assert_eq!(fs::read_dir(scratch.0.join("out")).unwrap().count(), 0);
+
+    let present = sleeper("quint", 0);
+    let control = ran_within(&present, START_BOUND);
+    assert_eq!(control.exit, 0, "the control arm");
+    assert!(
+        control.scratch.0.join("started").is_file(),
+        "the control arm starts the stand-in"
+    );
+    let (exit, err, scratch, calls) = signalled(&present, Sent::AheadOfTheFirstStart);
+    assert_eq!((exit, err), (128 + 2, Vec::new()));
+    assert_eq!(calls, Vec::<String>::new());
+    assert!(
+        !on_a_live_command_line(&scratch.0.join("quint")),
+        "no shell holds the stand-in's script, which a started one holds until it has written its id"
+    );
+    assert!(
+        !scratch.0.join("started").try_exists().unwrap(),
+        "the stand-in wrote no id"
+    );
     assert_eq!(fs::read_dir(scratch.0.join("out")).unwrap().count(), 0);
 }
 

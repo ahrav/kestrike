@@ -157,7 +157,7 @@ fn a_shortest_table_whose_keys_differ_from_the_reached_targets_refuses_the_model
         .iter()
         .map(|(key, v)| (key.to_str().unwrap(), python::repr(v).parse().unwrap()))
         .collect();
-    let less: BTreeMap<&str, u64> = TABLES
+    let less: BTreeMap<&str, u64> = SCANNED_TABLES
         .shortest
         .iter()
         .copied()
@@ -166,9 +166,9 @@ fn a_shortest_table_whose_keys_differ_from_the_reached_targets_refuses_the_model
     assert_eq!(made.iter().copied().collect::<BTreeMap<_, _>>(), less);
     let tables = Tables {
         shortest: &made,
-        ..TABLES
+        ..SCANNED_TABLES
     };
-    let result = check_model(&model(), &tables).unwrap_err().to_string();
+    let result = check_model(&edited(&[]), &tables).unwrap_err().to_string();
     assert_eq!(result, text(row.get("result").unwrap()));
     let more: Vec<(&str, u64)> = TABLES
         .shortest
