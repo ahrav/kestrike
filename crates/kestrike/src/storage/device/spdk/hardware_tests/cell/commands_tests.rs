@@ -1332,10 +1332,10 @@ fn a_clean_end_whose_confirmation_finds_no_record_attempts_its_failed_line() {
         if row == Unrecorded::Arrives {
             let arrival = dir.join(&name);
             let arrive = move || super::owner_tests::put(&arrival, b"1\n").unwrap();
-            super::commands::PLACING.set(Some(Box::new(arrive)));
+            super::state::PLACING.set(Some(Box::new(arrive)));
         }
         let ended = end_published_by(base, 1, Ended::Clean, &mut removing);
-        let unplaced = super::commands::PLACING.take().is_some();
+        let unplaced = super::state::PLACING.take().is_some();
         assert!(!unplaced, "{what}: the step ahead of the install ran");
         let held = state::read(dir, &name).unwrap();
         let stands = match row {
@@ -1509,7 +1509,7 @@ fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diag
         if arrives {
             let arrival = dir.join(&name);
             let arrive = move || super::owner_tests::put(&arrival, b"1\n").unwrap();
-            super::commands::PLACING.set(Some(Box::new(arrive)));
+            super::state::PLACING.set(Some(Box::new(arrive)));
         }
         super::owner_tests::put(&root.join("held"), b"").unwrap();
         let synced = root.join("synced");

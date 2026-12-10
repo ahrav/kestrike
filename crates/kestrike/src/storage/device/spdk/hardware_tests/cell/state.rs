@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -67,6 +67,42 @@ impl std::error::Error for Replaced {}
 /// `replaced` returns true for the device or inode mismatch reported by `installed`.
 pub(crate) fn replaced(error: &io::Error) -> bool {
     (error.get_ref()).is_some_and(|payload| payload.is::<Replaced>())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLACING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `lodged` returns `true` where `dir/name` holds the synced file it wrote. An entry that stands at `dir/name` when
+/// `lodged` links its file there stays in place, and `lodged` returns `false`.
+pub(crate) fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<bool> {
+    let (target, staged) = (dir.join(name), dir.join(format!("{name}.tmp")));
+    let _ = fs::remove_file(&staged);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&staged)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    #[cfg(test)]
+    if let Some(between) = PLACING.take() {
+        between();
+    }
+    let linked = written.and_then(|()| fs::hard_link(&staged, &target));
+    let unstaged = fs::remove_file(&staged);
+    let own = match linked {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+        linked => linked.map(|()| true)?,
+    };
+    unstaged?;
+    sync_directory(dir)?;
+    match own {
+        true => installed(&target, &file).map(|()| true),
+        false => Ok(false),
+    }
 }
 
 fn holds(
