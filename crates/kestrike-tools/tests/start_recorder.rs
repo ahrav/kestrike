@@ -25,6 +25,8 @@ const RECORDED: [&str; 3] = [
     "src/tools/chaos_validate_contract.rs: a link_section names .init_array",
 ];
 
+/// A raw identifier's text also holds the word, so [`sources`] selects each source that can hold
+/// either identifier by the word's presence in its text.
 const WORDS: [&str; 2] = ["link_section", "closed_at_start"];
 
 fn lines(text: &str) -> Vec<String> {
@@ -124,6 +126,7 @@ fn report(sources: &[(String, String)]) -> Vec<String> {
     report
 }
 
+/// The paths are relative to the package root.
 fn sources() -> Vec<(String, String)> {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut pending = vec![PathBuf::from("src")];
