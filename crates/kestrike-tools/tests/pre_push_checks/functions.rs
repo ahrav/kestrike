@@ -1,8 +1,6 @@
 //! These self-test cases call the hook's functions directly.
 
 use std::fs;
-#[cfg(target_os = "linux")]
-use std::io::ErrorKind;
 use std::path::Path;
 
 use kestrike_tools::hook::{
@@ -461,25 +459,25 @@ fn fleet_bound_paths() -> Vec<String> {
     paths
 }
 
-/// `owning_paths` returns `scripts/<key>.py` for each key of `OWNING.judges` whose file exists.
+/// `owning_paths` returns the root file of each module of `OWNING.judges`, the Rust sources whose
+/// digests a readiness receipt records beside the game-day judge's.
 #[cfg(target_os = "linux")]
 fn owning_paths() -> Vec<String> {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut owning: Vec<String> = Vec::new();
-    for (key, _) in OWNING.judges {
-        let path = format!("scripts/{key}.py");
-        let held = match fs::metadata(top.join(&path)) {
-            Ok(status) if status.is_file() => true,
-            Err(error) if error.kind() == ErrorKind::NotFound => false,
-            other => panic!("{path} is a file or absent, not {other:?}"),
-        };
-        if held {
-            owning.push(path);
-        }
-    }
-    // An absent script adds no path, so the exact count is what fails when a held script drops out.
-    assert_eq!(owning.len(), 0, "{owning:?}");
-    owning
+    OWNING
+        .judges
+        .iter()
+        .map(|(_, module)| {
+            let path = format!("crates/kestrike-tools/src/{module}/mod.rs");
+            // A path the tree holds is one a pushed change can name.
+            let status = fs::metadata(top.join(&path));
+            assert!(
+                status.as_ref().is_ok_and(fs::Metadata::is_file),
+                "{path} is a file, not {status:?}"
+            );
+            path
+        })
+        .collect()
 }
 
 /// `OWNING` is Linux-only, so `owning_paths` returns an empty vector on other targets.
