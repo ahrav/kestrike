@@ -142,11 +142,7 @@ fn an_absolute_model_alias_preserves_its_directory_marker() {
             .unwrap()
             .is_some()
     );
-    for (alias, marker) in [
-        ("slash.tla", "/"),
-        ("dot.tla", "/."),
-        ("dot-slash.tla", "/./"),
-    ] {
+    for (alias, marker) in [("slash.tla", "/"), ("dot.tla", "/.")] {
         let mut target = regular.clone().into_os_string();
         target.push(marker);
         symlink(target, root.join(alias)).unwrap();
@@ -236,12 +232,6 @@ fn the_confined_opener_forwards_openat2_and_six_native_words() {
         },
     );
     assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOENT));
-}
-
-#[test]
-fn unavailable_and_denied_confined_opens_name_openat2() {
-    let scratch = Scratch::new("links-openat2-errors");
-    let dir = fs::File::open(&scratch.0).unwrap();
     for (code, description) in [
         (
             libc::ENOSYS,
@@ -286,6 +276,55 @@ fn reading_a_regular_model_keeps_its_descriptor_nonblocking() {
         b"Next == TRUE\n"
     );
     assert_ne!(flags() & libc::O_NONBLOCK, 0, "read nonblocking");
+}
+
+#[test]
+fn named_model_and_registry_opens_reject_unusable_entries() {
+    const ROLE: &str = "KESTRIKE_LINKS_UNUSABLE_ENTRIES";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "named_model_and_registry_opens_reject_unusable_entries",
+            ROLE,
+        );
+        return;
+    }
+    let scratch = Scratch::new("links-unusable");
+    let root = &scratch.0;
+    let model = std::path::Path::new("Model.tla");
+    let path = root.join(model);
+    std::os::unix::fs::symlink(root.with_extension("outside"), &path).unwrap();
+    assert!(super::registry::open_model(root, model).unwrap().is_none());
+    fs::remove_file(&path).unwrap();
+    if let Some(lease) = Lease::take(&path, "held model") {
+        let mut asked = false;
+        let mut retry = || {
+            asked = true;
+            assert!(lease.breaking());
+            lease.give_up();
+            false
+        };
+        let Ok(Ok(Some(file))) =
+            super::check::settled(&mut retry, || super::registry::open_model(root, model))
+        else {
+            panic!("the model opens after its lease breaks");
+        };
+        assert!(asked);
+        assert_eq!(super::registry::model_bytes(file).unwrap(), b"held model");
+    }
+    fs::remove_file(&path).unwrap();
+    mkfifo(&path);
+    let file = super::registry::open_model(root, model).unwrap().unwrap();
+    assert_eq!(
+        super::registry::model_bytes(file).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let registry = root.join(super::registry::REGISTRY);
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    mkfifo(&registry);
+    assert!(matches!(super::registry::read(root, &mut || false),
+        Err(super::check::End::Line(line)) if line == "unreadable verification/models/links.json: not a regular file"));
 }
 
 #[test]

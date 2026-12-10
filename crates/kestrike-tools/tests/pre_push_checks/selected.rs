@@ -497,11 +497,11 @@ fn each_links_input_runs_its_checks() {
     let base = links(&fx);
     let cases = [
         (REGISTRY, false, vec![], true),
-        ("tla/Lifecycle.tla", false, vec![], true),
-        ("tla/Identity.tla", false, vec![], true),
-        ("tla/Recovery.tla", false, vec![], true),
-        ("tla/Device.tla", false, vec![], true),
-        ("tla/Other.fixture", false, vec![], false),
+        ("tla/Lifecycle.tla", true, vec![], true),
+        ("tla/Identity.tla", true, vec![], true),
+        ("tla/Recovery.tla", true, vec![], true),
+        ("tla/Device.tla", true, vec![], true),
+        ("tla/Other.fixture", true, vec![], false),
         ("crates/plain.rs", false, vec![], false),
         (
             "crates/kestrike-tools/src/links/check.rs",
@@ -552,6 +552,8 @@ fn each_links_input_runs_its_checks() {
         );
         assert_eq!(fx.ran(), expected, "{path}");
         assert_eq!(run.linked(&head), links, "{path}: {}", run.stderr);
+        let passes = run.stdout.lines().filter(|line| *line == "model-links: verification/models/links.json maps every action of its enrolled models").count();
+        assert_eq!(passes, usize::from(links), "{path}: {}", run.stdout);
     }
 }
 

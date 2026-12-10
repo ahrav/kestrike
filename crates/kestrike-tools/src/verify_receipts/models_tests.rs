@@ -139,6 +139,22 @@ fn a_property_is_one_a_passing_case_checks_on_the_committed_model() {
 }
 
 #[test]
+fn an_in_tree_model_alias_uses_the_resolved_model_s_properties() {
+    let tree = Scratch::new("tla-admission-alias");
+    fs::create_dir(tree.0.join("tla")).unwrap();
+    for path in ["tla/Lifecycle.tla", "tla/Lifecycle.cfg"] {
+        fs::copy(checkout().join(path), tree.0.join(path)).unwrap();
+    }
+    let alias = "tla/Alias.tla";
+    std::os::unix::fs::symlink("Lifecycle.tla", tree.0.join(alias)).unwrap();
+    assert_eq!(gap(&tree.0, alias, "ClosedIsFinal"), None);
+    assert_eq!(
+        gap(&tree.0, alias, "Missing"),
+        Some("'Missing' is no invariant of the model 'tla/Alias.tla'".to_owned())
+    );
+}
+
+#[test]
 fn tla_properties_come_from_the_bounded_read_even_if_the_base_is_replaced() {
     use std::io::Write;
 
@@ -160,7 +176,7 @@ fn tla_properties_come_from_the_bounded_read_even_if_the_base_is_replaced() {
         )
         .unwrap();
     let mut changed = false;
-    let properties = super::models::tla_properties_with(
+    let properties = super::models::tla_properties(
         &tree.0.join("Lifecycle.tla"),
         "---- MODULE Lifecycle ----\nClosedIsFinal == TRUE\nReplacementOnly == TRUE\n====\n",
         |path, root, bound| {

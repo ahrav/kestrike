@@ -318,8 +318,6 @@ pub(super) fn open_model(root: &Path, name: &Path) -> io::Result<Option<File>> {
 }
 
 #[cfg(target_os = "linux")]
-const DIRECTORY_FLAGS: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
-#[cfg(target_os = "linux")]
 const NO_LINKS: u64 = libc::RESOLVE_NO_SYMLINKS;
 
 /// `pending` holds single path components. For an absolute symlink target, `walk` resolves the
@@ -402,7 +400,7 @@ fn reopen(root: &File, route: &[(CString, Metadata)]) -> io::Result<Option<File>
         let next = confined(
             dir.as_ref().unwrap_or(root),
             part,
-            DIRECTORY_FLAGS,
+            libc::O_PATH | libc::O_DIRECTORY,
             NO_LINKS,
         )?;
         matches_entry(status, &next)?;
@@ -414,11 +412,9 @@ fn reopen(root: &File, route: &[(CString, Metadata)]) -> io::Result<Option<File>
 #[cfg(target_os = "linux")]
 fn matches_entry(expected: &Metadata, file: &File) -> io::Result<()> {
     let found = file.metadata()?;
-    if (expected.dev(), expected.ino()) == (found.dev(), found.ino()) {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(libc::ESTALE))
-    }
+    ((expected.dev(), expected.ino()) == (found.dev(), found.ino()))
+        .then_some(())
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::ESTALE))
 }
 
 #[cfg(target_os = "linux")]
@@ -450,7 +446,13 @@ fn confined(dir: &File, name: &CStr, flags: libc::c_int, resolve: u64) -> io::Re
         resolve,
         |number, fd, name, how, size, fifth, sixth| {
             // SAFETY: The borrowed directory, pathname and open parameters outlive the callback.
-            unsafe { openat2_words(number, fd, name, how, size, fifth, sixth) }
+            let opened = unsafe { libc::syscall(number, fd, name, how, size, fifth, sixth) };
+            if opened == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            let fd = libc::c_int::try_from(opened).map_err(io::Error::other)?;
+            // SAFETY: Successful `openat2` transfers ownership of the new descriptor.
+            Ok(unsafe { File::from_raw_fd(fd) })
         },
     )
 }
@@ -466,6 +468,7 @@ pub(super) fn confined_with(
     resolve: u64,
     call: impl FnOnce(Word, Word, Word, Word, Word, Word, Word) -> io::Result<File>,
 ) -> io::Result<File> {
+    const { assert!(size_of::<usize>() <= size_of::<Word>()) };
     // SAFETY: All fields of `open_how` are integers, for which zero is valid.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     how.flags = u64::from((flags | libc::O_CLOEXEC).cast_unsigned());
@@ -487,26 +490,6 @@ pub(super) fn confined_with(
         };
         io::Error::new(error.kind(), format!("{reason}: {error}"))
     })
-}
-
-#[cfg(target_os = "linux")]
-unsafe fn openat2_words(
-    number: Word,
-    fd: Word,
-    name: Word,
-    how: Word,
-    size: Word,
-    fifth: Word,
-    sixth: Word,
-) -> io::Result<File> {
-    // SAFETY: The caller keeps `fd` open and the storage referenced by `name` and `how` live through the syscall.
-    let opened = unsafe { libc::syscall(number, fd, name, how, size, fifth, sixth) };
-    if opened == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    let fd = libc::c_int::try_from(opened).map_err(io::Error::other)?;
-    // SAFETY: Successful `openat2` transfers ownership of the new descriptor.
-    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 #[cfg(target_os = "linux")]
