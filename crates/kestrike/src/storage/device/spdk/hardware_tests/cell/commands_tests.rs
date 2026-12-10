@@ -8578,7 +8578,7 @@ fn scratch_admitted(root: &Path) -> Result<(), String> {
     matrix_socket_room(root)
 }
 
-fn private_scratch() -> Scratch {
+pub(super) fn private_scratch() -> Scratch {
     let scratch = Scratch::new();
     let temporary = match scratch_admitted(scratch.path()) {
         Ok(()) => return scratch,
