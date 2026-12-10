@@ -504,7 +504,7 @@ run names, with exit 2 and `plant.json is unreadable`. A change
 under a plant's directory, to a file its record names in `files`, or to the
 file that holds its proof makes that plant due. A record names its proof by
 test ID and no file, so the command takes the proof's file from the ID: the
-file that `module_walk` of `scripts/verify-receipts.py` reaches for the ID's
+file that the module walk of `crates/kestrike-tools/src/verify_receipts/module_walk.rs` reaches for the ID's
 module path from the root of the proof's test target, through each `mod`
 declaration and each `#[path]` attribute, as the compiler looks a module up.
 A record without a `target` walks from the library's root of `kestrike`. A
@@ -583,7 +583,13 @@ nothing under the crate does not name the plant. One limit of the merge
 base's tree stands beside it: that tree holds no link outside `src`, so a
 default root that is a link at the merge base is absent from it, and where
 the merge base holds two default roots, one of them such a link, and the
-change removes the link, the target reads as decided in both trees. A walk
+change removes the link, the target reads as decided in both trees. The
+command writes that tree from the names Git lists for the merge base, each
+file and link by its last name inside the directory that holds it, and ends
+the run with the reason on standard error, the lane's error line and no
+verdict where a name has an empty, `.` or `..` component, where a name is
+listed twice or below a file or a link, and where a link under `src` is
+absolute or leaves the tree, by its text or through another link. A walk
 that starts at a target's root reads files of the tree, so a proof module
 outside the crate, behind a root outside it, is found; a walk from the
 library's roots reads files of the crate alone. The changed paths are read
@@ -607,7 +613,7 @@ their own `unit_test!`, and those of `net` in `net_unit`, but for the modules
 `net/mod.rs` keeps in the library's target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
 (exit 2), which leaves the plant with no verdict;
-`scripts/test-select-tests.py` holds each stored plant to the target its
+`bash scripts/tool.sh select-tests check` holds each stored plant to the target its
 proof builds in. On the plant it must exit 1 through the
 regression's own assertion: name that assertion from the planted attempt's
 output, since a fixture panic or an earlier guard also exits 1. The runner
@@ -746,14 +752,17 @@ of the member expression;
 the catalog is kept by hand, so a
 scenario with no entry runs in no scheduled member. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
-situation in the situations line, and the count of the digest line, which
-the self-test's `fleet_scenario_lines` in `scripts/test-select-tests.py`
-states too. A new situation takes its name in `FLEET_SITUATIONS` of that
-script, and a hostile entry takes its name in the exclusion list of the
+situation in the situations line, and the count of the digest line.
+`crates/kestrike-tools/src/selector/samples.rs` derives the row's sample
+count line and situations line from the row, and holds the digest line's
+count as a literal that a writer changes with the witness. A new situation takes its name in `fleet_situations` of
+`crates/kestrike-tools/src/selector/samples.json`, and a hostile entry takes its name in the exclusion list of the
 member expression's legal alternative. The lane's judges are
-in `scripts/select-tests.py`: `judge_fleet_scenarios` for the
-`fleet-scenarios` row, `judge_fleet_cycles` for the `fleet-cycles` row and
-`judge_fleet_cycle_set` for the rows that `FLEET_CYCLE_SETS` names.
+functions of the selector library: `judge_fleet_scenarios` of
+`crates/kestrike-tools/src/selector/fleet_scenarios.rs` for the
+`fleet-scenarios` row, and `judge_fleet_cycles` and `judge_fleet_cycle_set` of
+`crates/kestrike-tools/src/selector/rows.rs` for the `fleet-cycles` row and
+the rows that `FLEET_CYCLE_SETS` names.
 `judge_fleet_scenarios` credits a member line only when it names the
 verdicts the `judged` table holds for its scenario, in their order, each
 with the word `pass`, with
@@ -1101,8 +1110,8 @@ with the checks `AGENTS.md` lists for Rust changes:
 ```sh
 cargo test -p kestrike --test net_unit -- net::world_tests
 cargo test -p kestrike --test sim_worker -- --exact histories::each_history_replays_in_a_fresh_process
-python3 scripts/test-select-tests.py
-python3 scripts/verify-receipts.py admit
+bash scripts/tool.sh select-tests check
+bash scripts/tool.sh verify-receipts admit
 ```
 
 The tests of `net::world_tests` build in the `net_unit` test target, with

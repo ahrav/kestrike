@@ -5,9 +5,8 @@
 //! its recording stale until registration brings that family's generated names into the comparison.
 
 mod allowance;
+mod binder;
 mod board;
-#[cfg(target_os = "linux")]
-pub mod bridge;
 mod burst;
 mod capture;
 mod case;
@@ -15,8 +14,9 @@ mod claims;
 #[cfg(target_os = "linux")]
 pub mod command;
 mod coverage;
-mod creation;
+pub(crate) mod creation;
 mod custody;
+mod detect_route;
 mod dispatch;
 pub mod endbind;
 mod episode;
@@ -27,8 +27,9 @@ pub mod forms;
 mod gate;
 mod grace;
 mod identity;
-mod join;
+pub(crate) mod join;
 mod judge;
+pub(crate) mod keyops;
 #[cfg(target_os = "linux")]
 pub mod listing;
 mod lookup;
@@ -47,15 +48,16 @@ pub(crate) mod read;
 mod reclaim;
 mod register;
 mod report;
+#[cfg(target_os = "linux")]
+mod run;
 mod run_table;
 mod saturation;
-mod session;
-mod session_argv;
+pub(crate) mod session;
+pub(crate) mod session_argv;
 mod session_cases;
 mod settings;
 mod settle;
 pub mod standbys;
-#[cfg_attr(not(test), expect(dead_code))]
 mod suffix;
 pub mod tenure;
 mod traces;
@@ -67,6 +69,8 @@ mod window;
 #[cfg(test)]
 mod case_tests;
 #[cfg(test)]
+mod detect_witness_recorded_tests;
+#[cfg(test)]
 mod forms_tests;
 #[cfg(test)]
 mod names_tests;
@@ -74,13 +78,24 @@ mod names_tests;
 mod recorded_tests;
 #[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod sweep_tests;
 
+pub(crate) use binder::{fixture_recipes as binder_recipes, trace_case as binder_trace_case};
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 #[cfg(target_os = "linux")]
 pub use command::{End, RunCase};
+pub(crate) use detect_route::{
+    Recipes, fixture_recipes as detect_route_recipes, trace_case as detect_route_trace_case,
+    witness_recipes as detect_witness_recipes,
+};
+#[cfg(target_os = "linux")]
+pub(crate) use dispatch::read_model;
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions};
+pub(crate) use loss::{REPLAY_STYLE as LOSS_REPLAY_STYLE, replay_jobs as loss_replay_jobs};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use run_table::RUN_TABLE;
 pub use settings::{ProjectionSettings, Settings};
+pub(crate) use traces::LIMIT as FIXTURE_LIMIT;
 pub use traces::{Declaration, Trace, Traces, verify_fixtures};

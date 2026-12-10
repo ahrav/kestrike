@@ -197,6 +197,83 @@ pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
     child?.wait()
 }
 
+/// `KESTRIKE_REPLAY_TOOLS` selects the tools binary for replay. When unset, the command uses
+/// `scripts/tool.sh`.
+pub(crate) fn tools(tool: &str) -> Command {
+    tools_from(std::env::var_os("KESTRIKE_REPLAY_TOOLS"), tool)
+}
+
+/// An override binary must accept the canonical checkout root as its first argument and the tool
+/// name as its second.
+pub(super) fn tools_from(binary: Option<std::ffi::OsString>, tool: &str) -> Command {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut command = match binary {
+        Some(binary) => {
+            let top =
+                fs::canonicalize(&top).unwrap_or_else(|error| panic!("{}: {error}", top.display()));
+            let binary = std::path::absolute(&binary)
+                .unwrap_or_else(|error| panic!("{}: {error}", Path::new(&binary).display()));
+            let mut command = Command::new(binary);
+            command.arg(top);
+            command
+        }
+        None => {
+            let mut command = Command::new("bash");
+            command.arg(top.join("scripts/tool.sh"));
+            command
+        }
+    };
+    command.arg(tool);
+    command
+}
+
+/// Resolves `output` against the caller's working directory before the writer changes directory.
+pub(crate) fn replay_tool(tool: &str, args: &[&str], output: &Path) -> Command {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut command = tools(tool);
+    command
+        .current_dir(top)
+        .args(args)
+        .args(["--quint", "quint"])
+        .arg("--output")
+        .arg(std::path::absolute(output).unwrap());
+    command
+}
+
+/// Owns the private trace directory from creation through the replay.
+pub(crate) struct ReplayScratch(PathBuf);
+
+impl ReplayScratch {
+    pub(crate) fn create(base: &Path, name: &str) -> Self {
+        Self(crate::scratch::own_dir(
+            base,
+            &format!("{name}-replay"),
+            0o700,
+        ))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
+        let scratch = Self::create(&std::env::temp_dir(), name);
+        let status = status_quiet(&mut replay_tool(tool, args, scratch.path())).unwrap();
+        assert!(status.success(), "trace generation completed");
+        scratch
+    }
+
+    pub(crate) fn trace(&self, name: &str) -> String {
+        fs::read_to_string(self.path().join(format!("{name}.itf.json"))).unwrap()
+    }
+}
+
+impl Drop for ReplayScratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(self.path());
+    }
+}
+
 /// The base for a test's fixture tree. The first call selects `/dev/shm` if it is a directory on a tmpfs that
 /// this process may write to and search, or `std::env::temp_dir()` otherwise. Later calls reuse that path.
 pub(super) fn tmpfs_or_temp_dir() -> PathBuf {

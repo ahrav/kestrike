@@ -738,27 +738,25 @@ fn two_trees_whose_manifest_lines_read_alike_share_a_digest() {
     assert_eq!(digests[0], digests[1]);
 }
 
-/// The case fails where a file's Git blob id differs from the one the head names, and returns at the
-/// first file the checkout lacks.
+/// The head names a blob under `script` and under `rc11`. The case fails where the Git blob id of
+/// `scripts/judge-rc11.py` differs from the one the head names, and returns where the checkout lacks
+/// that file.
 #[test]
 fn the_document_names_the_blobs_of_the_scripts_it_was_recorded_from() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let head = head();
-    for (key, path) in [
-        ("script", "scripts/judge-verus.py"),
-        ("rc11", "scripts/judge-rc11.py"),
-    ] {
-        let bytes = match fs::read(top.join(path)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-            Err(error) => panic!("{path}: {error}"),
-        };
-        assert_eq!(
-            text(head.get(key).expect("the head names the blob")),
-            blob_id::<Sha1>(&bytes),
-            "{path}"
-        );
-    }
+    assert_eq!(
+        text(head.get("script").expect("the head names the blob")).len(),
+        40
+    );
+    let path = "scripts/judge-rc11.py";
+    let bytes = match fs::read(top.join(path)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => panic!("{path}: {error}"),
+    };
+    let recorded = text(head.get("rc11").expect("the head names the blob"));
+    assert_eq!(recorded, blob_id::<Sha1>(&bytes), "{path}");
 }
 
 /// With `false`, `hashed_file` returns `ENXIO` for a file of mode 0, whose open fails with `EACCES`, so

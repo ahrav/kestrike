@@ -1,21 +1,19 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
-
-use sha1::Sha1;
 
 use super::{Sources, check_items, module_files, shown};
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::paths::{resolve, resolve_spelled_text};
-use crate::red_green::tree::blob_id;
 use crate::rust_text::{code_text, source_text};
 use crate::text::Text;
+use crate::verus::command::tests::committed_blob;
 
 /// The commit whose scripts the recorder ran to write the rows.
 const RECORDED_AT: &str = "c965fe60f58bc4bae0d0ca703054987d3cf38d50";
@@ -1246,40 +1244,11 @@ fn the_document_names_its_recording_and_each_stated_difference() {
     );
 }
 
-/// `script_blob` returns the blob id of the regular file `script` under `top`, read through the one
-/// descriptor it checks, or `None` where no entry stands at that name.
-fn script_blob(top: &Path, script: &str) -> Result<Option<String>, String> {
-    let path = top.join(script);
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&path);
-    let mut file = match opened {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    };
-    let status = file.metadata().map_err(|error| error.to_string())?;
-    if !status.is_file() {
-        return Err(format!("{} is no regular file", path.display()));
-    }
-    let mut content = Vec::new();
-    file.read_to_end(&mut content)
-        .map_err(|error| error.to_string())?;
-    Ok(Some(blob_id::<Sha1>(&content)))
-}
-
 #[test]
-fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
+fn each_recorded_script_is_the_recorded_commit_s_script() {
     let scripts = members(at(head(), "scripts"));
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert!(top.join("scripts").is_dir());
-    let [verus, rc11] = SCRIPTS.map(|script| {
-        let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
-        if let Some(blob) = &blob {
-            assert_eq!(blob, utf8(at(scripts, script)), "{script}");
-        }
-        blob.is_some()
-    });
-    assert!(!verus || rc11, "{SCRIPTS:?}: {verus} {rc11}");
+    for script in SCRIPTS {
+        let committed = committed_blob(utf8(at(head(), "commit")), script);
+        assert_eq!(committed, utf8(at(scripts, script)), "{script}");
+    }
 }

@@ -41,12 +41,12 @@ pub mod host_stop;
 pub mod host_stop_controller;
 pub mod install_digest;
 pub mod json;
+#[cfg(target_os = "linux")]
 pub mod judge_quint;
 pub mod judge_tlc;
 pub mod judges;
 #[cfg(target_os = "linux")]
 pub mod kani;
-#[cfg(target_os = "linux")]
 pub mod links;
 pub mod measure;
 #[cfg(target_os = "linux")]
@@ -62,6 +62,8 @@ pub mod peak_rss;
 #[cfg(target_os = "linux")]
 pub mod plants;
 #[cfg(target_os = "linux")]
+pub mod plants_due;
+#[cfg(target_os = "linux")]
 pub mod process;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/process_support/mod.rs"]
@@ -70,6 +72,8 @@ pub mod production_text;
 pub mod python;
 pub mod qualified_envelope;
 pub mod quint_check;
+#[cfg(target_os = "linux")]
+pub mod rc11;
 #[cfg(target_os = "linux")]
 pub mod readiness;
 #[cfg(target_os = "linux")]

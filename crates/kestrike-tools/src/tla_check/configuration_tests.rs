@@ -13,7 +13,6 @@ use super::{
 use crate::fixtures;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
-use crate::python;
 use crate::text::Text;
 use crate::tla_check::recorded_support::{
     self, Raised, Row, member, named, object_of, replay, text_of, top, unescaped, value, values,
@@ -210,8 +209,6 @@ fn every_row_names_one_of_the_recorded_functions_and_constants() {
         "CONFIG_KEYWORDS",
         "PRUNING",
         "checked",
-        "configuration",
-        "generated",
         "statements",
         "uncommented",
         "unchecked",
@@ -436,12 +433,6 @@ fn library_sentence(case: &Case, row: &Row) -> String {
             json::line(&Value::Array(row.arguments.clone()))
         );
     }
-}
-
-#[test]
-fn configuration_gives_each_recorded_text_or_sentence() {
-    let count = replay(recorded(), "configuration", as_generated, generated_from);
-    assert_eq!(count, 100);
 }
 
 #[test]
@@ -782,28 +773,126 @@ fn an_empty_source_and_an_empty_base_read_the_working_directory() {
     }
 }
 
-fn digest(text: &str) -> Result<Value, Error> {
-    let mut digest = Object::new();
-    digest.insert("sha256", value(&python::hexdigest(text.as_bytes())));
-    digest.insert("checked", lists(&checked(text)?));
-    Ok(Value::Object(digest))
+#[test]
+fn made_configurations_check_selectors_and_pruning() {
+    let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
+    let base = "SPECIFICATION Spec\nINVARIANT Safe\n";
+    let derive = |case: &Case| super::from_text(case, base.to_owned()).map_err(|e| e.to_string());
+    assert_eq!(derive(&case), Ok(base.to_owned()));
+    case.extra = "CONSTRAINT x\n".into();
+    assert_eq!(
+        derive(&case),
+        Err(
+            "made: search pruning, a view or a deadlock override is not allowed: ['CONSTRAINT']"
+                .into()
+        )
+    );
+    case.extra = "NEXT Next\n".into();
+    assert_eq!(derive(&case), Err("made: the configuration selects ['SPECIFICATION Spec', 'NEXT Next'], not SPECIFICATION Spec alone".into()));
+    case.extra.clear();
+    case.symmetry = true;
+    case.liveness = true;
+    assert_eq!(
+        derive(&case),
+        Err("made: a liveness check under symmetry can miss a violating cycle".into())
+    );
 }
 
 #[test]
-fn each_generated_configuration_has_its_recorded_digest_and_checked_lists() {
-    let rows = recorded();
-    let names: Vec<&str> = rows
-        .iter()
-        .filter(|row| row.function == "generated")
-        .map(|row| text_argument(&row.arguments))
-        .collect();
-    let declared: Vec<String> = cases().into_iter().map(|case| case.name).collect();
-    assert_eq!(names, declared);
-    let refused = |row: &Row| as_refused(&named(&row.arguments), row);
-    let count = replay(rows, "generated", refused, |arguments| {
-        digest(&configuration(&named(arguments), &top().join("tla"))?)
-    });
-    assert_eq!(count, 162);
+fn made_configurations_hold_the_setting_symmetry_and_search_rules() {
+    let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
+    let derive = |case: &Case, base: &str| {
+        super::from_text(case, base.to_owned()).map_err(|e| e.to_string())
+    };
+    let base = "SPECIFICATION Spec\nINVARIANT Safe\n";
+    let symmetric = format!("{base}SYMMETRY Permute\n");
+    assert_eq!(derive(&case, &symmetric), Ok(base.to_owned()));
+    case.symmetry = true;
+    assert_eq!(derive(&case, &symmetric), Ok(symmetric));
+    case.symmetry = false;
+    case.extra = "SYMMETRY Permute\n".into();
+    assert_eq!(
+        derive(&case, base).unwrap_err(),
+        "made: the configuration holds a SYMMETRY statement the case does not declare"
+    );
+    for extra in ["INIT Init", "SPECIFICATION Other"] {
+        case.extra = format!("{extra}\n");
+        assert_eq!(
+            derive(&case, base).unwrap_err(),
+            format!(
+                "made: the configuration selects ['SPECIFICATION Spec', '{extra}'], not SPECIFICATION Spec alone"
+            )
+        );
+    }
+    for keyword in [
+        "ACTION_CONSTRAINT",
+        "ACTION_CONSTRAINTS",
+        "CHECK_DEADLOCK",
+        "CONSTRAINTS",
+        "VIEW",
+    ] {
+        case.extra = format!("{keyword} TRUE\n");
+        assert_eq!(
+            derive(&case, base).unwrap_err(),
+            format!(
+                "made: search pruning, a view or a deadlock override is not allowed: ['{keyword}']"
+            )
+        );
+    }
+    case.extra.clear();
+    case.settings = vec![("Bound".into(), "3".into())];
+    let once = format!("{base}CONSTANTS\nBound = 1\n");
+    assert_eq!(
+        derive(&case, &once),
+        Ok(format!("{base}CONSTANTS\nBound = 3\n"))
+    );
+    assert_eq!(
+        derive(&case, base).unwrap_err(),
+        "made: expected one setting for Bound, got 0"
+    );
+    assert_eq!(
+        derive(&case, &format!("{once}Bound = 2\n")).unwrap_err(),
+        "made: expected one setting for Bound, got 2"
+    );
+}
+
+#[test]
+fn made_configuration_refuses_the_recorded_directive_spellings() {
+    let case = Case::new("put", "Small.cfg", "Small", "Small.tla", &[]);
+    let base = "SPECIFICATION Spec\nINVARIANT Safe\nCONSTANTS\n    Frags = {0, 1}";
+    let derive = |suffix| {
+        super::from_text(&case, format!("{base}{suffix}")).map_err(|error| match error {
+            Error::Refused(reason) => reason.to_string(),
+            other => panic!("expected a directive refusal, got {other:?}"),
+        })
+    };
+    assert_eq!(derive("\nSYMMETRY Perms\n"), Ok(format!("{base}\n")));
+    for suffix in [
+        "\n  SYMMETRY Perms\n",
+        "\nSYMMETRY\tPerms\n",
+        "\nSYMMETRY Perms",
+    ] {
+        assert_eq!(
+            derive(suffix),
+            Err(
+                "put: the configuration holds a SYMMETRY statement the case does not declare"
+                    .into()
+            ),
+            "{suffix:?}"
+        );
+    }
+    for (suffix, keyword) in [
+        ("\n  CONSTRAINTS Bound\n", "CONSTRAINTS"),
+        ("CONSTRAINT Bound\n", "CONSTRAINT"),
+    ] {
+        assert_eq!(
+            derive(suffix),
+            Err(format!(
+                "put: search pruning, a view or a deadlock override is not allowed: ['{keyword}']"
+            )),
+            "{suffix:?}"
+        );
+    }
 }
 
 /// The test treats a missing registry `properties` field as an empty list.

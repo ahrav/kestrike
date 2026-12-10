@@ -1,0 +1,64 @@
+{
+  "recorded": {
+    "commit": "03158855b88a152aed10f333d5d8ad9be557997f",
+    "release": "3.9.25",
+    "judge_sha256": "58fdfedb675a041821215aba622dae290e9619c6eb485271778ff1dc82f79974",
+    "command": "Materialize each row using depth_cases() and Arranged::written, including the alternate cell. From the row directory, with an existing receipt.json, run LC_ALL=C.UTF-8 python3 -I -B path/to/frozen/scripts/hit-gate.py judge --manifest manifest.json --obligations catalog.json --campaign campaign.json --output receipt.json. Load the judge and its three Python dependencies from the recorded commit. Hash the sorted sha256sum lines for the raw inputs; hash the new receipt after substituting only its judge digest with {judge_sha256}."
+  },
+  "rows": {
+    "header-depth-1001": {
+      "inputs_sha256": "b5e63d47aaff55e84e3c8cbecec7a86735877b1103cba9cb5435960ccb285965",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "",
+      "receipt_sha256": "d7a742dae4a4573d847a9f1b704ef6c3b2e3961beed0705eeed84fb98a2cab59",
+      "idle": "Refusal: the samples header is not JSON: maximum recursion depth exceeded while decoding a JSON array from a unicode string",
+      "alternate": "pass"
+    },
+    "header-depth-901": {
+      "inputs_sha256": "115e9e68188c58ee5ee900bc7d4114db1d5f6413e27ba3caa382090686aee971",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "",
+      "receipt_sha256": "f0b7d22191781968591930da9a421b3cb3991f123db7c723b4d2908c23960ac0",
+      "idle": "Refusal: the samples header keys are not ['previous', 'rate', 'records', 'requests', 'seed', 'slots', 'source', 'started_unix_ms', 'weights', 'workload']",
+      "alternate": "pass"
+    },
+    "receipt-depth-1001": {
+      "inputs_sha256": "2ac7cd118d980e4fb759614e51ee5f5542bb2b2a5ea655221563e851c266f5df",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "",
+      "receipt_sha256": "5d7a51e18fc93d77b61fd28aa509b225984d0be4771308758080c0f43e1c67e7",
+      "idle": "Refusal: receipt 1.owner.json is not JSON: maximum recursion depth exceeded while decoding a JSON array from a unicode string",
+      "alternate": "pass"
+    },
+    "receipt-depth-901": {
+      "inputs_sha256": "e0a06c5e0977b602ebfea27e3d107c41c431d2c9f1dcd5d46fcb60300866faeb",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "",
+      "receipt_sha256": "f9f05b45924f99cb327e5ce8ecee21e7396884ff1ef5a9c35766454691a271b6",
+      "idle": "AttributeError: 'list' object has no attribute 'get'",
+      "alternate": "pass"
+    },
+    "sample-depth-1001": {
+      "inputs_sha256": "ce76256f8597da194bf0888ed1dbb121d5625b8b2fa1830b9e427e01a823aee1",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "",
+      "receipt_sha256": "a411cbfa0adedbc6516d380adf58f988110318c4195213ac0c4ac4a8351f65f5",
+      "idle": "Refusal: a sample is not JSON: maximum recursion depth exceeded while decoding a JSON array from a unicode string",
+      "alternate": "pass"
+    },
+    "sample-depth-901": {
+      "inputs_sha256": "ba0775d8616c0a7bda1880c257d7e029b0ea8cd63231ff32ed060213fe7303df",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "",
+      "receipt_sha256": "f1cd9e127a295f4ff6f340ba615eb6ab9d36f33e23372f119b43ecb64eb049e2",
+      "idle": "Refusal: sample 1 is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]",
+      "alternate": "pass"
+    }
+  }
+}

@@ -129,7 +129,7 @@ pub fn shard_run(
         (Some(id), Some(attempt)) => Ok(Run(Kind::Github { id, attempt })),
         _ => Err(refused(format!(
             "Quint shards require a GitHub run and attempt in {}, or a host run's name in \
-             {HOST_RUN}, which `python3 scripts/judge-quint.py host-run` mints",
+             {HOST_RUN}, which `bash scripts/tool.sh judge-quint host-run` mints",
             CI_RUN.join(" and ")
         ))),
     }

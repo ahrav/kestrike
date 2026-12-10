@@ -1,4 +1,6 @@
-//! The tests compare grace cases with the rows recorded from the script.
+//! The tests compare grace cases with the rows recorded from the script. The document holds the blob
+//! of `quint/grace_check.py`, `5c78f27fe29e5a99162246d34716f14dd97e1e3c`, which the tests compare
+//! with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::*;

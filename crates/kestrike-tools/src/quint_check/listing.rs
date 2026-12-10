@@ -1,19 +1,13 @@
-//! `quint-check cases` writes one JSON array containing every Quint case in runner order. Each case
-//! object holds the members of [`FIELDS`] in that order; `module` names the projection module of a
-//! join case other than its typecheck, and `null` stands for every other `module` and for an unset
-//! field. A case
-//! whose family appears in [`RUN_TABLE`] comes from [`DISPATCH`]; all other cases come from
-//! [`bridge::made`]. The listing keeps each family's cases at its group's position in [`ORDER`],
-//! whichever side made them.
+//! `quint-check cases` writes one JSON array containing every Quint case of [`DISPATCH`] in its
+//! order. Each case object holds the members of [`FIELDS`] in that order; `module` names the
+//! projection module of a join case other than its typecheck, and `null` stands for every other
+//! `module` and for an unset field.
 
 use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
 
-#[cfg(doc)]
-use super::Command;
-use super::dispatch::ORDER;
-use super::{Case, DISPATCH, Expected, InputTexts, RUN_TABLE, bridge};
+use super::{Case, Command, DISPATCH, Expected, InputTexts, RUN_TABLE};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::stream::emit;
 
@@ -21,46 +15,32 @@ use crate::stream::emit;
 #[path = "listing_tests.rs"]
 mod tests;
 
-/// The JSON type a member of a listed case holds.
-#[derive(Clone, Copy, Debug)]
-enum Kind {
-    Text,
-    TextOrNull,
-    IntegerOrNull,
-    Bool,
-    Texts,
-    /// An array of two-text arrays.
-    Pairs,
-    /// An object whose values are texts.
-    Table,
-}
-
-/// The members of a listed case: the fields of the script's `Case` in their order, then `inputs` and
+/// The members of a listed case: the fields of a case declaration in their order, then `inputs` and
 /// `module`.
-const FIELDS: [(&str, Kind); 18] = [
-    ("name", Kind::Text),
-    ("command", Kind::Text),
-    ("settings", Kind::Table),
-    ("invariant", Kind::TextOrNull),
-    ("temporal", Kind::TextOrNull),
-    ("extra", Kind::Text),
-    ("expected", Kind::Text),
-    ("lasso", Kind::Bool),
-    ("family", Kind::Text),
-    ("recipe", Kind::Texts),
-    ("mutations", Kind::Pairs),
-    ("step", Kind::TextOrNull),
-    ("trace", Kind::IntegerOrNull),
-    ("depth", Kind::IntegerOrNull),
-    ("after", Kind::IntegerOrNull),
-    ("deadline", Kind::IntegerOrNull),
-    ("inputs", Kind::Table),
-    ("module", Kind::TextOrNull),
+const FIELDS: [&str; 18] = [
+    "name",
+    "command",
+    "settings",
+    "invariant",
+    "temporal",
+    "extra",
+    "expected",
+    "lasso",
+    "family",
+    "recipe",
+    "mutations",
+    "step",
+    "trace",
+    "depth",
+    "after",
+    "deadline",
+    "inputs",
+    "module",
 ];
 
 #[derive(Debug, PartialEq)]
-enum Unlisted {
-    /// The refusal's text from the script's `ValueError` or the library's `Refusal`.
+pub(crate) enum Unlisted {
+    /// The text of the library's `Refusal`.
     Refused(String),
     Failed(String),
 }
@@ -69,7 +49,7 @@ enum Unlisted {
 /// text on standard error; for `Unlisted::Failed` it prefixes the reason with `quint-check: error:`
 /// there; both return 2. A failed write returns 120.
 pub fn run(top: &Path) -> u8 {
-    let (line, code) = match listed(top) {
+    let (line, code) = match listed(top, RUN_TABLE) {
         Ok(cases) => {
             let text = json::dump(&Value::Array(cases));
             return emit(io::stdout().as_fd(), &text).map_or(120, |()| 0);
@@ -80,32 +60,42 @@ pub fn run(top: &Path) -> u8 {
     emit(io::stderr().as_fd(), &line).map_or(120, |()| code)
 }
 
-fn listed(top: &Path) -> Result<Vec<Value>, Unlisted> {
-    let script = match bridge::made(top).map_err(Unlisted::Failed)? {
-        bridge::Made::Cases(cases) => cases,
-        bridge::Made::Refused(sentence) => return Err(Unlisted::Refused(sentence)),
-    };
-    let script = script
-        .into_iter()
-        .map(checked)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(Unlisted::Failed)?;
-    let mut library = Vec::new();
-    if !RUN_TABLE.is_empty() {
-        let source = top.join("quint");
-        let refused = |refusal: super::Refusal| Unlisted::Refused(refusal.to_string());
-        let cases = DISPATCH.cases(&source).map_err(refused)?;
-        for case in cases
-            .iter()
-            .filter(|case| RUN_TABLE.contains(&case.fields().family.as_str()))
-        {
-            let inputs = DISPATCH.inputs(case, &source).map_err(refused)?;
-            library.push(case_value(case, &inputs).map_err(Unlisted::Failed)?);
-        }
-    }
-    merged(script, library, RUN_TABLE).map_err(Unlisted::Failed)
+/// `listed` refuses a case whose family `run_table` leaves out, naming the case and its family.
+pub(crate) fn listed(top: &Path, run_table: &[&str]) -> Result<Vec<Value>, Unlisted> {
+    gathered(top, run_table, true)
 }
 
+/// Lists case fields with empty inputs and a null projection module.
+pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
+    gathered(top, RUN_TABLE, false)
+}
+
+fn gathered(top: &Path, run_table: &[&str], full: bool) -> Result<Vec<Value>, Unlisted> {
+    let source = top.join("quint");
+    let refused = |refusal: super::Refusal| Unlisted::Refused(refusal.to_string());
+    let cases = DISPATCH.cases(&source).map_err(refused)?;
+    let mut listed = Vec::with_capacity(cases.len());
+    for case in &cases {
+        let f = case.fields();
+        if !run_table.contains(&f.family.as_str()) {
+            let reason = format!(
+                "{}: family {} is in no row of the run table",
+                f.name, f.family
+            );
+            return Err(Unlisted::Failed(reason));
+        }
+        let row = if full {
+            let inputs = DISPATCH.inputs(case, &source).map_err(refused)?;
+            case_value(case, &inputs)
+        } else {
+            case_fields(case, &InputTexts::new(), None)
+        };
+        listed.push(row.map_err(Unlisted::Failed)?);
+    }
+    Ok(listed)
+}
+
+#[cfg(test)]
 fn text_of<'v>(case: &'v Object, member: &str) -> &'v str {
     match case.get(member) {
         Some(Value::String(text)) => text.to_str().unwrap_or(""),
@@ -113,62 +103,26 @@ fn text_of<'v>(case: &'v Object, member: &str) -> &'v str {
     }
 }
 
-/// `checked` returns `case` when its object members match [`FIELDS`] exactly in name and order, each
-/// of its [`Kind`].
-fn checked(case: Value) -> Result<Value, String> {
-    let Value::Object(members) = &case else {
-        return Err("a listed case is no object".into());
-    };
-    let name = text_of(members, "name");
-    let named = members.len() == FIELDS.len()
-        && members
-            .iter()
-            .zip(FIELDS)
-            .all(|((key, _), (field, _))| key.to_str() == Some(field));
-    if !named {
-        let fields = FIELDS.map(|(field, _)| field).join(", ");
-        return Err(format!(
-            "the case {name:?} holds other members than {fields}, in that order"
-        ));
-    }
-    let text = |value: &Value| matches!(value, Value::String(_));
-    for ((field, kind), (_, value)) in FIELDS.iter().zip(members.iter()) {
-        let fits = match kind {
-            Kind::Text => text(value),
-            Kind::TextOrNull => text(value) || *value == Value::Null,
-            Kind::IntegerOrNull => matches!(value, Value::Integer(_) | Value::Null),
-            Kind::Bool => matches!(value, Value::Bool(_)),
-            Kind::Texts => matches!(value, Value::Array(items) if items.iter().all(text)),
-            Kind::Pairs => matches!(value, Value::Array(items) if items.iter().all(|item| {
-                matches!(item, Value::Array(pair) if pair.len() == 2 && pair.iter().all(text))
-            })),
-            Kind::Table => {
-                matches!(value, Value::Object(table) if table.iter().all(|(_, value)| text(value)))
-            }
-        };
-        if !fits {
-            return Err(format!("the case {name:?} holds {field} as another kind"));
-        }
-    }
-    Ok(case)
-}
-
 /// `case_value` writes `case` and its `inputs` as a listed case: [`Command`] and [`Expected`] as
 /// their lower-case names, `settings` and `inputs` as objects in entry order, each mutation as a
-/// two-text array and `module` as null.
+/// two-text array. For a projected join case, `module` names the projection.
 ///
 /// # Errors
 ///
-/// `case_value` returns an error when `depth` has more digits than [`Integer`] can hold, and for a
-/// case whose `family` is `join`.
+/// `case_value` returns an error when `depth` has more digits than [`Integer`] can hold.
+/// `case_value` rejects a join case that names an unknown projection.
 fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
     let f = case.fields();
-    if f.family == "join" {
-        return Err(format!(
-            "the case {:?} is a join case, which the library lists without its projection module",
-            f.name
-        ));
-    }
+    let module = if f.family == "join" && f.command != Command::Typecheck {
+        Some(super::join::projection_module(case).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    case_fields(case, inputs, module)
+}
+
+fn case_fields(case: &Case, inputs: &InputTexts, module: Option<&str>) -> Result<Value, String> {
+    let f = case.fields();
     let text = |text: &str| Value::String(Text::from(text));
     let optional = |held: &Option<String>| held.as_deref().map_or(Value::Null, text);
     let integer = |held: &Option<Integer>| held.clone().map_or(Value::Null, Value::Integer);
@@ -214,76 +168,11 @@ fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
         integer(&f.after),
         integer(&f.deadline),
         Value::Object(texts),
-        Value::Null,
+        module.map_or(Value::Null, text),
     ];
     let mut listed = Object::new();
-    for ((field, _), value) in FIELDS.iter().zip(values) {
+    for (field, value) in FIELDS.iter().zip(values) {
         listed.insert(*field, value);
     }
     Ok(Value::Object(listed))
-}
-
-/// `group` indexes the [`ORDER`] group containing `family`.
-struct Ranked {
-    group: usize,
-    family: String,
-    case: Value,
-}
-
-/// `ranked` requires each case's [`ORDER`] group to match or follow the preceding case's group.
-fn ranked(cases: Vec<Value>) -> Result<Vec<Ranked>, String> {
-    let mut last = 0;
-    let mut ranked = Vec::with_capacity(cases.len());
-    for case in cases {
-        let Value::Object(members) = &case else {
-            return Err("a listed case is no object".into());
-        };
-        let (name, family) = (text_of(members, "name"), text_of(members, "family"));
-        let Some(group) = ORDER.iter().position(|group| group.contains(&family)) else {
-            return Err(format!(
-                "the case {name:?} names the family {family:?}, which no group of the runner's order holds"
-            ));
-        };
-        if group < last {
-            return Err(format!(
-                "the case {name:?} of the family {family} comes behind a later group of the runner's order"
-            ));
-        }
-        last = group;
-        let family = family.to_owned();
-        ranked.push(Ranked {
-            group,
-            family,
-            case,
-        });
-    }
-    Ok(ranked)
-}
-
-/// `merged` drops script cases from `registered` families and places library cases, all from
-/// `registered` families, before same-group script cases and after those of earlier groups.
-fn merged(
-    script: Vec<Value>,
-    library: Vec<Value>,
-    registered: &[&str],
-) -> Result<Vec<Value>, String> {
-    let mut script = ranked(script)?
-        .into_iter()
-        .filter(|case| !registered.contains(&case.family.as_str()))
-        .peekable();
-    let mut listed = Vec::new();
-    for case in ranked(library)? {
-        if !registered.contains(&case.family.as_str()) {
-            return Err(format!(
-                "the library lists a case of the family {}, which the run table leaves out",
-                case.family
-            ));
-        }
-        while let Some(earlier) = script.next_if(|earlier| earlier.group < case.group) {
-            listed.push(earlier.case);
-        }
-        listed.push(case.case);
-    }
-    listed.extend(script.map(|case| case.case));
-    Ok(listed)
 }

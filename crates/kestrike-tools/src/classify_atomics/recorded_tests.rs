@@ -436,5 +436,15 @@ fn the_scanned_text_blanks_each_literal_and_comment_whole_and_keeps_the_code_aro
 }
 #[test]
 fn recorded_rules_name_the_blobs_in_the_checkout() {
-    record();
+    let record = record();
+    let meta = member(&record, "recorded");
+    assert_eq!(
+        string(member(meta, "helper_blob")),
+        "760007728e15658de02779c576dee08de4b85a9a"
+    );
+    let blob = string(member(meta, "blob"));
+    assert!(
+        blob.len() == 40 && blob.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{blob}"
+    );
 }

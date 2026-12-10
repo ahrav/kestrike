@@ -20,6 +20,7 @@ use crate::hit_gate::Refusal;
 use crate::hit_gate::run_support::as_object as object;
 use crate::hit_gate::test_support::plain;
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::{Scratch, names_in};
 use crate::plants::umask;
 use crate::text::Text;
@@ -29,6 +30,7 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
 });
 
 fn row(name: &str) -> &'static Object {
+    crate::hit_gate::test_support::replay_support::used("write", name);
     let rows = object(&RECORDED).get("rows").expect("the file holds rows");
     object(
         object(rows)
@@ -212,6 +214,7 @@ struct Called {
     after: Vec<Entry>,
     outcome: Result<(), Refusal>,
     mode: Option<u32>,
+    opened: Vec<String>,
 }
 
 /// `printable` returns `top` as a text once each of its bytes is printable ASCII other than a quote
@@ -226,7 +229,7 @@ fn printable(top: &Path) -> &str {
     })
 }
 
-fn call(row: &Object) -> Called {
+fn call(row: &Object, watch: &[&str]) -> Called {
     let written = text(member(row, "text"))
         .expect("a text")
         .to_str()
@@ -239,6 +242,7 @@ fn call(row: &Object) -> Called {
     printable(&top);
     build(&top, member(row, "steps"));
     let before = tree(&top);
+    let mut watches: Vec<_> = watch.iter().map(|dir| Opens::own(&top.join(dir))).collect();
     let argument = placed(text(member(row, "argument")).expect("an argument"), &top)
         .to_os()
         .expect("the argument encodes");
@@ -270,6 +274,7 @@ fn call(row: &Object) -> Called {
         std::env::current_dir().expect("the caller's directory reads"),
         cwd_before
     );
+    let opened = watches.iter_mut().flat_map(Opens::present).collect();
     let after = tree(&top);
     Called {
         scratch,
@@ -278,6 +283,7 @@ fn call(row: &Object) -> Called {
         after,
         outcome,
         mode,
+        opened,
     }
 }
 
@@ -324,6 +330,12 @@ fn system_text(raised: &[Value]) -> String {
 /// tree as it stood before the call, the sentence of a fault at `step` with the row's system text, or
 /// the recorded mode; and in each case the row's tree after the call.
 fn agrees(name: &str, step: Option<&str>) -> Called {
+    let called = call(row(name), &[]);
+    assert_recorded(name, step, &called);
+    called
+}
+
+fn assert_recorded(name: &str, step: Option<&str>, called: &Called) {
     let row = row(name);
     let sentence = text(member(row, "sentence"));
     let raised = member(row, "raised");
@@ -331,7 +343,6 @@ fn agrees(name: &str, step: Option<&str>) -> Called {
         Value::Array(raised) => Some(system_text(raised)),
         _ => None,
     };
-    let called = call(row);
     let top = &called.scratch.0;
     match (sentence, error, raised, number(member(row, "mode"))) {
         (Some(sentence), None, Value::Null, None) => {
@@ -360,7 +371,6 @@ fn agrees(name: &str, step: Option<&str>) -> Called {
         recorded_tree(row, top),
         "{name}: the tree after"
     );
-    called
 }
 
 /// `creates` asserts the row's recorded outcome and that the tree after the call differs from the tree
@@ -373,19 +383,49 @@ fn creates(name: &str) {
     );
 }
 
-/// The control row isolates the `..` step as the cause of each refusal: the same tree accepts the
-/// receipt at a path without the step.
+/// The case watches every directory of a row's tree for an open by the test process. A refused row
+/// opens no file, so a sibling that the writer staged and removed ahead of the refusal fails the
+/// case, which the comparison of the tree before and after the call misses. The control row isolates
+/// the `..` step as the cause of each refusal: the same tree accepts the receipt at a path without
+/// the step, and the writer opens the one sibling it stages.
 #[test]
 fn a_receipt_whose_path_holds_a_parent_step_is_refused_before_anything_is_created() {
+    let watch = [
+        ".",
+        "tree",
+        "tree/actual",
+        "tree/actual/child",
+        "tree/actual/reports",
+        "tree/reports",
+    ];
     for name in [
         "parent_step_absolute_through_link",
         "parent_step_relative_through_link",
         "parent_step_absolute",
         "parent_step_from_the_child",
     ] {
-        agrees(name, None);
+        let called = call(row(name), &watch);
+        assert_recorded(name, None, &called);
+        assert!(
+            called.opened.is_empty(),
+            "{name}: opened {:?}",
+            called.opened
+        );
     }
-    creates("parent_step_control");
+    let name = "parent_step_control";
+    let called = call(row(name), &watch);
+    assert_recorded(name, None, &called);
+    assert_ne!(
+        called.after, called.before,
+        "{name}: the call writes a file"
+    );
+    let [sibling] = called.opened.as_slice() else {
+        panic!(
+            "{name}: expected the sibling's open, got {:?}",
+            called.opened
+        );
+    };
+    drawn(sibling.as_bytes(), b".report.json.");
 }
 
 /// `drawn` asserts that `name` is `prefix` followed by eight bytes of `a` to `z`, `0` to `9` and `_`.
@@ -802,24 +842,4 @@ fn a_failed_removal_joins_the_sentence() {
     assert_eq!(refused, Err(fault(expected)));
     assert_eq!(names_in(&scratch.0), ["report.json"]);
     assert_eq!(fs::read(&path).expect("reads"), b"earlier\n");
-}
-
-/// `SCRIPT` identifies the `scripts/hit-gate.py` blob that supplied the expected behavior of the read
-/// and write rows.
-const SCRIPT: &str = "073e238128145665bdb8525794311a68aa962d65";
-
-/// The checkout's `scripts/hit-gate.py` reads and its blob ID equals [`SCRIPT`]; a read that finds no
-/// file passes.
-#[test]
-fn the_checkouts_script_is_the_blob_the_rows_were_recorded_against() {
-    let path = crate::hit_gate::test_support::top().join("scripts/hit-gate.py");
-    let script = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => panic!("{}: {error}", path.display()),
-    };
-    assert_eq!(
-        crate::red_green::tree::blob_id::<sha1::Sha1>(&script),
-        SCRIPT
-    );
 }

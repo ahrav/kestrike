@@ -1,0 +1,279 @@
+use std::path::{Path, PathBuf};
+
+use super::{DERIVED, SAMPLES, samples, scenario_lines, stored, test_lanes};
+use crate::json::Value;
+use crate::selector::command::load_declared;
+use crate::text::Text;
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn declared() -> Value {
+    load_declared(&top())
+        .expect("the checkout's inventory loads")
+        .0
+}
+
+#[test]
+fn the_samples_name_every_test_row_of_the_inventory_in_its_order() {
+    let inventory = declared();
+    let rows = samples(&inventory).expect("every row has sample lines");
+    let ids: Vec<String> = test_lanes(&inventory)
+        .into_iter()
+        .flat_map(|(_, lane)| super::lane_rows(lane).iter().map(super::row_id))
+        .collect();
+    let named: Vec<String> = rows.iter().map(|(id, _)| id.to_string()).collect();
+    assert_eq!(named, ids);
+    assert!(rows.iter().all(|(_, lines)| !lines.is_empty()));
+}
+
+#[test]
+fn the_stored_rows_are_the_test_rows_less_the_two_derived_ones() {
+    let Some(Value::Object(stored_rows)) = super::at(&SAMPLES, &["rows"]) else {
+        panic!("the sample file holds its rows");
+    };
+    assert_eq!(stored_rows.len(), 44);
+    for id in DERIVED {
+        assert!(stored(id).is_none(), "{id}");
+    }
+}
+
+#[test]
+fn a_row_without_sample_lines_is_refused() {
+    let mut inventory = declared();
+    let Value::Object(object) = &mut inventory else {
+        panic!("an object");
+    };
+    let Some(Value::Object(lanes)) = object.get_mut("qualified") else {
+        panic!("the qualified map");
+    };
+    let Some(Value::Object(lane)) = lanes.get_mut("campaigns") else {
+        panic!("the campaigns lane");
+    };
+    let Some(Value::Array(rows)) = lane.get_mut("rows") else {
+        panic!("its rows");
+    };
+    let Value::Object(row) = &mut rows[0] else {
+        panic!("a row");
+    };
+    row.insert("id", Value::String(Text::from("a-row-with-no-samples")));
+    let refused = samples(&inventory).expect_err("the row has no sample lines");
+    assert_eq!(
+        refused.to_string(),
+        "the qualified row a-row-with-no-samples has no sample lines"
+    );
+}
+
+#[test]
+fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests() {
+    let inventory = declared();
+    let (_, lane) = test_lanes(&inventory)
+        .into_iter()
+        .find(|(name, _)| **name == "long-run")
+        .expect("the long-run lane");
+    let row = super::lane_rows(lane)
+        .iter()
+        .find(|row| super::row_id(row) == "fleet-scenarios")
+        .expect("the fleet-scenarios row");
+    let lines = scenario_lines(row).expect("the lines build");
+    let tail: Vec<String> = lines[lines.len() - 3..]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(tail[0].starts_with("fleet: scenarios: "), "{tail:?}");
+    assert!(tail[0].ends_with(" hostile runs ended in their required outcome on roots 1 to 16, each replayed to an equal report"));
+    assert!(
+        tail[1].starts_with("fleet: situations reached: "),
+        "{tail:?}"
+    );
+    assert_eq!(
+        tail[2],
+        "fleet: 123 scenario digests of root 1 reported alike by two fresh processes"
+    );
+    let judged =
+        crate::selector::judge_fleet_scenarios(row, &lines).expect("the judge reads the row");
+    assert_eq!(judged, Vec::<Text>::new());
+}
+
+#[test]
+fn an_empty_or_mixed_sample_list_is_no_sample_list() {
+    let document = crate::json::parse(
+        r#"{"rows": {"empty": [], "mixed": ["a line", 7], "whole": ["a line"]}}"#,
+    )
+    .expect("JSON");
+    assert_eq!(super::stored_in(&document, "empty"), None);
+    assert_eq!(super::stored_in(&document, "mixed"), None);
+    assert_eq!(super::stored_in(&document, "absent"), None);
+    assert_eq!(
+        super::stored_in(&document, "whole"),
+        Some(vec![Text::from("a line")])
+    );
+}
+
+#[test]
+fn fleet_situations_past_a_count_are_refused() {
+    let row = crate::json::parse(
+        r#"{"id": "fleet-scenarios", "members": ["a root 1", "b root 1"],
+            "judged": [{"scenarios": ["a", "b"], "situations": 18446744073709551615, "verdicts": []}]}"#,
+    )
+    .expect("JSON");
+    let refused = scenario_lines(&row).expect_err("the total passes a count");
+    assert_eq!(
+        refused.to_string(),
+        "the fleet scenarios reach more situations than a count holds"
+    );
+}
+
+#[test]
+fn samples_of_a_lane_that_is_no_test_lane_names_the_option() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let args: Vec<std::ffi::OsString> = ["samples", "--lane", "nowhere"]
+        .iter()
+        .map(Into::into)
+        .collect();
+    let code = crate::selector::serve(&top(), &args, &mut out, &mut err);
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    assert_eq!(
+        String::from_utf8(err).expect("UTF-8"),
+        "select-tests: --lane needs a test lane; 'nowhere' is not one\n"
+    );
+}
+
+#[test]
+fn the_checkout_s_qemu_and_sweep_entries_hold_the_guest_case_and_the_weak_memory_kernels() {
+    let inventory = declared();
+    let qemu = super::at(&inventory, &["qemu"]).expect("the qemu entry");
+    assert_eq!(
+        (
+            super::at(qemu, &["crate"]).and_then(super::string),
+            super::at(qemu, &["target"]).and_then(super::string),
+        ),
+        (Some("kestrike".to_owned()), Some("kestrike".to_owned()))
+    );
+    assert_eq!(
+        crate::selector::check::names(qemu, &["tests"]),
+        [crate::guest_binder::TEST]
+    );
+    let ignored =
+        crate::selector::check::names(&inventory, &["ordinary", "kestrike", "ignored", "kestrike"]);
+    assert!(ignored.iter().any(|name| name == crate::guest_binder::TEST));
+    let sweep = super::at(&inventory, &["miri_sweep"]).expect("the sweep entry");
+    assert_eq!(
+        super::at(sweep, &["seeds"]).map(crate::json::line),
+        Some("64".to_owned())
+    );
+    let kernels = crate::selector::check::names(sweep, &["tests"]);
+    assert_eq!(kernels.len(), 3, "{kernels:?}");
+    assert!(
+        kernels
+            .iter()
+            .all(|kernel| kernel.starts_with("storage::weak_memory_tests::miri_weak_memory_")),
+        "{kernels:?}"
+    );
+}
+
+fn long_run(inventory: &Value) -> super::LaneRun {
+    let lane = test_lanes(inventory)
+        .into_iter()
+        .find(|(name, _)| **name == "long-run")
+        .map(|(_, lane)| lane)
+        .expect("the long-run lane");
+    let all = samples(inventory).expect("every row has sample lines");
+    super::lane_run(&top(), inventory, lane, &all, None).expect("the sample run is built")
+}
+
+fn required_tests(inventory: &mut Value) -> &mut Vec<Value> {
+    let mut value = inventory;
+    for key in ["ordinary", "kestrike", "required", "sim_worker", "tests"] {
+        value = match value {
+            Value::Object(object) => object.get_mut(key).expect("the entry stands"),
+            other => panic!("{other:?} is no object"),
+        };
+    }
+    match value {
+        Value::Array(items) => items,
+        other => panic!("{other:?} is no list"),
+    }
+}
+
+#[test]
+fn a_required_test_with_no_utf_8_spelling_stands_in_the_sample_listing() {
+    for surrogate in [None, Some(0xdcff)] {
+        let mut inventory = declared();
+        let tests = required_tests(&mut inventory);
+        let Value::String(first) = &tests[0] else {
+            panic!("a test name");
+        };
+        let codes = first.code_points().chain(surrogate);
+        let named = Text::from_code_points(codes).expect("code points of a text");
+        tests[0] = Value::String(named.clone());
+        let listed = long_run(&inventory).listed;
+        assert_eq!(
+            listed.iter().filter(|name| **name == named).count(),
+            1,
+            "{surrogate:?}: {listed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_name_listed_twice_stands_once_in_the_sample_listing_at_its_first_place() {
+    let plain = long_run(&declared());
+    let ignored = plain
+        .ignored
+        .first()
+        .expect("the lane's target has ignores")
+        .clone();
+    assert_eq!(
+        plain.listed.iter().filter(|name| **name == ignored).count(),
+        1
+    );
+    let mut inventory = declared();
+    required_tests(&mut inventory).insert(0, Value::String(ignored.clone()));
+    let listed = long_run(&inventory).listed;
+    assert_eq!(
+        listed.iter().filter(|name| **name == ignored).count(),
+        1,
+        "{listed:?}"
+    );
+    assert_eq!(listed[0], ignored);
+    assert_eq!(listed.len(), plain.listed.len());
+}
+
+#[test]
+fn an_ignore_with_no_utf_8_spelling_stands_once_in_each_array_of_the_lane_s_document() {
+    let mut inventory = declared();
+    let name = Text::from("long-run");
+    let lane = test_lanes(&inventory)
+        .into_iter()
+        .find(|(held, _)| **held == name)
+        .map(|(_, lane)| lane.clone())
+        .expect("the long-run lane");
+    let krate = super::at(&lane, &["crate"]).and_then(super::string);
+    let target = super::at(&lane, &["target"]).and_then(super::string);
+    let (krate, target) = (krate.expect("a crate"), target.expect("a target"));
+    let codes = "tests::ignored_".chars().map(u32::from).chain([0xdcff]);
+    let named = Value::String(Text::from_code_points(codes).expect("code points of a text"));
+    let mut value = &mut inventory;
+    for key in ["ordinary", krate.as_str(), "ignored", target.as_str()] {
+        value = match value {
+            Value::Object(object) => object.get_mut(key).expect("the entry stands"),
+            other => panic!("{other:?} is no object"),
+        };
+    }
+    let Value::Array(ignores) = value else {
+        panic!("{value:?} is no list");
+    };
+    ignores.push(named.clone());
+    let document = super::lane_document(&top(), &inventory, &name, &[]).expect("the document");
+    let read = crate::json::parse(&crate::json::line(&document)).expect("the line parses");
+    for key in ["listed", "ignored"] {
+        let Some(Value::Array(items)) = super::at(&read, &[key]) else {
+            panic!("{key} is no list");
+        };
+        let count = items.iter().filter(|item| **item == named).count();
+        assert_eq!(count, 1, "{key}: {items:?}");
+    }
+}

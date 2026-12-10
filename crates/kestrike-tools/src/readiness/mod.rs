@@ -420,8 +420,8 @@
 //!
 //! - `revision`, the 40-hex release revision that acceptance, lane, hit-gate, fault-injection and
 //!   game-day evidence must name, and `date`, the judging day (YYYY-MM-DD), which aging and
-//!   exception expiry read. `judge` reads the record, the pinned files, the committed evidence, the
-//!   files of [`OWNING`] under `scripts/` and the sources the rerun builds from the tree it runs
+//!   exception expiry read. `judge` reads the record, the pinned files, the committed evidence
+//!   and the sources the rerun builds from the tree it runs
 //!   in, so it runs in a git checkout of `revision`. It refuses, with exit 2, a checkout at another
 //!   commit ([`checkout_commit`]), one holding a tracked file that differs from that commit in the
 //!   working tree or the index or that an index flag (assume-unchanged, skip-worktree) hides from
@@ -435,8 +435,8 @@
 //!   and a package, comparison or sizing file it names resolve as a `lanes` path does, and `judge`
 //!   refuses the `acceptance` inputs file where any such path fails to resolve.
 //! - `lanes`, `[{job, module, evidence}]`. `judge` credits an entry whose receipt names the judged
-//!   revision with one run of
-//!   `scripts/verify-receipts.py credit` with `--receipt` and `--read-only` through
+//!   revision by invoking the running image once as `verify-receipts` with command
+//!   `credit`, `--receipt` and `--read-only`, through
 //!   [`crate::acceptance::LaneAdapter::lane`] under [`crate::acceptance::LANE_TIMEOUT`]. The
 //!   readiness adapter refuses a path that does not resolve (a symbolic link loop), and its walk
 //!   of the entry's tree refuses a link and a special file, each ahead of the revision check. A
@@ -454,12 +454,11 @@
 //!   re-validates at the revision under the pinned manifest; the lane receipt must carry the
 //!   hardware lane's envelope and the pinned profile's lane profile and role. `lane` is null only
 //!   for an episode that failed to inject or reads INVALID before a launch. At the first judgment
-//!   that reaches the manifest, `judge` checks the manifest's registry rows in a child of the
-//!   Python command that loads `scripts/hardware-lane.py`, under the limit of the
-//!   [`crate::measurement_frame::Sources`]; `judge` refuses the episode where the lane refuses its
+//!   that reaches the manifest, `judge` checks the manifest's registry rows; `judge` refuses the
+//!   episode where the check refuses the
 //!   manifest, and a failed check produces a `Fault` refusal in the receipt. `judge` keeps a
-//!   manifest the lane admits. After a refusal or fault of that check, the next judgment that
-//!   reaches the manifest starts the child again.
+//!   manifest the check admits. After a refusal or fault of that check, the next judgment that
+//!   reaches the manifest runs the check again.
 //! - `gamedays`, `[{id, package_sha256, catalog_sha256, record}]`: a run record kept outside the
 //!   repository. The record holds `id`, `mode`, `revision`, `run_status`, `verdict`,
 //!   `package_sha256` and `catalog_sha256` (equal to the inputs entry's, the latter the package
@@ -638,7 +637,7 @@
 //!
 //! `judge` writes the receipt to standard output, or to `--output` where that path is neither empty
 //! nor `--`. [`guard_output`] refuses an `--output` that does not resolve, that names the record,
-//! the inputs file, a pinned file, a file of [`OWNING`] under `scripts/`, a file `judge` read for
+//! the inputs file, a pinned file, a file `judge` read for
 //! an inputs entry or a package, comparison or sizing file the acceptance inputs file names, or
 //! that lies inside a lane tree either file names. `judge` also refuses any other `--output` at
 //! which an entry exists when its check runs ahead of the write.
@@ -653,14 +652,15 @@
 //!
 //! ## The owning judges
 //!
-//! The owning judges ([`OWNING`]) are seven modules of this crate that grade evidence, each under
-//! the digest [`crate::judges::digest`] gives its sources at build time, and the four files of
-//! `OWNING.scripts` under `scripts/`, each under the SHA-256 of its bytes, among them
-//! `verify-receipts.py`, which the lane runner runs as a command, and `hardware-lane.py`, which the
-//! registry's child loads. `judge` reads that map at its first step and again at its end, and
+//! The owning judges ([`OWNING`]) are ten modules of this crate, nine that grade evidence and
+//! `test_run`, the source of the tool `reproduce-test`, each under
+//! the digest [`crate::judges::digest`] gives its sources at build time, among them
+//! `verify_receipts` and `control_text`, which the lane runner starts as the tool
+//! `verify-receipts` of this process's image. `judge` reads that map
+//! at its first step and again at its end, and
 //! refuses the run where a digest changed between the two reads.
 //!
-//! The receipt's digest of this module and of each of the seven judge modules is the build's. The
+//! The receipt's digest of this module and of each of the ten owning modules is the build's. The
 //! shared binary under `target/tools` follows Cargo's fingerprint, which compares file times. For
 //! a receipt credited against a revision, run
 //! `bash scripts/tool.sh --fresh-build DIR readiness judge`, which compiles the checkout's
@@ -669,9 +669,10 @@
 //! The receipt's `gameday-judge` entry records the SHA-256 of the running image that the tool
 //! `gameday-judge` printed when the rerun of GD-2 started it, or null where no tool printed one.
 //! The tool's build from the checked checkout's sources binds the revision. A lane's `judge_sha256`
-//! names `verify-receipts.py` alone, and the receipt lists that script among the owning judges;
-//! the check of the checkout's tracked files binds the checkers that `verify-receipts.py` loads in
-//! its own process to the revision. The receipt is a recommendation, and its reader is the named
+//! is [`crate::acceptance::lane_judge`], which covers the build's digests of `verify_receipts` and
+//! `control_text` alone, and the receipt lists both modules among the owning judges; the verifier
+//! starts each checker's judge as a tool of the same image, so the build from the checked
+//! checkout's sources binds those judges to the revision. The receipt is a recommendation, and its reader is the named
 //! human who authorizes each writable wave in a separate artifact.
 //!
 //! # `digest`

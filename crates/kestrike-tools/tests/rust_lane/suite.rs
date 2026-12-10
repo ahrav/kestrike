@@ -122,6 +122,7 @@ pub(crate) enum Act {
     /// Starts `sleep 600` in a session of its own that keeps the role's streams open.
     LeaveBehind,
     PrintVariable(String),
+    Peak(super::peak_attempt::PeakAttempt),
     /// Creates or truncates the path joined to the named variable's value and writes
     /// [`PLANTED_ROW`] there.
     WriteUnder(String, String),
@@ -168,6 +169,7 @@ impl Act {
             }
             Self::LeaveBehind => vec!["leave-behind".into()],
             Self::PrintVariable(name) => vec!["print-variable".into(), name.clone()],
+            Self::Peak(attempt) => vec!["peak".into(), attempt.name().into()],
             Self::WriteUnder(name, below) => {
                 vec!["write-under".into(), name.clone(), below.clone()]
             }
@@ -211,6 +213,7 @@ impl Act {
             ["mark-then-await", mark, go] => Self::MarkThenAwait(text(mark), text(go)),
             ["leave-behind"] => Self::LeaveBehind,
             ["print-variable", name] => Self::PrintVariable(text(name)),
+            ["peak", name] => Self::Peak(super::peak_attempt::PeakAttempt::named(name)),
             ["write-under", name, below] => Self::WriteUnder(text(name), text(below)),
             ["create-under", name, below] => Self::CreateUnder(text(name), text(below)),
             ["make-dirs", name, below, mode] => Self::MakeDirs(
@@ -293,6 +296,7 @@ fn done(act: &Act, tmp: &Path) -> Result<(), Failed> {
         }
         Act::LeaveBehind => left_behind()?,
         Act::PrintVariable(name) => println!("{}", variable(name)?.to_string_lossy()),
+        Act::Peak(attempt) => attempt.run(Path::new(&variable("EVIDENCE")?))?,
         Act::WriteUnder(name, below) => {
             File::create(PathBuf::from(variable(name)?).join(below))?
                 .write_all(PLANTED_ROW.as_bytes())?;
@@ -780,6 +784,10 @@ impl Suite {
         Self { lane, base, host }
     }
 
+    pub(crate) fn stand_in_peak(&self, prober: Option<(&Path, u64)>) {
+        tool::stand_in_peak(&self.checkout(), &self.host, prober);
+    }
+
     pub(crate) fn lane(&self) -> &Lane {
         &self.lane
     }
@@ -811,7 +819,7 @@ impl Suite {
         let suite =
             r#"(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)"#;
         let suite = first(suite, lane)[1].to_owned();
-        let judged = r"(?s)\njudge\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py run ";
+        let judged = r"(?s)\njudge\(\) \{\n(.*?\n)  bash scripts/tool\.sh select-tests run ";
         let judged = first(judged, &script)[1].to_owned();
         let cut = cut(
             &script,
@@ -872,7 +880,14 @@ impl Suite {
         for directory in [&member, &deps, &roles, &base.join("tmp")] {
             made(directory);
         }
-        symlink(top().join("scripts"), checkout.join("scripts")).expect("scripts is linked");
+        let scripts = checkout.join("scripts");
+        match fs::symlink_metadata(&scripts) {
+            Ok(metadata) => assert!(metadata.is_dir(), "the stand-in launcher has a directory"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                symlink(top().join("scripts"), &scripts).expect("scripts is linked");
+            }
+            Err(error) => panic!("{}: {error}", scripts.display()),
+        }
         symlink(&checkout, checkout.join("again")).expect("again is linked");
         let bin = self.lane.bin();
         let rustc = format!(

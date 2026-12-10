@@ -1,4 +1,6 @@
-//! Settle cases against the rows recorded from the script.
+//! Settle cases against the rows recorded from the script. The document holds the blob
+//! of `quint/settle_check.py`, `c99ef8d2007587e0300f7b6d5053dc7f45109e1f`, which the tests compare
+//! with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::*;

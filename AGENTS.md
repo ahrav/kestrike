@@ -27,35 +27,44 @@ block device.
   assertions and overflow checks stay on. The library and simulation tests
   then run several times faster, and a change of the values rebuilds the
   affected artifacts. Put the values on those commands only and do not export
-  them for the shell: the hardware lane, `scripts/reproduce-test.py`,
-  `scripts/scan-barriers.py` and `campaign sim archive` read or record the
+  them for the shell: the hardware lane, the tool `reproduce-test`,
+  the tool `scan-barriers` and `campaign sim archive` read or record the
   environment they are given. To reproduce a CI failure use the failing lane's
   own recipe (`docs/agents/ci.md`), and use the plain dev profile when
   debugging needs full symbols.
-- Before pushing changes to the test inventory, test registry, test-selection
-  scripts, obligation catalog, its list of control-less records
+- Before pushing changes to the test inventory, test registry, test selector
+  (`crates/kestrike-tools/src/selector/`), obligation catalog, its list of control-less records
   (`verification/control-less.json`), intake register (`verification/intake/`), or
-  receipt validation scripts, run
-  `python3 scripts/test-select-tests.py` and
-  `python3 scripts/verify-receipts.py admit`. Both must pass; Cargo checks do
-  not exercise these Python contracts. While editing qualified inventory rows,
-  get quick fixture-coverage feedback with
-  `python3 scripts/test-select-tests.py SelectTests.test_every_qualified_test_row_has_exactly_one_witness_fixture`;
-  this does not replace the full script before pushing. `admit` compares no
+  the receipt verifier (`crates/kestrike-tools/src/verify_receipts/`), run
+  `bash scripts/tool.sh select-tests check` and
+  `bash scripts/tool.sh verify-receipts admit`. Both must pass; Cargo checks do
+  not exercise these contracts. `admit` runs on Linux alone: from another host,
+  run it on a Linux host before the push. `check` runs the selector's rules and none of
+  its library's cases, which compare the inventory with the sources: after a
+  change to the inventory or under `crates/kestrike-tools/src/selector/`, also
+  run
+  `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --lib -- selector::`.
+  While editing qualified inventory rows,
+  get quick sample-line feedback with
+  `bash scripts/tool.sh select-tests samples`, which refuses a row with no
+  lines in `crates/kestrike-tools/src/selector/samples.json`;
+  this does not replace the full check before pushing. `admit` compares no
   base list, so review reports a pull request that adds an entry to
   `verification/control-less.json`, as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
   state. After a change to an `invariant` of the catalog, name the base:
-  `python3 scripts/verify-receipts.py admit --base origin/main` refuses a
+  `bash scripts/tool.sh verify-receipts admit --base origin/main` refuses a
   changed `invariant` that no new `contract-change` row names, as
   [the intake rules](docs/agents/ci.md#intake) state.
 - Before pushing changes to `verification/verus/inventory.json` or any source
-  file it names, run `python3 scripts/judge-verus.py reconcile`. Resolve stale
+  file it names, run `bash scripts/tool.sh judge-verus reconcile`. Resolve stale
   source digests or trust declarations before pushing; do not weaken the
   inventory to make reconciliation pass. With
   `git config --local core.hooksPath .githooks`, the pre-push hook starts the
   tool `pre-push-checks`, which runs these checks on the pushed commits; see
-  [the pre-push checks](docs/agents/ci.md#pre-push-checks).
+  [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
+  not Linux the hook prints the row's line and runs no reconcile, so run the
+  command on a Linux host before the push.
 - Before pushing a change under `chaos/`, run
   `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
   It must print nothing. Then run `bash scripts/tool.sh chaos-receipt-replay`,
@@ -81,8 +90,7 @@ block device.
   each of them on the pushed tips that need it; no CI job runs them. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
 - Before pushing a change to `verification/models/links.json`, a model it
-  enrolls, a file one of its rows names, `tla/check.py`,
-  `scripts/judge-verus.py`, `scripts/judge-rc11.py` or the tools crate's
+  enrolls, a file one of its rows names or the tools crate's
   library sources under `crates/kestrike-tools/src/`, run
   `bash scripts/tool.sh model-links check`. After a change to the links module
   under `crates/kestrike-tools/src/links/`, its unit cases in
@@ -155,7 +163,7 @@ Apply these rules to every commit and PR.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
-- Write every new script, helper and tool in Rust: a tool of `crates/kestrike-tools` run through `scripts/tool.sh`, or a test of its crate. `bash scripts/tool.sh python-rise --base <base commit>` checks each commit on the first-parent line after the base by itself, so a later commit does not mend an earlier one; the hosted job runs it on pull requests and on pushes to `main` ([the Python rise check](docs/agents/tools.md#the-python-rise-check)). A commit needs an exception to add a `.py` file, to add more lines to a `.py` file than it removes, to add a Python row file or raise its count, to add a shell file (a `.sh` file, or a file whose first line names a shell), or to raise the count of lines that start a Python interpreter in a `.sh` file, a workflow or action file under `.github/` or a file whose first line is a `#!` line that starts a program. The exception is an entry of `verification/python-exceptions.json` that names the path, the reason in one sentence, the heading of the entry of `docs/DECISIONS.md` that rules it, the issue that tracks the file's deletion and the date by which the file leaves. The check reads that file as the base commit holds it, so the entry lands on `main` in an earlier pull request than the change that uses it, and a reviewer reports every pull request that adds or changes one. The reason says why the work cannot be Rust now; that Python or shell is quicker to write is none. A Python file that stays until its port is under the same rule: a commit that grows it needs its entry first and sets the file's row file to the file's count in the same commit. No entry admits a file that is no `.py` file and whose first line names a Python interpreter. A new helper written into an existing shell file breaks this rule as well; the check does not read that, and it stays the reviewer's.
+- Write every new script, helper and tool in Rust: a tool of `crates/kestrike-tools` run through `scripts/tool.sh`, or a test of its crate. `bash scripts/tool.sh python-rise --base <base commit>` checks each commit on the first-parent line after the base by itself, so a later commit does not mend an earlier one; the hosted job runs it on pull requests and on pushes to `main` ([the Python rise check](docs/agents/tools.md#the-python-rise-check)). A commit on `main`'s first-parent line needs a covering entry of `verification/python-exceptions.json` in the tree of its base to change a `.py` file in any way but deleting it (to add it, to rename it, to add, remove or change a line, or to change its mode), to add a row file or raise its count, to add a shell file, or to raise a file's count of lines that start a Python interpreter. The exception is an entry of `verification/python-exceptions.json` that names the path, the reason in one sentence, the heading of the entry of `docs/DECISIONS.md` that rules it, the issue that tracks the file's deletion and the date by which the file leaves. The check reads that file as the base commit holds it, so the entry lands on `main` in an earlier pull request than the change that uses it, and a reviewer reports every pull request that adds or changes one. The reason says why the work cannot be Rust now; that Python or shell is quicker to write is none. A `.py` file that stays until its port is under the same rule: its entry stands on `main` before the commit that changes it, and a commit that grows it also sets the file's row file to its new count in the same commit. A fix of a gate that fails on `main` and has to change a `.py` file is recorded as such an entry, whose reason names the gate. No entry admits a file that is no `.py` file and whose first line names a Python interpreter. A new helper written into an existing shell file breaks this rule as well; the check does not read that, and it stays the reviewer's.
 
 ## Documentation
 

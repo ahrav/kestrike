@@ -3,6 +3,7 @@
 //! runners, the gate's steps and the events that start a run. The cases read the checkout's files in the
 //! test's own process. A case that names a missing job fails with the job's name.
 
+mod event_policy;
 pub mod selector;
 pub mod workflow;
 
@@ -336,6 +337,17 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
         ["summary"],
         "the join runs no case"
     );
+    let (before_judge, judge) = join
+        .split_once("      - name: Judge all Quint shards\n")
+        .expect("the join judges its shards");
+    assert_in(
+        "rustup toolchain install \"$STABLE\" --profile minimal",
+        before_judge,
+    );
+    assert!(
+        judge.starts_with("        run: bash scripts/tool.sh judge-quint judge "),
+        "{judge}"
+    );
     assert_eq!(find_all(r"timeout-minutes: (\d+)", join).len(), 1, "{join}");
     let refused = "      - name: Raw shards of a refused judgment\n        if: failure() && steps.prepare.outputs.path != ''\n";
     assert_in(refused, join);
@@ -366,7 +378,9 @@ fn only_the_tlc_run_step_receives_the_repository_token() {
 }
 
 /// Each lane's job has two `--kill-after` budgets plus one per `scripts/rust-lane.sh` call of a step of its
-/// [`ADDED_STEPS`], and one `timeout-minutes` at least [`MARGIN_MINUTES`] above their sum.
+/// [`ADDED_STEPS`], one per step that installs the pinned stable with `rustup` and one per step that starts
+/// `bash scripts/tool.sh` under `exec timeout`, and one `timeout-minutes` at least [`MARGIN_MINUTES`] above
+/// their sum.
 #[test]
 fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     let jobs = both_workflow_jobs();
@@ -375,6 +389,9 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     for lane in LANES {
         let body = jobs.get(runner(lane));
         let budgets: Vec<i128> = groups(&budget, body).into_iter().map(number).collect();
+        let installs = body
+            .matches("rustup toolchain install \"$STABLE\" --profile minimal\n")
+            .count();
         let added: usize = ADDED_STEPS
             .iter()
             .filter(|(job, _)| *job == lane)
@@ -384,7 +401,12 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
                     .count()
             })
             .sum();
-        assert_eq!(budgets.len(), 2 + added, "lane {lane}: {body}");
+        let tools = find_all(r"--kill-after=\d+s (\d+)m\n +bash scripts/tool\.sh ", body).len();
+        assert_eq!(
+            budgets.len(),
+            2 + added + installs + tools,
+            "lane {lane}: {body}"
+        );
         let timeouts = groups(&timeout, body);
         assert_eq!(timeouts.len(), 1, "lane {lane}: {body}");
         let margin = number(timeouts[0]) - budgets.iter().sum::<i128>();
@@ -392,6 +414,149 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
             margin >= MARGIN_MINUTES,
             "lane {lane}: {margin} minutes of margin"
         );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tlc_startup_failure_clears_the_previous_run() {
+    for fail_lock in [false, true] {
+        tlc_startup_failure(fail_lock);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_tlc_start_keeps_the_previous_evidence() {
+    use std::{fs, os::unix::fs::symlink, time::Duration};
+
+    use crate::{
+        judge_tlc::fixture::top, restart::executable, rust_lane::Lane, verify_tlc::capture,
+    };
+
+    for (kind, expected) in [
+        ("profile", "usage:"),
+        ("extra", "usage:"),
+        ("pin", "tlc needs the pinned toolchain"),
+        ("link", "not a plain directory"),
+        ("directory", "not a regular file"),
+        ("mount", "is a mount point"),
+    ] {
+        let lane = Lane::new();
+        let root = lane.path("evidence");
+        fs::create_dir_all(root.join("tlc")).unwrap();
+        fs::write(root.join("tlc/results.json"), b"previous").unwrap();
+        fs::write(root.join("report.json"), b"previous").unwrap();
+        let top = top();
+        let words: &[&str] = match kind {
+            "profile" => &["tlc"],
+            "extra" => &["tlc", "pr", "extra"],
+            _ => &["tlc", "pr"],
+        };
+        let mut command = lane.lane(&top, &top.join("scripts/rust-lane.sh"), words);
+        if kind == "link" {
+            let link = lane.path("link");
+            symlink(&root, &link).unwrap();
+            command.env("EVIDENCE", link.join("./"));
+        } else if kind == "directory" {
+            fs::create_dir(root.join("receipt.json")).unwrap();
+            fs::write(root.join("receipt.json/kept"), b"previous").unwrap();
+        } else if kind == "pin" {
+            command.env_remove("STABLE");
+        } else if kind == "mount" {
+            executable(
+                &lane.bin().join("mountpoint"),
+                "#!/bin/sh\n[ \"$1\" = -q ] && [ \"$2\" = -- ] && [ -d \"$3\" ]",
+            );
+        }
+        let run = capture(command, Duration::from_secs(10));
+        assert_ne!(run.code, Some(0), "{kind}: {run}");
+        assert!(run.err().contains(expected), "{kind}: {run}");
+        for name in ["tlc/results.json", "report.json"] {
+            assert_eq!(
+                fs::read(root.join(name)).unwrap(),
+                b"previous",
+                "{kind}: {name}"
+            );
+        }
+        if kind == "directory" {
+            assert_eq!(
+                fs::read(root.join("receipt.json/kept")).unwrap(),
+                b"previous"
+            );
+        }
+        assert!(!root.join("failure.txt").exists(), "{kind}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn tlc_startup_failure(fail_lock: bool) {
+    use std::fs;
+    use std::time::Duration;
+
+    use crate::judge_tlc::fixture::{member, parsed, top};
+    use crate::restart::executable;
+    use crate::rust_lane::Lane;
+    use crate::verify_tlc::capture;
+
+    let lane = Lane::new();
+    let top = top();
+    let declared = parsed(&fs::read(top.join("verification/tlc/expected.json")).unwrap());
+    let [java, jar] = ["java", "jar"].map(|item| {
+        kestrike_tools::python::str_of(member(member(&declared, item), "sha256")).to_string()
+    });
+    let home = lane.path("home");
+    let cache = home
+        .join(".cache/kestrike-tlc")
+        .join(format!("{}-{}", &java[..16], &jar[..16]));
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("tla2tools.jar"), b"unused jar").unwrap();
+    let evidence = lane.path("evidence");
+    fs::create_dir_all(evidence.join("tlc")).unwrap();
+    let old = [
+        "tlc/results.json",
+        "results.json",
+        "tlc.argv",
+        "tlc.exit",
+        "tlc.txt",
+        "identity.json",
+        "pins.txt",
+        "report.json",
+        "receipt.json",
+        "credit.json",
+        "exit.txt",
+        "failure.txt",
+        "tlctools.txt",
+        "identity.txt",
+    ];
+    for name in old {
+        fs::write(evidence.join(name), b"previous run\n").unwrap();
+    }
+    let expected = if fail_lock {
+        executable(&lane.bin().join("sha256sum"), "#!/bin/sh\nexit 19\n");
+        "sha256sum cannot read Cargo.lock"
+    } else {
+        executable(
+            &lane.bin().join("bash"),
+            "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scripts/tool.sh judge-tlc identity') printf 'identity reached\\n'; exit 19 ;;\nesac\nexec /bin/bash \"$@\"\n",
+        );
+        "identity reached"
+    };
+    let mut command = lane.lane(&top, &top.join("scripts/rust-lane.sh"), &["tlc", "pr"]);
+    command.env("HOME", home);
+    let run = capture(command, Duration::from_secs(15));
+    assert_ne!(run.code, Some(0), "{run}");
+    assert!(run.out().contains(expected), "{run}");
+    for name in old {
+        let path = evidence.join(name);
+        if name == "failure.txt" || (!fail_lock && matches!(name, "tlctools.txt" | "identity.txt"))
+        {
+            if path.exists() {
+                assert_ne!(fs::read(path).unwrap(), b"previous run\n", "{name}");
+            }
+        } else {
+            assert!(!path.exists(), "{name} from the previous run");
+        }
     }
 }
 
@@ -409,8 +574,10 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
         [
             "name: Fork pull requests run no lanes",
             "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "name: Pinned toolchain",
             "name: Every selected Rust lane succeeded",
             "name: This attempt's lane evidence",
+            "name: Pinned toolchain and the judge-tlc build",
             "name: Every selected lane credited its declared domain",
             "name: The Verus trust inventory matches its sources",
         ]
@@ -418,11 +585,45 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
     let guard = "always() && (github.event_name != 'pull_request' ||\n          \
                  github.event.pull_request.head.repo.full_name == github.repository)";
     assert!(
-        [steps[2]]
+        [steps[2], steps[3]]
             .iter()
-            .chain(&steps[4..])
+            .chain(&steps[5..])
             .all(|step| step.contains(guard)),
         "{steps:?}"
+    );
+    let toolchain = format!(
+        "if: >-\n          {guard}\n        run: |\n          \
+         if [ \"$GITHUB_EVENT_NAME\" = schedule ] || [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ]; then\n            \
+         rustup toolchain install \"$STABLE\" --profile minimal\n            \
+         bash scripts/tool.sh judge-tlc -h > /dev/null\n          \
+         fi"
+    );
+    assert!(steps[6].ends_with(&toolchain), "{}", steps[6]);
+    assert!(
+        steps[6].starts_with(
+            "name: Pinned toolchain and the judge-tlc build\n        timeout-minutes: 10\n"
+        ),
+        "{}",
+        steps[6]
+    );
+    assert_in("    timeout-minutes: 25\n    steps:", gate);
+    let [install, reconcile] = [steps[3], steps[8]];
+    for step in [install, reconcile] {
+        assert_in(
+            &format!("\n        if: >-\n          {guard}\n        run:"),
+            step,
+        );
+    }
+    assert_in(
+        "run: >-\n          exec timeout --kill-after=30s 5m\n          \
+         rustup toolchain install \"$STABLE\" --profile minimal",
+        install,
+    );
+    assert!(
+        reconcile
+            .trim_end()
+            .ends_with("\n        run: bash scripts/tool.sh judge-verus reconcile"),
+        "{reconcile}"
     );
     assert_in(
         "evidence-*-${{ github.run_id }}-${{ github.run_attempt }}",
@@ -573,7 +774,7 @@ fn software_jobs_use_only_dedicated_build_runner_roles() {
     assert_not_in("--ignored fis_controller::", jobs.get("lane-script"));
     assert_in("if: always()", jobs.get("rust-gate"));
     assert_in(
-        "python3 scripts/verify-receipts.py gate",
+        "bash scripts/tool.sh verify-receipts gate",
         jobs.get("rust-gate"),
     );
     assert_in("CARGO_BUILD_JOBS: \"4\"", &text);
@@ -726,7 +927,7 @@ fn each_qualified_job_spells_its_own_lane_in_every_step() {
             body,
         );
         assert_in(
-            &format!("verify-receipts.py credit --job {job} --evidence evidence"),
+            &format!("bash scripts/tool.sh verify-receipts credit --job {job} --evidence evidence"),
             body,
         );
         assert_in(&format!("evidence-{job}-${{{{ github.run_id"), body);
@@ -754,7 +955,6 @@ fn the_barrier_scan_runs_on_every_event_with_its_evidence() {
         body,
     );
     assert_in("if-no-files-found: error", body);
-    assert_in("python3 scripts/test-scan-barriers.py", &text);
 }
 
 #[test]
@@ -899,15 +1099,13 @@ fn the_runner_label_reader_refuses_a_selector_of_another_shape() {
     }
 }
 
-/// The job's `timeout-minutes` covers the toolchain step's `timeout` and `--kill-after` grace, leaving at
-/// least ten minutes for the lane tests.
 #[test]
-fn the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_for_the_lane_tests() {
+fn the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_of_margin() {
     let jobs = both_workflow_jobs();
     let job = jobs.get("lane-script");
     assert_eq!(job.matches("exec timeout ").count(), 1, "{job}");
     let step = matched(
-        r#"exec timeout --kill-after=(\d+)s (\d+)m\n +rustup toolchain install "\$STABLE" --profile minimal\n"#,
+        r#"(?m)exec timeout --kill-after=(\d+)s (\d+)m\n +rustup toolchain install "\$STABLE" --profile minimal$"#,
         job,
     );
     let (kill_after, minutes) = (number(&step[1]), number(&step[2]));

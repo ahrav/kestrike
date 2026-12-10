@@ -13,20 +13,17 @@ use std::path::Path;
 
 use kestrike_tools::hook::{Check, Failure, Plan, SENT_LIMIT};
 
-use super::chaos_checks::contract;
+use super::chaos_checks::{CONTRACT_CHECK, contract, contract_command};
 use super::file_size::{ROOM, appending, behind, started};
 use super::lines::{fixture, line, planned};
 use super::push::{
-    BINARY, Fixture, Run, STUB, ZERO, executable, finished, signal_tool, spawn_with_input, which,
+    BINARY, Fixture, Run, STUB, VERUS_PACKAGE, ZERO, executable, finished, signal_tool,
+    spawn_with_input, which,
 };
 use super::repository::{child, id};
 
-const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
-const EVERY: [&str; 3] = [
-    "test-select-tests.py",
-    "verify-receipts.py admit",
-    "judge-verus.py reconcile",
-];
+/// The check a file under `chaos/` selects at a tip above the base of [`Fixture::checking`].
+const SELECTION: [&str; 1] = [CONTRACT_CHECK];
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -127,11 +124,11 @@ fn swept(run: &Run) -> Vec<String> {
 
 #[test]
 fn a_pushed_tip_that_holds_a_bench_target_fails_the_push_and_the_checks_still_run() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let manifest = "[package]\nname = \"demo\"\n\n[[bench]]\nname = \"paths\"\npath = \"src/bench.rs\"\nharness = false\n";
     let head = fx.commit(&[
         ("crates/demo/Cargo.toml", manifest),
-        ("scripts/test-inventory.json", r#"{"rows": []}"#),
+        ("chaos/notes.md", "n\n"),
     ]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -160,10 +157,11 @@ fn a_pushed_tip_that_holds_a_bench_target_fails_the_push_and_the_checks_still_ru
     let checked = run
         .stderr
         .find(&format!(
-            "pre-push: {}: python3 scripts/test-select-tests.py",
-            &head[..12]
+            "pre-push: {}: {}",
+            &head[..12],
+            contract_command()
         ))
-        .expect("the selection check is announced");
+        .expect("the contract check is announced");
     assert!(scanned < refused && refused < checked, "{}", run.stderr);
 }
 
@@ -200,7 +198,8 @@ fn a_tip_without_a_comparison_base_is_scanned_for_research_artifacts() {
         run.stderr
     );
     assert!(run.stderr.contains(&failed(&head)), "{}", run.stderr);
-    assert_eq!(fx.ran(), EVERY);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
 #[test]
@@ -443,7 +442,7 @@ fn a_new_branch_pushed_by_a_url_is_bounded_by_main_in_a_clone_of_the_project_and
     fx.git(&["config", "remote.team/fork.url", "elsewhere"]);
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     let (project, other) = spellings();
-    for to in ["team/fork", "https://[2001:db8::1]/blotter.git"] {
+    for to in ["team/fork", "https://[2001:db8::1]/elsewhere.git"] {
         fx.git(&["config", "remote.origin.url", &project[0]]);
         let run = pushed_to(&fx, to, &[(&head, ZERO)]);
         assert_eq!(run.code, Some(0), "{to}: {}", run.stderr);
@@ -492,7 +491,7 @@ fn a_merged_side_branch_with_a_research_artifact_fails_the_push() {
     let fx = Fixture::new();
     let planted = fx.commit(&[("crates/demo/benches/hot.rs", "fn main() {}\n")]);
     fx.git(&["rm", "-q", "--", "crates/demo/benches/hot.rs"]);
-    let side = fx.commit(&[("crates/v.rs", "edited\n")]);
+    let side = fx.commit(&[(VERUS_PACKAGE, "// edited\n")]);
     fx.git(&["checkout", "-q", "--detach", &fx.base]);
     fx.commit(&[("crates/plain.rs", "edited\n")]);
     fx.git(&["merge", "-q", "--no-ff", "-m", "merge", &side]);
@@ -559,7 +558,8 @@ fn a_tip_with_a_parent_that_no_bound_reaches_is_refused_before_any_scan() {
         "{}",
         control.stderr
     );
-    assert_eq!(fx.ran(), EVERY);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(control.reconciled(&head), "{}", control.stderr);
 }
 
 /// The fork's remote-tracking ref reaches a commit that holds `perf.data` and that `origin/main` does
@@ -812,13 +812,10 @@ fn a_tip_the_artifact_scan_cannot_judge_fails_the_push() {
 
 #[test]
 fn a_failed_scan_leaves_the_later_scans_and_the_checks_to_run() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let older = fx.commit(&[("a.folded", "\n")]);
     fx.git(&["rm", "-q", "--", "a.folded"]);
-    let head = fx.commit(&[
-        ("perf.data", "\n"),
-        ("scripts/test-inventory.json", r#"{"rows": []}"#),
-    ]);
+    let head = fx.commit(&[("perf.data", "\n"), ("chaos/notes.md", "n\n")]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(
@@ -911,7 +908,7 @@ fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_r
 #[test]
 fn an_entry_named_for_a_bound_s_id_at_the_work_tree_s_top_ends_the_push_with_exit_2() {
     let fx = Fixture::new();
-    let main = fx.commit(&[("crates/v.rs", "edited\n")]);
+    let main = fx.commit(&[(VERUS_PACKAGE, "// edited\n")]);
     fx.git(&["checkout", "-q", "--detach", &fx.base]);
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &main]);

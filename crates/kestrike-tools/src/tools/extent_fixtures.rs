@@ -12,7 +12,7 @@ pub(crate) const MODEL: Model = Model {
     about: "Extent-allocator model traces for the replay against `ExtentAllocator`: the directed recipes and seeded runs of `step`.",
     name: "extent",
     style: Style::Record,
-    limit: Duration::from_secs(60),
+    limit: Some(Duration::from_secs(60)),
 };
 
 pub const STEPS: usize = 24;

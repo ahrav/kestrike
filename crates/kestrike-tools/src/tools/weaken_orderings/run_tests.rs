@@ -8,8 +8,8 @@ use super::super::execute::{Launch, execute, seconds};
 use super::super::halt::Halt;
 use super::super::runner::{Failure, Runner, Source, recorded, replaying};
 use super::{
-    Recorded, Report, Scoped, announce, checked_catalog, plant_of, publish_report, report_through,
-    rows, selected_from, settled,
+    JUDGING, Recorded, Report, Scoped, announce, checked_catalog, plant_of, publish_report,
+    report_through, rows, selected_from, settled,
 };
 use crate::json::{self, Text, Value};
 use crate::orderings::check::{CATALOG, Models};
@@ -1646,5 +1646,17 @@ fn a_catalog_and_a_declaration_with_carriage_returns_are_selected_as_with_line_f
     assert!(!fed.1.is_empty() && !fed.2.is_empty() && !fed.3.is_empty());
     for (catalog, declaration) in [("\r\n", "\r\n"), ("\r", "\r")] {
         assert_eq!(selected(catalog, declaration), fed, "{catalog:?}");
+    }
+}
+
+#[test]
+fn the_quint_identity_binds_each_file_the_launcher_builds_the_tool_from() {
+    let bound: Vec<&str> = crate::judge_quint::WRITER
+        .iter()
+        .chain(crate::kani::MANIFESTS.iter())
+        .copied()
+        .collect();
+    for path in JUDGING {
+        assert!(bound.contains(&path), "{path}: {bound:?}");
     }
 }

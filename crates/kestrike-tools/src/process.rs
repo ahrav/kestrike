@@ -15,8 +15,7 @@
 //! `chaos-receipt-replay`; the check that `mutants-diff` passes to [`leader_left_within`] and that the
 //! library modules `test_run` and `bounded_start` pass to [`leader_left_by`]; and a poll of its own in
 //! `weaken-orderings`,
-//! `suite-with-selection` and `red-green`. Only interrupt-aware waits check the record; [`exited_by`]
-//! passes a predicate that always returns `false`. A signal recorded during startup remains available
+//! `suite-with-selection` and `red-green`. A signal recorded during startup remains available
 //! when a wait checks for interruption. A wait can return a completed result before that check. An
 //! interrupt-aware wait polls the child and checks the record between pauses that start at 0.5 ms and
 //! double up to a cap, 20 ms unless the caller names another, on the monotonic clock.
@@ -502,7 +501,7 @@ const OVERLONG: &str =
 /// caller builds the list ahead of its start, so the refusal comes back with no child started.
 /// `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and
 /// propagates errors from [`default_path`].
-fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
+pub(crate) fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
     let name = program.as_bytes();
     if name.is_empty() || name.contains(&b'/') {
         return Ok(vec![c_text(name)?]);
@@ -999,20 +998,6 @@ pub(crate) fn exited_within(
     polled(limit, POLL, &recorded, || child.try_wait())
 }
 
-/// `exited_by` polls until the child exits or the monotonic instant `cutoff` passes, and returns its
-/// status. With `cutoff` set to `None`, it polls until the child exits. The first poll runs before
-/// the clock is read, so a child that has exited is reported even past the cutoff.
-///
-/// # Errors
-///
-/// `exited_by` propagates the first error from `child.try_wait()`.
-pub(crate) fn exited_by(
-    child: &mut Child,
-    cutoff: Option<Instant>,
-) -> io::Result<Option<ExitStatus>> {
-    polled_until(cutoff, POLL, &|| false, || child.try_wait())
-}
-
 /// The refusal of a tool started with SIGCHLD ignored: the kernel then reaps each child as it ends, so
 /// every wait fails once the child has run and the child's outcome is unknown.
 pub(crate) const SIGCHLD_IGNORED: &str = "SIGCHLD is ignored, so the child's exit cannot be read";
@@ -1382,7 +1367,7 @@ fn released_task(stat: &[u8]) -> bool {
 ///
 /// A `limit` that the monotonic clock cannot add to its reading, such as `Duration::MAX`, is no limit:
 /// `polled` then returns a value or an error of `step`, or `Ok(None)` once `ended` holds.
-fn polled<T>(
+pub(crate) fn polled<T>(
     limit: Duration,
     cap: Duration,
     ended: &dyn Fn() -> bool,
@@ -1713,6 +1698,7 @@ pub(crate) struct GroupStop<'a> {
     grace: Duration,
     ends_grace: Option<&'a dyn Fn() -> bool>,
     second_grace: bool,
+    kills_leader: bool,
     reap: Option<Duration>,
     poll: Duration,
 }
@@ -1743,6 +1729,7 @@ impl<'a> GroupStop<'a> {
             grace,
             ends_grace: ends,
             second_grace: false,
+            kills_leader: false,
             reap,
             poll,
         }
@@ -1756,8 +1743,28 @@ impl<'a> GroupStop<'a> {
         self
     }
 
+    /// `with_leader_kill` configures a stop with a bounded reap to signal a still-running leader with
+    /// SIGKILL through its identity before the reap. The identity addresses the leader after it
+    /// leaves the group.
+    #[must_use]
+    pub(crate) const fn with_leader_kill(mut self) -> Self {
+        self.kills_leader = true;
+        self
+    }
+
     fn ends(&self) -> bool {
         self.ends_grace.is_some_and(|ends| ends())
+    }
+
+    /// The bound of the reap behind the closing SIGKILL, `None` for a reap with no bound.
+    #[cfg(test)]
+    pub(crate) const fn reap(&self) -> Option<Duration> {
+        self.reap
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn kills_leader(&self) -> bool {
+        self.kills_leader
     }
 }
 
@@ -2274,11 +2281,12 @@ fn signals(
     Ok(sent(group, libc::SIGKILL, send, ask)?.unwrap_or(Signalled::Reap))
 }
 
-/// `reap_signalled` is [`reap`] for a stop whose reap is bounded. With no bound it asks the identity
+/// `reap_signalled` is [`reap`] for a stop whose reap is bounded and whose leader kill is unset.
+/// With no bound, or with [`GroupStop::with_leader_kill`], it asks the identity
 /// through [`collected`] first: [`Held::Ended`] triggers a reap attempt with `child.try_wait()`, and
 /// [`Held::Gone`] is [`GroupStopped::ReapedElsewhere`]. For a leader that still runs it calls
-/// `kill()`, for which [`stop_group`] passes [`Identity::kill`], and enters the wait with no bound
-/// only if `kill` returns success. After `ESRCH` it asks the identity again. The kernel gives
+/// `kill()`, for which [`stop_group`] passes [`Identity::kill`], and enters [`reap`] under the
+/// stop's bound only if `kill` returns success. After `ESRCH` it asks the identity again. The kernel gives
 /// `ESRCH` to a signal through a process descriptor only once the process is reaped, so
 /// [`Held::Gone`] is [`GroupStopped::ReapedElsewhere`], and [`Held::Running`] and [`Held::Ended`],
 /// which contradict the signal's answer, are [`Fault::Unvouched`].
@@ -2298,7 +2306,7 @@ fn reap_signalled(
     ask: Ask<'_>,
     kill: &mut dyn FnMut() -> io::Result<()>,
 ) -> Result<GroupStopped, Fault> {
-    if stop.reap.is_some() {
+    if stop.reap.is_some() && !stop.kills_leader {
         return reap(child, stop, ask);
     }
     match collected(child, Asked::Now, ask)? {
