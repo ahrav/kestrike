@@ -3506,9 +3506,11 @@ fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by
 
     let squashed = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
     let measure = squashed(include_str!("measure.rs"));
-    let keyed = "letwhole=held_to(device.step,device.bound.as_ref(),wrote);\
-                 letserial=handed_serial(&device.serial,wrote);release(serial,whole,&*binder,||limit_us)";
+    let keyed = "letwhole=held_to(device.step,device.bound.as_ref(),wrote).ok_or(UNHELD)?;\
+                 letserial=handed_serial(&device.serial,wrote);release(serial,Some(whole),binder,deadline)";
     assert_eq!(measure.matches(keyed).count(), 1);
+    let unwind = "released:unwound(standing,&device,&*binder,||limit_us),";
+    assert_eq!(measure.matches(unwind).count(), 1);
     assert_eq!(measure.matches("release(&device.serial,whole").count(), 0);
     let commands = squashed(include_str!("commands.rs"));
     let start = "handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)";

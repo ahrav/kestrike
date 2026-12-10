@@ -2109,9 +2109,83 @@ fn standing(kind: &dyn Owner) -> Recorded {
     kind.held(&lock, (&instance, &boot)).unwrap().unwrap().0
 }
 
+type Base = super::super::super::inputs::Base;
+
+/// A step that writes a replacement record of the admitted serial and of this boot and returns it as it stands, and a check that the replacement and its devices stand as that step left them.
+type Replace<'r> = (&'r dyn Fn() -> Recorded, &'r dyn Fn());
+
+/// `replaceable` builds a cell of `kind`, `ebs` or `local`, whose state directory holds no mappings record, and gives `run` the cell's owner and inputs, the replacement's step and check, and the PCI directory of the replacement's controller.
+fn replaceable(kind: &str, run: &mut dyn FnMut(&dyn Owner, &Base, Replace<'_>, &Path)) {
+    use super::super::super::commands_tests::{REPLACED_AT, replaced, replacement_stands};
+    if kind == "ebs" {
+        let bound = super::super::super::binding_tests::Bound::on("nvme");
+        std::fs::remove_file(mappings_path(&bound.state)).unwrap();
+        let base = super::super::super::exercise_tests::base(&bound.state);
+        let binder = bound.binder();
+        let swapped = std::cell::RefCell::new(None);
+        let replace = || {
+            swapped.replace(Some(replaced(&bound)));
+            standing(&binder)
+        };
+        let stands = || replacement_stands(&bound, swapped.take().unwrap());
+        let moved = bound.binder().host().sys().join("bus/pci/devices");
+        return run(
+            &binder,
+            &base,
+            (&replace, &stands),
+            &moved.join(REPLACED_AT),
+        );
+    }
+    let sample = Record::local();
+    let cell = Planted::new(&sample, LOCAL_SERIAL, INSTANCE_STORAGE);
+    let attribute = on_driver(&cell.host, BDF, "nvme");
+    let (local, base) = (cell.local(nvme()), cell.inputs("nvme1n1").base());
+    let replacement = changed(&sample.approved_on(&cell.host), |nvme| {
+        nvme.bdf = OTHER_BDF.to_owned();
+    });
+    let other = cell.host.sys().join("bus/pci/devices").join(OTHER_BDF);
+    let stood = || {
+        let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+        let overrides = (read(attribute.clone()), read(other.join("driver_override")));
+        let moved = std::fs::read_link(other.join("driver")).ok();
+        (cell.record(), cell.driver(), moved, overrides)
+    };
+    let written = std::cell::RefCell::new(None);
+    let replace = || {
+        planted(
+            &cell.host,
+            "nvme2",
+            OTHER_BDF,
+            LOCAL_SERIAL,
+            INSTANCE_STORAGE,
+        );
+        on_driver(&cell.host, OTHER_BDF, "nvme");
+        stated(&cell.host, "nvme1", SPARE_SERIAL);
+        replacement.write(&cell.state);
+        written.replace(Some(stood()));
+        standing(&local)
+    };
+    let stands = || assert_eq!(Some(stood()), written.take(), "the replacement stands");
+    run(&local, &base, (&replace, &stands), &other);
+}
+
+/// `refused_or_empty` answers a bind as refused with its rollback unfinished, for the arm `refused`, or as done with no volume section.
+fn refused_or_empty(arm: &str) -> Result<Option<Recorded>, super::super::Unbound> {
+    use crate::bind::BindError;
+    let unrestored = BindError::Unrestored(Box::new((BindError::Changed, BindError::Posture)));
+    match arm {
+        "refused" => Err(super::super::Unbound {
+            why: unrestored.to_string(),
+            unrestored: true,
+            manifest: false,
+        }),
+        _ => Ok(None),
+    }
+}
+
 fn unrecorded_start(
     kind: &dyn Owner,
-    base: &super::super::super::inputs::Base,
+    base: &Base,
     (arm, replace): (&str, &dyn Fn() -> Recorded),
     stands: &dyn Fn(),
     replaced_at: &Path,
@@ -2119,18 +2193,11 @@ fn unrecorded_start(
 ) {
     use super::super::super::commands::{held_or_kept, prelaunch, released_by, settled_on};
     use super::super::super::measure::{handed_serial, held_to};
-    use crate::bind::BindError;
     let answer = || {
         let replacement = replace();
-        let unrestored = BindError::Unrestored(Box::new((BindError::Changed, BindError::Posture)));
         match arm {
-            "refused" => Err(super::super::Unbound {
-                why: unrestored.to_string(),
-                unrestored: true,
-                manifest: false,
-            }),
-            "empty" => Ok(None),
-            _ => Ok(Some(replacement)),
+            "misbound" => Ok(Some(replacement)),
+            arm => refused_or_empty(arm),
         }
     };
     let told = Unbinding {
@@ -2193,10 +2260,7 @@ fn unrecorded_start(
 
 #[test]
 fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing() {
-    use super::super::super::commands_tests::{
-        CHILD_LIMIT_S, REPLACED_AT, replaced, replacement_stands,
-    };
-    use super::super::super::exercise_tests::base;
+    use super::super::super::commands_tests::{CHILD_LIMIT_S, REPLACED_AT};
     use crate::exact_child::{ExactChild, credited, entered, report};
     use std::time::{Duration, Instant};
     let case = concat!(
@@ -2209,51 +2273,10 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
         report(&entered(case));
         let (kind, arm) = row.split_once(' ').unwrap();
         let ended = Path::new(&dir);
-        if kind == "ebs" {
-            let bound = super::super::super::binding_tests::Bound::on("nvme");
-            std::fs::remove_file(mappings_path(&bound.state)).unwrap();
-            let (binder, base) = (bound.binder(), base(&bound.state));
-            let swapped = std::cell::RefCell::new(None);
-            let replace = || {
-                swapped.replace(Some(replaced(&bound)));
-                standing(&binder)
-            };
-            let stands = || replacement_stands(&bound, swapped.take().unwrap());
-            let moved = bound.binder().host().sys().join("bus/pci/devices");
-            let moved = moved.join(REPLACED_AT);
-            return unrecorded_start(&binder, &base, (arm, &replace), &stands, &moved, ended);
-        }
-        let sample = Record::local();
-        let cell = Planted::new(&sample, LOCAL_SERIAL, INSTANCE_STORAGE);
-        let attribute = on_driver(&cell.host, BDF, "nvme");
-        let (local, base) = (cell.local(nvme()), cell.inputs("nvme1n1").base());
-        let replacement = changed(&sample.approved_on(&cell.host), |nvme| {
-            nvme.bdf = OTHER_BDF.to_owned();
-        });
-        let other = cell.host.sys().join("bus/pci/devices").join(OTHER_BDF);
-        let stood = || {
-            let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
-            let overrides = (read(attribute.clone()), read(other.join("driver_override")));
-            let moved = std::fs::read_link(other.join("driver")).ok();
-            (cell.record(), cell.driver(), moved, overrides)
+        let mut start = |kind: &dyn Owner, base: &Base, replace: Replace<'_>, moved: &Path| {
+            unrecorded_start(kind, base, (arm, replace.0), replace.1, moved, ended);
         };
-        let written = std::cell::RefCell::new(None);
-        let replace = || {
-            planted(
-                &cell.host,
-                "nvme2",
-                OTHER_BDF,
-                LOCAL_SERIAL,
-                INSTANCE_STORAGE,
-            );
-            on_driver(&cell.host, OTHER_BDF, "nvme");
-            stated(&cell.host, "nvme1", SPARE_SERIAL);
-            replacement.write(&cell.state);
-            written.replace(Some(stood()));
-            standing(&local)
-        };
-        let stands = || assert_eq!(Some(stood()), written.take(), "the replacement stands");
-        return unrecorded_start(&local, &base, (arm, &replace), &stands, &other, ended);
+        return replaceable(kind, &mut start);
     }
     drop(quiet);
     assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
@@ -2293,6 +2316,58 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
                 assert_eq!(count(line), usize::from(shown), "{row}: {line}: {told}");
             }
         }
+    }
+}
+
+/// A fresh bind that is refused with its rollback unfinished, or that returns no volume section, leaves `measure` with no record of its own. Its unwind then reaches no release step of the binder, a record of the same serial and boot that another writer put in the state directory stands byte for byte with its devices, and the run's record states that nothing was handed back.
+#[test]
+fn a_measure_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing() {
+    use super::super::super::measure::{UNHELD, unwound};
+    let _quiet = spawn_quiet();
+    for (kind, arm) in [
+        ("ebs", "refused"),
+        ("ebs", "empty"),
+        ("local", "refused"),
+        ("local", "empty"),
+    ] {
+        let row = format!("{kind} {arm}");
+        let mut unwind = |owner: &dyn Owner, base: &Base, replace: Replace<'_>, _: &Path| {
+            let answer = || {
+                replace.0();
+                refused_or_empty(arm)
+            };
+            let told = Unbinding {
+                kind: owner,
+                bind: &answer,
+                steps: std::cell::RefCell::default(),
+            };
+            let taken = || OwnerLock::acquire(&base.state).map_err(|_| "the owner lock".to_owned());
+            let lock = freed(taken).unwrap();
+            let device = probed(base, &told, &lock).unwrap();
+            assert_eq!(device.step, Binding::Bind, "{row}: a fresh bind");
+            let mut now = clock();
+            let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+            let manifest = Record::sample().manifest();
+            let bound = bind(&device, &manifest, &told, lock, limit, base);
+            let (why, standing) = bound.unwrap_err();
+            assert_eq!(standing, Standing::Unrestored, "{row}");
+            // The deadline of 0 ends a release that ran at its first read of the block node.
+            let released = unwound(standing, &device, &told, || 0);
+            assert_eq!(told.steps.take(), Vec::<String>::new(), "{row}");
+            replace.1();
+            assert_eq!(released, Err(UNHELD.to_owned()), "{row}");
+            let unjudged = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+            let inputs = inputs(&base.state);
+            let end = ended((&inputs, kind), Err(why), released, unjudged, provenance());
+            assert_eq!((end.exit, end.measures.len()), (1, 0), "{row}");
+            assert_eq!(end.record["release"], UNHELD, "{row}");
+            assert!(end.record["kernel_read"].is_null(), "{row}");
+            let cut = end.record["cut"].as_str().unwrap();
+            let unfinished = cut.starts_with("bind: Unrestored(");
+            assert_eq!(unfinished, arm == "refused", "{row}: {cut}");
+            assert_eq!(cut == "bind: no volume recorded", arm == "empty", "{row}");
+        };
+        replaceable(kind, &mut unwind);
     }
 }
 

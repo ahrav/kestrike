@@ -2046,7 +2046,8 @@ fn a_release_behind_a_refused_bind_is_held_to_the_stale_record_for_a_reuse_alone
     assert_eq!(admitted(behind_removal), Ok(published.clone()));
 
     let source = include_str!("measure.rs");
-    assert!(source.contains("let whole = held_to(device.step, device.bound.as_ref(), wrote);"));
+    let held = "let whole = held_to(device.step, device.bound.as_ref(), wrote).ok_or(UNHELD)?;";
+    assert!(source.contains(held));
     assert!(!source.contains("release(&device.serial, device.bound.as_ref()"));
 }
 

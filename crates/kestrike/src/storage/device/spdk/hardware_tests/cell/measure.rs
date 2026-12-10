@@ -781,6 +781,23 @@ pub(crate) fn handed_serial<'s>(probed: &'s str, wrote: Option<&'s Recorded>) ->
     wrote.map_or(probed, Recorded::serial)
 }
 
+pub(crate) const UNHELD: &str =
+    "measure holds no record of its bind: it handed nothing back, and the binding stands for stop";
+
+/// `unwound` hands the volume back behind a refused bind, by the record the bind wrote or, for a reuse, the record the admission read. With neither it calls no release and returns [`UNHELD`], since a release by the serial alone admits whichever mappings record stands for that serial.
+pub(crate) fn unwound(
+    standing: Standing,
+    device: &Device,
+    binder: &dyn Steps,
+    deadline: impl FnOnce() -> u64,
+) -> Released {
+    handed_back(standing, |wrote| {
+        let whole = held_to(device.step, device.bound.as_ref(), wrote).ok_or(UNHELD)?;
+        let serial = handed_serial(&device.serial, wrote);
+        release(serial, Some(whole), binder, deadline)
+    })
+}
+
 fn standing_of(step: Binding) -> Standing {
     match step {
         Binding::Reuse => Standing::Unrestored,
@@ -1817,11 +1834,7 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
     let mut custody: Option<OwnerLock> = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
-        released: handed_back(standing, |wrote| {
-            let whole = held_to(device.step, device.bound.as_ref(), wrote);
-            let serial = handed_serial(&device.serial, wrote);
-            release(serial, whole, &*binder, || limit_us)
-        }),
+        released: unwound(standing, &device, &*binder, || limit_us),
         teardown: None,
         unstopped: false,
         unproven: false,

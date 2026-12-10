@@ -214,6 +214,10 @@ or the tape was refused, a phase was cut,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
+Behind a refused bind the command hands the volume back by the record that bind wrote or, for a reused binding,
+the record its admission read. A fresh bind refused with its rollback unfinished, or ended with no volume
+recorded, leaves the command no record: it calls no release, and RECORD's release reads `measure holds no record
+of its bind: it handed nothing back, and the binding stands for stop`.
 Exit 2: this text. A refusal ahead of the state directory's creation (a variable, an input, the directory's
 place, root and the PID namespace, an ENI, the kind) has no effect. The creation makes each missing level of
 KESTRIKE_CELL_STATE with mode 0700 and syncs the directories that hold them; where a level's creation or that
