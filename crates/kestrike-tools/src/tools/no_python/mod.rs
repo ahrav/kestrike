@@ -2,7 +2,8 @@
 //!
 //! [`judged`] is the one rule: it fails a tree for each tracked path whose name ends in one of
 //! [`ENDINGS`], for each regular file whose first line names a Python interpreter, and for each
-//! line that starts one in a file [`scanned`] takes, outside the rows of [`LEFT`]. Each entry
+//! line that starts one in a file [`scanned`] takes, outside the rows of the port list the tree
+//! holds at [`LEFT_PATH`], which [`LEFT`] is in the tree this crate was built from. Each entry
 //! calls it on its own tree: `--staged` on the index, which the pre-commit hook starts,
 //! `--pushed` on the tip of each ref line of standard input, which the pre-push hook starts,
 //! `--commit` on one commit, which the hosted job starts on its checkout's head, and the build
@@ -21,8 +22,8 @@ use std::path::Path;
 use std::process::Stdio;
 
 pub use left::LEFT;
-pub use rule::{ENDINGS, Finding, faults, findings, scanned, starts};
-pub use tree::{Start, Tree, is_object_id, judged, output, read};
+pub use rule::{ENDINGS, Finding, faults, findings, listed, scanned, starts};
+pub use tree::{Held, LEFT_PATH, Start, Tree, is_object_id, judged, output, read};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::git::{caller_environ, git_spawned};
@@ -62,10 +63,11 @@ fn help() -> String {
          interpreter in a file whose name ends in .sh, a file whose first line opens with #! and\n\
          a word, a .yml or .yaml file under .github/, a Makefile, and a file under scripts/ other\n\
          than a .json or .jsonl file. Such a line is no comment line and holds python, alone or\n\
-         followed by digits and dots, as a whole word. The tool's source holds the port list,\n\
-         the lines of the repository that start a Python interpreter today: a tree passes with\n\
-         exactly those lines, and fails for each other such line and for each line of the list\n\
-         it lacks.\n\n\
+         followed by digits and dots, as a whole word. The port list, the file\n\
+         {LEFT_PATH} of the tree, holds the lines that\n\
+         start a Python interpreter today: a tree passes with exactly the lines of its own\n\
+         list, and fails for each other such line and for each line of the list it lacks. A\n\
+         tree with no such file is read by the list this tool was built with.\n\n\
          Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails,\n\
          where a reply of Git has another form than the tool reads, where COMMIT names no\n\
@@ -85,8 +87,8 @@ fn help() -> String {
 ///
 /// # Errors
 ///
-/// `tips` returns the sentence for a line of other than four fields and for a local id that is
-/// no full object id.
+/// `tips` returns the sentence for a line of other than four fields, for an empty ref name and
+/// for a local or remote id that is no full object id.
 pub fn tips(input: &[u8]) -> Result<Vec<String>, String> {
     let mut found: Vec<String> = Vec::new();
     let lines = input.strip_suffix(b"\n").unwrap_or(input);
@@ -102,7 +104,7 @@ pub fn tips(input: &[u8]) -> Result<Vec<String>, String> {
             )
         };
         let fields: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
-        let [_, local, _, remote] = fields.as_slice() else {
+        let [[_, ..], local, [_, ..], remote] = fields.as_slice() else {
             return Err(refused());
         };
         let (Ok(local), true, true) = (

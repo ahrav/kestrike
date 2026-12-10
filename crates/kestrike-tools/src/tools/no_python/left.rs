@@ -1,6 +1,8 @@
 //! [`LEFT`] is the port list: each line of the tree that starts a Python interpreter, with its
 //! file, as the line stands there. The rule fails a tree that holds a starting line outside the
 //! list and a tree that lacks a line of it, so a commit that ports a line removes its row here.
+//! An entry reads this file's text from the tree it judges, by the form `listed` of the rule
+//! reads: the line that opens the constant, rows of a path and a raw string, and `];`.
 
 /// Each row is a file's path from the top of the tree and one of its lines without the line
 /// feed. A line that stands twice in a file has two rows.

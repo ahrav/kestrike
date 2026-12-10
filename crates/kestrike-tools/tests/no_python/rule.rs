@@ -1,6 +1,8 @@
 //! The rule's functions on lines, paths and findings they are given.
 
-use kestrike_tools::tools::no_python::{Finding, LEFT, faults, findings, scanned, starts};
+use kestrike_tools::tools::no_python::{
+    Finding, LEFT, LEFT_PATH, faults, findings, listed, scanned, starts,
+};
 
 #[test]
 fn a_line_starts_an_interpreter_where_it_holds_the_word() {
@@ -226,6 +228,62 @@ fn each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads() {
     for (path, line) in LEFT {
         assert!(scanned(path.as_bytes(), b""), "{path}");
         assert!(starts(line.as_bytes()), "{path}: {line}");
-        assert!(!line.contains('\n'), "{path}: {line:?}");
+        assert!(
+            !line.contains('\n') && !line.contains("\"#"),
+            "{path}: {line:?}"
+        );
     }
+}
+
+#[test]
+fn the_port_list_s_source_reads_as_its_rows() {
+    let opens = "//! Words.\n\npub const LEFT: &[(&str, &str)] = &[";
+    let rows = |rows: &[(&str, &str)]| -> Option<Vec<(String, String)>> {
+        Some(
+            rows.iter()
+                .map(|(path, line)| ((*path).to_owned(), (*line).to_owned()))
+                .collect(),
+        )
+    };
+    assert_eq!(listed(&format!("{opens}];\n")), rows(&[]));
+    assert_eq!(
+        listed(&format!(
+            "{opens}\n    (\"a.sh\", r#\"  x=$(python3 -c 'print(\"1\")')\"#),\n    (\n        \
+             \"b/c.yml\",\n        r#\"python -m x\"#,\n    ),\n];\n"
+        )),
+        rows(&[
+            ("a.sh", "  x=$(python3 -c 'print(\"1\")')"),
+            ("b/c.yml", "python -m x")
+        ])
+    );
+    for source in [
+        String::new(),
+        "pub const LEFT: &[(&str, &str)] = &[".to_owned(),
+        format!("{opens}(\"a.sh\", \"python3\"),];"),
+        format!("{opens}(\"a.sh\", r#\"python3\"#)];"),
+        format!("{opens}(\"a.sh\", r#\"python3\"#),]; fn more() {{}}"),
+        format!("{opens}(\"a.sh\", r#\"python3\"#, r#\"python\"#),];"),
+        format!("{opens}(\"a\\\\.sh\", r#\"python3\"#),];"),
+        format!("{opens}(\"a.sh\", r#\"python3\npython\"#),];"),
+        format!("{opens}(\"a.sh\", r##\"python3\"##),];"),
+        format!("{opens}]; {opens}];"),
+    ] {
+        assert_eq!(listed(&source), None, "{source:?}");
+    }
+}
+
+/// The list the tool is built with and the list an entry reads from the checkout's tree are
+/// the same rows, in the same order.
+#[test]
+fn the_checkout_s_port_list_reads_as_the_list_the_crate_is_built_with() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(LEFT_PATH);
+    let source = std::fs::read_to_string(path).expect("the port list reads");
+    let read = listed(&source).expect("the port list has the form the rule reads");
+    let read: Vec<(&str, &str)> = read
+        .iter()
+        .map(|(path, line)| (path.as_str(), line.as_str()))
+        .collect();
+    assert_eq!(read, LEFT);
 }

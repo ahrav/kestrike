@@ -12,7 +12,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 
-use kestrike_tools::tools::no_python::{LEFT, NAME, Start, Tree, judged, tips};
+use kestrike_tools::tools::no_python::{LEFT, LEFT_PATH, NAME, Start, Tree, judged, tips};
 
 use crate::pre_push_checks::push::{BINARY, Run, ZERO, finished, spawn_with_input, top};
 use crate::restart::executable;
@@ -59,9 +59,8 @@ const CHANGES: [Change; 5] = [
     Change {
         name: "a new starting line in the lane script",
         stage: |repo| {
-            let lane = "scripts/rust-lane.sh";
-            let held = fs::read_to_string(repo.repo.join(lane)).expect("the lane script reads");
-            added(repo, lane, &format!("{held}{LANE_LINE}\n"));
+            let held = fs::read_to_string(repo.repo.join(LANE)).expect("the lane script reads");
+            added(repo, LANE, &format!("{held}{LANE_LINE}\n"));
         },
         faults: &[
             "scripts/rust-lane.sh: the line starts a Python interpreter:   count=$(python3 -c \
@@ -75,11 +74,20 @@ fn added(repo: &Repo, path: &str, text: &str) {
     repo.git(&["add", "--", path]);
 }
 
-/// `passing` makes a repository whose head holds, for each path of the port list, a file of that
-/// path's rows in the list's order, and the file `notes.txt`.
+/// The lane script's path. The scratch tree holds a file there whatever rows the port list has.
+const LANE: &str = "scripts/rust-lane.sh";
+
+/// `passing` makes a repository whose head holds the checkout's port list at its path, for each
+/// path of the list a file of that path's rows in the list's order, the lane script, and the file
+/// `notes.txt`.
 fn passing(name: &str) -> Repo {
     let repo = Repo::new(name);
-    let mut files: Vec<(&str, String)> = vec![("notes.txt", "n\n".to_owned())];
+    let list = fs::read_to_string(top().join(LEFT_PATH)).expect("the port list reads");
+    let mut files: Vec<(&str, String)> = vec![
+        ("notes.txt", "n\n".to_owned()),
+        (LEFT_PATH, list),
+        (LANE, "set -eu\n".to_owned()),
+    ];
     for (path, line) in LEFT {
         match files.iter_mut().find(|(held, _)| held == path) {
             Some((_, text)) => *text += &format!("{line}\n"),
@@ -411,4 +419,138 @@ fn the_ref_lines_name_each_pushed_tip_once_and_no_deleted_ref() {
     ] {
         assert!(tips(input.as_bytes()).is_err(), "{input:?}");
     }
+}
+
+/// `with_row` is the checkout's port list with one more row behind its last, for `path` and
+/// `line`.
+fn with_row(path: &str, line: &str) -> String {
+    let list = fs::read_to_string(top().join(LEFT_PATH)).expect("the port list reads");
+    let (rows, _) = list.rsplit_once("];").expect("the list ends");
+    format!("{rows}    (\"{path}\", r#\"{line}\"#),\n];\n")
+}
+
+/// A tree is held to the port list it holds itself. A row added to the tree's own list admits
+/// the row's line there, though the list the tool was built with lacks it, and a tree whose
+/// list lacks a row of the tool's own list fails for the line that row would admit.
+#[test]
+fn a_tree_is_held_to_the_port_list_at_its_own_path() {
+    let repo = passing("no-python-own-list");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let lane = fs::read_to_string(repo.repo.join(LANE)).expect("the lane script reads");
+    added(&repo, LANE, &format!("{lane}{LANE_LINE}\n"));
+    added(&repo, LEFT_PATH, &with_row(LANE, LANE_LINE));
+    assert_eq!(read(tool(&repo, &["--staged"], "")), passed("the index"));
+    let tip = repo.commit(&[] as &[(&str, &str)]);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    // The lane script goes back to the base's lines and the list keeps the row no line takes.
+    added(&repo, LANE, &lane);
+    let gone = format!(
+        "{LANE}: the port list names a line the file does not hold; remove its row from the \
+         list: {LANE_LINE}"
+    );
+    assert_eq!(
+        read(tool(&repo, &["--staged"], "")),
+        (Some(1), String::new(), lines("the index", &[&gone]))
+    );
+    restored(&repo, &base);
+    // Without a list of its own the tree is read by the list the tool was built with.
+    repo.git(&["rm", "-q", "--cached", "--", LEFT_PATH]);
+    assert_eq!(read(tool(&repo, &["--staged"], "")), passed("the index"));
+    added(&repo, LANE, &format!("{lane}{LANE_LINE}\n"));
+    let fault = format!("{LANE}: the line starts a Python interpreter: {LANE_LINE}");
+    assert_eq!(
+        read(tool(&repo, &["--staged"], "")),
+        (Some(1), String::new(), lines("the index", &[&fault]))
+    );
+    restored(&repo, &base);
+    for list in [
+        "pub const LEFT: &[(&str, &str)] = &[(\"a.sh\", \"python3\")];\n",
+        "\u{0}",
+    ] {
+        added(&repo, LEFT_PATH, list);
+        no_verdict(&repo, &["--staged"], "", "the port list has another form");
+    }
+    restored(&repo, &base);
+    repo.git(&["rm", "-q", "--cached", "--", LEFT_PATH]);
+    let link = repo.blob(b"elsewhere");
+    repo.stage("120000", &link, LEFT_PATH.as_bytes());
+    no_verdict(&repo, &["--staged"], "", "is no regular file");
+}
+
+/// The index is read whole from a directory below the work tree's top.
+#[test]
+fn the_index_is_read_whole_from_below_the_top() {
+    let repo = passing("no-python-below");
+    added(&repo, "top.py", "x = 1\n");
+    let below = repo.repo.join("crates/demo/src");
+    let mut command = repo.command(BINARY);
+    command
+        .arg(&repo.temp)
+        .arg(NAME)
+        .arg("--staged")
+        .current_dir(below);
+    let run = finished(spawn_with_input(&mut command, ""));
+    let fault = ["top.py: the file's name is a Python file's"];
+    assert_eq!(
+        read(run),
+        (Some(1), String::new(), lines("the index", &fault))
+    );
+}
+
+/// An unmerged path is read once, at the side of the branch being merged into, so the lines of
+/// a listed file that both sides changed are held to the list once.
+#[test]
+fn an_unmerged_path_is_read_at_the_side_of_the_branch_merged_into() {
+    let repo = passing("no-python-unmerged");
+    let lane = fs::read_to_string(repo.repo.join(LANE)).expect("the lane script reads");
+    repo.git(&["checkout", "-q", "-b", "other"]);
+    added(&repo, LANE, &format!("{lane}echo other\n"));
+    added(&repo, "bin/run", "#!/usr/bin/env python3\n");
+    repo.commit(&[] as &[(&str, &str)]);
+    repo.git(&["checkout", "-q", "main"]);
+    added(&repo, LANE, &format!("{lane}echo main\n"));
+    repo.commit(&[] as &[(&str, &str)]);
+    let merged = repo
+        .command("git")
+        .args(["merge", "-q", "other"])
+        .output()
+        .expect("git starts");
+    assert!(
+        !merged.status.success(),
+        "the merge leaves the lane script unmerged"
+    );
+    let stages = repo.git(&["ls-files", "--stage", "--", LANE]);
+    assert_eq!(stages.lines().count(), 3, "{stages}");
+    // The other side's script is merged cleanly into the index at stage 0 and fails; the lane
+    // script's three stages give no fault.
+    let fault = ["bin/run: the file's first line names a Python interpreter"];
+    assert_eq!(
+        read(tool(&repo, &["--staged"], "")),
+        (Some(1), String::new(), lines("the index", &fault))
+    );
+}
+
+/// A file the rule reads no line of is read by its first two bytes, so a large one that is no
+/// script passes, and one that opens as a script is read whole.
+#[test]
+fn a_file_outside_the_scanned_ones_is_read_whole_only_where_it_opens_as_a_script() {
+    let repo = passing("no-python-large");
+    let filler = "python3 -c 1\n".repeat(100_000);
+    added(&repo, "data/large.txt", &filler);
+    added(&repo, "data/empty", "");
+    added(&repo, "data/one", "#");
+    assert_eq!(read(tool(&repo, &["--staged"], "")), passed("the index"));
+    added(&repo, "data/large.txt", &format!("#!/bin/sh\n{filler}"));
+    let run = tool(&repo, &["--staged"], "");
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (Some(1), ""),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(
+        run.stderr.lines().count(),
+        100_000,
+        "each line of the script is a fault"
+    );
 }

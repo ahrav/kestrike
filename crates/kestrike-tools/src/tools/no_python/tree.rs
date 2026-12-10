@@ -1,17 +1,23 @@
 //! [`judged`] reads one tree out of Git and returns its faults by the rule.
 //!
 //! A tree is the index of a checkout or the tree of one commit. One Git child lists its entries
-//! and one `git cat-file --batch` gives the bytes of each regular file, which the rule reads as
-//! they arrive. Every record of a listing and every reply of the batch has the one form Git
-//! writes, and a child that fails, a record of another form or a reply for another object is an
-//! error with no verdict. The module names only the standard library, so the build script of
-//! the package `no-python` compiles this file as the tool does.
+//! and one `git cat-file --batch` gives each regular file's bytes. The rule reads a file whole
+//! where it reads its lines, and its first two bytes where it reads only whether the file is a
+//! script. The port list is read from the tree being judged, the file at [`LEFT_PATH`], so a
+//! tree is held to its own list whatever checkout built the caller. Every record of a listing
+//! and every reply of the batch has the one form Git writes, and a child that fails, a record
+//! of another form or a reply for another object is an error with no verdict. The module names
+//! only the standard library, so the build script of the package `no-python` compiles this
+//! file as the tool does.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin};
 
 use super::left::LEFT;
-use super::rule::{Finding, faults, findings};
+use super::rule::{Finding, faults, findings, listed, scanned};
+
+/// The port list's path from the top of a tree.
+pub const LEFT_PATH: &str = "crates/kestrike-tools/src/tools/no_python/left.rs";
 
 /// `Start` starts `git` with the arguments it is given in the entry's environment and working
 /// directory, with pipes as standard output and standard error. Standard input is a pipe where
@@ -21,7 +27,8 @@ pub type Start<'a> = &'a dyn Fn(&[&str], bool) -> io::Result<Child>;
 /// The tree an entry judges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tree<'a> {
-    /// The index of the repository `Start` runs Git in, every stage of an unmerged path included.
+    /// The whole index of the work tree `Start` runs Git in or below. An unmerged path is read
+    /// at its stage 2, the side of the branch being merged into, so each path is read once.
     Staged,
     /// The tree of the commit, or of the tag or tree, whose full object id this is.
     Commit(&'a str),
@@ -59,8 +66,9 @@ pub fn output(start: Start<'_>, args: &[&str]) -> Result<Vec<u8>, String> {
 type Entry = (Vec<u8>, Option<Vec<u8>>);
 
 /// `entries` reads a listing written under `-z`. A record is `<mode> <id> <stage>`, a tab and
-/// the path for the index, and `<mode> <type> <id>`, a tab and the path for a commit. An entry
-/// of mode 100644 or 100755 is a regular file.
+/// the path for the index, and `<mode> <type> <id>`, a tab and the path for a commit. The mode
+/// is 100644 or 100755 for a regular file, 120000 for a link and 160000 for a submodule. Of the
+/// index, `entries` keeps the records of stage 0 and stage 2.
 fn entries(listing: &[u8], tree: Tree<'_>) -> Option<Vec<Entry>> {
     let Some(whole) = listing.strip_suffix(b"\0") else {
         return listing.is_empty().then(Vec::new);
@@ -70,33 +78,45 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Option<Vec<Entry>> {
         let tab = record.iter().position(|&byte| byte == b'\t')?;
         let (fields, path) = (&record[..tab], &record[tab + 1..]);
         let fields: Vec<&[u8]> = fields.split(|&byte| byte == b' ').collect();
-        let (mode, id) = match (tree, fields.as_slice()) {
-            (Tree::Staged, [mode, id, [b'0'..=b'3']]) => (mode, id),
+        let (mode, id, kept) = match (tree, fields.as_slice()) {
+            (Tree::Staged, [mode, id, [stage @ b'0'..=b'3']]) => {
+                (mode, id, matches!(stage, b'0' | b'2'))
+            }
             (Tree::Commit(_), [mode, kind, id]) if matches!(*kind, b"blob" | b"commit") => {
-                (mode, id)
+                (mode, id, true)
             }
             _ => return None,
         };
-        let digits = mode.len() == 6 && mode.iter().all(u8::is_ascii_digit);
-        if !digits || !is_object_id(id) || path.is_empty() {
+        let regular = match *mode {
+            b"100644" | b"100755" => true,
+            b"120000" | b"160000" => false,
+            _ => return None,
+        };
+        if !is_object_id(id) || path.is_empty() {
             return None;
         }
-        let regular = matches!(*mode, b"100644" | b"100755");
-        found.push((path.to_vec(), regular.then(|| id.to_vec())));
+        if kept {
+            found.push((path.to_vec(), regular.then(|| id.to_vec())));
+        }
     }
     Some(found)
 }
 
 /// `reply` reads one reply of `git cat-file --batch` for the blob `id`: the line `<id> blob
-/// <size>`, that many bytes and one line feed.
-fn reply(batch: &mut impl BufRead, id: &[u8]) -> Result<Vec<u8>, String> {
+/// <size>`, that many bytes and one line feed. It returns the blob's bytes where `whole` is set
+/// or the blob opens with `#!`, and its first two bytes otherwise, the rest read and dropped.
+fn reply(batch: &mut impl BufRead, id: &[u8], whole: bool) -> Result<Vec<u8>, String> {
     let failed = |error: io::Error| format!("git cat-file --batch: {error}");
     let mut header = Vec::new();
-    batch.read_until(b'\n', &mut header).map_err(failed)?;
+    batch
+        .by_ref()
+        .take(256)
+        .read_until(b'\n', &mut header)
+        .map_err(failed)?;
     let other = || {
         format!(
             "git cat-file --batch: the reply for the object {} is {:?}, which is not that \
-             blob's header",
+             blob's header and bytes",
             String::from_utf8_lossy(id),
             String::from_utf8_lossy(&header)
         )
@@ -106,13 +126,33 @@ fn reply(batch: &mut impl BufRead, id: &[u8]) -> Result<Vec<u8>, String> {
         .and_then(|line| line.strip_prefix(id))
         .and_then(|rest| rest.strip_prefix(b" blob "))
         .and_then(|size| std::str::from_utf8(size).ok())
-        .filter(|size| size.bytes().all(|byte| byte.is_ascii_digit()))
-        .and_then(|size| size.parse::<usize>().ok())
+        .filter(|size| !size.is_empty() && size.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|size| size.parse::<u64>().ok())
         .ok_or_else(other)?;
-    let ended = size.checked_add(1).ok_or_else(other)?;
-    let mut held = vec![0; ended];
-    batch.read_exact(&mut held).map_err(failed)?;
-    if held.pop() != Some(b'\n') {
+    let mut held = Vec::new();
+    batch
+        .by_ref()
+        .take(size.min(2))
+        .read_to_end(&mut held)
+        .map_err(failed)?;
+    let peeked = u64::try_from(held.len()).map_err(|_| other())?;
+    let rest = size.saturating_sub(peeked);
+    let taken = if whole || held == b"#!" {
+        let fits = usize::try_from(rest).is_ok_and(|rest| held.try_reserve_exact(rest).is_ok());
+        if !fits {
+            return Err(format!(
+                "git cat-file --batch: the blob {} of {size} bytes does not fit in memory",
+                String::from_utf8_lossy(id)
+            ));
+        }
+        let taken = batch.by_ref().take(rest).read_to_end(&mut held);
+        taken.map(|taken| u64::try_from(taken).unwrap_or(u64::MAX))
+    } else {
+        io::copy(&mut batch.by_ref().take(rest), &mut io::sink())
+    };
+    let mut end = [0];
+    let ended = batch.read_exact(&mut end).is_ok() && end == *b"\n";
+    if taken.map_err(failed)? != rest || !ended {
         return Err(other());
     }
     Ok(held)
@@ -132,41 +172,85 @@ fn asked(mut input: ChildStdin, ids: &[&[u8]]) -> io::Result<()> {
     Ok(())
 }
 
-/// `read` returns the findings of every entry of `tree`, in the listing's order.
+/// What [`read`] takes from one tree.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Held {
+    /// The findings of every entry, in the listing's order.
+    pub found: Vec<Finding>,
+    /// The bytes of the regular file at [`LEFT_PATH`], where the tree holds one.
+    pub list: Option<Vec<u8>>,
+}
+
+/// `listing` returns the arguments that list `tree` from its top. For the index it asks Git
+/// for the way from the working directory up to the work tree's top and lists from there, so a
+/// caller below the top reads the whole index.
+fn listing(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<String>, String> {
+    let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
+    match tree {
+        Tree::Commit(id) if is_object_id(id.as_bytes()) => {
+            Ok(words(&["ls-tree", "-r", "-z", "--full-tree", id]))
+        }
+        Tree::Commit(id) => Err(format!("{id:?} is no full object id")),
+        Tree::Staged => {
+            let reply = output(start, &["rev-parse", "--show-cdup"])?;
+            let up = reply
+                .strip_suffix(b"\n")
+                .and_then(|up| std::str::from_utf8(up).ok())
+                .ok_or("git rev-parse --show-cdup: the reply is no line of UTF-8")?;
+            Ok(match up {
+                "" => words(&["ls-files", "--stage", "-z"]),
+                up => words(&["-C", up, "ls-files", "--stage", "-z"]),
+            })
+        }
+    }
+}
+
+/// `read` returns the findings of every entry of `tree` and the bytes of its port list.
 ///
 /// # Errors
 ///
 /// `read` returns one sentence where a Git child does not start, fails or cannot be read, where
 /// `tree` names a commit by anything but a full object id, where a record of the listing has
-/// another form than Git writes, and where the batch answers an id with anything but that blob
-/// or writes a byte behind its last reply.
-pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Finding>, String> {
-    let args: Vec<&str> = match tree {
-        Tree::Staged => vec!["ls-files", "--stage", "-z"],
-        Tree::Commit(id) if is_object_id(id.as_bytes()) => {
-            vec!["ls-tree", "-r", "-z", "--full-tree", id]
-        }
-        Tree::Commit(id) => return Err(format!("{id:?} is no full object id")),
-    };
+/// another form than Git writes, where the entry at [`LEFT_PATH`] is no regular file, where a
+/// file the rule reads whole does not fit in memory, and where the batch answers an id with
+/// anything but that blob or writes a byte behind its last reply.
+pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
+    let args = listing(start, tree)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let listing = output(start, &args)?;
     let listed = entries(&listing, tree)
         .ok_or_else(|| format!("{}: a record has another form", shown(&args)))?;
     let ids: Vec<&[u8]> = listed.iter().filter_map(|(_, id)| id.as_deref()).collect();
     let failed = |error: io::Error| format!("git cat-file --batch: {error}");
     let mut child = start(&["cat-file", "--batch"], true).map_err(failed)?;
-    let (input, replies) = (child.stdin.take(), child.stdout.take());
-    let (Some(input), Some(replies)) = (input, replies) else {
+    let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (Some(input), Some(replies), Some(mut errors)) = pipes else {
         return Err("git cat-file --batch: the child holds no pipe".to_owned());
     };
     let mut replies = BufReader::new(replies);
-    let mut found = Vec::new();
-    let (written, answered) = std::thread::scope(|scope| {
+    let mut held = Held {
+        found: Vec::new(),
+        list: None,
+    };
+    let (written, said, answered) = std::thread::scope(|scope| {
         let writer = scope.spawn(|| asked(input, &ids));
+        // Git's standard error is read while the replies are, so a Git that writes more than a
+        // pipe holds there goes on to its exit.
+        let reader = scope.spawn(move || {
+            let mut said = Vec::new();
+            errors.read_to_end(&mut said).map(|_| said)
+        });
         let answered = (|| {
             for (path, id) in &listed {
-                match id {
-                    Some(id) => found.extend(findings(path, Some(&reply(&mut replies, id)?))),
-                    None => found.extend(findings(path, None)),
+                let list = path == LEFT_PATH.as_bytes();
+                let bytes = match id {
+                    Some(id) => Some(reply(&mut replies, id, list || scanned(path, b""))?),
+                    None if list => return Err(format!("{LEFT_PATH} is no regular file")),
+                    None => None,
+                };
+                held.found.extend(findings(path, bytes.as_deref()));
+                if list {
+                    held.list = bytes;
                 }
             }
             let mut rest = [0];
@@ -176,15 +260,20 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Finding>, String> {
             }
         })();
         // Dropping the reader closes the replies, so a writer that still holds ids meets a
-        // closed pipe once Git exits and the join returns.
+        // closed pipe once Git exits and the joins return.
         drop(replies);
-        (writer.join(), answered)
+        (writer.join(), reader.join(), answered)
     });
-    let done = child.wait_with_output().map_err(failed)?;
-    let said = String::from_utf8_lossy(&done.stderr);
+    let status = child.wait().map_err(failed)?;
+    let said = match said {
+        Ok(said) => String::from_utf8_lossy(&said.map_err(failed)?)
+            .trim()
+            .to_owned(),
+        Err(_) => return Err("git cat-file --batch: a reading thread panicked".to_owned()),
+    };
     // Git's own words stand behind a reply the reader refused, since a batch that fails ends its
     // replies early.
-    answered.map_err(|sentence| match said.trim() {
+    answered.map_err(|sentence| match said.as_str() {
         "" => sentence,
         said => format!("{sentence}; git cat-file --batch: {said}"),
     })?;
@@ -192,18 +281,35 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Finding>, String> {
         Ok(written) => written.map_err(failed)?,
         Err(_) => return Err("git cat-file --batch: the writing thread panicked".to_owned()),
     }
-    if !done.status.success() {
-        return Err(format!(
-            "git cat-file --batch: {}: {}",
-            done.status,
-            said.trim()
-        ));
+    if !status.success() {
+        return Err(format!("git cat-file --batch: {status}: {said}"));
     }
-    Ok(found)
+    Ok(held)
 }
 
-/// `judged` returns the faults of `tree` by the rule and the port list, one line each, and no
-/// line for a tree that passes. Its errors are those of [`read`].
+/// `judged` returns the faults of `tree` by the rule, one line each, and no line for a tree
+/// that passes. The port list is the one the tree holds at [`LEFT_PATH`]; a tree that holds no
+/// entry there is read by [`LEFT`], the list this build holds, which admits no line that the
+/// list lacks.
+///
+/// # Errors
+///
+/// `judged` returns the errors of [`read`], and one sentence where the tree's port list has
+/// another form than [`listed`] reads.
 pub fn judged(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<String>, String> {
-    Ok(faults(&read(start, tree)?, LEFT))
+    let held = read(start, tree)?;
+    let Some(source) = &held.list else {
+        return Ok(faults(&held.found, LEFT));
+    };
+    let rows = std::str::from_utf8(source)
+        .ok()
+        .and_then(listed)
+        .ok_or_else(|| {
+            format!("{LEFT_PATH}: the port list has another form than the rule reads")
+        })?;
+    let rows: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|(path, line)| (path.as_str(), line.as_str()))
+        .collect();
+    Ok(faults(&held.found, &rows))
 }

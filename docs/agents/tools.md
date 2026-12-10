@@ -1331,8 +1331,8 @@ bash scripts/tool.sh no-python (--staged | --pushed | --commit COMMIT)
 
 No tree of `main` holds Python. One function, `judged` of
 `crates/kestrike-tools/src/tools/no_python/tree.rs`, reads one tree and returns its faults, and every
-entry below calls it. It reads the tree alone: it takes no base commit, reads no file of the tree that
-lists paths, and compares no count. A tree fails:
+entry below calls it. It reads the tree alone: it takes no base commit and compares no count, and the
+one list it reads is the rule's own source file in the tree it judges. A tree fails:
 
 - for each tracked path that ends in `.py`, `.pyi`, `.pyw` or `.ipynb`, in any ASCII case, whatever the
   entry is: a regular file, a link or a submodule;
@@ -1359,26 +1359,40 @@ starts a Python interpreter today, verbatim, with its file. It is 48 rows: 42 of
 and its bytes that no other line of the file has taken. A starting line with no such row is a fault,
 and so is a row that no line of the tree takes, so a tree passes with exactly the listed lines. The
 change that ports a line removes its row in the same commit, and the list leaves with its last row.
-The list is a constant of the rule's source: no option, file of the tree or variable adds a row, so a
-new starting line needs an edit of the rule itself, which
+The list is a constant of the rule's source: no option, other file of the tree or variable adds a row,
+so a new starting line needs an edit of the rule itself, which
 [the review policy](../../REVIEW.md) has a reviewer report.
+
+Each entry reads the list from the tree it judges, the file's text in the index or in the commit, so
+a tree is held to its own list whatever checkout built the tool: a change that stages a new line
+without its row, or a row without its line, fails at the hook that reads that index. The text has one
+form: after `pub const LEFT: &[(&str, &str)] = &[`, each row is the path between double quotes and
+the line between `r#"` and `"#` in parentheses, and `];` ends the list. A list of another form, and
+an entry at the list's path that is no regular file, give no verdict. A tree that holds no entry at
+the path, as a commit older than the rule, is read by the list the tool was built with, which admits
+no line that list lacks. The case
+`no_python::rule::the_checkout_s_port_list_reads_as_the_list_the_crate_is_built_with` holds the two
+readings of the checkout's list to the same rows.
 
 ### Where the rule runs
 
 | Entry | Tree | Started by |
 | --- | --- | --- |
-| `no-python --staged` | The index, every stage of an unmerged path included | `.githooks/pre-commit`, behind the comment-marker scan |
+| `no-python --staged` | The whole index, from any directory of the work tree; an unmerged path at its stage 2, the side of the branch being merged into | `.githooks/pre-commit`, behind the comment-marker scan |
 | `no-python --pushed` | The tree of each ref line's local commit on standard input, a deleted ref's line aside | `.githooks/pre-push`, ahead of `pre-push-checks` |
-| The build script of `crates/no-python` | The index of the checkout Cargo builds | Every build of the workspace, `cargo check --workspace` among them |
+| The build script of `crates/no-python` | The index of the checkout Cargo builds, read as `--staged` reads it | Every build of the workspace: `cargo check --workspace`, `cargo clippy --workspace` and `cargo test --workspace` among them |
 | `no-python --commit HEAD` | The tree of the checkout's head, a pull request's test merge | The step `No Python` of the job `comment-policy` of `.github/workflows/agent-checks.yml` |
 
-The package `no-python` holds the build script alone. The script compiles the rule's three source
+The package `no-python` holds the build script and a library with no item, whose test target holds
+no case and makes a test build of the workspace build the package. The script compiles the rule's three source
 files, `left.rs`, `rule.rs` and `tree.rs`, which name only the standard library, runs Git in the
 checkout's top directory without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
 `GIT_OBJECT_DIRECTORY`, and tells Cargo to watch the index file, so Cargo runs it again after each
 `git add`, commit or checkout and rebuilds no other crate for it. It stops the build with one line for
-each fault, and with `the index has no verdict` where Git reads no index there: a copy of the tree
-without its repository does not build the workspace. A file that is in the work tree and not in the
+each fault, and with `the index has no verdict` where the directory is not the top of a Git work
+tree: a copy of the tree without its repository, or below another repository's top, does not build
+the workspace. Of a regular file whose lines the rule does not read, an entry reads the first two
+bytes, which say whether the file opens as a script, and reads a script whole. A file that is in the work tree and not in the
 index is outside every entry until `git add` stages it.
 
 | Exit | Meaning | Output |

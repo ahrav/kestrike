@@ -169,3 +169,37 @@ pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
         .map(|(path, fault)| format!("{}: {fault}", shown(path)))
         .collect()
 }
+
+/// The text that opens the port list in its source file.
+const OPENS: &str = "pub const LEFT: &[(&str, &str)] = &[";
+
+/// `listed` reads the rows of the port list from `source`, the text of its source file: after
+/// the one [`OPENS`], each row is `(`, the path between double quotes, a comma, the line
+/// between `r#"` and `"#`, an optional comma, `)` and a comma, with white space between the
+/// pieces, and `];` ends the list with white space alone behind it. It returns `None` for a
+/// text of any other form, a path that holds a backslash or a line feed and a line that holds
+/// a line feed among them.
+pub fn listed(source: &str) -> Option<Vec<(String, String)>> {
+    let (_, mut rest) = source.split_once(OPENS)?;
+    if rest.contains(OPENS) {
+        return None;
+    }
+    let mut rows = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if let Some(behind) = rest.strip_prefix("];") {
+            return behind.trim().is_empty().then_some(rows);
+        }
+        rest = rest.strip_prefix('(')?.trim_start();
+        let (path, behind) = rest.strip_prefix('"')?.split_once('"')?;
+        rest = behind.trim_start().strip_prefix(',')?.trim_start();
+        let (line, behind) = rest.strip_prefix("r#\"")?.split_once("\"#")?;
+        rest = behind.trim_start();
+        rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+        rest = rest.strip_prefix(')')?.trim_start().strip_prefix(',')?;
+        if path.contains(['\\', '\n']) || line.contains('\n') {
+            return None;
+        }
+        rows.push((path.to_owned(), line.to_owned()));
+    }
+}

@@ -8,7 +8,8 @@ repository = "https://github.com/ahrav/kestrike"
 publish = false
 
 # The package holds the build script alone. It is a package of its own so that
-# a change of the index, which reruns the script, rebuilds no other crate.
+# a change of the index, which reruns the script, rebuilds no other crate. The
+# library keeps its test target, which holds no case, so that
+# `cargo test --workspace` builds the package and runs the script.
 [lib]
-test = false
 doctest = false
