@@ -405,26 +405,32 @@ const PATH_ROWS: [(&str, Option<i32>, bool); 7] = [
 /// line behind an overlong entry fails with `ENOEXEC` while neither its text nor the Quint of
 /// the entry behind it runs. Under each `PATH` that holds an overlong entry ahead of its last,
 /// `git::spawned` refuses the same name with the shared start's fixed words and starts nothing,
-/// and under the plain `PATH` it starts the same program.
+/// and under the plain `PATH` it starts the same program. Each row's two starts run in the
+/// directory its own start token names, which no other row writes, so a marker a row reads is
+/// one its own start wrote. The stand-in writes the `PATH` it received as its marker, and a row
+/// compares those bytes with the `PATH` it was given, overlong entries included.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuses() {
     use crate::restart::{rerun, started_again};
 
     const START: &str = "KESTRIKE_QUINT_PATH_START";
-    const DIR: &str = "KESTRIKE_QUINT_PATH_DIR";
     const ROW: &str = "KESTRIKE_QUINT_PATH_ROW";
     const NAME: &str = "quint-path-probe";
-    if started_again(START).is_some() {
-        let directory =
-            PathBuf::from(std::env::var_os(DIR).expect("the parent gives the directory"));
+    if let Some(directory) = started_again(START) {
+        use std::os::unix::ffi::OsStrExt;
         let named = std::env::var(ROW).expect("the parent names the PATH row");
+        let path = std::env::var_os("PATH").expect("the parent gives the row's PATH");
         let (row, error, refused) = PATH_ROWS
             .into_iter()
             .find(|(row, _, _)| *row == named)
             .expect("the parent names a listed row");
         let marker = directory.join("started");
         let stands = |path: &Path| path.try_exists().expect("the marker can be checked");
+        assert!(
+            !stands(&marker) && !stands(&directory.join("ran")),
+            "{row}: the row's directory holds a marker ahead of its starts"
+        );
         let outcome = run(
             OsStr::new(NAME),
             &[],
@@ -435,10 +441,9 @@ fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuse
         match error {
             None => {
                 outcome.unwrap_or_else(|failure| panic!("{row}: Quint starts: {failure}"));
-                assert_eq!(
-                    fs::read(&marker).expect("the stand-in started"),
-                    b"started\n",
-                    "{row}"
+                assert!(
+                    fs::read(&marker).expect("the stand-in started") == path.as_bytes(),
+                    "{row}: Quint received another PATH than the row's"
                 );
                 fs::remove_file(&marker).expect("the marker is removed");
             }
@@ -484,7 +489,10 @@ fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuse
                 .wait()
                 .expect("the child is reaped");
             assert!(status.success(), "{row}: {status}");
-            assert!(stands(&marker), "{row}");
+            assert!(
+                fs::read(&marker).expect("the program started") == path.as_bytes(),
+                "{row}: the program received another PATH than the row's"
+            );
         }
         return;
     }
@@ -495,7 +503,7 @@ fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuse
     }
     script(
         &home.join(NAME),
-        "#!/bin/sh\nprintf '%s\\n' started > started\n",
+        "#!/bin/sh\nprintf '%s' \"$PATH\" > started\n",
     );
     script(&text.join(NAME), "printf '%s\\n' ran > ran\n");
     let bound = libc::PATH_MAX as usize;
@@ -516,7 +524,6 @@ fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuse
         let mut command = Command::new(std::env::current_exe().expect("the test executable"));
         command
             .env("PATH", entries.join(OsStr::new(":")))
-            .env(DIR, &scratch.0)
             .env(ROW, row);
         rerun(
             command,

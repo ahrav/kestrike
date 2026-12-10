@@ -176,12 +176,21 @@ pub(crate) fn rerun(mut launcher: Command, module: &str, name: &str, start: &str
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
-        "the child's case passes: {stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
+        "the child's case passes:\n{}{}",
+        quoted(&stdout),
+        quoted(&String::from_utf8_lossy(&output.stderr))
     );
     assert!(
         stdout.contains("test result: ok. 1 passed"),
-        "the child ran its one case: {stdout}"
+        "the child ran its one case:\n{}",
+        quoted(&stdout)
     );
     start.expect_taken();
+}
+
+/// The prefix distinguishes the child's libtest summary from the parent's summary in assertion
+/// diagnostics.
+#[cfg(target_os = "linux")]
+fn quoted(output: &str) -> String {
+    output.lines().map(|line| format!("| {line}\n")).collect()
 }

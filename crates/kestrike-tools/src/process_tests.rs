@@ -6231,7 +6231,8 @@ fn the_detection_reads_the_version_the_link_and_the_command_s_working_directory(
 /// linkage or 2.34 with static linkage, when neither row sets a working directory, the settings
 /// see the bare program and then each candidate's path, and under 2.29, which admits a working
 /// directory, the candidates alone. The injected version and linkage select the branch; the
-/// host's C library starts the child.
+/// host's C library starts the child. A row that takes the search by one candidate each runs
+/// where `host_spawns` holds for its working directory.
 #[test]
 fn a_command_the_detection_turns_away_starts_on_the_hook_path_and_no_shell_runs_its_file() {
     use std::ffi::{OsStr, OsString};
@@ -6259,6 +6260,9 @@ fn a_command_the_detection_turns_away_starts_on_the_hook_path_and_no_shell_runs_
         (c"2.29", false, true, false, false),
     ] {
         let row = format!("{version:?} {linked} {directed}");
+        if !hook && !host_spawns(directed) {
+            continue;
+        }
         let spawns = |command: &Command| super::spawnable(version, linked, command);
         let started = |name: &str| {
             let mut seen: Vec<OsString> = Vec::new();
@@ -6998,13 +7002,52 @@ fn searched(
     (done, calls)
 }
 
+/// `host_spawns` holds where this host's C library and linkage start a command named by a path
+/// through `posix_spawn`, with a working directory where `directed` holds: the answer of the
+/// detection `spawned` uses. A static link that linker arguments alone select reads as dynamic.
+fn host_spawns(directed: bool) -> bool {
+    #[cfg(target_env = "gnu")]
+    {
+        // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text of static lifetime.
+        let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+        let mut command = Command::new("/bin/true");
+        if directed {
+            command.current_dir("/");
+        }
+        super::spawnable(version, super::CRT_STATIC, &command)
+    }
+    #[cfg(not(target_env = "gnu"))]
+    {
+        let _ = directed;
+        cfg!(target_env = "musl")
+    }
+}
+
+/// `backends` lists the answers a case hands `started_by` as its detection: `false`, the hook
+/// path, on every host, and `true`, the start by one candidate each, where [`host_spawns`]
+/// holds for the case's working directory, so that start is the library's `posix_spawn`.
+fn backends(directed: bool) -> Vec<bool> {
+    let mut backends = vec![false];
+    if host_spawns(directed) {
+        backends.push(true);
+    }
+    backends
+}
+
 /// `joined` is the search path of `entries`, a colon between each two.
 fn joined(entries: &[&std::ffi::OsStr]) -> std::ffi::OsString {
     entries.join(std::ffi::OsStr::new(":"))
 }
 
+/// `ON_PATH` prints the path the kernel started the stand-in by, a line feed and the stand-in's
+/// `PATH`.
+const ON_PATH: &str = "#!/bin/sh\nprintf '%s\\n%s' \"$0\" \"$PATH\"\n";
+
 /// The stand-in of each entry prints the path the kernel started it by, so a row's output names
-/// the entry whose program ran. Under the skip each row starts the program of the first entry
+/// the entry whose program ran, and then its `PATH`, which is the one the row gave, overlong
+/// entries included. The settings run once for each candidate the start by one candidate each
+/// tries, the missing one ahead of the hit included, and once on the hook path, so their count
+/// tells which of the two made the start. Under the skip each row starts the program of the first entry
 /// below `PATH_MAX` bytes that holds one, with an overlong entry ahead of it, behind it, on both
 /// sides and at the end of the path. Under the refusal the same rows return the fixed words
 /// ahead of the settings wherever an overlong entry stands ahead of the last, and the row whose
@@ -7016,7 +7059,7 @@ fn the_skip_starts_the_first_program_around_overlong_entries_the_refusal_turns_a
     let (one, two) = (scratch.0.join("one"), scratch.0.join("two"));
     for entry in [&one, &two] {
         private_dir(entry);
-        crate::fixtures::tests::script(&entry.join("tool"), NAMED);
+        crate::fixtures::tests::script(&entry.join("tool"), ON_PATH);
     }
     let missing = scratch.0.join("missing");
     let long = "e".repeat(libc::PATH_MAX as usize);
@@ -7026,22 +7069,32 @@ fn the_skip_starts_the_first_program_around_overlong_entries_the_refusal_turns_a
         missing.as_os_str(),
         OsStr::new(&long),
     );
-    let rows: [(&[&OsStr], &OsStr, bool); 5] = [
-        (&[one, long, two], one, true),
-        (&[long, two, one], two, true),
-        (&[missing, long, one, long], one, true),
-        (&[long, long, two], two, true),
-        (&[missing, two, long], two, false),
+    let rows: [(&[&OsStr], &OsStr, usize, bool); 5] = [
+        (&[one, long, two], one, 1, true),
+        (&[long, two, one], two, 1, true),
+        (&[missing, long, one, long], one, 2, true),
+        (&[long, long, two], two, 1, true),
+        (&[missing, two, long], two, 2, false),
     ];
-    for (entries, held, refused) in rows {
+    for (entries, held, tried, refused) in rows {
         let path = joined(entries);
         let named = Path::new(held).join("tool");
-        for spawns in [true, false] {
+        let printed = [
+            named.as_os_str().as_encoded_bytes(),
+            b"\n",
+            path.as_encoded_bytes(),
+        ]
+        .concat();
+        for spawns in backends(false) {
             let row = format!("{entries:?} {spawns}").replace(&*long.to_string_lossy(), "LONG");
-            let (done, _) = searched("tool", &path, super::Overlong::Skipped, spawns, None);
+            let (done, calls) = searched("tool", &path, super::Overlong::Skipped, spawns, None);
             let done = done.unwrap_or_else(|error| panic!("{row}: the skip starts: {error}"));
             assert!(done.status.success(), "{row}: {:?}", done.status);
-            assert_eq!(done.stdout, named.as_os_str().as_encoded_bytes(), "{row}");
+            assert!(
+                done.stdout == printed,
+                "{row}: another program ran, or the child's PATH is another than the one given"
+            );
+            assert_eq!(calls, if spawns { tried } else { 1 }, "{row}");
             let (kept, calls) = searched("tool", &path, super::Overlong::Refused, spawns, None);
             if refused {
                 let error = kept.expect_err("the refusal turns the path away");
@@ -7050,7 +7103,7 @@ fn the_skip_starts_the_first_program_around_overlong_entries_the_refusal_turns_a
                 assert_eq!(calls, 0, "{row}: the settings ran for a refused path");
             } else {
                 let kept = kept.unwrap_or_else(|error| panic!("{row}: {error}"));
-                assert_eq!(kept.stdout, named.as_os_str().as_encoded_bytes(), "{row}");
+                assert!(kept.stdout == printed, "{row}");
             }
         }
     }
@@ -7073,7 +7126,7 @@ fn the_skip_takes_an_entry_of_path_max_bytes_and_tries_one_a_byte_shorter() {
     for (length, skipped) in [(bound - 1, false), (bound, true), (bound + 1, true)] {
         let entry = "e".repeat(length);
         let path = joined(&[OsStr::new(&entry), scratch.0.as_os_str()]);
-        for spawns in [true, false] {
+        for spawns in backends(false) {
             let row = format!("{length} {spawns}");
             let (done, calls) = searched(name, &path, super::Overlong::Skipped, spawns, None);
             if skipped {
@@ -7091,7 +7144,7 @@ fn the_skip_takes_an_entry_of_path_max_bytes_and_tries_one_a_byte_shorter() {
     assert_eq!(fits.len() + name.len(), bound - 1);
     let long = "e".repeat(bound);
     let path = joined(&[OsStr::new(&long), OsStr::new(&fits)]);
-    for spawns in [true, false] {
+    for spawns in backends(true) {
         let (done, _) = searched(
             name,
             &path,
@@ -7125,7 +7178,7 @@ fn a_search_path_of_overlong_entries_alone_fails_with_enametoolong_under_the_ski
     let rows: [&[&OsStr]; 4] = [&[long], &[long, long], &[longer, long, longer], &[longer]];
     for entries in rows {
         let path = joined(entries);
-        for spawns in [true, false] {
+        for spawns in backends(true) {
             let row = format!("{} {spawns}", entries.len());
             let directory = Some(scratch.0.as_path());
             let skip = super::Overlong::Skipped;
@@ -7147,7 +7200,7 @@ fn a_search_path_of_overlong_entries_alone_fails_with_enametoolong_under_the_ski
         }
     }
     let empty = joined(&[long, OsStr::new("")]);
-    for spawns in [true, false] {
+    for spawns in backends(true) {
         let directory = Some(scratch.0.as_path());
         let skip = super::Overlong::Skipped;
         let (done, _) = searched("tool-of-the-skip", &empty, skip, spawns, directory);
@@ -7168,7 +7221,7 @@ fn the_entries_a_skip_leaves_end_at_a_refused_file_and_pass_a_missing_or_denied_
     use std::ffi::OsStr;
     let long = "e".repeat(libc::PATH_MAX as usize);
     let long = OsStr::new(&long);
-    for spawns in [true, false] {
+    for spawns in backends(false) {
         let scratch = crate::paths::tests::Scratch::new("skip-rule");
         let (text, plain, later) = (
             scratch.0.join("text"),
@@ -7215,7 +7268,8 @@ fn the_entries_a_skip_leaves_end_at_a_refused_file_and_pass_a_missing_or_denied_
 
 /// Under the skip the list holds the candidate of each entry below `PATH_MAX` bytes, in the
 /// path's order, and no candidate for an entry at or past the bound, wherever it stands. A path
-/// with no shorter entry returns `ENAMETOOLONG`. A program that holds a `/` is its own one
+/// with no shorter entry returns `ENAMETOOLONG`. The bound counts bytes: an entry of `PATH_MAX`
+/// bytes in fewer characters is left out, and one a byte shorter is kept. A program that holds a `/` is its own one
 /// candidate under either rule, and a searched name past `NAME_MAX` bytes is refused first.
 #[test]
 fn the_skip_lists_the_candidates_of_the_entries_below_path_max_bytes_in_order() {
@@ -7251,6 +7305,17 @@ fn the_skip_lists_the_candidates_of_the_entries_below_path_max_bytes_in_order() 
     listed("", &["./t"]);
     listed("/x::/a/", &["/x/t", "./t", "/a/t"]);
     listed(&format!("{short}:/x"), &[&format!("{short}/t"), "/x/t"]);
+    let wide = "\u{e9}".repeat(libc::PATH_MAX as usize / 2);
+    let narrower = format!("{}e", &wide[2..]);
+    assert_eq!(
+        (wide.len(), narrower.len()),
+        (libc::PATH_MAX as usize, libc::PATH_MAX as usize - 1)
+    );
+    assert!(wide.chars().count() < libc::PATH_MAX as usize);
+    listed(
+        &format!("{wide}:/x:{narrower}"),
+        &["/x/t", &format!("{narrower}/t")],
+    );
     for alone in [long.clone(), format!("{long}:{long}e"), closed] {
         assert_eq!(list("t", &alone), Err(Some(libc::ENAMETOOLONG)));
     }

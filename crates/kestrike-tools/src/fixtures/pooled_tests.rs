@@ -448,6 +448,28 @@ fn pooled_option_and_executable_refusals_match_the_recording() {
     }
 }
 
+/// The pool's lookup keeps the refusal of an overlong `PATH` entry ahead of the last, also where
+/// an earlier entry holds a runnable program, and leaves such an entry out where it is the last.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_pool_lookup_refuses_an_overlong_path_entry_ahead_of_the_last() {
+    let scratch = Scratch::new("pooled-overlong");
+    fs::create_dir(scratch.0.join("one")).unwrap();
+    super::super::tests::script(&scratch.0.join("one/q"), "#!/bin/sh\nexit 0\n");
+    let one = scratch.0.join("one").into_os_string();
+    let long = OsString::from("x".repeat(libc::PATH_MAX as usize));
+    let other = OsString::from("/nonexistent");
+    let ahead = [&one, &long, &other].map(|entry| entry.as_os_str());
+    let refused = executable(OsStr::new("q"), Some(&ahead.join(OsStr::new(":")))).unwrap_err();
+    assert_eq!(
+        refused,
+        "q: the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last"
+    );
+    let last = [&one, &other, &long].map(|entry| entry.as_os_str());
+    let found = executable(OsStr::new("q"), Some(&last.join(OsStr::new(":")))).unwrap();
+    assert_eq!(found, scratch.0.join("one/q"));
+}
+
 #[test]
 fn pooled_writers_replay_the_frozen_rows() {
     let document = corpus(DOCUMENT);
