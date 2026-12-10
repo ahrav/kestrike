@@ -119,11 +119,11 @@ fn the_lower_bound_lies_within_a_relative_1e_7_of_the_exact_bound_at_the_figure_
 #[test]
 fn the_shortest_digits_of_a_value_between_two_equally_close_decimals_end_in_the_even_one() {
     let tie = f64::from_bits(0x3fe7_b210_0000_0000);
-    assert_eq!(shortest(tie), ("7404861450195312".to_owned(), -1));
-    assert_eq!(shortest(0.0001234), ("1234".to_owned(), -4));
-    assert_eq!(shortest(1e16), ("1".to_owned(), 16));
-    assert_eq!(shortest(5e-324), ("5".to_owned(), -324));
-    assert_eq!(shortest(53.0), ("53".to_owned(), 1));
+    assert_eq!(shortest(tie).unwrap(), ("7404861450195312".to_owned(), -1));
+    assert_eq!(shortest(0.0001234).unwrap(), ("1234".to_owned(), -4));
+    assert_eq!(shortest(1e16).unwrap(), ("1".to_owned(), 16));
+    assert_eq!(shortest(5e-324).unwrap(), ("5".to_owned(), -324));
+    assert_eq!(shortest(53.0).unwrap(), ("53".to_owned(), 1));
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn a_proportion_is_written_to_nine_fraction_digits_or_nine_significant_digits_be
     ];
     for (value, rounding, held) in values {
         assert_eq!(
-            written(value, rounding).to_bits(),
+            written(value, rounding).unwrap().to_bits(),
             f64::to_bits(held),
             "{value} {rounding:?}"
         );
@@ -161,10 +161,10 @@ fn a_proportion_is_written_to_nine_fraction_digits_or_nine_significant_digits_be
 
 #[test]
 fn a_nan_is_written_as_itself_and_printed_by_its_name() {
-    assert!(written(f64::NAN, Rounding::Nearest).is_nan());
-    assert!(written(f64::NAN, Rounding::Down).is_nan());
-    assert_eq!(percent(f64::NAN), "NaN%");
-    assert_eq!(floored(f64::NAN), "NaN");
+    assert!(written(f64::NAN, Rounding::Nearest).unwrap().is_nan());
+    assert!(written(f64::NAN, Rounding::Down).unwrap().is_nan());
+    assert_eq!(percent(f64::NAN).unwrap(), "NaN%");
+    assert_eq!(floored(f64::NAN).unwrap(), "NaN");
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn a_confidence_below_1_prints_below_100_percent() {
         (0.99999999999, "99.9999999%"),
     ];
     for (confidence, printed) in values {
-        assert_eq!(percent(confidence), printed);
+        assert_eq!(percent(confidence).unwrap(), printed);
     }
 }
 
@@ -200,7 +200,7 @@ fn a_printed_bound_is_cut_down_to_four_significant_digits() {
         (0.1, "0.1000"),
     ];
     for (bound, printed) in values {
-        assert_eq!(floored(bound), printed, "{bound}");
+        assert_eq!(floored(bound).unwrap(), printed, "{bound}");
     }
 }
 
@@ -212,7 +212,7 @@ fn the_ceiling_of_a_rate_without_a_catch_is_rounded_up_to_one_decimal() {
         (0.99, "4.7"),
         (0.9999999, "16.2"),
     ] {
-        assert_eq!(ceiling(confidence), printed);
+        assert_eq!(ceiling(confidence).unwrap(), printed);
     }
 }
 
@@ -252,7 +252,7 @@ fn the_yardstick_is_the_quotient_python_gives_for_a_product_of_any_size() {
         format!("1{}", "0".repeat(400)),
     );
     let nines = "9".repeat(4300);
-    let rows: [(&str, &str, u64, f64); 26] = [
+    let rows: [(&str, &str, u64, f64); 29] = [
         ("20", "12", 1, 0.05),
         ("20", "12", 2, 0.004166666666666667),
         ("26", "20000", 3, 9.615384615384615e-11),
@@ -272,6 +272,9 @@ fn the_yardstick_is_the_quotient_python_gives_for_a_product_of_any_size() {
         (&ending('9'), "1", 1, 0.0),
         (&ten_400, "1", 1, 0.0),
         (&nines, &nines, 3, 0.0),
+        ("2", &nines, 1, 0.5),
+        (&two(543), &two(545), 2, 0.0),
+        (&two(576), &two(544), 2, 0.0),
         ("3", &two(1020), 2, 2.9667651446762683e-308),
         ("3", &two(1021), 2, 1.4833825723381344e-308),
         ("7", &two(1021), 2, 6.35735388144915e-309),
