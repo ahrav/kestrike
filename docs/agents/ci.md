@@ -2583,6 +2583,20 @@ hook runs them for a push that changes the controller's Rust modules, its
 cases, its fixtures, the held fixture or a file they read, as
 [the pre-push checks](#pre-push-checks) list.
 
+### The cell start scan
+
+The cases under `crates/kestrike-tools/tests/cell_start_scan/` parse each Rust
+source under the measurement cell's test directory
+`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
+process start there that their read of the source's syntax credits neither to
+a live spawn guard of its function nor to the cache crate's spawner written by
+its whole path. The credit is a read of syntax. The cases read
+`crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
+beside the cell's sources. They are cases of the `tools` test executable:
+`cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
+them, and the `workspace` job runs them with every case of the crate once its
+workflow is enabled.
+
 ## Lane admission
 
 Put expensive formal verification, model checking, fuzzing, and long-running
@@ -3060,16 +3074,16 @@ process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
 A tip gets its worktree under `target/pre-push.d` on Linux when its checks include the game-day
-judge, host stop controller, suite tool, links, TLC runner and judge, or cell start scan cases. Every
-check of that tip runs there. The Linux-only rows are skipped on another host.
+judge, host stop controller, suite tool, links, or TLC runner and judge cases. Every check of that
+tip runs there. The Linux-only rows are skipped on another host.
 A tip without a remaining Cargo row keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 runs in the hook. The chaos contract check, the receipt
 replay and the judges' test run in the hook and by hand; no CI job runs
 them. The hook also runs the host stop controller's Rust cases, which the
 `workspace` job runs with every case of the crate, and the Rust cases of the
-game-day judge, the links check, the suite tool, the TLC runner's and
-the TLC judge's library modules and the cell start scan; the `workspace` job runs
+game-day judge, the links check, the suite tool and the TLC runner's and
+the TLC judge's library modules; the `workspace` job runs
 them with every case of the crate once its workflow is enabled, and no CI job
 runs them until then.
 
@@ -3685,8 +3699,7 @@ require:
   and runs nothing;
 - the TLC runner and judge cases, including the `tools` integration cases,
   `cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::`.
-  This row builds into `target/tools` and runs twelfth, directly ahead of the
-  cell start scan's row. The recorded documents under
+  This row builds into `target/tools` and runs last. The recorded documents under
   `crates/kestrike-tools/src/tla_check/` and `crates/kestrike-tools/src/judge_tlc/`
   preserve their source blob identifiers. The cases replay made inputs; the live
   declaration and the lane judge the current models and cases.
@@ -3704,27 +3717,9 @@ require:
   `crates/kestrike-tools/src/tools/verify_receipts*`. These
   files select the row at tips that hold the runner module. A failure includes
   the command and which evidence to check. On other platforms the hook reports
-  that the row runs on Linux;
-- the cell start scan's Rust cases,
-  `cargo test --locked --package kestrike-tools --test tools -- cell_start_scan::`,
-  built into `target/tools` as the host stop controller's row above is. This
-  row runs last. The
-  cases parse each Rust source under the measurement cell's test directory
-  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
-  process start there that their read of the source's syntax credits neither
-  to a live spawn guard of its function nor to the cache crate's spawner
-  written by its whole path, which the cell's own tests do not check. A
-  change at or under the cases'
-  directory `crates/kestrike-tools/tests/cell_start_scan/` runs them at any
-  tip; at a tip that lacks the cases the filter matches no case, and the
-  weakened-test scan reports the removal. A change at or under the cell's
-  directory, or to `crates/kestrike/src/exact_child.rs`, the cache crate's
-  guarded spawner, which the cases read beside the cell's sources, runs them
-  at a tip that holds `crates/kestrike-tools/tests/cell_start_scan/mod.rs`.
-  On a host other than Linux the row prints that the hook runs the cases on
-  Linux alone and runs nothing.
+  that the row runs on Linux.
 
-The six rows that run Rust cases name their inputs by one rule: the row's
+The five rows that run Rust cases name their inputs by one rule: the row's
 own modules and tool root, the directories its cases are written in and the
 support directories those cases take helpers from (`host_stop_support/`,
 `process_support/` and `fis_support/` of `crates/kestrike-tools/tests/` for
@@ -3773,15 +3768,6 @@ A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` checks that
 changes to the runner and judge inputs, their registry, and each declared
 case's base select the row. Add a new input to the row and its selection case.
-The cell start scan's row runs the `tools` test
-executable alone. Its lists hold its cases' directory
-`crates/kestrike-tools/tests/cell_start_scan/` and what those cases read from
-the tree: the cell's directory
-`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and the file
-`crates/kestrike/src/exact_child.rs`. Its cases take `scratch_root` from
-`crates/kestrike-tools/tests/scratch_support.rs` and `fresh` from
-`crates/kestrike-tools/tests/pre_push_checks/push.rs`, neither of which this
-row names, so a writer who changes one of them runs the row's command by hand.
 A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
@@ -4014,8 +4000,8 @@ tip that holds `crates/kestrike-tools/tests/model_links/mod.rs`, the contract
 check only
 at a tip that holds `chaos/ledger.json`, the replay only beside it, and the
 judges' test, the game-day judge's cases, the host stop controller's cases,
-the suite tool's cases, the cases of the TLC runner's and the TLC judge's
-library modules and the cell start scan's cases each only at a tip that holds it; it also
+the suite tool's cases and the cases of the TLC runner's and the TLC judge's
+library modules each only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped. The tool asks whether a tip holds a row's file with
 `git -c core.precomposeUnicode=false ls-tree -z --full-tree TIP -- :(literal)PATH`,
