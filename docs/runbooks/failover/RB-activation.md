@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 17 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
@@ -449,13 +449,14 @@ and approvals.
   compiled into the build with that digest, not the set of the checkout the person reads. The read of a
   release's listed sets and of a build's declared set: `TBD - BLOCKS EXECUTION` (no production command prints a
   release's listed sets or a build's declared set). No code of this repository compares a listed set with an
-  artifact. The gate's start, [RB-wave](RB-wave.md) step 1 and [RB-rollback](RB-rollback.md) step 2 take the
-  listed sets as given: `Release::formats` returns the one set the release lists for a digest, and none where it
-  lists none or two unequal sets, and `Gate::start` refuses `digest` or `incompatible` on those sets alone
-  (`failover/rollout/gate.rs`). [RB-rollback](RB-rollback.md) step 1 compares the earlier artifact's declared
-  set with the set of each digest a fresh host of the zone reports (`rollout::compatible`). The binding of a
-  digest to its set is made by the release pipeline or by the controller that builds the descriptor, and this
-  repository holds neither. So an entry whose version ranges pass the gate's checks can describe a build other
+  artifact. The gate's start takes the listed sets as given: `Release::formats` returns the one set the
+  release lists for a digest, and none where it lists none or two unequal sets, and `Gate::start` refuses
+  `digest` or `incompatible` on those sets alone (`failover/rollout/gate.rs`). [RB-wave](RB-wave.md) step 1
+  and [RB-rollback](RB-rollback.md) steps 1 and 2 require this step's record for each release they check for a
+  send, including the first after activation. [RB-rollback](RB-rollback.md) step 1 compares the earlier
+  artifact's declared set with the set of each digest a fresh host of the zone reports (`rollout::compatible`).
+  The binding of a digest to its set is made by the release pipeline or by the controller that builds the
+  descriptor, and this repository holds neither. So an entry whose version ranges pass the gate's checks can describe a build other
   than the one its digest names, while recovery on a device reads the formats that its own binary holds. The
   record holds for the release id, its target digest and the whole format list, the directory versions, each
   host's reported digest, the deployment revision and the change's code that this step read. The record lists
