@@ -1390,7 +1390,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     );
     assert!(words.contains(&scan), "{scan}");
     let reserve = format!(
-        "and the release, a refused release included; start, fill and check also exit 2, leaving no record, where the entries and the command's reserve ({} for start, {} for fill, {} for check) pass {}, and start's refusal may leave its lifecycle lock file; the owner refuses",
+        "and the release, a refused release included; start, fill and check also exit 2, leaving no record, where the entries and the command's reserve ({} for start, {} for fill, {} for check) pass {}, and each refusal may leave the lifecycle lock file; the owner refuses",
         super::exercise::START_RESERVE,
         super::exercise::FILL_RESERVE,
         super::exercise::CHECK_RESERVE,
@@ -1398,7 +1398,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     );
     assert!(words.contains(&reserve), "{reserve}");
     let unbounded = format!(
-        "may leave its lifecycle lock file; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records, the custody mark, the owner socket, the owner file, its scope record, the release's handoff directory and the soak-store directory of its authority's draw, with a staging name for the tenure record and one for the publishes behind it) pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
+        "may leave the lifecycle lock file; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records, the custody mark, the owner socket, the owner file, its scope record, the release's handoff directory and the soak-store directory of its authority's draw, with a staging name for the tenure record and one for the publishes behind it) pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
         super::exercise::OWNER_RESERVE,
         super::exercise::OWNER_REMAINDER,
         budget = super::exercise::SCAN_ENTRIES
@@ -3999,13 +3999,10 @@ fn a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply() {
 }
 
 /// The entries that the draw and the take of one authority add to a state directory that holds a mappings file
-/// and the owner lock. The start form of the binding file draws from no store, and its reserve keeps the entry.
+/// and the owner lock. The directory stands beside the test executable, where the store admits it.
 fn drawn_names() -> Vec<String> {
     use super::binding::{OwnerLock, Record};
-    if include_str!("binding.rs") == include_str!("binding_start.rs") {
-        return vec![crate::soak::STORE_DIR.to_owned()];
-    }
-    let scratch = Scratch::new();
+    let scratch = super::device_tests::BuildScratch::new();
     let dir = scratch.path();
     Record::sample().write(dir);
     let mut lock = OwnerLock::acquire(dir).unwrap();

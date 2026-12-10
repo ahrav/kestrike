@@ -216,22 +216,32 @@ impl Local {
     }
 
     fn bound_as(&self, bound: Result<Mappings, BindError>) -> Result<Option<Recorded>, Unbound> {
-        match bound.map(|mappings| mappings.nvme) {
-            Ok(Some(nvme)) if self.stated.other_part(&nvme).is_some() => Err(self.misbound(nvme)),
-            Ok(nvme) => Ok(nvme.map(Recorded)),
-            Err(error) => Err(unbound(&error.to_string(), Some(&error))),
+        let wrote = bound.map_err(|error| unbound(&error.to_string(), Some(&error)))?;
+        let other = |nvme: &&NvmeBinding| self.stated.other_part(nvme).is_some();
+        match wrote.nvme.as_ref().filter(other) {
+            Some(nvme) => Err(self.misbound(&wrote, nvme.clone())),
+            None => Ok(wrote.nvme.map(Recorded)),
         }
     }
 
     /// On a parts mismatch, `misbound` attempts release using the identity recorded in `nvme`.
-    fn misbound(&self, nvme: NvmeBinding) -> Unbound {
+    fn misbound(&self, wrote: &Mappings, nvme: NvmeBinding) -> Unbound {
         let own = Self {
             binder: self.binder.clone(),
             stated: Stated::recorded(&nvme),
         };
-        let wrote = Recorded(nvme);
+        let record = Recorded(nvme);
+        let released = OwnerLock::acquire(self.state_dir())
+            .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))
+            .and_then(|lock| match lock.0.mappings() {
+                Ok(standing) if standing == *wrote => {
+                    own.released_under(lock, record.serial(), Some(&record))
+                }
+                Ok(_) => Err("release: the mappings file: mappings-replaced".to_owned()),
+                Err(_) => Err("release: the mappings file: mappings".to_owned()),
+            });
         let why = "the bound record is not of the stated parts";
-        match own.released(wrote.serial(), Some(&wrote)) {
+        match released {
             Ok(_) => unbound(&format!("{why}: its release handed the device back"), None),
             Err(kept) => unbound(&format!("{why}; {kept}"), None),
         }

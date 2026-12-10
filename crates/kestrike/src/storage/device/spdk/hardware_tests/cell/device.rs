@@ -1,7 +1,6 @@
 //! The SPDK rig of the cell commands: each driver start and stop step returns its refusal as a value.
 
 use std::collections::VecDeque;
-use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -61,9 +60,8 @@ pub(crate) fn io_shape(
     })
 }
 
-fn noted(step: &str, detail: &dyn std::fmt::Debug) {
-    let mut err = std::io::stderr().lock();
-    let _ = writeln!(err, "measure: {step}: {detail:?}").and_then(|()| err.flush());
+pub(crate) fn noted(step: &str, detail: &dyn std::fmt::Debug) {
+    super::said::said(format_args!("measure: {step}: {detail:?}"));
 }
 
 pub(crate) fn reported(started: &mut Vec<crate::native::DmaReport>) {

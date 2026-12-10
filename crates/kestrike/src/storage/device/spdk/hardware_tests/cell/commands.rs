@@ -29,6 +29,7 @@ use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, ope
 use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::{Case, Event, Opening, Peer};
+use super::said::Deferred;
 use super::state;
 use super::tools::{Clock, children_awaited, limits_as_errors, sha256_of};
 use super::units::{
@@ -69,50 +70,7 @@ fn failed(why: &str) -> i32 {
 /// `told` lets its caller continue after a write or flush error of the error stream. Each diagnostic between an
 /// unproven driver stop and the owner's hold goes through `told`, so the owner reaches the hold.
 fn told(line: std::fmt::Arguments<'_>) {
-    let queued = QUEUED.with_borrow_mut(|queued| {
-        let lines = queued.as_mut()?;
-        lines.push(line.to_string());
-        Some(())
-    });
-    if queued.is_none() {
-        written(&line);
-    }
-}
-
-fn written(line: &dyn std::fmt::Display) {
-    let mut err = std::io::stderr().lock();
-    let _ = writeln!(err, "cell: {line}").and_then(|()| err.flush());
-}
-
-thread_local! {
-    static QUEUED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// While a `Deferred` scope is open on a thread, `told` queues each diagnostic of that thread. Nested `Deferred`
-/// scopes share the outer scope's queue. The outer scope writes the queued lines in order on drop.
-pub(crate) struct Deferred(bool);
-
-impl Deferred {
-    pub(crate) fn begin() -> Self {
-        QUEUED.with_borrow_mut(|queued| match queued {
-            Some(_) => Self(false),
-            None => {
-                *queued = Some(Vec::new());
-                Self(true)
-            }
-        })
-    }
-}
-
-impl Drop for Deferred {
-    fn drop(&mut self) {
-        if !self.0 {
-            return;
-        }
-        for line in QUEUED.take().unwrap_or_default() {
-            written(&line);
-        }
-    }
+    super::said::said(format_args!("cell: {line}"));
 }
 
 /// The deadline of one wait: `limit_s` seconds after the clock's reading at the call, so each wait has its own window.
@@ -711,6 +669,7 @@ pub(crate) fn yielded(
             Ok((_, Stopped::Clean)) => {}
         }
         if kept != marked {
+            super::said::flushed();
             hold(dir);
         }
         std::mem::forget(lock);
@@ -1269,7 +1228,7 @@ fn tenure(
     reported(&mut rig.started);
     let waiting = Deferred::begin();
     let noted = announced(base, ordinal, &record, workload_sha256);
-    let mut waiting = noted.is_err().then_some(waiting);
+    let waiting = noted.is_err().then_some(waiting);
     let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
         serve(
             rig,
@@ -1293,7 +1252,6 @@ fn tenure(
     let stopped = match idle {
         false => {
             std::mem::forget((env, arena));
-            drop(waiting.take());
             Stopped::Unproven("a driver's stop is unproven".to_owned())
         }
         true => match finish(env, arena) {
@@ -1889,12 +1847,20 @@ pub(crate) fn submitted(
 }
 
 fn stop_command(var: Var<'_>) -> i32 {
-    stop_of(var, &ebs_stop)
+    stop_of(var, &|binder, _| ebs_stop(var, binder))
 }
 
-pub(crate) fn ebs_stop(binder: Binder, word: Option<&str>) -> Result<Box<dyn Owner>, String> {
+pub(crate) fn ebs_stop(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     super::binding::kind_held(binder.state_dir())?;
-    ebs(binder, word)
+    let base = Reader(var).base()?;
+    let recorded = super::binding::recorded_serial(binder.state_dir());
+    let held = identity_serial(&base.state, &base);
+    match (recorded, held) {
+        (Ok(Some(recorded)), Ok(held)) if recorded != held => {
+            Err("the mappings file records another device than the state directory's".to_owned())
+        }
+        _ => Ok(Box::new(binder)),
+    }
 }
 
 pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
@@ -2286,8 +2252,7 @@ pub(crate) fn filled<C: Call>(
     let dir = exercise.base.state.as_path();
     let filled = connect(exercise, &pattern, &opening).map_err(|error| (1, error));
     let filled = filled.and_then(|mut call| {
-        let admitted =
-            roomed(&exercise.base, "fill", FILL_RESERVE).map_err(|reason| (2, reason))?;
+        let admitted = roomed(&exercise.base, "fill", FILL_RESERVE)?;
         let written = (blank_book(dir, &exercise.header())).and_then(|book| {
             let (record, standing) = patterned(exercise, &workload)?;
             if !standing {
@@ -2313,13 +2278,19 @@ pub(crate) fn filled<C: Call>(
 
 /// `roomed` takes the state directory's lifecycle lock without waiting and counts `reserve` under it. The caller
 /// holds the returned lock until it finishes adding the reserved entries.
-pub(crate) fn roomed(base: &Base, command: &str, reserve: usize) -> Result<std::fs::File, String> {
+pub(crate) fn roomed(
+    base: &Base,
+    command: &str,
+    reserve: usize,
+) -> Result<std::fs::File, (i32, String)> {
     let cycle = lifecycle(&base.state).map_err(|error| match error.kind() {
-        std::io::ErrorKind::WouldBlock => BUSY.to_owned(),
-        kind => format!("{LIFECYCLE}: {kind:?}"),
+        std::io::ErrorKind::WouldBlock => (2, BUSY.to_owned()),
+        kind => (1, format!("{LIFECYCLE}: {kind:?}")),
     })?;
-    reserved(&base.state, command, reserve)?;
-    Ok(cycle)
+    match reserved(&base.state, command, reserve) {
+        Ok(()) => Ok(cycle),
+        Err(reason) => Err((2, reason)),
+    }
 }
 
 type Rows = std::io::BufReader<std::fs::File>;
@@ -2430,9 +2401,10 @@ fn ledgered(
     pattern: &Pattern,
     opening: &Opening,
     peered: Option<Peer<'_>>,
-) -> Result<(Ledger, Book, Option<String>), String> {
+) -> Result<(Ledger, Book, Option<String>), (i32, String)> {
     let (dir, header) = (exercise.base.state.as_path(), exercise.header());
-    let held = Book::open(dir, &header)?;
+    let refused = |reason: String| (2, reason);
+    let held = Book::open(dir, &header).map_err(refused)?;
     let empty = Ledger {
         header: header.clone(),
         lines: Vec::new(),
@@ -2443,13 +2415,18 @@ fn ledgered(
     let strayed = match historied(pattern, lines, opening, exercise.event, peered) {
         Ok(()) => None,
         Err(why) => {
-            historied(pattern, &empty, opening, exercise.event, peered)?;
+            historied(pattern, &empty, opening, exercise.event, peered).map_err(refused)?;
             Some(why)
         }
     };
     let (ledger, book) = match held {
         Some(held) => held,
-        None => (empty, Book::create(dir, &header)?),
+        None => {
+            let admitted = roomed(&exercise.base, "check", CHECK_RESERVE)?;
+            let created = Book::create(dir, &header).map_err(refused);
+            drop(admitted);
+            (empty, created?)
+        }
     };
     Ok((ledger, book, strayed))
 }
@@ -2497,15 +2474,10 @@ pub(crate) fn checked<C: Call>(
         (Opened::Refused, Ok(Some((_, false)))) | (_, Ok(None)) => {}
     }
     let peered = peer.as_ref().map(beside);
-    let admitted = match roomed(base, "check", CHECK_RESERVE) {
-        Ok(admitted) => admitted,
-        Err(reason) => return usage(&reason),
-    };
-    let ledgered = ledgered(exercise, &pattern, &opening, peered);
-    drop(admitted);
-    let (ledger, mut book, strayed) = match ledgered {
+    let (ledger, mut book, strayed) = match ledgered(exercise, &pattern, &opening, peered) {
         Ok(read) => read,
-        Err(reason) => return usage(&reason),
+        Err((2, reason)) => return usage(&reason),
+        Err((_, reason)) => return failed(&reason),
     };
     if let Some(why) = strayed {
         return failed(&why);

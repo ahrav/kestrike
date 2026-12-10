@@ -128,3 +128,49 @@ fn the_source_scan_ends_at_a_fifo_or_a_link_named_like_a_source_and_opens_neithe
     assert_eq!(found, [("kept.rs".to_owned(), "fn a(){}".to_owned())]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// An entry replaced between the scan's read of its type and the scan's open of it ends the scan with the entry's
+/// name: a FIFO at a source's name is opened without a wait for a writer and refused, and a link at a source's or
+/// a directory's name is refused by the device and inode of what the scan then reaches.
+#[test]
+fn the_source_scan_ends_at_an_entry_replaced_behind_the_read_of_its_type() {
+    use crate::oracle::guard_tests::TYPED;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "source-swaps", 0o700);
+    let aside = crate::scratch::own_dir(&std::env::temp_dir(), "source-swaps-aside", 0o700);
+    std::fs::write(aside.join("other.rs"), "fn b(){}").unwrap();
+    let scan = |why: &str| {
+        let scanned = std::panic::catch_unwind(|| sources_within(&dir, &dir, 64, &mut Vec::new()));
+        assert!(TYPED.take().is_none(), "{why}: the entry was replaced");
+        let message = scanned.unwrap_err();
+        assert_eq!(message.downcast_ref::<String>().unwrap(), why);
+    };
+    let source = dir.join("kept.rs");
+    std::fs::write(&source, "fn a(){}").unwrap();
+    TYPED.set(Some(Box::new(|path: &Path| {
+        std::fs::remove_file(path).unwrap();
+        let fifo = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    })));
+    scan("kept.rs: no regular file");
+    std::fs::remove_file(&source).unwrap();
+    std::fs::write(&source, "fn a(){}").unwrap();
+    let other = aside.join("other.rs");
+    TYPED.set(Some(Box::new(move |path: &Path| {
+        std::fs::remove_file(path).unwrap();
+        std::os::unix::fs::symlink(&other, path).unwrap();
+    })));
+    scan("kept.rs: replaced behind its type");
+    std::fs::remove_file(&source).unwrap();
+    std::fs::create_dir(dir.join("inner")).unwrap();
+    let target = aside.clone();
+    TYPED.set(Some(Box::new(move |path: &Path| {
+        std::fs::remove_dir(path).unwrap();
+        std::os::unix::fs::symlink(&target, path).unwrap();
+    })));
+    scan("inner: replaced behind its type");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&aside).unwrap();
+}

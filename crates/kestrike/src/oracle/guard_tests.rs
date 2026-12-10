@@ -473,6 +473,10 @@ pub(crate) fn sources_within(
     found: &mut Vec<(String, String)>,
 ) {
     use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let same = |seen: &fs::Metadata, entered: &fs::Metadata| {
+        (seen.dev(), seen.ino()) == (entered.dev(), entered.ino())
+    };
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path
@@ -480,25 +484,54 @@ pub(crate) fn sources_within(
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        let kind = fs::symlink_metadata(&path).unwrap().file_type();
+        let seen = fs::symlink_metadata(&path).unwrap();
+        let kind = seen.file_type();
         assert!(!kind.is_symlink(), "{name}: a symbolic link");
-        if kind.is_dir() {
-            sources_within(root, &path, limit, found);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            assert!(kind.is_file(), "{name}: no regular file");
-            let file = fs::File::open(&path).unwrap();
-            let meta = file.metadata().unwrap();
-            assert!(meta.is_file(), "{name}: no regular file");
-            let len = meta.len();
-            assert!(len <= limit, "{name}: {len} bytes, above {limit}");
-            let mut text = String::new();
-            let read = file.take(limit.saturating_add(1)).read_to_string(&mut text);
-            let len = read.unwrap() as u64;
-            assert!(len <= limit, "{name}: {len} bytes, above {limit}");
-            found.push((name, text));
+        let source = path.extension().is_some_and(|ext| ext == "rs");
+        if !kind.is_dir() && !source {
+            continue;
         }
+        if let Some(between) = TYPED.take() {
+            between(&path);
+        }
+        if kind.is_dir() {
+            let entered = fs::metadata(&path).unwrap();
+            assert!(same(&seen, &entered), "{name}: replaced behind its type");
+            sources_within(root, &path, limit, found);
+            continue;
+        }
+        assert!(kind.is_file(), "{name}: no regular file");
+        let mut opened = fs::OpenOptions::new();
+        let file = opened
+            .read(true)
+            .custom_flags(NONBLOCK)
+            .open(&path)
+            .unwrap();
+        let meta = file.metadata().unwrap();
+        assert!(meta.is_file(), "{name}: no regular file");
+        assert!(same(&seen, &meta), "{name}: replaced behind its type");
+        let len = meta.len();
+        assert!(len <= limit, "{name}: {len} bytes, above {limit}");
+        let mut text = String::with_capacity(usize::try_from(len).unwrap());
+        let read = file.take(limit.saturating_add(1)).read_to_string(&mut text);
+        let len = read.unwrap() as u64;
+        assert!(len <= limit, "{name}: {len} bytes, above {limit}");
+        found.push((name, text));
     }
 }
+
+/// Linux's `O_NONBLOCK`, so an open of a FIFO that took a source's name returns at once. The oracle's import guard
+/// holds this file to the standard library, which names no open flag.
+const NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0 };
+
+thread_local! {
+    /// `sources_within` takes and runs this callback with an entry's path between its read of the entry's type
+    /// and its open of the entry.
+    pub(crate) static TYPED: std::cell::RefCell<Option<Between>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+type Between = Box<dyn FnOnce(&Path)>;
 
 /// Every `.rs` file under each `crates/*/src` directory as its path relative to the workspace root and its text, in
 /// path order. The first call of a test process reads the files, and every call returns that one read.
@@ -516,7 +549,7 @@ pub(crate) fn workspace() -> &'static [(String, String)] {
         let mut found = Vec::new();
         for entry in fs::read_dir(root.join("crates")).unwrap() {
             let src = entry.unwrap().path().join("src");
-            if src.is_dir() {
+            if fs::symlink_metadata(&src).is_ok_and(|entry| entry.is_dir()) {
                 sources(&root, &src, &mut found);
             }
         }

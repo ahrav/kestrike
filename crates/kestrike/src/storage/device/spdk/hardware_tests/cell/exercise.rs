@@ -50,7 +50,7 @@ Required variables:
                              and the release, a refused release included; start, fill and check also
                              exit 2, leaving no record, where
                              the entries and the command's reserve (64 for start, 8 for fill, 8 for
-                             check) pass 16384, and start's refusal may leave its lifecycle lock
+                             check) pass 16384, and each refusal may leave the lifecycle lock
                              file; the owner refuses its entry with the code history
                              where the entries and its reserve of 13 (the tenure, took, open, ready
                              and end records, the custody mark, the owner socket, the owner file,
@@ -108,9 +108,12 @@ ahead of its serve stretch and its refill. No command here zeroes: such a file s
 refused the same way, until the operator empties the state directory.
 start exits 0 for a warm or cold open it reports successfully, 1 for a refused open or a unit that ended
 with no open record, 2 if a unit of the cycle is still active or the state directory's lifecycle lock is held.
-fill and check take that lock without waiting, count their reserve again under it and hold it through the
-writes that add the ledger and the pattern record; each exits 2 with neither written while a start, a stop,
-a fill or a check holds the lock, and where the entries and its reserve then pass 16384.
+fill takes that lock without waiting behind its connect, counts its reserve again under it and holds it through
+the writes that add the ledger and the pattern record. check takes it the same way around its creation of a
+ledger where none stands, and a check over a standing ledger takes no lock. Each exits 2, with no ledger and no
+pattern record added, while a start, a stop, a fill or a check holds the lock and where the entries and its
+reserve then pass 16384, and exits 1 where the lock file cannot be opened or locked for another reason. Ahead
+of that refusal fill may have repaired a torn tail of a standing ledger, and each may have created the lock file.
 start exits 1 if writing or flushing its OPEN line fails. start exits 1 too where the units' listing,
 the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
@@ -147,8 +150,8 @@ tenure, took and ready records, each tenure record, the open record of each read
 start, open and end records. Over a state directory of another
 identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
 end failed, and 2 where it ended none and no custody mark holds it at 1.
-Over a mappings file that reads whole and records a device of another kind than ebs, stop exits 2 and ends
-no unit.
+Over a mappings file that reads whole and records a device of another kind than ebs, or an ebs volume of
+another serial than the identity record's, stop exits 2 and ends no unit, a standing custody mark included.
 While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and
 retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and
 releases nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
