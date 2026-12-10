@@ -411,7 +411,8 @@ and approvals.
 - **Effect:** READ-ONLY
 - **Precondition:** the release the change would roll out. The step applies to every change this runbook applies
   to but one that enters at step 12, and it is a prerequisite of every change that would open a production gate
-  for a target that reads or writes sealed roots.
+  for a target that reads or writes sealed roots. The separate per-release entry in this step's Action applies
+  on an open gate even when there is no activation change or the change enters at step 12.
 - **Target proof:** the release descriptor (`Release` in `failover/rollout/gate.rs`): its id, its target digest
   and its format list, one format set for each digest it lists; the version of each zone's `{directory_file}` and
   each host it lists short of `retired`; for each such host, the deployment's record, at the revision the change
@@ -428,14 +429,17 @@ and approvals.
   over all 21 families (`Family::COUNT` in `failover/rollout/formats.rs`) and any family either set names beyond
   them, that the listed set equals `FormatSet::current` of the artifact with that digest, in its read range and
   its write range; and confirm that the list holds an entry for the target and for each digest a zone host may
-  still report. A digest a host may still report is the one its report carries and that of each build its
+  still report. Record all the listed set-to-artifact comparison results with the release id, target digest
+  and whole format list in the **format comparison record**, before checking compatibility between builds.
+  This record establishes which listed sets match their artifacts. A failed compatibility check still blocks
+  activation. A digest a host may still report is the one its report carries and that of each build its
   deployment can start there. Confirm in the change that each process that seals a host's report takes its
   identity from `BuildIdentity::running` in that same process at each of its starts, the first, after a restart
   and after a replacement of its executable. A host's reference build is the build its report carries when the
   gate accepts a `Start` or a `Rollback` of the release, or, on a host whose deployment record shows that no
   build that seals a host report has run there, the build its deployment starts there to seal its first report.
   For each digest a zone host may still report, whatever the host's report shows, fresh, stale or none yet,
-  confirm, before this step's record is made, that the build with that digest and the release's target each read
+  confirm, before this step's deployment evidence is complete, that the build with that digest and the release's target each read
   every version the other writes, in every family (`rollout::compatible` on their declared sets); on a host whose
   deployment record shows that no build that seals a host report has run there, the digest of the build its
   deployment starts there to seal its first report is one of them.
@@ -451,9 +455,9 @@ and approvals.
   release's listed sets or a build's declared set). No code of this repository compares a listed set with an
   artifact. The gate's start takes the listed sets as given: `Release::formats` returns the one set the
   release lists for a digest, and none where it lists none or two unequal sets, and `Gate::start` refuses
-  `digest` or `incompatible` on those sets alone (`failover/rollout/gate.rs`). [RB-wave](RB-wave.md) step 1
-  and [RB-rollback](RB-rollback.md) steps 1 and 2 require this step's record for each release they check for a
-  send, including the first after activation. [RB-rollback](RB-rollback.md) step 1 compares the earlier
+  `digest` or `incompatible` on those sets alone (`failover/rollout/gate.rs`). [RB-wave](RB-wave.md) and
+  [RB-rollback](RB-rollback.md) each require the format comparison record in steps 1 and 2 for every release
+  they check for a send, including the first after activation. [RB-rollback](RB-rollback.md) step 1 compares the earlier
   artifact's declared set with the set of each digest a fresh host of the zone reports (`rollout::compatible`).
   The binding of a digest to its set is made by the release pipeline or by the controller that builds the
   descriptor, and this repository holds neither. So an entry whose version ranges pass the gate's checks can describe a build other
@@ -480,6 +484,21 @@ and approvals.
   authorization names the target digest alone,
   `Authorization` in `failover/rollout/gate.rs`, and a gate binds a release id to its whole descriptor only while
   that release is installed). A release whose every entry matches lifts no other step's block.
+
+  **Per-release entry on an open gate:** before a send, `{oncall}` takes this step's Target proof, Action and
+  Evidence for an unrecorded planned, replacement or rollback release, including one re-identified after an
+  authorization refusal. `{approver}` checks the evidence. If no activation change is proposed, read the
+  deployed code that builds the report identity. A new release id, target digest or whole format list needs
+  its own format comparison record. Reuse an entry's artifact comparison only when both the digest and listed
+  set are unchanged. When the deployment revision, listed hosts, reported digests or process builds change,
+  repeat the deployment and compatibility checks before the send. If a rollout relies on a planned rollback,
+  prepare that rollback's format comparison record before starting the rollout. Confirm the actual outgoing
+  descriptor and current deployment at each send. The descriptor, format
+  comparison record and current deployment evidence reads are `TBD - BLOCKS EXECUTION`. This read-only entry
+  grants no activation approval. A change subject to activation still needs the applicable steps and step
+  13's signature. The first isolated GD-13 submission takes the format comparison record and current
+  deployment evidence even though its between-build compatibility check fails by design; the rehearsal
+  governs that send and its refusal. The compatibility failure still blocks production activation.
 - **Expected invariant:** the release lists one format set for the target and for each digest a zone host may
   still report, in one entry or in several entries with equal sets, every listed set equals the declared set of
   the artifact with its digest in every family, every process of a host that reads or writes a format family

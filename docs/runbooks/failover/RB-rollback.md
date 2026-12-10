@@ -5,18 +5,18 @@
 | Owner | `{runbook_owner}` |
 | Revision | 26 |
 | Status | DRAFT |
-| Outcome | A compatible earlier artifact is deployed by a forward wave; or step 1 cannot verify the release against its format comparison record or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or step 2 cannot verify the release against its format comparison record, cannot read a list or meets a stop on a list, and the procedure ends there with that send not made and any wave an earlier send of the rollback installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
+| Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave an earlier send of the rollback installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
-| Entry conditions | A release targeting the retained earlier artifact, with a matching RB-activation step 11 record showing every listed set matched its artifact; a halted or finished wave, or an operator's decision to return; after an emergency stop, a proof for each action it abandoned ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
+| Entry conditions | A release targeting the retained earlier artifact, with a matching format comparison record from RB-activation step 11 showing every listed set matched its artifact; a halted or finished wave, or an operator's decision to return; after an emergency stop, a proof for each action it abandoned ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
 | Global abort | The gate refuses the rollback (its decision reads `Refused` with `digest` or `incompatible`): the procedure ends. A step would restart hosts outside the gate, restart the fleet cold or rewind a counter. |
-| Required access | As [RB-wave](RB-wave.md). The command that prints a build's declared format set, which step 1 compares, and its access: `TBD - BLOCKS EXECUTION`. The record that holds the list of the builds whose reconciler has run against `{store_table}`, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. The record that holds the list of the builds that have attached a device of the zone, which step 1 reads beside it, and its access: `TBD - BLOCKS EXECUTION`. The read of the RB-activation step 11 record and its access: `TBD - BLOCKS EXECUTION`. |
+| Required access | As [RB-wave](RB-wave.md). The command that prints a build's declared format set, which step 1 compares, and its access: `TBD - BLOCKS EXECUTION`. The record that holds the list of the builds whose reconciler has run against `{store_table}`, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. The record that holds the list of the builds that have attached a device of the zone, which step 1 reads beside it, and its access: `TBD - BLOCKS EXECUTION`. The format comparison record and the current deployment evidence from RB-activation step 11, and their access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` requests; `{approver}` approves. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (an abandon by RB-wave step 7, which step 2's `busy` deviation and step 3 reach); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for step 2 and for a resume in step 3 (RB-wave step 6) |
 | Execution ownership | `{oncall}` executes through the controller; `{approver}` observes. |
-| Verification | `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), with every host of the wave reporting the earlier artifact's digest (a host of the color that owns no shard takes no restart and reads done whatever build it reports, `Gate::color_done`: read its digest apart, and one that still reports the newer artifact is not rolled back; its move is the controller's act outside the gate, as [RB-wave](RB-wave.md) states); or step 1's evidence shows why the release's format comparison record did not pass the check, or that one of its two lists could not be read, and no rollback command was sent; or step 1's recorded list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the volume read range the earlier artifact's set declares, and no rollback command was sent; or step 1's recorded list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the recovery block read range the earlier artifact's set declares, and no rollback command was sent; or step 1's recorded comparison shows a family that fails in a direction, and no rollback command was sent; or step 2's evidence shows which check stopped the send, that send was not made, and the record names the stop of any wave an earlier send had installed with each host that wave had restarted; or the rollback command's decision reads `Refused` with `digest` or `incompatible` and no host restarted toward the earlier artifact (a wave in flight before the command keeps admitting its own restarts). The command's decision is not in the published `gate`; the surface that prints it: `TBD - BLOCKS EXECUTION`. |
+| Verification | `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), with every host of the wave reporting the earlier artifact's digest (a host of the color that owns no shard takes no restart and reads done whatever build it reports, `Gate::color_done`: read its digest apart, and one that still reports the newer artifact is not rolled back; its move is the controller's act outside the gate, as [RB-wave](RB-wave.md) states); or the procedure ended in step 1 before any send and its evidence shows why the format comparison record did not pass the check, which fresh reported digest lacked a verified set, or that one of its two lists could not be read, with the current artifact in place and no rollback command sent; or step 1's recorded list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the volume read range the earlier artifact's set declares, and no rollback command was sent; or step 1's recorded list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the recovery block read range the earlier artifact's set declares, and no rollback command was sent; or step 1's recorded comparison shows a family that fails in a direction, and no rollback command was sent; or for a pending send stopped by step 2 or on its return to step 1, step 2's evidence shows which check stopped the send, that send was not made, and that evidence names the stop of any wave an earlier send had installed with each host that wave had restarted; or the rollback command's decision reads `Refused` with `digest` or `incompatible` and no host restarted toward the earlier artifact (a wave in flight before the command keeps admitting its own restarts). The step 1 endings above apply only before any rollback send and keep the current artifact in place. The command's decision is not in the published `gate`; the surface that prints it: `TBD - BLOCKS EXECUTION`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned rollback; `wave-halted` through the deploy guide `RB-route-deploy`. |
-| Evidence | The artifact digests, both format sets, the RB-activation step 11 record or why it did not pass the check, step 1's list of the builds that ran against `{store_table}` and its list of the builds that attached a device of the zone, with the format set of each, each read of those two lists that step 2 or step 3 made ahead of a send or of a host's move outside the gate, the gate's documents, in `{evidence_store}`. |
+| Evidence | The artifact digests, both format sets, the format comparison record or why it did not pass the check, step 1's list of the builds that ran against `{store_table}` and its list of the builds that attached a device of the zone, with the format set of each, each read of those two lists that step 2 or step 3 made ahead of a send or of a host's move outside the gate, the gate's documents, in `{evidence_store}`. |
 
 ## What the code does
 
@@ -100,14 +100,15 @@ generations only rise across it.
 ### Step 1: Compare the format sets
 
 - **Effect:** READ-ONLY
-- **Precondition:** the rollback release and the record from [RB-activation](RB-activation.md) step 11 for
-  this release id, target digest and whole format list; the digests the zone's hosts report; the list of the
+- **Precondition:** the rollback release and the format comparison record from
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+  for this release id, target digest and whole format list; the digests the zone's hosts report; the list of the
   builds whose reconciler has run against `{store_table}`, each with its declared format set; and the list of
   the builds that have attached a device of the zone, each with its declared format set. The record that holds
   either list: `TBD - BLOCKS EXECUTION` (no production command prints a build's format set, and the gate keeps
   no record of the builds that ran).
 - **Target proof:** the artifact digest and the zone and color.
-- **Action:** first read the RB-activation step 11 record and the release descriptor: `TBD - BLOCKS EXECUTION`.
+- **Action:** first read the format comparison record and the release descriptor: `TBD - BLOCKS EXECUTION`.
   If either read is incomplete or unavailable, if the record does not match the release id, target digest and
   whole format list entry by entry, or if the record does not show that every listed set matched its artifact
   in every format family, stop with the current artifact in place and send no `Rollback`.
@@ -121,15 +122,19 @@ generations only rise across it.
   second list declares writes of recovery block version `0x8005` and `0x8005` lies outside the recovery block read
   range the earlier artifact's set declares, as it does for a set that reads `0x8004` alone, a device the zone
   retains may hold a `0x8005` root that build wrote, which the artifact does not decode: the procedure ends here
-  the same way. Otherwise
-  compare the earlier artifact's set with the set of every digest a fresh host of the zone reports,
+  the same way. Otherwise, check that the format comparison record holds a verified set for every digest a
+  fresh host of the zone reports. If a digest has no verified set, record the digest, stop with the current
+  artifact in place, send no `Rollback` and move no host outside the gate. Apply this stop also when a late
+  report is checked in this step's Deviation. A missing set is a failed proof, so the GD-13 exception for a
+  demonstrated incompatibility does not apply. Then compare the earlier artifact's set with the set of every
+  digest a fresh host of the zone reports,
   in both directions and family by family: the earlier artifact reads every version each present build writes,
   and each present build reads every version the earlier artifact writes (`rollout::compatible`; `Family` in
   `failover/rollout/formats.rs`: shard record, volume record, coverage page, census, receipt, host record,
   activation, record header, recovery block, watermark, assignment, frame, clock contract, mappings, link, report,
   status, request, heartbeat, probe, attachment era). The comparison tool: `TBD - BLOCKS EXECUTION` (no production
   command prints a build's format set). This step uses the earlier artifact's declared set and the reported
-  digests' sets from the RB-activation step 11 record, which compared each listed set with its artifact. The
+  digests' sets from the format comparison record, which shows the comparison of each listed set with its artifact. The
   gate compares the listed sets with each other and reads no artifact. Where this step is entered on a return
   from step 2 with a wave of this rollback installed, each end it gives is taken by step 2's end, which stops
   that wave first.
@@ -148,11 +153,12 @@ generations only rise across it.
   finished wave with no unreleased action (`Gate::latch`), so a later report of a build whose format set the
   release lacks, or of one that fails `rollout::compatible`, halts nothing. The gate restarts no host there and
   has compared nothing for the host with no fresh report: wait for that host's fresh report and compare its set by
-  this step before the controller moves a host of the color outside the gate, and move it only behind step 3's
-  read of both lists under the hold. A family fails in either direction: the procedure ends here with the current
+  this step before the controller moves a host of the color outside the gate. Stop without moving the host if
+  the format comparison record lacks a verified set for that fresh digest. Move it only behind step 3's read
+  of both lists under the hold. A family fails in either direction: the procedure ends here with the current
   artifact in place. The gate refuses that artifact `incompatible` where the tick that takes the command reads,
   from a fresh report, a digest whose entry in the release fails the comparison against the target's entry: its
-  refusal follows the release's entries. The RB-activation step 11 record shows that those entries equal the
+  refusal follows the release's entries. The format comparison record shows that those entries equal the
   sets the builds declare. A wave in flight goes on past that end: stop it by
   [RB-emergency-stop](RB-emergency-stop.md) where it must not go on.
   The one exception is [the rehearsal](#rehearsal-game-day-gd-13), which goes on to step 2 to observe that
@@ -180,25 +186,26 @@ generations only rise across it.
 - **Rollback or roll-forward:** roll forward to a newer compatible artifact instead.
 - **Evidence:** the two lists of the precondition with each build's declared format set, the comparison where the
   step made it, each shard row that read `Replacing` at `Issued`, and each `nvme` or `hdd` device the deviation
-  records. Keep the RB-activation step 11 record with the release id, target digest and whole format list,
-  or record why it did not pass the check.
+  records. Keep the format comparison record with the release id, target digest and whole format list,
+  or record why it did not pass the check. If a fresh digest has no verified set, keep that digest.
 
 ### Step 2: Submit the rollback
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
-- **Precondition:** step 1, and the action's read of its two lists ahead of each send; `{approver}` agrees; the
+- **Precondition:** step 1 and the Action's pre-send checks of the format comparison record, current deployment and two
+  history lists for each send; `{approver}` agrees; the
   controller's authorization for this release; every unreleased
   restart of another release and every unreleased handoff reads verified or was abandoned
   ([RB-wave](RB-wave.md) step 7), since the gate refuses the rollback `busy` while one stands. A restart of this
   release may stand. A `Rollback` of another release id behind an abandoned canary ([RB-wave](RB-wave.md) step 7)
   is governed by this precondition alone, also where the installed wave reads `Held` with `authorization` or is
   halted: it goes out under a current authorization for its own release, behind that step's proof that the canary
-  is abandoned and behind the action's read of both lists for its own target, and no renewal of the abandoned
+  is abandoned and behind the Action's pre-send checks for its own release, and no renewal of the abandoned
   release is sent, since such a renewal admits nothing behind its abandoned canary.
 - **Target proof:** the release names the earlier artifact's digest as its target and holds one format set for it
-  and one for every digest a fresh host of the zone reports (step 1's list), and RB-activation step 11's record
-  names this release id, target digest and format list and shows that every listed set matched its artifact in
-  every format family. The release id is bound to no other target or descriptor: the gate holds no restart of
+  and one for every digest a fresh host of the zone reports (step 1's list), and the format comparison record
+  from RB-activation step 11 names this release id, target digest and format list and shows that every listed
+  set matched its artifact in every format family. The release id is bound to no other target or descriptor: the gate holds no restart of
   that id toward another digest, and the installed release carries that id only where it equals this release
   in every field (`Gate::start`); a release that changed in a
   field, its target, configuration, policy, color order or format list, takes a new release id. A new release id
@@ -215,18 +222,18 @@ generations only rise across it.
   newest `observed_us` proves nothing: the proof needs it ahead of that `observed_us` by every tick the command
   can wait and one tick period more. A shorter margin can read `Refused` with `authorization`, which the deviation
   below corrects.
-- **Action:** before each send of the rollback, the first included, read step 1's two lists again and apply its
-  stops here, ahead of any return to step 1. Before reading the lists, apply step 1's stop on the RB-activation
-  step 11 record to the release this send carries. Where a list cannot be read or a stop holds, do not send: the
-  procedure ends here with that send not made, and the read and the stop it met are recorded. Where an earlier
+- **Action:** before any send, apply step 1's format comparison record check to the release this send carries.
+  Confirm that the current deployment revision, listed hosts, reported digests and process builds match the
+  deployment evidence of RB-activation step 11: `TBD - BLOCKS EXECUTION`. If either check fails or cannot be
+  completed, take the end below. Then, before each send of the rollback, the first included, read step 1's two
+  lists again and apply its stops on those lists here, ahead of any return to step 1. If a pre-send check
+  fails, withhold the pending send and take this end: record the check and why it failed. Where an earlier
   send of this rollback was accepted, the wave it installed goes on past that end: stop it by
   [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the earlier artifact. Only
-  where both lists are read and neither stop holds, and a list changed, return to step 1 for its comparison,
-  which asks no state of the gate. Where a wave of this rollback is installed and step 1 then ends the procedure,
-  on the release record, on a list that cannot be read there, on a stop or on a family that fails, this step's
-  end applies with its stop of that wave, ahead of step 1's own end, which stops no wave: nothing is sent, and
-  the installed wave is
-  stopped before the procedure counts as ended. Where that end is met with the installed wave at `Done`, as on a
+  where both lists are read and neither history-list stop holds, and a list changed, return to step 1 for its
+  comparison, which asks no state of the gate. If a check in step 1 then stops the procedure and a wave of
+  this rollback is installed, this step's end applies: the pending command is withheld and the installed
+  wave is stopped before the procedure counts as ended. Where that end is met with the installed wave at `Done`, as on a
   return ahead of a later color, send no rollout command and move no host. `Done` settles the release's restarts
   and not the zone: an installed wave that reads `Done` holds no unreleased action of its release, and an
   unreleased `Handoff`, which belongs to no release and does not by itself keep the wave from `Done`
@@ -313,7 +320,8 @@ generations only rise across it.
   `Refused` with `busy`: an unreleased action is not a restart of this release. It is a
   restart of another release or a handoff, which belongs to no release; release it on its
   evidence or by an approved `Abandon` ([RB-wave](RB-wave.md) step 7: IRREVERSIBLE, TWO-PERSON-REQUIRED), then send
-  the rollback again behind the action's read of the two lists. The abandon's target proof is that step's. For a live host it holds a proof for a resumed
+  the rollback again behind the action's read of the two lists and its other pre-send checks. The abandon's
+  target proof is that step's. For a live host it holds a proof for a resumed
   action under a `moved` hold, for an unreleased canary whose shard record moved and for a retry that halted the
   gate `resumed-twice`; for a live host that none of its proofs covers, the target proof reads
   `TBD - BLOCKS EXECUTION`: do not abandon, and escalate to `{escalation_owner}`. Example: the rollback reads
@@ -322,13 +330,12 @@ generations only rise across it.
   the first list: where volume format 4 lies outside the earlier artifact's volume read range the rollback is not
   sent again, though the set of every fresh report passes the comparison. `Refused` with `authorization`,
   `rebuilding`, `store` or `order`: the gate and any latched halt are unchanged; correct the named input and send
-  again behind the action's read of the two lists.
+  again behind the Action's pre-send checks.
   `authorization` also reads for a release id bound to another target or descriptor (the target proof), where the
-  authorization itself can be in order: send the changed release under a new release id, behind the action's read of the two lists,
-  for the first color of
-  its color order, since the new id carries no evidence of the old one (the target proof). `order` reads where a
+  authorization itself can be in order: send the changed release under a new release id, behind the Action's pre-send checks for that release,
+  for the first color of its color order, since the new id carries no evidence of the old one (the target proof). `order` reads where a
   color ahead of the command's in the release's color order is not done under this release id (`Gate::start`):
-  send the release for that color first, behind the action's read of the two lists. Where that color's wave
+  send the release for that color first, behind the Action's pre-send checks. Where that color's wave
   stands `Held` with `no-standby` on a host that owns a shard of `Instance` or `Attached` reach, a send for it
   changes nothing: do not send, and escalate the held wave to `{escalation_owner}` ([RB-wave](RB-wave.md) step 4).
   A rollback clears the halt only when the gate installs it. A repeat of the installed release under the installed
@@ -337,11 +344,12 @@ generations only rise across it.
   [RB-wave](RB-wave.md) step 5 and clear it by step 6 behind step 3's read of both lists.
 - **Retry or reconcile:** a lost reply: the readback of the command's decision is `TBD - BLOCKS EXECUTION` (the
   published `gate` holds only `state` and `reason`); send the rollback again only once that readback shows it
-  neither applied nor remains queued, and behind the action's read of the two lists.
+  neither applied nor remains queued. Repeat the pre-send checks for the rollback sent again.
 - **Rollback or roll-forward:** none needed after a refusal.
 - **Evidence:** the documents, the two lists as read ahead of each send and, for a send withheld at that read, the
-  stop it met and each host that a wave of an earlier send had restarted. Keep the RB-activation step 11 record
-  for the release this send carries or record why it did not pass the check.
+  stop it met and each host that a wave of an earlier send had restarted. Keep the format comparison record
+  for the release this send carries or record why it did not pass the check. Keep the proof of the current
+  deployment or the reason it could not be shown.
 
 ### Step 3: Run it as a wave
 
@@ -353,7 +361,7 @@ generations only rise across it.
 - **Action:** follow [RB-wave](RB-wave.md) from step 3. Its steps read neither list of step 1 while the wave
   admits and delivers restarts: the hold of step 2's action stands until the end that step 2's action states for
   it. Ahead of a `Resume` of this wave,
-  alone or in a batch, read both lists of step 1 again and apply both of its stops to the earlier artifact, as
+  alone or in a batch, read both lists of step 1 again and apply its two history-list stops to the earlier artifact, as
   [RB-wave](RB-wave.md) step 6 states; where a list cannot be read or a stop holds, send no `Resume`, leave
   the halt latched and escalate to `{escalation_owner}`.
   The stop below applies in two cases and in no other: that read could not read a list or met a stop, or an
@@ -367,7 +375,7 @@ generations only rise across it.
   A host of the color that owns no shard takes no restart
   of the wave: its move to the earlier artifact is the controller's act outside the gate
   (`TBD - BLOCKS EXECUTION`), and that act reads neither list. Ahead of each such move read both lists of step 1
-  again and apply both of its stops to the earlier artifact, with the hold of step 2's action standing from
+  again and apply its two history-list stops to the earlier artifact, with the hold of step 2's action standing from
   before that read until the move has ended; where a list cannot be read, a stop holds or the hold is not shown
   to stand, the host is not moved.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.
@@ -382,15 +390,15 @@ generations only rise across it.
 ## Rehearsal (game day GD-13)
 
 GD-13 submits two rollbacks: first one whose artifact cannot read the present formats, then a compatible one.
-Both releases first pass step 1's check of the RB-activation step 11 record, then its reads of the two lists:
+Both releases first pass step 1's format comparison record check, then its reads of the two lists:
 the list of the builds that ran against `{store_table}` and the list of the builds that attached a device of
 the zone, each with every build's declared format set (step 1's precondition; the record that holds either list
-reads `TBD - BLOCKS EXECUTION`). If the release record check fails, a list cannot be read, or a stop on a list
-holds, stop the drill at step 1 and submit nothing. The exception of step 1's deviation covers only a failed
-compatibility comparison between the two builds. For the first release, record the results of all the listed
-set-to-artifact comparisons from RB-activation step 11 along with the release id, target digest and whole
-format list. The drill uses that evidence for the format record check; the failed compatibility comparison
-still blocks activation. For the first release, step 1's compatibility comparison is the drill's reach: it
+reads `TBD - BLOCKS EXECUTION`). If the format comparison record check fails, a fresh digest lacks a verified set, a list cannot be read, or a
+stop on a list holds, stop the drill at step 1 and submit nothing. The exception of step 1's deviation covers only a failed
+compatibility comparison between the two builds. For the first release, keep the format comparison record
+from RB-activation step 11 with all the listed set-to-artifact comparison results, the release id, target digest
+and whole format list. This evidence satisfies the drill's format comparison record check if every entry
+matches its artifact; the failed compatibility comparison still blocks activation. For the first release, step 1's compatibility comparison is the drill's reach: it
 shows the family and the direction that fail. The drill then goes on to step 2 on purpose, under step 2's
 approvals and its read of the two lists, to observe the gate's own decision, `Refused(Incompatible)`.
 The first submission carries a release id the gate has neither installed nor holds a restart of, and it goes out
@@ -418,7 +426,7 @@ can take the command, and fresh again at the last one does not meet the showing;
 digest is skipped and not compared.
 The second: the format set the release lists for that digest equals the set the build of that digest declares.
 The third: the format set the release lists for the target's digest equals the set the target's build declares.
-Step 1 reads both showings in the RB-activation step 11 record for the drill's release. The record must show
+Step 1 reads both showings in the format comparison record for the drill's release. The record must show
 that each listed set equals its own artifact's declaration even where the two builds are incompatible. The gate
 compares the release's sets and reads no artifact.
 Behind those three showings the submission is safe to make: the gate checks the format sets before it installs
