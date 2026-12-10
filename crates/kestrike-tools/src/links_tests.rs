@@ -93,9 +93,7 @@ fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long()
         "TwoAbsolute.tla",
     ] {
         let path = format!("tla/{leaf}");
-        let (enrolled, cited) = super::check::inside(&root, &Text::from(path.as_str())).unwrap();
-        assert_eq!(enrolled, leaf);
-        let file = super::registry::open_model(&root, std::path::Path::new(&cited))
+        let file = super::registry::open_model(&root, std::path::Path::new(&path))
             .unwrap_or_else(|error| panic!("{path}: {error}"))
             .unwrap_or_else(|| panic!("{path}: refused as outside the tree"));
         assert_eq!(
@@ -127,6 +125,10 @@ fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long()
         super::check(&root, &[case], &mut || false),
         super::Outcome::Refused(Vec::new())
     );
+    symlink(".", root.join("same")).unwrap();
+    symlink(root.join("same/same/Model.tla"), tla.join("Twice.tla")).unwrap();
+    let twice = super::registry::open_model(&root, std::path::Path::new("tla/Twice.tla")).unwrap().unwrap();
+    assert_eq!(super::registry::model_bytes(twice).unwrap(), b"---- MODULE Fixture ----\nA == TRUE\nNext == A\n====\n");
     symlink("Cycle", named(&dir).join("Cycle")).unwrap();
     symlink(tla.join("part/Cycle"), tla.join("Cycle.tla")).unwrap();
     assert!(
@@ -209,6 +211,10 @@ fn relative_and_absolute_model_hops_share_the_forty_link_limit() {
     for n in 2..=40 {
         symlink(format!("hop{}", n - 1), root.join(format!("hop{n}"))).unwrap();
     }
+    symlink("hop40", root.join("hop41")).unwrap();
+    let opened = |name: &str| super::registry::open_model(&root, Path::new(name));
+    assert!(opened("hop40").unwrap().is_some());
+    assert_eq!(opened("hop41").unwrap_err().raw_os_error(), Some(libc::ELOOP));
     symlink(root.join("hop39"), root.join("absolute40")).unwrap();
     symlink(root.join("hop40"), root.join("absolute41")).unwrap();
     assert!(

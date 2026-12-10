@@ -653,7 +653,6 @@ fn a_rust_path_that_is_a_directory_at_one_commit_plans_in_both_directions() {
     }
 }
 
-/// After the registry lookups, the hook lists added Rust paths at the base and removed paths at the tip.
 #[test]
 fn a_line_that_adds_and_removes_rust_files_lists_its_base_and_then_its_tip_once_each() {
     let fx = Fixture::new();
@@ -673,6 +672,7 @@ fn a_line_that_adds_and_removes_rust_files_lists_its_base_and_then_its_tip_once_
     let mut asked = vectors(&fx);
     asked.retain(|command| lists(command));
     let expected = [
+        listed(&tip, &["chaos/ledger.json", "chaos/project.yaml"]),
         listed(&tip, &[REGISTRY]),
         listed(&tip, &["verification", "verification/models"]),
         listed(&two, &["crates/a1.rs", "crates/a2.rs"]),

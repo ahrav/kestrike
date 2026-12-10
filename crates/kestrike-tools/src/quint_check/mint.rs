@@ -1,16 +1,10 @@
 //! Each mint model line beginning with `  val witness<word> =` contributes one reach case, in file order, where a
 //! word character is one of Python 3.9's `\w` over Unicode 13.0.
 
-use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::{self, Read};
-use std::path::Path;
-
-use super::dispatch::{DISPATCH, Family, InputTexts, Module};
-use super::{Case, CaseFields, Command, Depth, Expected, Refusal, Settings, Traces, forms};
-use crate::fixtures::case::{module, turned};
+use super::dispatch::{Family, Module};
+use super::{Case, CaseFields, Depth, Expected, Refusal, Settings, Traces, forms};
+use crate::fixtures::case::turned;
 use crate::json::Integer;
-use crate::text::newlines;
 
 #[cfg(test)]
 #[path = "mint_tests.rs"]
@@ -25,9 +19,12 @@ pub(super) const FAMILY: Family = Family {
         witness_model: Some("mint.qnt"),
         cases: |model| cases_with(model, MUTANTS),
     },
-    inputs,
+    inputs: |case, source| {
+        let bindings = forms::bindings(CONSTANTS, case);
+        forms::framed(case, source, "mint", &bindings, turned)
+    },
     argv: |case, quint, directory, port, _| {
-        argv_of(case, quint, directory, port, "mint", step(case))
+        forms::instance_argv(case, quint, directory, port, "mint")
     },
     binds_traces: Traces::None,
 };
@@ -158,13 +155,6 @@ const MUTANTS: &[Mutant<'static>] = &[
          "crossings: st.crossings.union(Set((slot, epoch(st.rec.e - 1))))")),
 ];
 
-fn declaration(name: String) -> CaseFields {
-    CaseFields {
-        family: "mint".into(),
-        ..CaseFields::new(name)
-    }
-}
-
 /// Returns the typecheck, the safety check and the held invariants, `mint-bound`, one reach case for each witness
 /// of `model` in file order, each directed run before its `-reached` twin, and one case for each row of `mutants`.
 ///
@@ -188,7 +178,7 @@ pub(super) fn cases_with(
         cases.push(Case::try_from(CaseFields {
             invariant: Some(name.into()),
             depth: Some(depth.clone()),
-            ..declaration(format!("mint-holds-{name}"))
+            ..forms::declaration("mint", format!("mint-holds-{name}"))
         })?);
     }
     let mut settings = Settings::default();
@@ -198,7 +188,7 @@ pub(super) fn cases_with(
         settings,
         depth: Some(depth),
         extra: format!("  val BoundCutsNoHistory = turn <= {bound}\n"),
-        ..declaration("mint-bound".into())
+        ..forms::declaration("mint", "mint-bound".into())
     })?);
     for name in forms::witnesses(model) {
         let mut reach = forms::reach("mint", name)?.fields().clone();
@@ -244,7 +234,7 @@ fn mutant_case(m: &Mutant<'_>, bound: u64) -> Result<Case, Refusal> {
         invariant: Some(m.invariant.into()),
         expected: Expected::Violation,
         mutations: vec![(old.into(), new.into())],
-        ..declaration(m.name.into())
+        ..forms::declaration("mint", m.name.into())
     };
     match m.search {
         Search::Free { after } => f.after = Some(Integer::from(after)),
@@ -255,91 +245,4 @@ fn mutant_case(m: &Mutant<'_>, bound: u64) -> Result<Case, Refusal> {
         }
     }
     Case::try_from(f)
-}
-
-fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let f = case.fields();
-    let bindings = DISPATCH.constants(case)?;
-    let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
-    let extra = format!("{}{}", f.extra, turned(Some(&recipe)));
-    model_inputs(case, source, "mint", &bindings, &extra)
-}
-
-fn step(case: &Case) -> Option<&'static str> {
-    (!case.fields().recipe.is_empty()).then_some("recipe")
-}
-
-/// Returns `<model>.qnt` under `source`, read as UTF-8 with its line ends normalized and the case's mutations
-/// applied, followed by `case.qnt`, which contains the generated `<model>Case` module.
-///
-/// # Errors
-///
-/// Open, read, and close errors include the model path. If both reading and closing fail, the close error
-/// takes precedence.
-pub(super) fn model_inputs(
-    case: &Case,
-    source: &Path,
-    model: &str,
-    bindings: &Settings,
-    extra: &str,
-) -> Result<InputTexts, Refusal> {
-    let file = format!("{model}.qnt");
-    let text = forms::mutate(
-        case,
-        read_model(&source.join(&file), crate::fixtures::close)?,
-    )?;
-    let bindings = bindings
-        .entries()
-        .iter()
-        .map(|(name, value)| format!("{name} = {value}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let instance = module(&format!("{model}Case"), model, &bindings, extra);
-    Ok(vec![(file, text), ("case.qnt".into(), instance)])
-}
-
-/// Reads `path` whole as UTF-8 through one descriptor, closes it with `close` and normalizes its line ends.
-/// Open, read, and close errors are `<path>: <error>`; a failed close takes precedence over a failed read.
-fn read_model(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Result<String, Refusal> {
-    let failed = |e: io::Error| Refusal(format!("{}: {e}", path.display()));
-    let mut handle = File::open(path).map_err(failed)?;
-    let mut text = String::new();
-    let read = handle.read_to_string(&mut text);
-    close(handle).map_err(failed)?;
-    read.map_err(failed)?;
-    Ok(newlines(text))
-}
-
-/// Returns arguments for typechecking `<model>.qnt` when `command` is `Typecheck`, or for verifying the case's
-/// invariant on `<model>Case`.
-///
-/// # Errors
-///
-/// Verification requires `invariant`; `argv_of` returns `Refusal` when the field is `None`.
-pub(super) fn argv_of(
-    case: &Case,
-    quint: &OsStr,
-    directory: &Path,
-    port: Option<u16>,
-    model: &str,
-    step: Option<&str>,
-) -> Result<Vec<OsString>, Refusal> {
-    let f = case.fields();
-    if f.command == Command::Typecheck {
-        return Ok(forms::typecheck_argv(quint, &format!("{model}.qnt")));
-    }
-    let invariant = f.invariant.as_deref().ok_or_else(|| {
-        Refusal(format!(
-            "{}: the {model} command names no invariant",
-            f.name
-        ))
-    })?;
-    Ok(forms::verify_argv(
-        quint,
-        directory,
-        port,
-        &format!("{model}Case"),
-        invariant,
-        step,
-    ))
 }

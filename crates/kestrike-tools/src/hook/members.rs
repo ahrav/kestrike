@@ -25,12 +25,20 @@ impl Members {
             .map(Text::to_str)
             .collect::<Option<Vec<_>>>()?;
         if paths.iter().any(|path| {
-            path.contains('\0') || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+            !path.split('/').all(|part| crate::paths::single(std::ffi::OsStr::new(part)))
         }) {
             return None;
         }
         paths.sort_unstable();
         Some(paths)
+    }
+
+    pub(super) fn add_checkout_attributes(&mut self) {
+        let attributes: Vec<_> = self.texts.iter().filter_map(Text::to_str).flat_map(|path| {
+            path.match_indices('/').map(move |(at, _)| Text::from(format!("{}/.gitattributes", &path[..at])))
+        }).collect();
+        self.texts.extend(attributes);
+        self.texts.insert(Text::from(".gitattributes"));
     }
 
     /// `insert` adds `value` and returns `None` for an array or an object, which no set holds.

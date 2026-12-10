@@ -496,20 +496,38 @@ pub(super) fn probe_unbound_replay(name: &str) {
     );
 }
 
+#[test]
+#[should_panic(expected = "board: the recording holds no case")]
+fn the_argv_probe_refuses_a_recording_that_holds_no_case() {
+    use crate::json::Value;
+    let document = include_str!("board_recorded.json");
+    let Value::Object(mut doc) = crate::json::parse_unique(document).unwrap() else {
+        panic!("the recording is an object")
+    };
+    for member in ["cases", "inputs"] {
+        doc.insert(member, Value::Array(Vec::new()));
+    }
+    let emptied = crate::json::indented_in_order(&Value::Object(doc));
+    assert_eq!(recorded_tests::rows(&emptied, "cases"), Ok(Vec::new()));
+    assert_eq!(recorded_tests::rows(&emptied, "inputs"), Ok(Vec::new()));
+    probe_unbound_argv(&emptied, "board");
+}
+
 pub(super) fn probe_unbound_argv(document: &str, name: &str) {
     let entry = super::DISPATCH
         .family_checks(&safety(name).unwrap())
         .unwrap();
     let inputs = recorded_tests::rows(document, "inputs").unwrap();
     let loaded = super::DISPATCH.load_cases(&checkout_quint()).unwrap();
-    let cases: Vec<_> = loaded
-        .cases()
+    let cases: Vec<Case> = recorded_tests::rows(document, "cases")
+        .unwrap()
         .iter()
-        .filter(|c| c.fields().family == name)
+        .map(|row| Case::try_from(super::case_tests::fields(row)).unwrap())
         .collect();
+    assert!(!cases.is_empty(), "{name}: the recording holds no case");
     assert_eq!(cases.len(), inputs.len(), "{name}");
     let (program, directory) = (OsStr::new("/opt/q"), Path::new("/run/x"));
-    for (case, row) in cases.into_iter().zip(&inputs) {
+    for (case, row) in cases.iter().zip(&inputs) {
         let n = &case.fields().name;
         assert_eq!(text(object(row).get("name").unwrap()), n, "{name}");
         let recorded = array(object(row).get("argv").unwrap());

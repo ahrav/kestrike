@@ -1,56 +1,279 @@
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Command;
 use std::sync::mpsc;
 
 use super::*;
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, names_in, private_dir};
 use crate::tla_check::recorded_support::{case_of, object_of, rows, text_of};
 
 pub(in crate::tla_check) fn directory(path: &Path) {
-    DirBuilder::new().mode(0o700).create(path).unwrap();
+    private_dir(path).unwrap();
 }
 
 pub(in crate::tla_check) fn java(path: &Path, script: &str) -> Environ {
-    let path_value = std::env::join_paths([path])
-        .unwrap_or_else(|error| panic!("java fixture directory must be one PATH entry: {error}"));
-    crate::fixtures::tests::script(&path.join("java"), script);
-    vec![("PATH".into(), path_value)]
+    java_fixture(path, script).unwrap_or_else(|error| panic!("java fixture: {error}"))
+}
+
+fn marked_parent(path: &Path) -> File {
+    let directory = File::open(path).unwrap();
+    directory
+        .set_times(fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+        .unwrap();
+    directory
+}
+
+const FIXTURE_ROLE: &str = "KESTRIKE_TLC_FIXTURE_ROLE";
+
+fn java_fixture(path: &Path, script: &str) -> io::Result<Environ> {
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "java fixture directory must be absolute",
+        ));
+    }
+    let path_value = std::env::join_paths([path]).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("java fixture directory must be one PATH entry: {error}"),
+        )
+    })?;
+    process::refuse_ignored_sigchld().map_err(io::Error::other)?;
+    let stage = Scratch::under(path, "java-writer");
+    let staged = stage.0.join("script");
+    // The child holds the write descriptor until it exits. A hard link publishes only to a vacant name.
+    let program = format!(
+        r#"test -z "${{{FIXTURE_ROLE}+x}}" || {{ printf '%s\n' 'fixture writer inherited the role variable' >&2; exit 98; }}
+          umask 077; printf '%s' "$2" > "$1""#
+    );
+    let mut writer = Command::new("/bin/sh");
+    writer
+        .env_clear()
+        .args(["-c", &program, "sh"])
+        .arg(&staged)
+        .arg(script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = writer.spawn()?;
+    let pinned = crate::process_support::Pinned::child(&child);
+    let status = match process::exited_within(&mut child, Duration::from_secs(10), None) {
+        Ok(Some(status)) => status,
+        failure => {
+            pinned.signal(libc::SIGKILL)?;
+            let _ = process::exited_within(&mut child, Duration::from_secs(2), None);
+            return Err(failure.err().unwrap_or_else(|| {
+                io::Error::new(io::ErrorKind::TimedOut, "the stand-in's writer timed out")
+            }));
+        }
+    };
+    pinned.released();
+    let output = child.wait_with_output()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "the stand-in's writer ended with {}: {:?}",
+            status,
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o700))?;
+    fs::hard_link(&staged, path.join("java"))?;
+    Ok(vec![("PATH".into(), path_value)])
 }
 
 #[test]
-fn the_java_fixture_refuses_a_path_separator_before_writing() {
+fn the_java_fixture_refuses_invalid_path_entries_before_writing() {
+    const SCRIPT: &str = "#!/bin/sh\nexit 99\n";
+    if crate::restart::started_again(FIXTURE_ROLE).is_some() {
+        let cwd = std::env::current_dir().unwrap();
+        for (label, path, expected) in [
+            (
+                "colon in leaf",
+                cwd.join("prefix:suffix"),
+                "java fixture directory must be one PATH entry:",
+            ),
+            (
+                "colon in ancestor",
+                cwd.join("prefix:suffix/bin"),
+                "java fixture directory must be one PATH entry:",
+            ),
+            (
+                "relative entry",
+                Path::new("relative").into(),
+                "java fixture directory must be absolute",
+            ),
+            (
+                "empty entry",
+                Path::new("").into(),
+                "java fixture directory must be absolute",
+            ),
+        ] {
+            let parent = cwd.join(&path);
+            let before = names_in(&parent);
+            let marked = marked_parent(&parent);
+            let result = java_fixture(&path, SCRIPT);
+            assert_eq!(
+                marked.metadata().unwrap().modified().unwrap(),
+                std::time::UNIX_EPOCH,
+                "{label}: fixture wrote before validation"
+            );
+            assert_eq!(
+                names_in(&parent),
+                before,
+                "{label}: fixture changed the directory"
+            );
+            let error = result.expect_err(label);
+            assert_eq!(
+                error.kind(),
+                io::ErrorKind::InvalidInput,
+                "{label}: {error}"
+            );
+            assert!(error.to_string().starts_with(expected), "{label}: {error}");
+        }
+        let bin = cwd.join("isolated");
+        directory(&bin);
+        assert!(
+            std::env::var_os(FIXTURE_ROLE).is_some(),
+            "the role carries the writer sentinel"
+        );
+        java(&bin, SCRIPT);
+        assert_eq!(fs::read(bin.join("java")).unwrap(), SCRIPT.as_bytes());
+        return;
+    }
     let scratch = Scratch::new("tlc-java-path");
-    let split = scratch.0.join("prefix:suffix");
-    directory(&split);
-    let panic = std::panic::catch_unwind(|| java(&split, "#!/bin/sh\nexit 99\n"))
-        .expect_err("a split PATH must be refused");
-    assert!(
-        panic
-            .downcast_ref::<String>()
-            .unwrap()
-            .starts_with("java fixture directory must be one PATH entry:")
+    directory(&scratch.0.join("prefix:suffix"));
+    directory(&scratch.0.join("prefix:suffix/bin"));
+    directory(&scratch.0.join("relative"));
+    let mut role = Command::new(std::env::current_exe().unwrap());
+    role.env_clear().current_dir(&scratch.0);
+    crate::restart::rerun(
+        role,
+        module_path!(),
+        "the_java_fixture_refuses_invalid_path_entries_before_writing",
+        FIXTURE_ROLE,
     );
+}
+
+#[test]
+fn a_bare_java_fixture_role_runs_the_parent_checks() {
+    crate::restart::runs_its_own_rows(
+        module_path!(),
+        "the_java_fixture_refuses_invalid_path_entries_before_writing",
+        FIXTURE_ROLE,
+        &[],
+        1,
+    );
+}
+
+#[test]
+fn java_fixture_refuses_automatic_reaping_before_staging() {
+    const ROLE: &str = "KESTRIKE_TLC_FIXTURE_REAP_ROLE";
+    if crate::restart::started_again(ROLE).is_some() {
+        let cwd = std::env::current_dir().unwrap();
+        let marked = marked_parent(&cwd);
+        let error = java_fixture(&cwd, "#!/bin/sh\nexit 99\n").unwrap_err();
+        assert_eq!(
+            marked.metadata().unwrap().modified().unwrap(),
+            std::time::UNIX_EPOCH,
+            "automatic reaping: fixture started setup"
+        );
+        assert_eq!(error.to_string(), process::SIGCHLD_IGNORED);
+        return;
+    }
+    let scratch = Scratch::new("tlc-java-reap");
+    let mut role = Command::new("/usr/bin/env");
+    role.env_clear()
+        .current_dir(&scratch.0)
+        .args(["--ignore-signal=CHLD", "--"])
+        .arg(std::env::current_exe().unwrap());
+    crate::restart::rerun(
+        role,
+        module_path!(),
+        "java_fixture_refuses_automatic_reaping_before_staging",
+        ROLE,
+    );
+}
+
+#[test]
+fn java_fixture_preserves_occupied_leaves_in_private_children() {
+    let root = Scratch::new("tlc-java-leaves");
+    let first = Scratch::under(&root.0, "bin");
+    let second = Scratch::under(&root.0, "bin");
+    assert_ne!(first.0, second.0, "each fixture owns a separate child");
+    new_file(&first.0.join("java"), b"first").unwrap();
     assert_eq!(
-        fs::symlink_metadata(split.join("java")).unwrap_err().kind(),
+        private_dir(&first.0).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    let placeholder = first.0.join("java");
+    fs::set_permissions(&placeholder, fs::Permissions::from_mode(0o600)).unwrap();
+    let mode = fs::metadata(&placeholder).unwrap().permissions().mode();
+    let symlink = second.0.join("java");
+    std::os::unix::fs::symlink(&placeholder, &symlink).unwrap();
+    let third = Scratch::under(&root.0, "bin");
+    let dangling = third.0.join("java");
+    let absent = third.0.join("absent");
+    std::os::unix::fs::symlink(&absent, &dangling).unwrap();
+    for (label, child) in [
+        ("regular leaf", &first.0),
+        ("symlink leaf", &second.0),
+        ("dangling leaf", &third.0),
+    ] {
+        assert_eq!(
+            fs::metadata(child).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "{label}: private child"
+        );
+        let result = java_fixture(child, "#!/bin/sh\nexit 99\n");
+        assert_eq!(
+            fs::read(first.0.join("java")).unwrap(),
+            b"first",
+            "{label}: occupied leaf contents"
+        );
+        assert_eq!(
+            result.expect_err(label).kind(),
+            io::ErrorKind::AlreadyExists,
+            "{label}"
+        );
+        assert_eq!(
+            fs::metadata(&placeholder).unwrap().permissions().mode(),
+            mode,
+            "{label}: occupied leaf mode"
+        );
+        assert_eq!(names_in(child), ["java"], "{label}: staging is cleaned");
+    }
+    assert_eq!(fs::read_link(&symlink).unwrap(), placeholder);
+    assert_eq!(fs::read_link(&dangling).unwrap(), absent);
+    assert_eq!(
+        fs::symlink_metadata(absent).unwrap_err().kind(),
         io::ErrorKind::NotFound
     );
 }
 
 pub(in crate::tla_check) fn printed_line(line: &str) -> String {
-    if let Some((name, time)) = line.split_once(" (")
-        && name.starts_with("PASS ")
-        && time
-            .strip_suffix("s)\n")
-            .and_then(|value| value.split_once('.'))
-            .is_some_and(|(whole, fraction)| {
-                !whole.is_empty()
-                    && (1..=2).contains(&fraction.len())
-                    && whole
-                        .bytes()
-                        .chain(fraction.bytes())
-                        .all(|byte| byte.is_ascii_digit())
-            })
+    let Some((name, time)) = line
+        .rsplit_once(" (")
+        .filter(|(name, _)| name.starts_with("PASS "))
+    else {
+        return line.to_owned();
+    };
+    assert_ne!(
+        time.trim_end_matches(['\r', '\n']),
+        "<seconds>s)",
+        "{name}: literal PASS duration placeholder"
+    );
+    if time
+        .strip_suffix("s)\n")
+        .and_then(|value| value.split_once('.'))
+        .is_some_and(|(whole, fraction)| {
+            !whole.is_empty()
+                && (1..=2).contains(&fraction.len())
+                && whole
+                    .bytes()
+                    .chain(fraction.bytes())
+                    .all(|byte| byte.is_ascii_digit())
+        })
     {
         format!("{name} (<seconds>s)\n")
     } else {
@@ -171,12 +394,50 @@ fn named_violation_runs_match_the_recorded_progress_and_logs() {
     let trace = "Error: The behavior up to this point is:\nState 1: <Initial predicate>\n";
     let lose = "State 2: <Lose(2) line 1, col 1 to line 1, col 2 of module Device>";
     let decide = "State 3: <Decide(2) line 1, col 1 to line 1, col 2 of module Device>\n";
+    const LIFECYCLE: &str = concat!(
+        "---- MODULE Lifecycle ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\n",
+        "OData == x' = 1\nNext == OData\nPublishedComplete == x \\in {0, 1}\n",
+        "Spec == Init /\\ [][Next]_vars\n====\n"
+    );
+    const EDITED_LIFECYCLE: &str = concat!(
+        "---- MODULE Lifecycle ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\n",
+        "OData == x' = 2\nNext == OData\nPublishedComplete == x \\in {0, 1}\n",
+        "Spec == Init /\\ [][Next]_vars\n====\n"
+    );
+    const LIFECYCLE_FILES: &[(&str, &str)] = &[
+        ("Lifecycle.tla", LIFECYCLE),
+        (
+            "LifecycleMC.tla",
+            "---- MODULE LifecycleMC ----\nEXTENDS Lifecycle\n====\n",
+        ),
+        ("Trace.cfg", "SPECIFICATION Spec\n"),
+    ];
+    #[derive(Clone, Copy)]
+    struct ExpectedEdit {
+        file: &'static str,
+        bytes: &'static str,
+        sha256: &'static str,
+    }
+    const EDIT: ExpectedEdit = ExpectedEdit {
+        file: "Lifecycle.tla",
+        bytes: EDITED_LIFECYCLE,
+        sha256: "8e8d162340f4a67a4489294ee5b27b4e86ac51aadc97546e211aefb29129b804",
+    };
+    enum Ending<'a> {
+        Pass(&'a str),
+        WrongEnd(&'a str),
+        MissingEdit,
+    }
+    const EDIT_MISMATCH: &str = "Java fixture read a model without the expected edit";
     struct Row<'a> {
+        label: &'static str,
         case: Case,
+        files: &'static [(&'static str, &'static str)],
+        edit: Option<ExpectedEdit>,
         status: u64,
         steps: &'a str,
         progress: &'a str,
-        result: Result<&'a str, &'a str>,
+        result: Ending<'a>,
     }
     let mut lifecycle = Case::new(
         "duplicate-credit",
@@ -197,32 +458,75 @@ fn named_violation_runs_match_the_recorded_progress_and_logs() {
     device.expected = "Error: Action property DevNoRaceLoss is violated.".into();
     device.ends = vec!["Lose".into()];
     for Row {
+        label,
         case,
+        files,
+        edit,
         status,
         steps,
         progress,
         result: expected,
     } in [
         Row {
-            case: lifecycle,
+            label: "mutated invariant",
+            case: lifecycle.clone(),
+            files: LIFECYCLE_FILES,
+            edit: Some(EDIT),
             status: 12,
             steps: "State 2: <OData line 1, col 1 to line 1, col 2 of module Lifecycle>\n",
             progress: "RUN  duplicate-credit\nPASS duplicate-credit (<seconds>s)\n",
-            result: Ok("fc6ebdbe28f903945dc85e2060eb5652caad0b3f52fb165eb6f5c9f5278f89e0"),
+            result: Ending::Pass(
+                "fc6ebdbe28f903945dc85e2060eb5652caad0b3f52fb165eb6f5c9f5278f89e0",
+            ),
         },
         Row {
+            label: "no edit at Java start",
+            case: Case {
+                mutation: None,
+                ..lifecycle
+            },
+            files: LIFECYCLE_FILES,
+            edit: Some(EDIT),
+            status: 12,
+            steps: "State 2: <OData line 1, col 1 to line 1, col 2 of module Lifecycle>\n",
+            progress: "",
+            result: Ending::MissingEdit,
+        },
+        Row {
+            label: "finite action-property violation",
             case: device.clone(),
+            files: &[
+                (
+                    "DeviceMC.tla",
+                    "---- MODULE DeviceMC ----\nSpec == TRUE\n====\n",
+                ),
+                ("Trace.cfg", "SPECIFICATION Spec\n"),
+            ],
+            edit: None,
             status: 13,
             steps: &format!("{lose}\r\n"),
             progress: "RUN  DevNoRaceLoss\nPASS DevNoRaceLoss (<seconds>s)\n",
-            result: Ok("830bee7c92f42acc4c1a8d40e346dee9ee050c1f2b4e3146ee5996a7f91ba1e6"),
+            result: Ending::Pass(
+                "830bee7c92f42acc4c1a8d40e346dee9ee050c1f2b4e3146ee5996a7f91ba1e6",
+            ),
         },
         Row {
+            label: "action-property violation ending in the wrong step",
             case: device,
+            files: &[
+                (
+                    "DeviceMC.tla",
+                    "---- MODULE DeviceMC ----\nSpec == 1 = 1\n====\n",
+                ),
+                ("Trace.cfg", "SPECIFICATION Spec\n"),
+            ],
+            edit: None,
             status: 13,
             steps: &format!("{lose}\n{decide}"),
             progress: "RUN  DevNoRaceLoss\n",
-            result: Err("DevNoRaceLoss: the counterexample does not end with a step of ['Lose']"),
+            result: Ending::WrongEnd(
+                "DevNoRaceLoss: the counterexample does not end with a step of ['Lose']",
+            ),
         },
     ] {
         use std::os::unix::ffi::OsStrExt;
@@ -235,26 +539,16 @@ fn named_violation_runs_match_the_recorded_progress_and_logs() {
         directory(&source);
         directory(&output);
         let (name, root, property) = (&case.name, &case.module, &case.expected);
-        let label = format!(
-            "{name} ({})",
-            if expected.is_ok() { "pass" } else { "refusal" }
-        );
-        let lifecycle_model = concat!(
-            "---- MODULE Lifecycle ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\n",
-            "OData == x' = 1\nNext == OData\nPublishedComplete == x \\in {0, 1}\n",
-            "Spec == Init /\\ [][Next]_vars\n====\n"
-        );
-        let root_model = if case.mutation.is_some() {
-            new_file(&source.join(&case.target), lifecycle_model.as_bytes()).unwrap();
-            "---- MODULE LifecycleMC ----\nEXTENDS Lifecycle\n====\n"
-        } else {
-            "---- MODULE DeviceMC ----\nSpec == TRUE\n====\n"
-        };
-        new_file(&source.join(format!("{root}.tla")), root_model.as_bytes()).unwrap();
-        new_file(&source.join("Trace.cfg"), b"SPECIFICATION Spec\n").unwrap();
+        for (file, data) in files {
+            new_file(&source.join(file), data.as_bytes()).unwrap();
+        }
         let log = format!("{property}\n{trace}{steps}");
+        let compare = edit.map_or_else(String::new, |edit| {
+            new_file(&fixture.join("expected-edit"), edit.bytes.as_bytes()).unwrap();
+            format!("if ! /usr/bin/cmp -s '{}' ../../expected-edit; then printf '%s\\n' '{EDIT_MISMATCH}'; exit 97; fi\n", edit.file)
+        });
         let program = format!(
-            "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf 'Semantic processing of module {root}\\r\\n' ;;\n  tlc2.TLC) printf '%s' '{log}'; exit {status} ;;\n  *) exit 99 ;;\nesac\n"
+            "#!/bin/sh\n{compare}case $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf 'Semantic processing of module {root}\\r\\n' ;;\n  tlc2.TLC) printf '%s' '{log}'; exit {status} ;;\n  *) exit 99 ;;\nesac\n"
         );
         let mut out = Vec::new();
         let result = run_case(
@@ -268,10 +562,13 @@ fn named_violation_runs_match_the_recorded_progress_and_logs() {
         );
         let retained = output.join(name);
         let tlc_path = retained.join("tlc.log");
+        let missing_edit = matches!(expected, Ending::MissingEdit);
         match expected {
-            Ok(digest) => {
-                let record =
-                    result.unwrap_or_else(|error| panic!("{label}: unexpected refusal: {error}"));
+            Ending::Pass(tlc_log_sha256) => {
+                let record = result.unwrap_or_else(|error| {
+                    let sany = fs::read_to_string(retained.join("sany.log"));
+                    panic!("{label}: unexpected refusal: {error}; SANY: {sany:?}")
+                });
                 assert_eq!(record.get("case"), Some(&string(name.as_str())));
                 assert_eq!(record.get("expected"), Some(&string(property.as_str())));
                 assert_eq!(
@@ -281,25 +578,19 @@ fn named_violation_runs_match_the_recorded_progress_and_logs() {
                 let logs = object_of(record.get("logs").unwrap());
                 assert_eq!(
                     logs.get("tlc.log"),
-                    Some(&string(digest)),
+                    Some(&string(tlc_log_sha256)),
                     "{label}: recorded TLC digest"
                 );
-                if let Some((anchor, replacement)) = &case.mutation {
-                    let edited = lifecycle_model.replacen(anchor, replacement, 1);
-                    assert_eq!(
-                        fs::read(retained.join(&case.target)).unwrap(),
-                        edited.as_bytes(),
-                        "{label}: retained mutation"
-                    );
+                if let Some(edit) = edit {
                     let inputs = object_of(record.get("inputs").unwrap());
                     assert_eq!(
-                        inputs.get(case.target.as_str()),
-                        Some(&string(python::hexdigest(edited.as_bytes()))),
+                        inputs.get(edit.file),
+                        Some(&string(edit.sha256)),
                         "{label}: recorded mutation digest"
                     );
                 }
             }
-            Err(reason) => {
+            Ending::WrongEnd(reason) => {
                 let Err(RunFailure::Runtime(sentence)) = result else {
                     panic!("{label}: expected a runtime refusal, got {result:?}");
                 };
@@ -309,19 +600,45 @@ fn named_violation_runs_match_the_recorded_progress_and_logs() {
                     .expect("the scratch directory's path is UTF-8");
                 assert_eq!(
                     sentence,
-                    format!("{reason}; see {root}/fixture-\\udcff/output/{name}/tlc.log"),
-                    "{label}"
+                    format!(r"{reason}; see {root}/fixture-\udcff/output/{name}/tlc.log"),
+                    "{label}: native byte escape in the retained log path"
+                );
+            }
+            Ending::MissingEdit => {
+                assert!(
+                    matches!(result, Err(RunFailure::Runtime(ref text)) if text.starts_with("duplicate-credit: SANY failed; see ")),
+                    "{label}: {result:?}"
                 );
             }
         }
-        assert_eq!(
-            fs::read(&tlc_path).unwrap(),
-            log.as_bytes(),
-            "{label}: retained TLC log"
-        );
-        let sany = format!(
-            "SANY args: -Xmx4g -XX:+UseParallelGC -cp recording.jar tla2sany.SANY {root}.tla\nSemantic processing of module {root}\n"
-        );
+        for &(file, original) in files.iter().filter(|(file, _)| file.ends_with(".tla")) {
+            let wanted = edit
+                .filter(|edit| edit.file == file && !missing_edit)
+                .map_or(original, |edit| edit.bytes);
+            for (directory, bytes) in [(&source, original), (&retained, wanted)] {
+                let found = fs::read_to_string(directory.join(file)).unwrap_or_else(|error| {
+                    panic!("{label}: {file} in {}: {error}", directory.display())
+                });
+                assert_eq!(found, bytes, "{label}: {file} in {}", directory.display());
+            }
+        }
+        let sany = if missing_edit {
+            assert_eq!(
+                fs::symlink_metadata(&tlc_path).unwrap_err().kind(),
+                io::ErrorKind::NotFound,
+                "{label}: TLC did not start"
+            );
+            format!("{EDIT_MISMATCH}\n")
+        } else {
+            assert_eq!(
+                fs::read(&tlc_path).unwrap(),
+                log.as_bytes(),
+                "{label}: retained TLC log"
+            );
+            format!(
+                "SANY args: -Xmx4g -XX:+UseParallelGC -cp recording.jar tla2sany.SANY {root}.tla\nSemantic processing of module {root}\n"
+            )
+        };
         assert_eq!(
             fs::read(retained.join("sany.log")).unwrap(),
             sany.as_bytes(),
@@ -330,13 +647,7 @@ fn named_violation_runs_match_the_recorded_progress_and_logs() {
         let out: String = std::str::from_utf8(&out)
             .unwrap()
             .split_inclusive('\n')
-            .map(|line| {
-                let masked = printed_line(line);
-                if line.starts_with("PASS ") {
-                    assert_ne!(masked, line, "{label}: numeric PASS duration");
-                }
-                masked
-            })
+            .map(printed_line)
             .collect();
         assert_eq!(out, progress, "{label}: progress");
     }
@@ -1313,6 +1624,12 @@ fn replay_masks_only_a_valid_seconds_token_and_preserves_line_endings() {
         assert_eq!(printed_line(changed), changed);
         assert_ne!(printed_line(changed), printed_line("PASS case (0.01s)\n"));
     }
+}
+
+#[test]
+#[should_panic(expected = "PASS case: literal PASS duration placeholder")]
+fn replay_refuses_a_literal_duration_placeholder() {
+    printed_line("PASS case (<seconds>s)\n");
 }
 
 #[test]

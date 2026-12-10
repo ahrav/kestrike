@@ -52,6 +52,8 @@ pub const DEPTH_REASON: &str = "nesting deeper than the reader takes";
 /// keys read so far. Up to it a search of the members costs no more than hashing each key.
 const INDEXED: usize = 64;
 
+pub const DIGITS_REASON: &str = "an integer of more digits than the reader takes";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Object(Object),
@@ -1044,11 +1046,7 @@ impl<'a> Reader<'a> {
             return Ok(Value::Float(value));
         }
         if integer - digits > MAX_INTEGER_DIGITS {
-            return Err(StrictError::Syntax(error_at(
-                start,
-                "an integer of more digits than the reader takes",
-            ))
-            .into());
+            return Err(StrictError::Syntax(error_at(start, DIGITS_REASON)).into());
         }
         let digits = &text[digits - start..];
         debug_assert!(digits == "0" || !digits.starts_with('0'));

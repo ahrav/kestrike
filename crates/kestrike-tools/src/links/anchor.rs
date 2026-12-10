@@ -27,8 +27,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::check::{End, live};
 use super::registry::decoded;
+use super::registry::{End, lease::live};
 use crate::json::{Object, Value};
 use crate::rust_text;
 use crate::text::{Text, is_space, text};

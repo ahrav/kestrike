@@ -14,12 +14,12 @@ use crate::text::{Text, words};
 
 use super::guard::{pushed_records, read_accounts, record_pathspecs, tip_records};
 use super::reads::{
-    Probe, Reads, admission_base, changes_ignore, comparison_base, destination_refs, git, holds,
-    holds_check, links, null_id, sent_commits, sources,
+    Probe, Reads, admission_base, changes_ignore, comparison_base, contract_paths,
+    destination_refs, git, holds_check, holds_links_registry, links, null_id, sent_commits, sources,
 };
 use super::table::{
-    JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
-    selection_input, suite_input, suite_own, tla_check_input, tla_check_own,
+    JUDGES_SOURCES, chaos_change, gameday_input, host_stop_input, host_stop_own,
+    selection_input, suite_input, suite_own, tla_check_input, tla_check_own, validator_change,
 };
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
@@ -218,17 +218,30 @@ impl Plan {
         }
         let reads = self.reads();
         let base = comparison_base(reads, &local, &remote)?;
+        let (ledger, frozen) = contract_paths(reads, &local)?;
         let (checks, guard) = match &base {
             None => {
-                let registry = holds(reads, &local, LINKS_REGISTRY)?;
+                let registry = holds_links_registry(reads, &local)?;
                 note(Skipped(local.clone()));
                 (reads.probe)().map_err(Failure::Cancelled)?;
-                (unbased_checks(reads, &local, registry)?, true)
+                (unbased_checks(reads, &local, registry, ledger)?, true)
             }
             Some(base) => {
                 let links = links(reads, &local)?;
                 let paths = changed_paths(reads, base, &local)?;
-                let checks = based_checks(reads, base, &local, &paths, links.as_ref())?;
+                let affected = match frozen {
+                    Some(frozen) => validator_change(&paths, &frozen)?,
+                    None => false,
+                };
+                let checks = based_checks(
+                    reads,
+                    base,
+                    &local,
+                    &paths,
+                    links.as_ref(),
+                    affected,
+                    ledger,
+                )?;
                 (checks, chaos_change(&paths))
             }
         };
@@ -357,7 +370,12 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
 /// `LinksSelfTest`, `Judges`, `Gameday`, `HostStop`, `Suite` and `TlaCheck` when `holds_check` returns
 /// true for that check. When `holds_check` returns true for `Contract`, `unbased_checks` includes
 /// `Contract` followed immediately by `Replay`.
-fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<Check>, Failure> {
+fn unbased_checks(
+    reads: Reads<'_>,
+    local: &Text,
+    registry: bool,
+    ledger: bool,
+) -> Result<Vec<Check>, Failure> {
     let mut checks = Vec::new();
     if holds_check(reads, local, Check::SelectTests)? {
         checks.push(Check::SelectTests);
@@ -372,7 +390,7 @@ fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<
     if holds_check(reads, local, Check::LinksSelfTest)? {
         checks.push(Check::LinksSelfTest);
     }
-    if holds_check(reads, local, Check::Contract)? {
+    if ledger {
         checks.extend([Check::Contract, Check::Replay]);
     }
     for check in [
@@ -397,6 +415,8 @@ fn based_checks(
     local: &Text,
     paths: &[String],
     links: Option<&Members>,
+    validator_changed: bool,
+    ledger: bool,
 ) -> Result<Vec<Check>, Failure> {
     let changed = |list: &[&str]| paths.iter().any(|path| list.contains(&path.as_str()));
     let any = |test: fn(&str) -> bool| paths.iter().any(|path| test(path));
@@ -404,10 +424,12 @@ fn based_checks(
     let ignore_changed = changes_ignore(reads, base, local, paths)?;
     let selected = ignore_changed || any(selection_input);
     let held = Held {
+        contract: ledger,
         select_tests: selected && holds_check(reads, local, Check::SelectTests)?,
         admit: selected && holds_check(reads, local, Check::Admit)?,
-        judges: changed(&JUDGES_SOURCES) && holds_check(reads, local, Check::Judges)?,
-        replay: chaos_change(paths) && holds_check(reads, local, Check::Replay)?,
+        judges: (validator_changed || changed(&JUDGES_SOURCES))
+            && holds_check(reads, local, Check::Judges)?,
+        replay: chaos_change(paths) && ledger,
         gameday: any(gameday_input) && holds_check(reads, local, Check::Gameday)?,
         host_stop: !any(host_stop_own)
             && any(host_stop_input)
@@ -422,6 +444,7 @@ fn based_checks(
         sources.as_ref(),
         links,
         ignore_changed,
+        validator_changed,
         held,
     ))
 }

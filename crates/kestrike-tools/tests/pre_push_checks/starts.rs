@@ -175,7 +175,7 @@ fn a_git_without_an_interpreter_line_in_the_first_path_entry_fails_the_start() {
     let checked = fx.commit(&[SELECTED[0]]);
     let unread = directory(&fx, "unread");
     executable(
-        &unread.join("python3"),
+        &unread.join("bash"),
         "printf 'shell\\n' >> \"$STUB_LOG.which\"\n",
     );
     for environ in [searched(&fx, &[&unread, &b]), searched(&fx, &[&unread])] {
@@ -183,7 +183,7 @@ fn a_git_without_an_interpreter_line_in_the_first_path_entry_fails_the_start() {
         assert_eq!(run.code, Some(1), "{}", run.stderr);
         assert!(
             run.stderr
-                .ends_with("pre-push-checks: python3: Exec format error (os error 8)\n"),
+                .ends_with("pre-push-checks: bash: Exec format error (os error 8)\n"),
             "{}",
             run.stderr
         );
@@ -340,7 +340,7 @@ fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
     let own = "#!/bin/sh\nprintf 'own %s\\n' \"$0\" >> \"$STUB_LOG.which\"\n";
     let fx = Fixture::checking();
     let held = fx.commit(&[("crates/plain.rs", "held\n")]);
-    fx.commit(&[selected[0], selected[1], ("own/python3", own)]);
+    fx.commit(&[selected[1], ("own/python3", own)]);
     fs::set_permissions(
         fx.repo.join("own/python3"),
         std::os::unix::fs::PermissionsExt::from_mode(0o755),
@@ -350,7 +350,7 @@ fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
     fx.git(&["commit", "-q", "-m", "mode"]);
     let head = fx.git(&["rev-parse", "HEAD"]);
     fx.git(&["checkout", "-q", "--detach", &held]);
-    let plain = fx.commit(&selected);
+    let plain = fx.commit(&[selected[1]]);
     fx.git(&["checkout", "-q", "--detach", &held]);
     let b = directory(&fx, "b");
     for environ in [
@@ -359,18 +359,13 @@ fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
     ] {
         let run = push(&fx, &environ, &head, &held);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
-        assert_eq!(
-            which_log(&fx),
-            ["own own/python3", "own own/python3"],
-            "{}",
-            run.stderr
-        );
+        assert_eq!(which_log(&fx), ["own own/python3"], "{}", run.stderr);
         assert!(fx.ran().is_empty(), "{:?}", fx.ran());
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         let run = push(&fx, &environ, &plain, &held);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         assert_eq!(which_log(&fx), Vec::<String>::new());
-        assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
+        assert_eq!(fx.ran(), [JUDGES_RAN]);
         fx.clear();
     }
 }

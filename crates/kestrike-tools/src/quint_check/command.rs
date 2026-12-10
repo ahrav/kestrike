@@ -1,7 +1,8 @@
 //! Cases run in the selected roster's order.
 //!
 //! `command` trusts the directory `--output` names and the directories `TMPDIR`, `TEMP` and `TMP`
-//! name. It creates the output directory and writes `results.json` by name inside that directory.
+//! name. `command` creates the output directory, then uses `O_EXCL` to create `results.json` inside
+//! it, so an entry a case left at that name fails the run and stays unopened.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -19,7 +20,7 @@ use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
 use crate::judge_quint::{CI_RUN, HOST_RUN};
 use crate::paths;
-use crate::process::{self, Interrupt, Interrupted};
+use crate::process::{self, Interrupt, Interrupted, Overlong};
 use crate::python;
 use crate::stream::Unbuffered;
 use crate::temp_dir::{TempDirError, make_temp_dir};
@@ -107,6 +108,12 @@ pub struct Setting<'a> {
     pub environ: &'a Environ,
     pub bound: Duration,
     pub now: fn() -> SystemTime,
+    /// Each startup probe checks the signal record before launch, after a launch failure, while
+    /// waiting for the child, and after capture.
+    /// A recorded signal ends the run with 128 plus its number. [`main`] installs the handlers and
+    /// hands this record to its native case runner. `command` installs no handler, and a
+    /// [`RunCase`] callback receives no record.
+    pub interrupt: &'a Interrupt,
 }
 
 enum Stop {
@@ -114,6 +121,7 @@ enum Stop {
     Failed(Text),
     Output(io::Error),
     Stream,
+    Signal(u8),
 }
 
 /// The caller remains the only waiter for the children started during the invocation.
@@ -126,6 +134,7 @@ pub fn main(top: &Path, args: &[OsString]) -> u8 {
         environ: &environ,
         bound: START_BOUND,
         now: SystemTime::now,
+        interrupt: &process::INTERRUPT,
     };
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let mut out = Unbuffered(stdout.as_fd());
@@ -152,12 +161,26 @@ pub fn main(top: &Path, args: &[OsString]) -> u8 {
 /// `err` fails, and 1 after one line `quint-check: <sentence>` on `err` for every other failure. A
 /// failed write to `out` writes `quint-check: standard output: <error>` on `err` ahead of the 120.
 /// An attached `--`, as in `--workers=--`, is the value `--`, and `-h=` is a usage fault with exit 2.
+/// A signal recorded ahead of a startup probe's start, or by the time the probe's child is killed
+/// and reaped or its captured standard error is forwarded, makes `command` return 128 plus the
+/// signal number. A failed kill or reap of a probe's child is a capture failure with exit 1,
+/// whatever the record holds.
+/// A recorded signal takes precedence over a write or flush error during that forwarding.
+/// A failed, incomplete or stopped case returns its own exit even if a signal is recorded.
+/// Each startup probe checks the signal record after a launch failure, and a signal recorded by
+/// then makes `command` return 128 plus the signal number.
+/// When the probes end with a signal recorded and no case selected, `command` returns 128 plus the
+/// signal number before opening `results.json`.
+///
+/// The open of `results.json` uses `O_EXCL`. A directory, named pipe, symbolic link or file that a
+/// case left at that name fails the open with `EEXIST`, and `command` returns 1.
 ///
 /// A write past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the
 /// handler of [`crate::stream::catch_file_size_signal`], and `command` returns 1 for `results.json`
 /// and 120 for a stream; under SIGXFSZ's default action that write ends the process. The caller
 /// leaves `command` the sole waiter of each child it starts until `command` reaps it, since the kill
-/// at the bound and the kill behind a failed capture signal the child by its id, and keeps SIGCHLD
+/// at the bound, the kill at a recorded signal and the kill behind a failed capture signal the
+/// child by its id, and keeps SIGCHLD
 /// at `SIG_DFL` or a handler, with `SA_NOCLDWAIT` clear, from each start to its reap; the SIGCHLD
 /// check ahead of the first start reads the disposition alone. A clock reading outside the years 1
 /// to 9999 ends with exit 1 ahead of the first case.
@@ -222,6 +245,7 @@ fn invoke(
         }
         Err(Stop::Output(error)) => unwritten(err, &error),
         Err(Stop::Stream) => STREAM_FAILED,
+        Err(Stop::Signal(code)) => code,
     }
 }
 
@@ -299,7 +323,7 @@ fn run(
         let name = case.fields().name.as_str();
         let outcome = match &mut callback {
             Some(callback) => Ok(callback(&loaded, case, &source, &output, &quint, &workers)),
-            None => Runner::new(setting.environ, &process::INTERRUPT, out)
+            None => Runner::new(setting.environ, setting.interrupt, out)
                 .cli_case(&loaded, case, &source, &output, &quint, &workers),
         };
         let end = match outcome {
@@ -327,10 +351,13 @@ fn run(
         break;
     }
     if ended.is_none() {
+        if selected.is_empty() {
+            unsignalled(setting.interrupt)?;
+        }
         ended = before_publication(
             selected.last().map(|case| case.fields().name.as_str()),
             &mut results,
-            &process::INTERRUPT,
+            setting.interrupt,
         );
     }
     record.insert("results", Value::Array(results));
@@ -357,7 +384,7 @@ fn run(
     let path = output.join("results.json");
     let mut document = json::indented_in_order(&Value::Object(record));
     document.push('\n');
-    let stored = fs::File::create(&path).and_then(|mut file| {
+    let stored = published(&path).and_then(|mut file| {
         let wrote = file.write_all(document.as_bytes());
         wrote.and(crate::fixtures::close(file))
     });
@@ -376,6 +403,13 @@ fn run(
 }
 
 type CaseStop<'a> = (&'a str, String, Result<u8, String>);
+
+fn published(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
 
 fn signal_reason(name: &str, code: u8) -> String {
     format!("{name}: the runner stopped on a signal (exit {code})")
@@ -505,6 +539,9 @@ enum Streams {
     Git,
 }
 
+type Launch<'a> =
+    dyn FnMut(&mut dyn FnMut(&mut Command) -> io::Result<()>) -> io::Result<Child> + 'a;
+
 fn probe(
     setting: &Setting<'_>,
     err: &mut dyn Write,
@@ -512,6 +549,24 @@ fn probe(
     args: &[&OsStr],
     streams: Streams,
 ) -> Result<String, Stop> {
+    let launch = &mut |set: &mut dyn FnMut(&mut Command) -> io::Result<()>| match streams {
+        Streams::Git => crate::git::spawned(setting.environ, program, set),
+        Streams::Apart | Streams::Joined => {
+            process::spawned(program, setting.environ, Overlong::Refused, set)
+        }
+    };
+    probed(setting, err, program, args, streams, launch)
+}
+
+fn probed(
+    setting: &Setting<'_>,
+    err: &mut dyn Write,
+    program: &OsStr,
+    args: &[&OsStr],
+    streams: Streams,
+    launch: &mut Launch<'_>,
+) -> Result<String, Stop> {
+    unsignalled(setting.interrupt)?;
     let described = args
         .iter()
         .fold(Text::from_os(program), |line, arg| text!(line, " ", *arg));
@@ -522,32 +577,23 @@ fn probe(
             .stderr(Stdio::piped());
         Ok(())
     };
-    let started = match streams {
-        Streams::Git => crate::git::spawned(setting.environ, program, set),
-        Streams::Apart | Streams::Joined => process::spawned(program, setting.environ, set),
+    let mut child = match launch(set) {
+        Ok(child) => child,
+        Err(error) => return Err(unstarted(setting.interrupt, &described, &error)),
     };
-    let mut child = started
-        .map_err(|error| Stop::Failed(text!(described, " did not start: ", error.to_string())))?;
-    let unrecorded = Interrupt::new();
-    let output = match process::captured_from(&mut child, setting.bound, &unrecorded) {
+    let output = match process::captured_from(&mut child, setting.bound, setting.interrupt) {
         Ok(Ok(Some(output))) => output,
-        Ok(Ok(None)) => {
-            let seconds = setting.bound.as_secs_f64().to_string();
-            let line = text!(program, " did not end within ", seconds, " seconds");
-            return Err(Stop::Failed(line));
-        }
+        Ok(Ok(None)) => return Err(overdue(setting.interrupt, program, setting.bound)),
         Ok(Err(error)) => return Err(Stop::Failed(abandoned(&mut child, &described, &error))),
-        Err(Interrupted(signal)) => {
-            return Err(Stop::Failed(text!(described, " took signal ", signal)));
-        }
+        Err(Interrupted(signal)) => return Err(Stop::Signal(signal_exit(signal))),
     };
-    let bytes = match streams {
-        Streams::Joined => [output.stdout, output.stderr].concat(),
-        Streams::Apart | Streams::Git => {
-            written(err, &output.stderr).map_err(|_| Stop::Stream)?;
-            output.stdout
-        }
+    let (bytes, forwarded) = match streams {
+        Streams::Joined => ([output.stdout, output.stderr].concat(), Ok(())),
+        Streams::Apart | Streams::Git => (output.stdout, written(err, &output.stderr)),
     };
+    // A recorded signal outranks a failed forward.
+    unsignalled(setting.interrupt)?;
+    forwarded.map_err(|_| Stop::Stream)?;
     let decoded = String::from_utf8(bytes).map_err(|error| {
         Stop::Failed(text!(
             "the output of ",
@@ -562,6 +608,31 @@ fn probe(
             succeeded(&described, output.status).map(|()| newlines(decoded))
         }
     }
+}
+
+fn unsignalled(interrupt: &Interrupt) -> Result<(), Stop> {
+    match interrupt.recorded() {
+        Some(signal) => Err(Stop::Signal(signal_exit(signal))),
+        None => Ok(()),
+    }
+}
+
+fn unstarted(interrupt: &Interrupt, described: &Text, error: &io::Error) -> Stop {
+    if let Err(stop) = unsignalled(interrupt) {
+        return stop;
+    }
+    Stop::Failed(text!(described, " did not start: ", error.to_string()))
+}
+
+/// The end of a probe whose child the capture killed and reaped at `bound`. The capture reads the
+/// record ahead of that kill alone, so a signal recorded during the kill or the reap ends the probe
+/// here, ahead of the timeout sentence.
+fn overdue(interrupt: &Interrupt, program: &OsStr, bound: Duration) -> Stop {
+    if let Err(stop) = unsignalled(interrupt) {
+        return stop;
+    }
+    let seconds = bound.as_secs_f64().to_string();
+    Stop::Failed(text!(program, " did not end within ", seconds, " seconds"))
 }
 
 fn abandoned(child: &mut Child, described: &Text, error: &io::Error) -> Text {
