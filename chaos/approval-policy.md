@@ -34,10 +34,14 @@ request's branch and a new archive built from it.
     pull request's ticket: it marks the pull request ready and lands it as
     `docs/DECISIONS.md` states under "Landing", and a pull request that changes a
     path under `frozen_paths` takes, beside that, the route of the item on an edit
-    under `frozen_paths` below. Set at: #297, "Landing and Review Policy" (a pull
-    request opens as a draft); `docs/DECISIONS.md`, "Landing", for how a pull request
-    lands, and, under "Guidance", the entry of 2026-12-10, for the owner's words that
-    give every merge to the campaign;
+    under `frozen_paths` below. For a pull request that changes no path under
+    `frozen_paths`, the campaign's ready mark rests on the entry of 2026-12-10 under
+    "Guidance" there, which quotes the owner's words and names the campaign's ruling
+    S73: those words give every merge and every ready mark to the campaign. Set at:
+    #297, "Landing and Review Policy" (a pull request opens as a draft);
+    `docs/DECISIONS.md`, "Landing", for how a pull request lands, and, under
+    "Guidance", the entry of 2026-12-10, for the owner's words that give every merge
+    and every ready mark to the campaign;
   - a change to an existing issue: the loop adds, edits and deletes no issue comment,
     and an edit or a close of an issue waits for the owner's approval of the exact
     change. Set at: #297, "Landing and Review Policy", which binds
@@ -57,11 +61,13 @@ request's branch and a new archive built from it.
     Scope"; `docs/DECISIONS.md`, "Guidance", the entry of 2026-12-10, for who merges;
   - an edit under `frozen_paths`. It waits in the owner's place for a sitting of
     three judges, of two model families or more, that approves the edit's exact diff
-    by name. The lead of the edit's ticket then marks its pull request ready, and the
-    driver of the campaign that works the ticket merges it by hand, behind the
-    driver's gate on `main`'s tip and a passing secret scan of the pull request's
-    exact head. Set at: #297, KTD5 (a harness change makes every receipt stale);
-    `docs/DECISIONS.md`, "Guidance", the entry of 2026-12-10, for the route;
+    by name. The sitting has approved when its votes meet the vote rule of the entry
+    of 2026-12-10 under "Guidance" in `docs/DECISIONS.md`. The lead of the edit's
+    ticket then marks its pull request ready, and the driver of the campaign that
+    works the ticket merges it by hand, behind the driver's gate on `main`'s tip and
+    a passing secret scan of the pull request's exact head. Set at: #297, KTD5 (a
+    harness change makes every receipt stale); `docs/DECISIONS.md`, "Guidance", the
+    entry of 2026-12-10, for the route and its vote rule;
   - a change to an invariant or its number, a scenario outside an agreed scenario's
     envelope, and a change to a profile, its default counts, a control or a history
     that a scenario row's profiles run, whether the row names it or the sweep

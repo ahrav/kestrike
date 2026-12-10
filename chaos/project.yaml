@@ -166,4 +166,4 @@ frozen_paths:
   - scripts/tool.sh
   - chaos/project.yaml
   - chaos/approval-policy.md
-freeze: the full commit id of the merge into main that changes any frozen path, which the driver of the campaign that works the change's ticket makes by hand, behind its gate on main's tip and a passing secret scan of the pull request's exact head, once a sitting of three judges, of two model families or more, has approved the change's exact diff by name and the lead of the ticket has marked the pull request ready; the record of each such merge names that id as the freeze
+freeze: the full commit id of the merge into main that changes any frozen path, which the driver of the campaign that works the change's ticket makes by hand, behind the driver's gate on main's tip and a passing secret scan of the pull request's exact head, once a sitting of three judges, of two model families or more, has approved the change's exact diff by name under the vote rule of the entry of 2026-12-10 under Guidance in docs/DECISIONS.md and the lead of the ticket has marked the pull request ready; the record of each such merge names that id as the freeze

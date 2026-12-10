@@ -57,8 +57,9 @@ A chaos point is an existing `chaos!` point of `crates/kestrike/src/sim/chaos.rs
 `differs_from_production` in `chaos/project.yaml` restates each row of the device
 differences table in `crates/kestrike/src/storage/device/fidelity_tests.rs` and
 the determinism lint's exceptions. A pull request that adds or changes a row of that
-table or a lint exception changes the matching line there; after the owner's freeze
-it stops for the owner, since the file is a frozen path.
+table or a lint exception changes the matching line there; after the freeze it takes
+the route that `chaos/approval-policy.md` states for an edit under `frozen_paths`,
+since the file is a frozen path.
 
 The harness writes one evidence directory for each run in the contract's run directory
 and one receipt directory for each run beside the fence receipts. A receipt directory
@@ -170,8 +171,8 @@ configuration and the workflow that pins the toolchain, and a change to the byte
 file of it, or to the set, changes the digest. The finding names the tool; the inventory
 case that guide names prints each file of the set in this checkout with its SHA-256, to
 compare with the same listing at the commit that made the receipt. Restore what changed, or retire the old run with the owner and make new
-runs and receipts, then render again. An edit under `frozen_paths` waits for the owner
-first, as `chaos/approval-policy.md` says.
+runs and receipts, then render again. An edit under `frozen_paths` first takes the
+route that `chaos/approval-policy.md` states for it.
 
 The receipt of a run records, under each tool's name, the build's digest of the harness's
 library and of the judges' library, and the SHA-256 of each ledger row it names. Before you make a run whose receipt is to
@@ -521,8 +522,9 @@ the coordinator starts a worker.
 | The audit report of each break, fix or quoted hold, named by its run id | `chaos/loop/audits/` |
 | The end, each scenario's runs and build, the stop notes, the runs and hours spent, and the three render digests | `chaos/loop/final-report.md` |
 
-Every record that names a freeze the owner did not name, such as the rehearsal's, says
-"rehearsal", and no status it sets is quoted as held under the owner's freeze.
+Every record that names a freeze other than the one that the item on the freeze of
+`chaos/approval-policy.md` states, such as the rehearsal's, says "rehearsal", and no
+status it sets is quoted as held under that item's freeze.
 
 The table gives the rehearsal's paths. A later campaign keeps its tool text and its
 records under `chaos/loop/<campaign>/`, as "Render the briefs" describes, and starts its
