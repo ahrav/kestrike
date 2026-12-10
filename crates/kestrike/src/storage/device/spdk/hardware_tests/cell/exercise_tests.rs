@@ -1395,7 +1395,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     );
     assert!(words.contains(&reserve), "{reserve}");
     let unbounded = format!(
-        "may leave its lifecycle lock file; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records, the custody mark, the owner socket, the owner file, its scope record and the release's handoff directory, with a staging name for the tenure record and one for the publishes behind it) pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
+        "may leave its lifecycle lock file; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records, the custody mark and the staging name that holds its second link through the tenure, the owner socket, the owner file, its scope record and the release's handoff directory, with a staging name for the tenure record and one for the publishes behind it) pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
         super::exercise::OWNER_RESERVE,
         super::exercise::OWNER_REMAINDER,
         budget = super::exercise::SCAN_ENTRIES
@@ -4062,6 +4062,7 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
         "cell-tenure.1",
         "cell-took.1",
         "cell-unstopped",
+        "cell-unstopped.tmp",
         "owner.sock",
     ];
     assert_eq!(

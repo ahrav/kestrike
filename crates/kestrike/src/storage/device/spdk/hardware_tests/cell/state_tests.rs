@@ -137,37 +137,109 @@ fn a_publish_refuses_an_entry_at_its_name_that_is_not_the_file_it_wrote() {
     assert!(!super::state::replaced(&other), "{other}");
 }
 
+/// A removal by the bytes read unlinks the name only where the predicate accepts the bytes of the file it opened and that file still stands at the name. A file of other bytes, a file longer than the limit, a link and a directory stay, and an absent name reads as nothing removed.
 #[test]
-fn a_cleanup_unlinks_a_name_only_where_it_reads_there_the_bytes_it_wrote() {
-    use super::state::{remove_written, replaced};
+fn a_removal_by_the_bytes_read_unlinks_only_the_file_whose_bytes_it_read() {
+    use super::state::remove_read;
     let scratch = Scratch::new();
     let dir = scratch.path();
-    remove_written(dir, "record", b"one\n").unwrap();
-    publish(dir, "record", b"one\n").unwrap();
+    let one = |held: &[u8]| held == b"one\n";
+    assert!(
+        !remove_read(dir, "record", 8, one).unwrap(),
+        "an absent name"
+    );
     for (bytes, what) in [
         (&b"two\n"[..], "other bytes"),
-        (b"one", "a prefix of the file"),
-        (b"one\n\n", "the file as a prefix"),
+        (b"one", "a prefix of the bytes"),
+        (b"one\n\n", "the bytes as a prefix"),
         (b"", "no bytes"),
     ] {
-        let refused = remove_written(dir, "record", bytes).unwrap_err();
-        let named = dir.join("record").display().to_string();
-        assert!(replaced(&refused), "{what}: {refused}");
-        assert!(refused.to_string().starts_with(&named), "{what}: {refused}");
-        assert_eq!(read(dir, "record").unwrap().as_deref(), Some("one\n"));
+        publish(dir, "record", bytes).unwrap();
+        assert!(!remove_read(dir, "record", 8, one).unwrap(), "{what}");
+        assert_eq!(std::fs::read(dir.join("record")).unwrap(), bytes, "{what}");
     }
-    remove_written(dir, "record", b"one\n").unwrap();
-    assert_eq!(read(dir, "record").unwrap(), None, "the bytes written");
+    publish(dir, "record", b"one\n").unwrap();
+    assert!(
+        !remove_read(dir, "record", 3, |_| true).unwrap(),
+        "past the limit"
+    );
+    assert_eq!(read(dir, "record").unwrap().as_deref(), Some("one\n"));
+    let replace = |_: &[u8]| {
+        std::fs::write(dir.join("side"), b"one\n").unwrap();
+        std::fs::rename(dir.join("side"), dir.join("record")).unwrap();
+        true
+    };
+    assert!(
+        !remove_read(dir, "record", 8, replace).unwrap(),
+        "another file"
+    );
+    assert_eq!(read(dir, "record").unwrap().as_deref(), Some("one\n"));
+    assert!(remove_read(dir, "record", 8, one).unwrap(), "the file read");
+    assert_eq!(read(dir, "record").unwrap(), None);
     std::fs::write(dir.join("target"), "one\n").unwrap();
     std::os::unix::fs::symlink(dir.join("target"), dir.join("link")).unwrap();
     std::fs::create_dir(dir.join("taken")).unwrap();
     for name in ["link", "taken"] {
-        let refused = remove_written(dir, name, b"one\n").unwrap_err();
-        let named = dir.join(name).display().to_string();
-        assert!(refused.to_string().starts_with(&named), "{refused}");
+        assert!(remove_read(dir, name, 8, one).is_err(), "{name}");
         assert!(std::fs::symlink_metadata(dir.join(name)).is_ok(), "{name}");
     }
     assert_eq!(std::fs::read(dir.join("target")).unwrap(), b"one\n");
+}
+
+/// A file installed beside its staging link reads as the writer's own, and its removal unlinks both names. A file that another writer puts at the name, by a rename over it or behind an unlink of it, reads as another's: the removal leaves it by its inode and its bytes, removes the staging link and returns the error `replaced` reads true for. A plain install leaves no staging link, so its file reads as no writer's own.
+#[test]
+fn a_removal_of_the_writer_s_own_file_leaves_a_file_another_writer_put_at_the_name() {
+    use super::state::{lodged, lodged_beside, own, remove_own, replaced};
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (record, staged) = (dir.join("record"), dir.join("record.tmp"));
+    let inode = |path: &std::path::Path| std::fs::symlink_metadata(path).unwrap().ino();
+    remove_own(dir, "record").unwrap();
+    assert!(lodged_beside(dir, "record", b"one\n").unwrap());
+    assert!(own(dir, "record").unwrap());
+    assert_eq!(inode(&record), inode(&staged));
+    assert!(
+        !lodged_beside(dir, "record", b"two\n").unwrap(),
+        "a standing entry"
+    );
+    assert_eq!(read(dir, "record").unwrap().as_deref(), Some("one\n"));
+    assert!(
+        !staged.exists(),
+        "the refused install's staged file is removed"
+    );
+    assert!(!own(dir, "record").unwrap(), "no staging link, no own file");
+    std::fs::remove_file(&record).unwrap();
+
+    for renamed in [true, false] {
+        assert!(lodged_beside(dir, "record", b"one\n").unwrap());
+        match renamed {
+            true => {
+                std::fs::write(dir.join("side"), b"one\n").unwrap();
+                std::fs::rename(dir.join("side"), &record).unwrap();
+            }
+            false => {
+                std::fs::remove_file(&record).unwrap();
+                std::fs::write(&record, b"one\n").unwrap();
+            }
+        }
+        let another = inode(&record);
+        assert!(!own(dir, "record").unwrap(), "{renamed}");
+        let refused = remove_own(dir, "record").unwrap_err();
+        assert!(replaced(&refused), "{renamed}: {refused}");
+        assert_eq!(inode(&record), another, "{renamed}: by its inode");
+        assert_eq!(read(dir, "record").unwrap().as_deref(), Some("one\n"));
+        assert!(!staged.exists(), "{renamed}");
+        std::fs::remove_file(&record).unwrap();
+    }
+
+    assert!(lodged_beside(dir, "record", b"one\n").unwrap());
+    remove_own(dir, "record").unwrap();
+    assert!(!record.exists() && !staged.exists());
+    assert!(lodged(dir, "record", b"one\n").unwrap());
+    assert!(!staged.exists() && !own(dir, "record").unwrap());
+    assert!(replaced(&remove_own(dir, "record").unwrap_err()));
+    assert_eq!(read(dir, "record").unwrap().as_deref(), Some("one\n"));
 }
 
 fn names_a_record_writer(text: &str) -> bool {

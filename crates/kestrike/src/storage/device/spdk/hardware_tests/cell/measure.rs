@@ -206,8 +206,39 @@ pub(crate) struct Device {
     pub(crate) boot: String,
 }
 
+/// `mark` returns `Ok` where a custody mark that holds `boot` stands behind the call. An entry that already holds
+/// `boot` stays as it is, this owner's and another writer's alike. An owner's mark of other bytes and a stale
+/// mark are removed first, and the mark is then installed by [`state::lodged_beside`], which keeps an entry that
+/// stands at the name. Another writer's entry of other bytes stays and the call returns the error that
+/// [`state::replaced`] reads true for.
 pub(crate) fn mark(state: &Path, boot: &str) -> io::Result<()> {
-    state::publish(state, UNSTOPPED, boot.as_bytes())
+    let bytes = boot.as_bytes();
+    let holds = || {
+        let held = state::read_bounded(state, UNSTOPPED, BOOT_BYTES)?;
+        Ok::<_, io::Error>(held.as_deref() == Some(bytes))
+    };
+    if state::own(state, UNSTOPPED)? && !holds()? {
+        state::remove_own(state, UNSTOPPED)?;
+    }
+    if holds()? {
+        return state::sync_directory(state);
+    }
+    unstale(state, boot)?;
+    match state::lodged_beside(state, UNSTOPPED, bytes)? {
+        true => Ok(()),
+        false if holds()? => Ok(()),
+        false => Err(state::another(state, UNSTOPPED)),
+    }
+}
+
+/// `unstale` unlinks a stale mark through [`state::remove_read`], so it unlinks the file whose bytes it read.
+fn unstale(state: &Path, boot: &str) -> io::Result<()> {
+    state::remove_read(state, UNSTOPPED, BOOT_BYTES, |held| stale(held, boot)).map(drop)
+}
+
+/// A stale mark holds the well-formed id of another boot than the well-formed `boot`.
+fn stale(held: &[u8], boot: &str) -> bool {
+    held != boot.as_bytes() && well_formed(held) && well_formed(boot.as_bytes())
 }
 
 fn well_formed(boot: &[u8]) -> bool {
@@ -559,10 +590,13 @@ pub(crate) fn retired(state: &Path, boot: &str) -> Result<(), String> {
             Err(error) => return Err(format!("{name}: {:?}", error.kind())),
         }
     }
-    stale.iter().chain(&names).try_for_each(|stale| {
-        let removed = state::remove(state, stale).map(drop);
-        removed.map_err(|error| format!("{stale}: {:?}", error.kind()))
-    })
+    let failed = |name: &str, error: io::Error| format!("{name}: {:?}", error.kind());
+    if stale.is_some() {
+        let removed = unstale(state, boot).and_then(|()| state::remove_own(state, UNSTOPPED));
+        removed.map_err(|error| failed(UNSTOPPED, error))?;
+    }
+    (names.iter())
+        .try_for_each(|name| state::remove(state, name).map_err(|error| failed(name, error)))
 }
 
 pub(crate) fn settled(state: &Path, owner: u32) -> Result<(), String> {
@@ -789,22 +823,31 @@ fn standing_of(step: Binding) -> Standing {
     }
 }
 
+/// An early tenure begins under a mark that this owner installs by [`state::lodged_beside`]. A stale mark read
+/// ahead of the install is unlinked first. An entry that stands at the name when the link is made stays, whatever
+/// it holds, and the tenure is refused.
 pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(), Untenured> {
     marked(state, boot).map_err(Untenured::marked)?;
-    match early {
-        true => mark(state, boot).map_err(|error| {
-            let unwritten = format!("{UNSTOPPED}: {:?}", error.kind());
-            let cleaned = match state::replaced(&error) {
-                true => Ok(()),
-                false => state::remove_written(state, UNSTOPPED, boot.as_bytes()),
-            };
-            Untenured::refused(match cleaned {
-                Ok(()) => unwritten,
-                Err(kept) => format!("{unwritten}; {UNSTOPPED} stays: {:?}", kept.kind()),
-            })
-        }),
-        false => Ok(()),
+    if !early {
+        return Ok(());
     }
+    let lodged = unstale(state, boot)
+        .and_then(|()| state::lodged_beside(state, UNSTOPPED, boot.as_bytes()))
+        .and_then(|own| match own {
+            true => Ok(()),
+            false => Err(state::another(state, UNSTOPPED)),
+        });
+    lodged.map_err(|error| {
+        let unwritten = format!("{UNSTOPPED}: {:?}", error.kind());
+        let cleaned = match state::replaced(&error) {
+            true => Ok(()),
+            false => state::remove_own(state, UNSTOPPED),
+        };
+        Untenured::refused(match cleaned {
+            Ok(()) => unwritten,
+            Err(kept) => format!("{unwritten}; {UNSTOPPED} stays: {:?}", kept.kind()),
+        })
+    })
 }
 
 pub(crate) fn custody_ended<T>(
@@ -817,7 +860,7 @@ pub(crate) fn custody_ended<T>(
     let unproven = matches!(&ended, Ok((_, Stopped::Unproven(_))));
     let kept = match (unproven, early) {
         (true, _) => mark(state, boot),
-        (false, true) => state::remove(state, UNSTOPPED).map(drop),
+        (false, true) => state::remove_own(state, UNSTOPPED),
         (false, false) => Ok(()),
     };
     match (ended, kept.map_err(unwritten)) {

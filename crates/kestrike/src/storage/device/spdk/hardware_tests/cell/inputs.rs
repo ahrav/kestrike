@@ -196,6 +196,10 @@ driver's stop unproven, or found the stop mark of such a run of this boot, and t
 the host before the next bind. Under that mark every tenure and every release of the boot is refused.
 Where the stop mark cannot be written behind an unproven stop, the command does not end: it keeps the owner
 lock and writes the mark again each second, and ending it there is a killed owner.
+The command installs the stop mark by a link and keeps a second link to it at cell-unstopped.tmp. A file that
+another writer puts at cell-unstopped stays: a tenure that finds one at its install is refused, a clean end
+removes the mark only where the name still holds the file the command installed, and the write behind an
+unproven stop takes a file that holds this boot's id as the mark and fails on any other.
 RECORD's cut names the step that ended a run early. The timed loop's cuts: limit, refill-cap, clock,
 starts-refused, `<phase>: fill of key <key> <outcome>`, and replay-behind, where a replay reaches its cutoff
 with a row unstarted that was due the slack or more before it; the slack is the smaller of one second and a

@@ -2001,39 +2001,106 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
     assert!(!dir.join("cell-unstopped").exists());
 }
 
+/// An early tenure installs its custody mark by a link, which keeps an entry that stands at the name. A mark that another writer puts at the name between the owner's read of the name and its install stays by its inode and its bytes, whether it holds this boot's id, an earlier boot's or no boot's, the owner's staged file is removed, and the tenure is refused as unmarked.
 #[test]
-fn a_custody_mark_that_another_file_replaced_is_refused_and_left_in_place() {
+fn a_custody_mark_that_arrives_between_the_read_and_the_install_is_kept_and_the_tenure_refused() {
     use super::binding::RecordStep;
+    let earlier = "6f2a9a1c-0000-4000-8000-000000000001";
+    let boot = super::binding::BOOT;
     let rows = [
-        ("b1", "unproven in this boot"),
-        ("another\n", "holds no boot's id"),
+        (boot, Some("unproven in this boot")),
+        ("another\n", Some("holds no boot's id")),
+        (earlier, None),
     ];
     for (bytes, read) in rows {
         let scratch = Scratch::new();
         let dir = scratch.path().to_owned();
         let (marker, staged) = (dir.join("cell-unstopped"), dir.join("cell-unstopped.tmp"));
         let planted = Planted::default();
-        let held = std::rc::Rc::clone(&planted);
-        let observe = Box::new(move |at| {
-            if at == RecordStep::Rename {
-                std::fs::remove_file(&staged).unwrap();
-                std::fs::write(&staged, bytes).unwrap();
-                held.set(Some(identity_of(&staged)));
+        let (held, arrival) = (std::rc::Rc::clone(&planted), marker.clone());
+        let arrive = std::rc::Rc::new(move || {
+            if held.get().is_none() {
+                std::fs::write(&arrival, bytes).unwrap();
+                held.set(Some(identity_of(&arrival)));
             }
         });
-        let begin = || custody_begun(&dir, "b1", true);
-        let (begun, reached) = super::owner_tests::scripted(Vec::new(), observe, begin);
-        assert!(reached.iter().any(|(at, _)| *at == RecordStep::Rename));
-        let refused = begun.unwrap_err();
+        // The install's step behind the read: the hook ahead of the link, or a staged file's sync.
+        let (placing, synced) = (std::rc::Rc::clone(&arrive), arrive);
+        state::PLACING.set(Some(Box::new(move || placing())));
+        let observe = Box::new(move |at| {
+            if at == RecordStep::FileSync {
+                synced();
+            }
+        });
+        let begin = || custody_begun(&dir, boot, true);
+        let (begun, _) = super::owner_tests::scripted(Vec::new(), observe, begin);
+        state::PLACING.take();
+        assert!(planted.get().is_some(), "{bytes:?}: the mark arrived");
+        let refused = begun.expect_err("the tenure begins over another writer's mark");
         assert!(!refused.is_marked(), "{refused:?}");
         assert_eq!(refused.why(), "cell-unstopped: Other", "{bytes:?}");
         let kept = std::fs::read_to_string(&marker).ok();
         assert_eq!(kept.as_deref(), Some(bytes), "the other file is kept");
         let entry = Some(identity_of(&marker));
         assert_eq!(entry, planted.get(), "{bytes:?}: by its inode");
-        let blocked = marked(&dir, "b1").unwrap_err();
-        assert!(blocked.contains(read), "{blocked}");
+        assert!(!staged.exists(), "{bytes:?}: the owner's staged file");
+        match (marked(&dir, boot), read) {
+            (Err(blocked), Some(read)) => assert!(blocked.contains(read), "{blocked}"),
+            (Ok(()), None) => {}
+            (blocked, _) => panic!("{bytes:?}: {blocked:?}"),
+        }
     }
+}
+
+/// A clean end removes the custody mark only where it is the file this owner installed. A mark that another writer put at the name during the tenure, by a rename over the owner's or behind an unlink of it, stays by its inode and its bytes, and the end reads unfinished. An unproven stop behind such a mark of this boot leaves it too, and the mark the owner installed is removed by a clean end with its staging link.
+#[test]
+fn a_clean_end_removes_the_owner_s_own_custody_mark_and_leaves_another_writer_s() {
+    let boot = super::binding::BOOT;
+    let clean = || -> Result<((), Stopped), Untenured> { Ok(((), Stopped::Clean)) };
+    let unproven =
+        || -> Result<((), Stopped), Untenured> { Ok(((), Stopped::Unproven("a stop".to_owned()))) };
+    for renamed in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (marker, staged) = (dir.join("cell-unstopped"), dir.join("cell-unstopped.tmp"));
+        assert_eq!(custody_begun(dir, boot, true), Ok(()));
+        match renamed {
+            true => {
+                std::fs::write(dir.join("side"), boot).unwrap();
+                std::fs::rename(dir.join("side"), &marker).unwrap();
+            }
+            false => {
+                std::fs::remove_file(&marker).unwrap();
+                std::fs::write(&marker, boot).unwrap();
+            }
+        }
+        let another = identity_of(&marker);
+        assert_eq!(custody_ended(dir, boot, true, unproven()), unproven());
+        assert_eq!(
+            identity_of(&marker),
+            another,
+            "{renamed}: behind the rewrite"
+        );
+        let ended = custody_ended(dir, boot, true, clean()).unwrap().1;
+        assert_eq!(
+            ended,
+            Stopped::Unfinished("cell-unstopped: Other".to_owned()),
+            "{renamed}"
+        );
+        assert_eq!(identity_of(&marker), another, "{renamed}: by its inode");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), boot);
+        assert!(!staged.exists(), "{renamed}: the owner's staging link");
+        assert!(
+            marked(dir, boot).is_err(),
+            "{renamed}: the mark still holds"
+        );
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    assert_eq!(custody_begun(dir, boot, true), Ok(()));
+    assert_eq!(custody_ended(dir, boot, true, unproven()), unproven());
+    assert_eq!(custody_ended(dir, boot, true, clean()), clean());
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }
 
 pub(crate) type Planted = std::rc::Rc<Cell<Option<(u64, u64)>>>;
@@ -2107,7 +2174,7 @@ fn a_custody_mark_s_cleanup_behind_a_failed_directory_sync_removes_its_own_mark_
     );
     let link = std::fs::symlink_metadata(&marker).unwrap();
     assert!(link.file_type().is_symlink(), "the link is kept");
-    let unread = state::remove_written(&dir, "cell-unstopped", b"b1").unwrap_err();
+    let unread = state::remove_own(&dir, "cell-unstopped").unwrap_err();
     assert!(
         unread
             .to_string()
