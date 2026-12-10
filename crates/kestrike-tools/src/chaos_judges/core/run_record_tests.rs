@@ -1,7 +1,7 @@
 //! Opening validates the whole record. Reading a field materializes that field from the
 //! captured bytes; a full read can still fail where a single-field read fits.
 
-use super::{RECORD_LEVELS, Record, Verdict, parse_within, unparsed};
+use super::{INVALID, RECORD_LEVELS, Record, Verdict, parse_within, unparsed};
 use crate::json::{Text, Value};
 
 #[test]
@@ -68,4 +68,19 @@ fn a_refused_whole_record_or_field_leaves_its_bytes_available_for_a_later_read()
         record.whole().unwrap().get("many"),
         record.get(&many).unwrap()
     );
+}
+
+#[test]
+fn a_record_of_arrays_opens_to_its_verdict_where_each_request_past_256_bytes_is_refused() {
+    let nested =
+        |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels)).into_bytes();
+    for levels in [1, 3, RECORD_LEVELS - 1] {
+        let bytes = nested(levels);
+        let opened = crate::heap::limited(256, || Record::read(bytes).err());
+        assert_eq!(
+            opened,
+            Some(Verdict::new(INVALID, "run.json is not a JSON object")),
+            "{levels} arrays"
+        );
+    }
 }

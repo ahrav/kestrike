@@ -8,8 +8,10 @@
 //! the hook's `ValueError` takes two, and raising a `JSONDecodeError` inside a container takes three.
 //! A step past `levels` is the interpreter's `RecursionError`.
 //!
-//! The scan holds each array and object it is inside as an [`Open`] entry on the heap, at most
-//! `levels` of them, and its call depth is the same for every text.
+//! The scan holds each array and object it is inside as an [`Open`] entry in one frame of
+//! [`MAX_DEPTH`] entries. Its call depth and its frame are the same for every text, and its
+//! reservations are those for names, name sets and member spans. A budget above `MAX_DEPTH`
+//! reads as `MAX_DEPTH`.
 
 use std::collections::{HashSet, TryReserveError};
 use std::ops::Range;
@@ -17,7 +19,7 @@ use std::ops::Range;
 /// Byte ranges of a top-level member's quoted name and value in the validated UTF-8 input.
 pub(super) type MemberSpan = (Range<usize>, Range<usize>);
 
-use crate::json::Text;
+use crate::json::{MAX_DEPTH, Text};
 use crate::python;
 use crate::text::try_format;
 use crate::tools::chaos_validate_contract::fallible;
@@ -46,7 +48,7 @@ pub(super) enum Fault {
     Digits(usize),
     /// The hook's `ValueError` for the member name that stands twice.
     Repeated(Text),
-    /// A `MemoryError`.
+    /// A `MemoryError`: a reservation for a name, the name set or a field span failed.
     Memory,
 }
 
@@ -286,61 +288,65 @@ impl Scan<'_> {
     ///
     /// At outer-loop entry, `at` is the start of the next value. At inner-loop entry, `end` is the
     /// offset behind a completed value: its container closes, which completes the container at a
-    /// new `end`, or gives the start of its next value. `open.len()` counts the containers open
-    /// around the value in hand.
+    /// new `end`, or gives the start of its next value. `open` counts the containers open around
+    /// the value in hand, which stand in `held[..open]`; the budget of at most [`MAX_DEPTH`]
+    /// levels keeps `open` inside `held`.
     fn value(
         &self,
         mut at: usize,
         mut spans: Option<&mut Vec<MemberSpan>>,
     ) -> Result<usize, Fault> {
         let s = self.s;
-        let mut open: Vec<Open> = Vec::new();
+        let mut held = [const { Open::Array }; MAX_DEPTH];
+        let mut open = 0;
         loop {
             let mut end = match s.get(at) {
                 Some(&bracket @ (b'{' | b'[')) => {
-                    if open.len() + 1 > self.levels {
+                    let level = open + 1;
+                    if level > self.levels {
                         return Err(Fault::Deep);
                     }
-                    fallible(|| open.try_reserve(1)).map_err(|_| Fault::Memory)?;
                     at = self.skip(at + 1);
                     if bracket == b'[' {
                         if s.get(at) != Some(&b']') {
-                            open.push(Open::Array);
+                            held[open] = Open::Array;
+                            open = level;
                             continue;
                         }
                         at + 1
+                    } else if s.get(at) == Some(&b'}') {
+                        self.closed(at, level, None)?
                     } else {
                         let mut members = Members::default();
-                        if s.get(at) != Some(&b'}') {
-                            at = self.name(at, open.len() + 1, &mut members)?;
-                            open.push(Open::Object(members));
-                            continue;
-                        }
-                        self.closed(at, open.len() + 1, None)?
+                        at = self.name(at, level, &mut members)?;
+                        held[open] = Open::Object(members);
+                        open = level;
+                        continue;
                     }
                 }
-                _ => self.scalar(at, open.len())?,
+                _ => self.scalar(at, open)?,
             };
             loop {
-                let depth = open.len();
-                match open.last_mut() {
-                    None => return Ok(end),
-                    Some(Open::Array) => {
+                let Some(top) = open.checked_sub(1) else {
+                    return Ok(end);
+                };
+                match &mut held[top] {
+                    Open::Array => {
                         at = self.skip(end);
                         match s.get(at) {
                             Some(b']') => {
-                                open.pop();
+                                open = top;
                                 end = at + 1;
                             }
                             Some(b',') => {
                                 at = self.skip(at + 1);
                                 break;
                             }
-                            _ => return Err(self.raised(COMMA, at, depth)),
+                            _ => return Err(self.raised(COMMA, at, open)),
                         }
                     }
-                    Some(Open::Object(members)) => {
-                        if depth == 1
+                    Open::Object(members) => {
+                        if open == 1
                             && let Some(spans) = spans.as_deref_mut()
                         {
                             fallible(|| spans.try_reserve(1)).map_err(|_| Fault::Memory)?;
@@ -350,14 +356,15 @@ impl Scan<'_> {
                         match s.get(at) {
                             Some(b'}') => {
                                 let twice = members.twice.take();
-                                open.pop();
-                                end = self.closed(at, depth, twice)?;
+                                end = self.closed(at, open, twice)?;
+                                held[top] = Open::Array;
+                                open = top;
                             }
                             Some(b',') => {
-                                at = self.name(self.skip(at + 1), depth, members)?;
+                                at = self.name(self.skip(at + 1), open, members)?;
                                 break;
                             }
-                            _ => return Err(self.raised(COMMA, at, depth)),
+                            _ => return Err(self.raised(COMMA, at, open)),
                         }
                     }
                 }
@@ -435,7 +442,7 @@ fn scan(text: &str, levels: usize, spans: Option<&mut Vec<MemberSpan>>) -> Resul
     }
     let scan = Scan {
         s: text.as_bytes(),
-        levels,
+        levels: levels.min(MAX_DEPTH),
     };
     let at = scan.skip(0);
     let object = scan.s.get(at) == Some(&b'{');

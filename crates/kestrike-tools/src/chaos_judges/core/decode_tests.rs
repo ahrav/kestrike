@@ -1,5 +1,5 @@
 use super::super::parse;
-use super::{Fault, fault, members};
+use super::{COLON, COMMA, Fault, NAME, fault, members};
 use crate::json::tests::{SHAPES, Shape, nested, on_small_stack};
 use crate::json::{MAX_DEPTH, Text};
 
@@ -440,20 +440,60 @@ fn a_text_nested_to_the_budget_is_scanned_on_a_small_stack() {
 }
 
 #[test]
-fn a_refused_reservation_for_an_open_container_is_the_memory_fault() {
+fn arrays_to_the_budget_and_a_first_name_are_scanned_with_every_reservation_refused() {
     let (shallow, deep) = (
         nested(Shape::Arrays, 2, "1"),
         nested(Shape::Arrays, MAX_DEPTH, "1"),
     );
-    let limit = 1 << 10;
-    assert!(MAX_DEPTH * size_of::<super::Open>() > limit);
-    let scanned = crate::heap::limited(limit, || {
-        [fault(&shallow, MAX_DEPTH), fault(&deep, MAX_DEPTH)]
+    let scanned = crate::heap::limited(0, || {
+        (
+            [
+                fault("[]", 1),
+                fault(&shallow, MAX_DEPTH),
+                fault(&deep, MAX_DEPTH),
+            ],
+            fault("{}", 1),
+            members("{}", 2),
+            fault("{x}", 4),
+        )
     });
-    assert_eq!(
-        scanned,
-        [None, Some(Fault::Memory)],
-        "each request is refused past {limit} bytes, which the entries of {MAX_DEPTH} open arrays pass"
+    let expected = (
+        [None, None, None],
+        Some(Fault::Deep),
+        Ok(Some(Vec::new())),
+        Some(Fault::Decode(NAME, 1)),
     );
-    assert_eq!(fault(&deep, MAX_DEPTH), None);
+    assert_eq!(scanned, expected);
+}
+
+#[test]
+fn an_object_keeps_its_names_across_a_member_that_is_an_array_or_an_object() {
+    for text in [r#"{"a":{"b":1},"a":2}"#, r#"{"a":[1],"a":2}"#] {
+        let repeated = Fault::Repeated(Text::from("a"));
+        assert_eq!(
+            fault(text, 4),
+            Some(Fault::Repeated(Text::from("a"))),
+            "{text}"
+        );
+        assert_eq!(members(text, 4), Err(repeated), "{text}");
+    }
+}
+
+#[test]
+fn an_error_behind_a_closed_member_counts_the_containers_still_open() {
+    let rows = [
+        ("{\"\u{e9}\":[[]] \"b\":0}", COMMA, 11),
+        ("[{\"\u{e9}\":[]} 0]", COMMA, 11),
+        (r#"{"a":1,x}"#, NAME, 7),
+        (r#"{"a":1,"b" 2}"#, COLON, 11),
+        (r#"{"a":1 "b":2}"#, COMMA, 7),
+    ];
+    for (text, message, at) in rows {
+        assert_eq!(fault(text, 3), Some(Fault::Deep), "{text}");
+        assert_eq!(fault(text, 4), Some(Fault::Decode(message, at)), "{text}");
+        if text.starts_with('{') {
+            assert_eq!(members(text, 3), Err(Fault::Deep), "{text}");
+            assert_eq!(members(text, 4), Err(Fault::Decode(message, at)), "{text}");
+        }
+    }
 }
