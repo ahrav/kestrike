@@ -1,6 +1,6 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|GUARD` for a credited one, with lines counted from the text's start.
-pub const KINDS: [(&str, &str); 26] = [
+pub const KINDS: [(&str, &str); 28] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -274,6 +274,19 @@ pub const KINDS: [(&str, &str); 26] = [
             "fn held() {\n    let g = spawn_quiet();\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n    let under = ExactChild::spawn_under(\"env\", &[], case, &env);\n}\n",
         ),
         "2|spawn|exact_child, 3|spawn_under|exact_child, 6|spawn, 7|spawn_under, 10|spawn, 11|spawn, 12|spawn, 13|spawn, 14|spawn, 15|spawn, 16|status, 20|spawn|exact_child, 21|spawn_under|g",
+    ),
+    (
+        concat!(
+            "fn mark() {\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as i64, 0_i64, 0_i64, 0_i64,) };\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as i64, 0_i64, 0_i64, 0_i64) };\n}\n",
+            "fn closes() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, 0_i64, 0_i64, 0_i64, 0_i64,) };\n",
+            "    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_UNSHARE as i64, 0_i64, 0_i64, 0_i64,) };\n",
+            "    unsafe { ::libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as i64, 0_i64, 0_i64, 0_i64) };\n    m!(libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as i64, 0_i64, 0_i64, 0_i64));\n}\n",
+        ),
+        "7|syscall, 7|SYS_close_range, 8|syscall, 8|SYS_close_range, 9|syscall, 9|SYS_close_range, 10|syscall, 10|SYS_close_range",
+    ),
+    (
+        "use super::*;\nfn mark() {\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as i64, 0_i64, 0_i64, 0_i64) };\n}\n",
+        "3|syscall, 3|SYS_close_range",
     ),
 ];
 

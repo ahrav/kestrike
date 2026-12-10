@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -170,6 +170,11 @@ const FULL_OWNER: &str = "storage::device::spdk::hardware_tests::cell::commands_
 const FULL_HOLD: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop";
 const FULL_FILL: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_fill_behind_a_refused_open_exits_1_where_the_error_stream_is_a_full_device";
 const NO_IOMMU_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit";
+const DIGEST_MISMATCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::start_exits_1_with_no_open_line_where_its_owner_confirms_another_workload_than_start_read";
+const DIGEST_MATCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::start_opens_where_its_owner_confirms_the_workload_start_read";
+const DIGEST_HELD: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_digest_case_reads_its_child_s_result_from_its_captured_output_and_the_descriptor_it_made";
+const STALLED_MISMATCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_start_whose_owner_confirms_another_workload_unwinds_ahead_of_a_stalled_diagnostic";
+const STALLED_PRELAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_start_that_cannot_launch_hands_its_volume_back_ahead_of_a_stalled_diagnostic";
 const IDENTITY: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::each_command_forwards_the_process_s_own_identity_to_its_guard";
 const UNRECORDED_START: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing";
 const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables";
@@ -203,7 +208,13 @@ fn launched_alone(id: &str, said: &Path, clock: Clock<'_>) -> Result<(ExitStatus
     let mut launched = Command::new(std::env::current_exe().unwrap());
     launched
         .args(["--exact", id, "--test-threads=1"])
+        .env_remove("EXACT_CHILD")
         .stderr(File::create_new(said).unwrap());
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"KESTRIKE_CELL_CASE_") {
+            launched.env_remove(name);
+        }
+    }
     // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
     unsafe { launched.pre_exec(launcher_s_signals) };
     super::units::ran(id, launched, true, clock)
@@ -230,6 +241,11 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (FULL_HOLD, 1),
         (FULL_FILL, 2),
         (NO_IOMMU_LAUNCH, 3),
+        (DIGEST_MISMATCH, 1),
+        (DIGEST_MATCH, 1),
+        (DIGEST_HELD, 3),
+        (STALLED_MISMATCH, 1),
+        (STALLED_PRELAUNCH, 2),
         (IDENTITY, 5),
         (UNFINISHED, 2),
     ];
@@ -260,6 +276,85 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
             ran.unwrap_or_else(|ran| panic!("{id}: {}\n{said}", String::from(ran)));
         let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
         assert!(passed, "{id}: {status:?}\n{printed}\n{said}");
+        let as_child = super::commands_tests::lines_of(&printed, super::commands_tests::ENDED);
+        assert!(as_child.is_empty(), "{id}: run as its own child\n{printed}");
+    }
+}
+
+#[test]
+fn the_case_launcher_scrubs_an_inherited_stalled_marker() {
+    const CASE: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::",
+        "the_case_launcher_scrubs_an_inherited_stalled_marker",
+    );
+    const MARKER: &str = "KESTRIKE_CELL_CASE_STALLED_MISMATCH";
+    const LIMIT_S: u64 = super::commands_tests::CHILD_LIMIT_S + 10;
+
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    if !crate::exact_child::is_child(CASE) {
+        let missing = scratch.path().join("absent");
+        let child =
+            crate::exact_child::ExactChild::spawn(CASE, &[(MARKER, missing.to_str().unwrap())])
+                .unwrap();
+        let outcome = child.finish(Instant::now() + Duration::from_secs(LIMIT_S));
+        assert!(crate::exact_child::credited(CASE, &outcome), "{outcome:?}");
+        return;
+    }
+
+    assert!(
+        std::env::var_os(MARKER).is_some(),
+        "launcher inherited {MARKER}"
+    );
+    crate::exact_child::report(&crate::exact_child::entered(CASE));
+    let said = scratch.path().join("stderr");
+    let mut clock = super::measure::clock_us;
+    let limit = clock()
+        .unwrap()
+        .checked_add((LIMIT_S - 5) * 1_000_000)
+        .unwrap();
+    let ran = launched_alone(STALLED_MISMATCH, &said, (&mut clock, limit));
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+    let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+    assert!(
+        passed,
+        "{STALLED_MISMATCH}: {status}\n{printed}\n{}",
+        error_stream(&said)
+    );
+    assert!(super::commands_tests::lines_of(&printed, super::commands_tests::ENDED).is_empty());
+}
+
+#[test]
+fn a_digest_case_refuses_a_stale_child_marker_before_reporting_a_result() {
+    use super::commands_tests::{CHILD_LIMIT_S, DIGEST_LAUNCH, ENDED, lines_of};
+
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let missing = scratch.path().join("absent");
+    let rows = [
+        (
+            OsStr::new("stale"),
+            "expected an absolute scratch directory",
+        ),
+        (missing.as_os_str(), "inspect scratch directory"),
+    ];
+    for id in [DIGEST_MISMATCH, DIGEST_MATCH, DIGEST_HELD] {
+        for (marker, reason) in rows {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", id, "--test-threads=1"])
+                .env(DIGEST_LAUNCH, marker)
+                .stderr(Stdio::null());
+            let mut clock = super::measure::clock_us;
+            let limit = clock()
+                .unwrap()
+                .checked_add(CHILD_LIMIT_S * 1_000_000)
+                .unwrap();
+            let (status, out) = super::units::ran(id, child, true, (&mut clock, limit)).unwrap();
+            assert!(!status.success(), "{id} accepted {marker:?}:\n{out}");
+            assert!(out.contains(&format!("{DIGEST_LAUNCH}: {reason}")), "{out}");
+            assert!(lines_of(&out, ENDED).is_empty(), "{out}");
+        }
     }
 }
 
@@ -1671,6 +1766,104 @@ fn a_line_outside_the_judges_form_is_refused() {
     let other = line("made.refill-time", "4.000000", "4.000000", "4.000000");
     let two = format!("{valid}\n{other}\n");
     assert_eq!(relayed(&two, "made"), Ok(vec![valid, other]));
+}
+
+/// Both tools inherit the calling thread's seccomp filter, under which `socket` and `socketpair` return `EPERM`, and each tool sees descriptors 0, 1 and 2 alone. The sealed image's descriptor carries `FD_CLOEXEC` ahead of both starts. After both starts the parent holds the planted descriptor with `FD_CLOEXEC` set.
+#[test]
+fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
+    let id = "storage::device::spdk::hardware_tests::cell::tools_tests::a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors";
+    in_a_child_this_process_reaps(id, || {
+        let scratch = Scratch::new();
+        let mut inputs = inputs(scratch.path());
+        inputs.top = "-c".into();
+        let inherited = File::open("/dev/null").unwrap();
+        // SAFETY: inherited is open. F_DUPFD returns a fresh descriptor with its flags at 0.
+        let fd = unsafe { libc::fcntl(inherited.as_raw_fd(), libc::F_DUPFD, 100) };
+        assert!(fd >= 100, "{}", io::Error::last_os_error());
+        // SAFETY: F_DUPFD gave the caller sole ownership of fd; OwnedFd::from_raw_fd takes that ownership.
+        let inherited = unsafe { OwnedFd::from_raw_fd(fd) };
+        // SAFETY: each descriptor read stays open across its flag read.
+        let flags = |fd: libc::c_int| unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert_eq!(
+            flags(inherited.as_raw_fd()),
+            0,
+            "premise: the planted descriptor"
+        );
+        let census = r#"for fd in /proc/$$/fd/*; do
+            if [ -L "$fd" ]; then printf '%s\n' "${fd##*/}"; fi
+        done"#;
+        let shell = sh();
+        let image = flags(shell.image().as_raw_fd());
+        assert_eq!(image, libc::FD_CLOEXEC, "the sealed image's descriptor");
+        refuse_sockets();
+        let paired = std::os::unix::net::UnixStream::pair().map_err(|error| error.kind());
+        assert_eq!(
+            paired.err(),
+            Some(io::ErrorKind::PermissionDenied),
+            "premise: the filter"
+        );
+        for name in ["measure-tape", "measure-judge"] {
+            let words = [OsStr::new(census), OsStr::new(name)];
+            let (code, text) = tool(
+                (&inputs, &shell),
+                &words,
+                (name, 4096),
+                (&mut clock(), 5_000_000),
+            )
+            .unwrap();
+            assert_eq!(code, 0, "{name}");
+            assert_eq!(text, "0\n1\n2\n", "{name}: child descriptors");
+        }
+        assert_eq!(
+            flags(inherited.as_raw_fd()),
+            libc::FD_CLOEXEC,
+            "the planted descriptor"
+        );
+    });
+}
+
+/// Installs on the calling thread a seccomp filter that answers `socket` and `socketpair` with `EPERM` and admits every other call. The filter holds for the thread, each thread it starts afterwards and each process those threads start.
+fn refuse_sockets() {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt,
+        jf: 0,
+        k,
+    };
+    let number = |call: libc::c_long| u32::try_from(call).expect("a system call number");
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).expect("an errno");
+    // The system call's number is the first word of `seccomp_data`.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(equal, 2, number(libc::SYS_socket)),
+        statement(equal, 1, number(libc::SYS_socketpair)),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, refused),
+    ];
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("the filter's statements fit a u16 count"),
+        filter: filter.as_ptr().cast_mut(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `prctl` reads four `unsigned long` operands after the option. `PR_SET_NO_NEW_PRIVS` takes the scalar values 1, 0, 0, 0.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(
+        unprivileged,
+        0,
+        "premise: this thread sets no_new_privs: {}",
+        io::Error::last_os_error()
+    );
+    let mode = libc::c_ulong::from(libc::SECCOMP_MODE_FILTER);
+    // SAFETY: `PR_SET_SECCOMP` with `SECCOMP_MODE_FILTER` takes the address of a `sock_fprog`. `program` and its statements live through the call, during which the kernel copies both.
+    let installed = unsafe { libc::prctl(libc::PR_SET_SECCOMP, mode, &raw const program) };
+    assert_eq!(
+        installed,
+        0,
+        "premise: this thread installs the filter: {}",
+        io::Error::last_os_error()
+    );
 }
 
 fn digest_of(path: &str) -> String {

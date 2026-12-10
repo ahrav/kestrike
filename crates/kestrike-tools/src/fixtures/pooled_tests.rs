@@ -448,6 +448,43 @@ fn pooled_option_and_executable_refusals_match_the_recording() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn the_pool_lookup_passes_over_overlong_path_entries() {
+    let scratch = Scratch::new("pooled-overlong");
+    for directory in ["one", "two"] {
+        fs::create_dir(scratch.0.join(directory)).unwrap();
+        let program = scratch.0.join(directory).join("q");
+        super::super::tests::script(&program, "#!/bin/sh\nexit 0\n");
+    }
+    let one = scratch.0.join("one").into_os_string();
+    let two = scratch.0.join("two").into_os_string();
+    let long = OsString::from("x".repeat(libc::PATH_MAX as usize));
+    let other = scratch.0.join("missing").into_os_string();
+    let looked = |entries: &[&OsString]| {
+        let entries: Vec<&OsStr> = entries.iter().map(|entry| entry.as_os_str()).collect();
+        executable(OsStr::new("q"), Some(&entries.join(OsStr::new(":"))))
+    };
+    let rows: [(&str, &[&OsString], &str); 5] = [
+        ("behind", &[&one, &long, &other], "one/q"),
+        ("ahead", &[&long, &one, &two], "one/q"),
+        ("between", &[&two, &long, &one], "two/q"),
+        ("both ends", &[&long, &other, &two, &long], "two/q"),
+        ("last", &[&one, &other, &long], "one/q"),
+    ];
+    for (row, entries, found) in rows {
+        assert_eq!(looked(entries), Ok(scratch.0.join(found)), "{row}");
+    }
+    for alone in [&[&long][..], &[&long, &long]] {
+        let refused = looked(alone);
+        let words = format!(
+            "q: {}",
+            std::io::Error::from_raw_os_error(libc::ENAMETOOLONG)
+        );
+        assert_eq!(refused, Err(words), "{} entries", alone.len());
+    }
+}
+
 #[test]
 fn pooled_writers_replay_the_frozen_rows() {
     let document = corpus(DOCUMENT);

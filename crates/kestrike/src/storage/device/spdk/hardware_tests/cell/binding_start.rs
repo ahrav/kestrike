@@ -195,6 +195,11 @@ macro_rules! forward_single_reach {
 }
 pub(crate) use forward_single_reach;
 
+macro_rules! refusal_cases {
+    ($($case:item)*) => {};
+}
+pub(crate) use refusal_cases;
+
 fn standing(
     mappings: &Mappings,
     check: Result<(), MappingsError>,
@@ -477,6 +482,16 @@ pub(crate) type Files = Mappings;
 
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
+}
+
+/// `serial_admitted` is the volume ID rule: the start form's measure command has the EBS kind alone.
+pub(crate) fn serial_admitted(serial: &str) -> bool {
+    bind::is_volume_id(serial)
+}
+
+/// `vol-0123` and `vol0123` both normalize to the EBS controller serial `vol0123`. Other device serials retain their original text.
+pub(crate) fn serial_normal(serial: &str) -> String {
+    serial_of(serial).unwrap_or_else(|| serial.to_owned())
 }
 
 /// `private_state_dir` checks that only root or `owner` can write `state` or its ancestors or retarget a link on

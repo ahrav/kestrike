@@ -1,3 +1,5 @@
+//! Parallel Quint trace generation. Each trace records the model digest in `model_sha256`.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -101,7 +103,7 @@ fn executable(quint: &OsStr, path: Option<&OsStr>) -> Result<PathBuf, String> {
         return Err(missing());
     }
     #[cfg(target_os = "linux")]
-    let candidates = crate::process::candidates(quint, path)
+    let candidates = crate::process::candidates(quint, path, crate::process::Overlong::Skipped)
         .map_err(at(Path::new(quint)))?
         .into_iter()
         .map(|name| PathBuf::from(OsString::from_vec(name.into_bytes())));

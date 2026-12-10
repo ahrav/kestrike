@@ -420,6 +420,26 @@ fn source_path(name: &str, extension: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
+fn worker_path(text: &str) -> bool {
+    let continues_a_path =
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-' | b'_' | b'}');
+    ["/home/", "/data/"].iter().any(|root| {
+        text.match_indices(root)
+            .any(|(at, _)| !text[..at].bytes().next_back().is_some_and(continues_a_path))
+    })
+}
+
+fn names_worker_path(value: &Value) -> bool {
+    match value {
+        Value::String(text) => worker_path(&text.to_string()),
+        Value::Array(items) => items.iter().any(names_worker_path),
+        Value::Object(members) => members
+            .iter()
+            .any(|(key, member)| worker_path(&key.to_string()) || names_worker_path(member)),
+        Value::Integer(_) | Value::Float(_) | Value::Bool(_) | Value::Null => false,
+    }
+}
+
 pub(crate) fn check_with(
     family: &str,
     count: usize,
@@ -448,6 +468,10 @@ fn check_at(
         && rule.python_exception.is_none_or(|name| !name.is_empty())
         && (rule.exit != 124 || rule.python_exception.is_none())));
     let parsed = json::parse_unique(document).expect("the family corpus has unique JSON keys");
+    assert!(
+        !names_worker_path(&parsed),
+        "{family}: the recording contains a worker path"
+    );
     let record = object(&parsed);
     assert_eq!(text(member(record, "family")), family);
     assert!(
@@ -783,6 +807,60 @@ fn provenance_refusal_reaches_the_frozen_commit_check() {
         panic.downcast_ref::<&str>(),
         Some(&"the corpus names the frozen sources")
     );
+}
+
+#[test]
+fn a_worker_path_is_refused_where_it_starts_a_path() {
+    let sources = Sources {
+        module_path: "quint/stand-in_check.py",
+        module_blob: "fixture",
+        model_path: "quint/stand-in.qnt",
+        model_blob: "model",
+    };
+    // Each document names another commit, so one that passes the path guard stops at the
+    // provenance check.
+    let refusal = |member: &str| {
+        let document = format!(
+            r#"{{"family":"stand-in",{member},"recorded":{{
+                "commit":"another commit","python":"3.9.25","blobs":{{}}
+            }}}}"#
+        );
+        let panic = std::panic::catch_unwind(|| {
+            check_with("stand-in", 1, sources, REFUSALS, &document);
+        })
+        .expect_err("a document with another commit is refused");
+        panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+            .expect("the refusal is text")
+    };
+    let log = |text: &str| format!(r#""logs":{{"stand-in-probe":[0,"{text}"]}}"#);
+    for member in [
+        log("/home/u/x"),
+        log("Output directory: /data/u/x"),
+        log(r"first line\n/home/u/x"),
+        log("jar:file:/data/u/x"),
+        r#""files":{"/home/u/x":""}"#.to_owned(),
+    ] {
+        assert_eq!(
+            refusal(&member),
+            "stand-in: the recording contains a worker path",
+            "{member}"
+        );
+    }
+    for member in [
+        log("jar:file:/opt/quint/home/x"),
+        log("arg={dir}/home/x"),
+        log("{dir}/out/data/x"),
+        r#""files":{"out/home/":""}"#.to_owned(),
+    ] {
+        assert_eq!(
+            refusal(&member),
+            "the corpus names the frozen sources",
+            "{member}"
+        );
+    }
 }
 
 #[test]

@@ -1614,7 +1614,7 @@ fn the_qemu_envelope_binds_the_artifact_reference_to_the_committed_record_and_bi
         (at(&["header_digest"]), at(&["generator_digest"])),
         (string(COMMITTED_HEADER), string(COMMITTED_GENERATOR))
     );
-    let generator = "bindgen 0.73.2, clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4), rustfmt 1.10.0-stable (b940084d7e 2026-09-28).";
+    let generator = "bindgen 0.73.2, clang version 15.0.7 (<distribution-release-id>), rustfmt 1.10.0-stable (b940084d7e 2026-09-28).";
     assert_eq!(at(&["generator"]), string(generator));
     let bindings =
         planted("<top>/crates/spdk-sys/src/generated/outputs/649a72e0cb52d21e/bindings.rs");
@@ -1931,9 +1931,17 @@ fn each_accelerator_a_run_names_is_one_a_measurement_admits() {
 
 #[test]
 fn the_recorded_documents_first_member_names_its_recording() {
+    let recorded_text = include_str!("envelope_recorded.json");
+    for local in ["/home/", "/data/", "amzn2023"] {
+        assert_eq!(
+            recorded_text.find(local),
+            None,
+            "the byte offset of {local} in the recording"
+        );
+    }
     const COMMIT: &str = "at commit 1859e27627db57b342bc9350aa97f05c0f4ba745,";
     const INTERPRETER: &str = "under Python 3.9.25 (Unicode 13.0.0) started as python3 -I -B";
-    const RECORDER: &str = "df0ed25f56f0c3f30cad619bba40e20ae200407b4e21cc3dc41a26f1877ef80e";
+    const RECORDER: &str = "7a683b500e19cd2f1ed66a76a34f35d4228395797ed228fd08b74c7ab951ad7f";
     let (key, value) = document()
         .iter()
         .next()

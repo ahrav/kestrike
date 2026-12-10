@@ -33,7 +33,7 @@ use crate::storage::{
 pub(crate) const FORM: u64 = 1;
 pub(crate) const SCOPE_FORM: u64 = 1;
 const DELTA_UNITS: u64 = 32;
-const EVENTS: usize = 16;
+pub(crate) const EVENTS: usize = 16;
 const GUARD_LIMIT: usize = 1 << 26;
 pub(crate) const ENGINE_BUDGET: usize = 1 << 28;
 pub(crate) const BUFFER_BYTES: u32 = 16_384;
@@ -270,39 +270,13 @@ impl Shape {
     }
 
     pub(crate) fn pools(&self) -> Result<ValidatedBufferConfig, String> {
-        use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
-        let values = self.values();
-        let slots = values.read_buffers();
-        let receive = slots.and_then(|slots| slots.checked_mul(2));
-        let (Some(slots), Some(receive)) = (slots, receive) else {
+        self.values().pools().unwrap_or_else(|| {
             let source = match self.record {
                 Some(_) => "read_ops, read_ahead",
                 None => "concurrency",
             };
-            return Err(format!("{source}: the buffer pools"));
-        };
-        let pool = |kind, count, buffer_len| PoolSpec {
-            kind,
-            count,
-            buffer_len,
-        };
-        let pools = [
-            pool(PoolKind::ReadResponse, slots, values.buffer_bytes),
-            pool(PoolKind::ReceiveWrite, receive, values.buffer_bytes),
-            pool(
-                PoolKind::Maintenance,
-                values.metadata_commands,
-                values.buffer_bytes,
-            ),
-            pool(PoolKind::Reservation, 2, IO_UNIT as u32),
-        ];
-        BufferConfig {
-            hugepage: crate::storage::os::HugepageSize::TwoMiB,
-            nodes: crate::storage::placement::NodeMask::from_nodes(&[0]).ok_or("arena: node 0")?,
-            pools: &pools,
-        }
-        .validate()
-        .map_err(|error| format!("arena config: {error:?}"))
+            Err(format!("{source}: the buffer pools"))
+        })
     }
 
     pub(crate) fn try_arena(
@@ -689,7 +663,7 @@ pub(crate) fn variant(error: &impl std::fmt::Debug) -> String {
     text[..end].to_owned()
 }
 
-fn idle<'a, R: CellRig<'a>>(
+pub(crate) fn idle<'a, R: CellRig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
     out: &mut Vec<ReadEvent<'a>>,
@@ -1300,6 +1274,9 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     let capacity = disk.geometry().capacity;
     if capacity != shape.bytes {
         return Err(Cut::new(format!("capacity {capacity}")).behind(rig.stop_driver(disk)));
+    }
+    if let Err(error) = CommandTable::check_driver(&disk, shape.values().table_depth) {
+        return Err(Cut::new(format!("table {error:?}")).behind(rig.stop_driver(disk)));
     }
     let profile = match disk.attach_facts() {
         Some(facts) => PersistenceProfile::derive(facts)

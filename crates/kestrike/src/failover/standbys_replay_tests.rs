@@ -208,9 +208,6 @@ const FIXTURES: [(&str, &str); 97] = fixtures![
     "step_5b39",
 ];
 
-/// Every `(operation, result)` the committed traces end an operation with: each result of the model's operations but
-/// `record`'s `attachClosed`, which no instance of `quint/standbys_check.py` reaches, and `release`'s `keptRecording`,
-/// which the replay leaves out.
 const RESULTS: [(&str, &str); 34] = [
     ("designate", "asis"),
     ("designate", "condition"),

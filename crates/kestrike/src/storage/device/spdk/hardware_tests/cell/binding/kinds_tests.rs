@@ -16,7 +16,7 @@ use super::super::super::owner_tests::{Scratch, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
     Binder, HANDOFF, Host, Manifest, OwnerLock, Record, RecordStep, Recorded, held, mappings_path,
-    moved, spawn_quiet,
+    moved, serial_admitted, spawn_quiet,
 };
 use super::{Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding};
@@ -820,11 +820,13 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     ordered(
         "\npub(crate) fn start_by<",
         &[
-            "let (word, _) = worded(&exercise)?;",
+            "outside_state(&exercise.base.state, &given)?;",
+            "reserved(&exercise.base.state, \"start\", START_RESERVE)?;",
+            "let (word, workload_sha256) = worded(&exercise)?;",
             "let binder = kind(binder(&exercise.base), Some(&word))?;",
             "Err(reason) => return usage(&reason),",
             "idle(&mut units, &exercise.base)",
-            "launch(&exercise, &manifest, &mut units, &*binder)",
+            "launch(&exercise, &manifest, &mut units, &*binder, &workload_sha256)",
         ],
     );
     ordered(
@@ -2164,7 +2166,9 @@ fn unrecorded_start(
         let hand = |whole: Option<&Recorded>| handed(handed_serial(&device.serial, made), whole);
         held_or_kept(made.or(wrote.as_ref()), hand)
     };
-    let exit = prelaunch(bound, || Ok(()), release).err();
+    let exit = prelaunch(bound, || Ok(()), release)
+        .err()
+        .map(|why| super::super::super::commands::exit_told(Err(vec![why])));
     let started = told.steps.take();
     let written = |name: &str, text: String| {
         let mut opened = std::fs::OpenOptions::new();
@@ -2289,5 +2293,23 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
                 assert_eq!(count(line), usize::from(shown), "{row}: {line}: {told}");
             }
         }
+    }
+}
+
+#[test]
+fn a_stated_serial_of_1_to_20_printable_characters_is_admitted_beside_a_volume_id() {
+    let longest = "serial-of-20-letters";
+    assert_eq!(longest.len(), 20);
+    for serial in [
+        longest,
+        "!~",
+        SPARE_SERIAL,
+        VOLUME_SERIAL,
+        "vol0123456789abcdef01",
+    ] {
+        assert!(serial_admitted(serial), "{serial}");
+    }
+    for serial in ["", "serial-of-21-letters-", "sp ace", "a=b", "s\u{e9}rial"] {
+        assert!(!serial_admitted(serial), "{serial:?}");
     }
 }

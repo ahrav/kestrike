@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use super::source::{bounded_text, crate_source};
-use super::world_tests::rule_texts;
+use super::world_rules::rule_texts;
 use crate::json::Text;
 use crate::paths::tests::Scratch;
 

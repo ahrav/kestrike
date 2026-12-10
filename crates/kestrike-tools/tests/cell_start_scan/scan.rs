@@ -23,6 +23,8 @@ const HELPER: &str = "spawn_quiet";
 const SPAWNER: [&str; 3] = ["crate", "exact_child", "ExactChild"];
 const SPAWNS: &str = "spawn spawn_under";
 const BINDINGS: &str = "mod as type struct enum union";
+const MARK: &str = "libc : : SYS_close_range , 3_i64 , 0xffff_ffff_i64 , \
+    libc : : CLOSE_RANGE_CLOEXEC as i64 , 0_i64 , 0_i64 , 0_i64";
 
 fn listed(list: &str, named: &str) -> bool {
     list.split_whitespace().any(|listed| listed == named)
@@ -234,6 +236,15 @@ impl Scan {
         }
     }
 
+    fn marked(&self, call: &syn::ExprCall) -> Option<LineColumn> {
+        let Some(Expr::Path(number)) = call.args.first() else {
+            return None;
+        };
+        let number = at(&number.path.segments.last()?.ident);
+        let words = self.levels[self.places.get(&number)?.0].0.join(" ");
+        (words.strip_suffix(" ,").unwrap_or(&words) == MARK).then_some(number)
+    }
+
     fn record(&mut self, ident: &Ident, token: String, creditable: bool) {
         let body = self.bodies.last();
         let open = body.filter(|(_, _, hushed)| !hushed);
@@ -337,12 +348,15 @@ impl<'ast> Visit<'ast> for Scan {
             let spawned =
                 listed(SPAWNS, &named) && ends(path, &[root, module, spawner, &named], true);
             let number = named == "syscall" && !self.globbed && unlisted(call.args.first());
+            let exact = !self.globbed && ends(path, &["libc", "syscall"], true);
+            let mark = self.marked(call).filter(|_| exact);
             if spawned {
                 self.credit(&last.ident, named.clone(), Some(module.to_owned()));
             }
-            if spawned || named == HELPER || number {
+            if spawned || named == HELPER || number || mark.is_some() {
                 self.places.remove(&at(&last.ident));
             }
+            mark.and_then(|mark| self.places.remove(&mark));
         }
         visit::visit_expr_path(self, path);
         call.args.iter().for_each(|arg| self.visit_expr(arg));

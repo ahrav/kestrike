@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::fault::Fault;
 use super::models::Models;
-use super::quint_cases_tests::{case, listing};
+use super::quint_cases_tests::{case, listing, start, starts};
 use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::quint_check::{DISPATCH, Expected};
@@ -327,4 +327,68 @@ fn a_case_checks_its_family_s_model_where_its_input_is_the_committed_text() {
             "{name}"
         );
     }
+}
+
+/// A model's judgment names the passing cases of the model's family alone, and for `joins.qnt`
+/// those of the family `join` with them: a case of another family, a case that expects a
+/// violation and a case that applies a mutation are in no start. A model whose family holds no
+/// passing case starts the list of every case alone, and a second property of a model starts
+/// nothing.
+#[test]
+fn a_model_s_judgment_names_the_passing_cases_of_its_family_alone() {
+    let model = "module m {\n  val Held = true\n}\n";
+    let top = planted("suffix.qnt", model);
+    for file in ["joins.qnt", "tenure.qnt", "idle.qnt"] {
+        fs::write(top.0.join("quint").join(file), model).unwrap();
+    }
+    let passing = |name: &str, family: &str, module: &str| {
+        let file = format!("{family}.qnt");
+        checking(name, family, "Held", &file, model, module)
+    };
+    let violated = passing("suffix-violated", "suffix", "null")
+        .replace(r#""expected": "ok""#, r#""expected": "violation""#);
+    let mutated = passing("suffix-mutated", "suffix", "null")
+        .replace(r#""mutations": []"#, r#""mutations": [["a", "b"]]"#);
+    let cases = format!(
+        "[{}]",
+        [
+            passing("suffix-safety", "suffix", "null"),
+            violated,
+            passing("tenure-safety", "tenure", "null"),
+            mutated,
+            passing("suffix-order", "suffix", "null"),
+            passing("join-m-safety", "join", "\"m\""),
+            passing("joins-safety", "joins", "null"),
+        ]
+        .join(", ")
+    );
+    let scratch = Scratch::new("models-runner");
+    let runner = listing(&scratch, &cases);
+    let mut models = Models::new(&top.0, &runner);
+    let mut gap = |file: &str, name: &str| {
+        let model = Value::String(Text::from(format!("quint/{file}")));
+        models
+            .gap(&model, &Text::from(name))
+            .unwrap()
+            .map(|gap| gap.to_string())
+    };
+    assert_eq!(
+        gap("idle.qnt", "Held"),
+        Some("'Held' is no invariant of the model 'quint/idle.qnt'".to_owned())
+    );
+    assert_eq!(starts(&scratch), [start("--fields")]);
+    assert_eq!(gap("suffix.qnt", "Held"), None);
+    assert_eq!(
+        gap("suffix.qnt", "Other"),
+        Some("'Other' is no invariant of the model 'quint/suffix.qnt'".to_owned())
+    );
+    assert_eq!(gap("joins.qnt", "Held"), None);
+    assert_eq!(
+        starts(&scratch),
+        [
+            start("--fields"),
+            start("--case suffix-safety --case suffix-order"),
+            start("--case join-m-safety --case joins-safety"),
+        ]
+    );
 }
