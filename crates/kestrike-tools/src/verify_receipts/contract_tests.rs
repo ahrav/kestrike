@@ -309,24 +309,35 @@ fn the_base_is_read_with_the_caller_s_replace_refs() {
         &[(CATALOG, catalog(&[("a", "one")]).as_bytes())],
     );
     let top = &scratch.0;
+    let root = commit(top, "root");
     let base = commit(top, "base");
     let head = commit(top, "head");
     // Replacing the base with another root keeps the history acyclic.
     git(top, &["checkout", "--quiet", "--orphan", "stand-in"]);
     write(top, CATALOG, &catalog(&[("a", "replacement")]));
+    write(top, "verification/intake/row.json", "{}");
     let stand_in = commit(top, "stand-in");
     git(top, &["checkout", "--quiet", "--detach", &head]);
     git(top, &["replace", &base, &stand_in]);
-    let assert_base = |environ: &Environ, invariant: &str| {
+    let assert_base = |environ: &Environ, invariant: &str, rows: &[&str]| {
         let read = base_contract(top, OsStr::new(&base), environ).unwrap();
         assert_eq!(read.commit, Text::from(base.as_str()));
         assert_eq!(
             read.invariants.get(&Text::from("a")),
             Some(&Value::String(invariant.into()))
         );
+        let rows: HashSet<Text> = rows.iter().map(|row| Text::from(*row)).collect();
+        assert_eq!(read.rows, rows);
     };
-    assert_base(&environ(), "replacement");
     let mut unreplaced = environ();
     set(&mut unreplaced, "GIT_NO_REPLACE_OBJECTS", "1".into());
-    assert_base(&unreplaced, "one");
+    assert_base(&environ(), "replacement", &["row"]);
+    assert_base(&unreplaced, "one", &[]);
+    // The stand-in is a root commit, so with replace refs the ancestry of `HEAD` ends at `base`.
+    assert_eq!(
+        crash(base_contract(top, OsStr::new(&root), &environ())),
+        format!("Crash: --base '{root}' shares no history with HEAD")
+    );
+    let read = base_contract(top, OsStr::new(&root), &unreplaced).unwrap();
+    assert_eq!(read.commit, Text::from(root.as_str()));
 }
