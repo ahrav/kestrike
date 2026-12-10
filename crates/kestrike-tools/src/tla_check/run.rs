@@ -413,6 +413,10 @@ impl LaunchedJava {
     /// If the kernel takes the signal and its `waitid` takes no process descriptor, as on Linux
     /// 5.3, `end` reaps the killed Java through `child`.
     ///
+    /// Each reap through `child` waits by Java's process id. The id names Java while this process
+    /// is Java's only waiter, the premise [`run_case`] states for its caller; `end` checks no
+    /// other waiter.
+    ///
     /// # Errors
     ///
     /// Returns the signal's error when the id names no child of this process, an error of the
@@ -422,9 +426,9 @@ impl LaunchedJava {
     }
 
     /// `end_by` is [`LaunchedJava::end`] with `reap` as the wait through the descriptor. Where
-    /// `reap` fails as [`wait_unsupported`] reads it, each poll reaps through `child`: the
-    /// descriptor took the SIGKILL, so it names Java, and this process holds Java unreaped, which
-    /// keeps `child`'s id bound to it.
+    /// `reap` fails as [`wait_unsupported`] reads it, each poll reaps through `child`. Under the
+    /// premise of [`LaunchedJava::end`], Java stands unreaped until that wait, so `child`'s id
+    /// still names it.
     fn end_by(
         &mut self,
         reap: impl Fn(&OwnedFd) -> io::Result<Option<ExitStatus>>,
@@ -764,6 +768,13 @@ pub(super) struct Paths<'a> {
 }
 
 /// `run_case` runs TLC with `model.cfg` only after SANY exits successfully and its output passes the case's parse check.
+///
+/// The caller is the only waiter for the Java children this call starts, a wait for any child
+/// included, and keeps SIGCHLD at its default action or at a handler with `SA_NOCLDWAIT` clear,
+/// from the call to its return. The runner reads the disposition once ahead of each start and
+/// looks for no other waiter. Its cleanup waits for Java by process id on three paths, and the
+/// id names Java only under that premise: a second waiter that reaps Java frees the id for
+/// another child of this process.
 pub fn run_case(
     case: &Case,
     source: &Path,
