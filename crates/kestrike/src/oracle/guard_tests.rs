@@ -719,6 +719,23 @@ fn a_quote_behind_a_suffix_or_a_lifetimes_name_starts_an_ordinary_string() {
 }
 
 #[test]
+fn cooked_prefixes_share_a_lexeme_and_project_a_separate_token() {
+    for (text, kind, mark, placeholder) in [
+        (
+            "b\"word\"suffix",
+            Lexeme::Str { delimiter_end: 7 },
+            "b",
+            "\"\"",
+        ),
+        ("c\"x\"tag", Lexeme::Str { delimiter_end: 4 }, "c", "\"\""),
+        ("b'x'tag", Lexeme::Char, "b", "''"),
+    ] {
+        assert_eq!(lexeme(text, 0), (kind, text.len()), "{text}");
+        assert_eq!(tokens(text), [mark, placeholder], "{text}");
+    }
+}
+
+#[test]
 fn pattern_whitespace_separates_source_tokens() {
     assert_eq!(
         tokens("use\u{200e}std::mem;\u{200f}next"),
