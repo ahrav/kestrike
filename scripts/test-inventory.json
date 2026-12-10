@@ -1724,6 +1724,7 @@
             "failover::zone_loop::tests::replace::a_rejection_waits_while_the_directory_omits_its_shard",
             "failover::zone_loop::tests::replace::a_released_hold_runs_beside_a_still_impaired_volume",
             "failover::zone_loop::tests::replace::a_replacement_attach_to_another_instance_records_a_break",
+            "failover::zone_loop::tests::replace::a_replacement_flips_onto_its_attaching_host_only_after_that_host_s_move_ends",
             "failover::zone_loop::tests::replace::a_replacement_host_below_the_era_floor_records_no_attach",
             "failover::zone_loop::tests::replace::a_replacement_host_the_view_reads_lost_records_no_attach",
             "failover::zone_loop::tests::replace::a_replacement_record_of_another_shape_takes_no_attach",

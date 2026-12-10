@@ -175,7 +175,7 @@ pub enum Reason {
     /// The shard record names a spare other than the volume the replacement receipt records as created.
     Spare,
     /// The replacement's attaching host reads other than live, or the directory lists it retired, or draining while
-    /// it does not own the shard.
+    /// it does not own the shard, or the host stands under a move outside the deploy gate at the replacement's flip.
     Attacher,
 }
 
