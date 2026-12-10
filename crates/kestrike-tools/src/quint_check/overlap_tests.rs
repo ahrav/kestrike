@@ -1,4 +1,5 @@
-//! `overlap_recorded.json` records the expected cases, texts and commands from the overlap family's Python module.
+//! `overlap_recorded.json` records the overlap family's cases from its Python module and, for each case,
+//! its argv and each input text's file name and SHA-256 digest.
 //! Each scan row stores the model edits and the expected `check_model` result (`ok` or the error text).
 #![cfg(target_os = "linux")]
 
@@ -8,7 +9,7 @@ use std::sync::LazyLock;
 
 use super::super::case_tests::{array, object, text};
 use super::super::forms_tests::{probe_unbound_argv, probe_unbound_replay};
-use super::super::recorded_tests::{self, control, other_blob};
+use super::super::recorded_tests::{self, control};
 use super::super::{Command, DISPATCH, Dispatch, mint};
 use super::*;
 use crate::json::Value;
@@ -61,8 +62,24 @@ fn an_ordinary_replay_reads_the_model() {
     probe_unbound_replay("overlap");
 }
 
+/// `quint/overlap.qnt` at the blob the recording names: the model each scan row edits.
+const SCANNED: &str = include_str!("overlap_scanned.qnt");
+
+/// The tables the scan rows were recorded under.
+#[rustfmt::skip]
+const SCANNED_TABLES: Tables<'static> = Tables {
+    configs: &["L", "D", "U"],
+    targets: &[("L", &[("H1", PASS)]), ("D", BOTH), ("U", BOTH)],
+    shortest: &[("D-H3", 8), ("D-H4", 9), ("U-H3", 6), ("U-H4", 7)],
+    controls: &["witnessHitInWindow", "witnessClosedByFailedRead", "witnessAnswerAfterCommit", "witnessLandedAfterEnd",
+                "witnessLateDelivery", "witnessPastNaming", "witnessPastCommit"],
+    owed: &[("L", &["witnessAckAfterRelease", "witnessLockBarsN"]),
+            ("D", &["witnessAckAfterRelease", "witnessLockBarsN", "witnessNamingAfterCommit"]),
+            ("U", &["witnessAck", "witnessLiveStall", "witnessNamingAfterCommit"])],
+};
+
 fn edited(edits: &[(&str, &str)]) -> String {
-    let mut text = model();
+    let mut text = crate::text::newlines(SCANNED.into());
     for (old, new) in edits {
         assert_eq!(text.matches(old).count(), 1, "{old}");
         text = text.replace(old, new);
@@ -71,19 +88,6 @@ fn edited(edits: &[(&str, &str)]) -> String {
 }
 
 fn scan_rows(range: std::ops::Range<usize>) {
-    scanned(&source().join("overlap.qnt"), range);
-}
-
-fn scanned(file: &Path, range: std::ops::Range<usize>) -> bool {
-    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
-    let (path, id) = &blobs[1];
-    assert_eq!(path, "quint/overlap.qnt");
-    if let Some(found) = other_blob(file, id) {
-        println!(
-            "quint/overlap.qnt is blob {found}, recorded {id}: passed over the scan rows {range:?}"
-        );
-        return false;
-    }
     let rows = rows("scans");
     assert_eq!(rows.len(), 38);
     for row in &rows[range] {
@@ -97,23 +101,19 @@ fn scanned(file: &Path, range: std::ops::Range<usize>) -> bool {
                 (text(old), text(new))
             })
             .collect();
-        let result =
-            check_model(&edited(&edits), &TABLES).map_or_else(|e| e.to_string(), |()| "ok".into());
+        let result = check_model(&edited(&edits), &SCANNED_TABLES)
+            .map_or_else(|e| e.to_string(), |()| "ok".into());
         assert_eq!(result, text(row.get("result").unwrap()), "{edits:?}");
     }
-    true
 }
 
 #[test]
-fn the_scan_rows_run_on_the_recorded_model_and_are_passed_over_on_another() {
-    let tree = source().join("overlap.qnt");
-    let recorded = blob_id::<sha1::Sha1>(&std::fs::read(&tree).unwrap())
-        == recorded_tests::blobs(DOCUMENT).unwrap()[1].1;
-    assert_eq!(scanned(&tree, 0..38), recorded);
-    let root = crate::paths::tests::Scratch::new("overlap-scans");
-    let other = root.0.join("overlap.qnt");
-    std::fs::write(&other, model() + "// another blob\n").unwrap();
-    assert!(!scanned(&other, 0..38));
+fn the_scan_rows_edit_the_model_of_the_recorded_blob_whatever_the_tree_s_model_holds() {
+    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
+    let (path, id) = &blobs[1];
+    assert_eq!(path, "quint/overlap.qnt");
+    assert_eq!(&blob_id::<sha1::Sha1>(SCANNED.as_bytes()), id);
+    assert_eq!(check_model(&edited(&[]), &SCANNED_TABLES), Ok(()));
 }
 
 #[test]
