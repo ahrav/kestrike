@@ -2200,12 +2200,20 @@ fn a_launchs_program_starts_with_its_launchers_mask_and_the_launcher_keeps_it() 
         let mut launch = Launch::of("sh");
         launch.args(["-c", "grep -E '^Sig(Blk|Ign):' /proc/self/status"]);
         let usr2 = 1_u64 << (libc::SIGUSR2 - 1);
-        // glibc's two reserved signals, 32 and 33, which glibc's spawn
-        // ignores in its child.
-        let reserved = 0b11_u64 << 31;
+        // The program keeps each signal the case's process ignores but
+        // `SIGPIPE`, and ignores glibc's two reserved signals, 32 and 33,
+        // as glibc's spawn makes its child do.
+        let status = fs::read_to_string("/proc/thread-self/status")
+            .expect("premise: `/proc` shows the thread's status");
+        let own = status
+            .lines()
+            .find_map(|line| line.strip_prefix("SigIgn:\t"))
+            .and_then(|set| u64::from_str_radix(set, 16).ok())
+            .expect("premise: the status names the ignored signals");
+        let ignored = (own & !(1_u64 << (libc::SIGPIPE - 1))) | (0b11_u64 << 31);
         assert_eq!(
             output_of(&mut launch),
-            format!("SigBlk:\t{usr2:016x}\nSigIgn:\t{reserved:016x}\n")
+            format!("SigBlk:\t{usr2:016x}\nSigIgn:\t{ignored:016x}\n")
         );
         assert_eq!(blocked_signals(), before);
     });
@@ -2242,7 +2250,7 @@ fn a_program_that_cannot_execute_fails_its_launch_and_leaves_no_child() {
         let mut unsearched = Launch::of("sh");
         unsearched.env("PATH", "/kept-threads/no/such/directory:");
         let mut overlong = Launch::of("sh");
-        overlong.env("PATH", format!("/{}", "d".repeat(4096)));
+        overlong.env("PATH", "/d".repeat(2100));
         let mut denied = Launch::of("passwd");
         denied.env("PATH", "/etc:/kept-threads/no/such/directory");
         for (launch, told) in [
