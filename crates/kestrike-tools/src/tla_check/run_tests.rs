@@ -885,7 +885,7 @@ fn java_launch_pins_the_child_and_supervision_reaps_its_exit_status() {
         expiry: "TLC deadline",
     };
     let mut witness = None;
-    let launched = job
+    let mut launched = job
         .spawn_with(
             || Ok(Stdio::null()),
             |id| {
@@ -895,7 +895,7 @@ fn java_launch_pins_the_child_and_supervision_reaps_its_exit_status() {
             },
         )
         .unwrap();
-    assert_eq!(job.supervise(launched, None).unwrap().code(), Some(7));
+    assert_eq!(job.supervise(&mut launched, None).unwrap().code(), Some(7));
     let descriptor = witness.expect("launch passed the child to the descriptor opener");
     assert!(matches!(
         process::answered(
@@ -905,16 +905,70 @@ fn java_launch_pins_the_child_and_supervision_reaps_its_exit_status() {
         ),
         Ok(process::Held::Gone)
     ));
-    let ended = job.supervise(
-        LaunchedJava {
-            descriptor,
-            started: Instant::now(),
-        },
-        None,
-    );
+    let ended = job.supervise(&mut launched, None);
     assert!(
         matches!(ended, Err(RunFailure::Io(error)) if error.raw_os_error() == Some(libc::ECHILD))
     );
+}
+
+#[test]
+fn a_refused_process_descriptor_ends_and_reaps_the_launched_java() {
+    let scratch = Scratch::new("tlc-unpinned-java");
+    let env = java(&scratch.0, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(5),
+        interrupt: None,
+        expiry: "TLC deadline",
+    };
+    let mut launched = None;
+    let refused = job.spawn_with(
+        || Ok(Stdio::null()),
+        |id| {
+            launched = Some(id);
+            Err(io::Error::from_raw_os_error(libc::EMFILE))
+        },
+    );
+    assert!(matches!(
+        refused,
+        Err(RunFailure::IoAt { error, .. }) if error.raw_os_error() == Some(libc::EMFILE)
+    ));
+    let id = launched.expect("launch passed the child to the descriptor opener");
+    assert_eq!(process::held(id).unwrap(), process::Held::Gone);
+}
+
+#[test]
+fn supervision_ends_java_where_its_descriptor_refuses_the_wait_and_the_signal() {
+    let scratch = Scratch::new("tlc-unheld-java");
+    let env = java(&scratch.0, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(5),
+        interrupt: None,
+        expiry: "TLC deadline",
+    };
+    let mut started = None;
+    let mut launched = job
+        .spawn_with(
+            || Ok(Stdio::null()),
+            |id| {
+                started = Some(id);
+                fs::File::open("/dev/null").map(OwnedFd::from)
+            },
+        )
+        .unwrap();
+    let ended = job.supervise(&mut launched, None);
+    assert!(
+        matches!(&ended, Err(RunFailure::Io(error)) if error.raw_os_error() == Some(libc::EBADF)),
+        "{:?}",
+        ended.map(|status| status.code())
+    );
+    let id = started.expect("launch passed the child to the descriptor opener");
+    assert_eq!(process::held(id).unwrap(), process::Held::Gone);
 }
 
 #[test]
@@ -925,10 +979,6 @@ fn a_traced_tlc_stop_is_not_a_terminal_status() {
     command.arg("30").env_clear();
     // SAFETY: try_trace_me must use only async-signal-safe operations between fork and exec, including on error paths.
     unsafe { command.pre_exec(crate::restart::try_trace_me) };
-    #[expect(
-        clippy::zombie_processes,
-        reason = "the supervisor reaps through its process descriptor"
-    )]
     let child = command.spawn().unwrap();
     let pin = crate::process_support::Pinned::child(&child);
     let pid = pin.pid;
@@ -962,7 +1012,8 @@ fn a_traced_tlc_stop_is_not_a_terminal_status() {
         expiry: "TLC deadline",
     };
     let result = job.supervise(
-        LaunchedJava {
+        &mut LaunchedJava {
+            child,
             descriptor: process::pidfd(id).unwrap(),
             started: Instant::now(),
         },

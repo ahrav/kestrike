@@ -9,7 +9,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -401,8 +401,58 @@ fn poll_timeout(pause: Duration) -> io::Result<libc::timespec> {
 }
 
 struct LaunchedJava {
+    child: Child,
     descriptor: OwnedFd,
     started: Instant,
+}
+
+impl LaunchedJava {
+    /// `end` sends SIGKILL through `descriptor` because the descriptor identifies the launched
+    /// Java process across PID reuse, then reaps Java through it. If the kernel refuses that
+    /// signal while this process holds Java unreaped, `end` kills and reaps Java through `child`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the signal's error when the id names no child of this process, an error of the
+    /// kill or the reap, or `TimedOut` when Java stays unreaped five seconds after the SIGKILL.
+    fn end(&mut self) -> io::Result<()> {
+        match process::killed_through(&self.descriptor) {
+            Err(error) if java_ended(&error) => return Ok(()),
+            Err(error) => {
+                return match process::held(self.child.id()) {
+                    Ok(process::Held::Gone) => Err(error),
+                    _ => ended_by_id(&mut self.child),
+                };
+            }
+            Ok(()) => {}
+        }
+        let reaped = || match reap_java(&self.descriptor) {
+            Ok(status) => Ok(status.map(drop)),
+            Err(error) if java_ended(&error) => Ok(Some(())),
+            Err(error) => Err(error),
+        };
+        process::polled(Duration::from_secs(5), process::POLL, &|| false, reaped)?
+            .ok_or_else(unended)
+    }
+}
+
+/// `ended_by_id` sends SIGKILL to `child` by its process id and reaps it. The caller holds `child`
+/// unreaped, which keeps the id bound to it.
+///
+/// # Errors
+///
+/// Returns an error of the kill or the reap, or `TimedOut` when `child` stays unreaped five
+/// seconds after the SIGKILL.
+fn ended_by_id(child: &mut Child) -> io::Result<()> {
+    child.kill()?;
+    process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
+        child.try_wait().map(|status| status.map(drop))
+    })?
+    .ok_or_else(unended)
+}
+
+fn unended() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "Java did not end after SIGKILL")
 }
 
 fn reap_java(descriptor: &OwnedFd) -> io::Result<Option<ExitStatus>> {
@@ -445,7 +495,7 @@ impl Java<'_> {
     ) -> Result<LaunchedJava, RunFailure> {
         check_interrupt(self.interrupt)?;
         process::refuse_ignored_sigchld().map_err(RunFailure::Sigchld)?;
-        let child = process::spawned(OsStr::new("java"), self.environ, &mut |command| {
+        let mut child = process::spawned(OsStr::new("java"), self.environ, &mut |command| {
             command.args(self.args).stdout(stdout()?).stderr(stdout()?);
             if let Some(directory) = self.directory {
                 command.current_dir(directory);
@@ -454,32 +504,34 @@ impl Java<'_> {
         })
         .map_err(at(Path::new("java")))?;
         let started = Instant::now();
-        let descriptor = pin(child.id()).map_err(at(Path::new("java")))?;
+        let descriptor = match pin(child.id()) {
+            Ok(descriptor) => descriptor,
+            Err(error) => {
+                ended_by_id(&mut child)?;
+                return Err(at(Path::new("java"))(error));
+            }
+        };
         Ok(LaunchedJava {
+            child,
             descriptor,
             started,
         })
     }
 
     fn execute(&self, stdout: impl Fn() -> io::Result<Stdio>) -> Result<ExitStatus, RunFailure> {
-        self.supervise(self.spawn(stdout)?, None)
+        self.supervise(&mut self.spawn(stdout)?, None)
     }
 
     fn supervise(
         &self,
-        launched: LaunchedJava,
+        launched: &mut LaunchedJava,
         capture: Option<&mut Capture>,
     ) -> Result<ExitStatus, RunFailure> {
-        let LaunchedJava {
-            descriptor,
-            started,
-        } = launched;
         let mut status = None;
-        let mut owned = true;
         let outcome = self.observe(
-            started,
+            launched.started,
             &mut status,
-            || reap_java(&descriptor).inspect_err(|_| owned = false),
+            || reap_java(&launched.descriptor),
             capture,
             (Instant::now, |pending: Option<&mut Capture>, pause| {
                 if let Some(pending) = pending {
@@ -489,27 +541,9 @@ impl Java<'_> {
                 }
             }),
         );
-        if outcome.is_err() && owned {
+        if outcome.is_err() {
             if status.is_none() {
-                match process::killed_through(&descriptor) {
-                    Err(error) if java_ended(&error) => {}
-                    result => {
-                        result?;
-                        process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
-                            match reap_java(&descriptor) {
-                                Ok(status) => Ok(status.map(|_| ())),
-                                Err(error) if java_ended(&error) => Ok(Some(())),
-                                Err(error) => Err(error),
-                            }
-                        })?
-                        .ok_or_else(|| {
-                            io::Error::new(
-                                io::ErrorKind::TimedOut,
-                                "Java did not end after SIGKILL",
-                            )
-                        })?;
-                    }
-                }
+                launched.end()?;
             }
             check_interrupt(self.interrupt)?;
         }
@@ -610,7 +644,7 @@ impl Java<'_> {
         // The worker holds the writer until the supervisor releases all of its copies.
         drop(writer);
         drop(launching);
-        match launched.and_then(|child| self.supervise(child, Some(&mut capture))) {
+        match launched.and_then(|mut child| self.supervise(&mut child, Some(&mut capture))) {
             Ok(status) => Ok((
                 status,
                 capture.bytes.expect("a completed capture has bytes"),
