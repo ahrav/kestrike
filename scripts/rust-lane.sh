@@ -139,6 +139,7 @@ unset COPY_PID
 # reaped by the time the grace runs: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
 # a finished background job in its table until it next reads a command string, a trap's among them, or ends its
 # wait for a foreground command, and `wait -n` on the process ID of a job that is gone waits for the grace alone.
+# A `wait -n` that the leader's end passed by returns once the watch that `deadline` started on the leader ends.
 #
 # Bash reaps an ended child in its SIGCHLD handler, which can run between any two commands, and the kernel can give
 # a reaped leader's number to a new process once no process holds it as its group or session ID. `stop_group`
@@ -316,7 +317,16 @@ trap on_signal TERM INT
 # passes. With --drain, `drain_group` stops what remains of the group after the leader exits, and CHILD names the
 # group to the lane's stop handler until `drain_group` returns. On a timeout, TIMER stays empty throughout
 # `stop_group`. STARTING is set from ahead of the command's start until CHILD and TIMER name the command and the
-# timer, and a stop the handler put off in between runs on the line behind.
+# timer, and a stop the handler put off in between runs once the watch has started.
+#
+# Bash's `wait -n` looks through its job table for an ended job and then blocks in `waitpid` for any child. Its
+# SIGCHLD handler reaps a job that ends between the look and the block, and the block then lasts until another
+# child of the shell ends: the timer, at the limit. The watch is that other child. `tail --pid` reads once a
+# second whether a process stands at the command's number and exits once none does, so the watch ends within a
+# second of the command's reap, and a `wait -n` that the command's end passed by, here or in `stop_group`, then
+# returns with the command. The watch leads a session of its own with the null device as its streams: the shell's
+# process group holds the shell and its timers alone, and the watch holds no stream of the lane open. No signal
+# goes to the watch. It ends by itself, within its second of the command's reap, and a lane can exit ahead of it.
 deadline() {
   local limit code=0 finished drain= started
   [ "$1" != --drain ] || { drain=1; shift; }
@@ -327,6 +337,7 @@ deadline() {
   CHILD=$!
   sleep "$limit" &
   TIMER=$! started=$STARTING STARTING=''
+  setsid tail --pid="$CHILD" -f /dev/null < /dev/null > /dev/null 2>&1 &
   [ "$started" != stopped ] || on_signal
   wait -n -p finished "$CHILD" "$TIMER" || code=$?
   if [ "$finished" = "$TIMER" ]; then

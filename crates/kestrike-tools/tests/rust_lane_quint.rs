@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use crate::fis_support::absent;
 use crate::fis_support::entry_rejections::root;
@@ -67,6 +68,7 @@ case "$1 $2" in
     printf 'replay tools: %s\n' "${KESTRIKE_REPLAY_TOOLS-unset}"
     [ ! -x "${KESTRIKE_REPLAY_TOOLS-}" ] || echo executable
     [ -z "${STUB_LOCK:-}" ] || printf '# resolved\n' >> "$STUB_LOCK"
+    [ -z "${STUB_SLOW:-}" ] || trap 'sleep 1; exit 143' TERM
     [ -z "${STUB_HELD:-}" ] || { : > "$STUB_HELD"; while :; do sleep 0.05; done; }
     exit 0 ;;
 esac
@@ -252,6 +254,97 @@ fn a_stop_during_the_runner_removes_the_lanes_tools_build() {
     assert!(binary.is_file(), "the build stands while the runner runs");
     signal(running.pid(), libc::SIGTERM);
     let (status, stdout, stderr) = running.wait(LIMIT);
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert!(absent(&directory), "the stopped lane removes its build");
+}
+
+/// Bash imports a function from an environment entry of this form, here one named `wait`, and a
+/// function of a builtin's name runs in the builtin's place.
+const WAIT: &str = "BASH_FUNC_wait%%";
+
+/// A `wait` that passes over one job's end, as Bash's `wait -n` does where its SIGCHLD handler
+/// reaps a job between its look at the job table and its block in `waitpid`: that `wait -n`
+/// returns the job once another child of the shell has ended. The first `wait -n` made under the
+/// function `STUB_MISSED` names records that name in `STUB_PASSED` and takes the end of its first
+/// job without returning. It returns that job, under the name `-p` gives and with the job's exit
+/// code, once another job of the shell has ended. While the first job runs, it returns a listed
+/// job that ends. Every other call is the builtin's.
+const MISSED: &str = r#"() { if [ "${1-}" != -n ] || [ -n "${MISSED-}" ] || [[ " ${FUNCNAME[*]} " != *" $STUB_MISSED "* ]]; then
+    builtin wait "$@"
+    return
+  fi
+  MISSED=1
+  echo "$STUB_MISSED" >> "$STUB_PASSED"
+  local name= passed= code id
+  shift
+  [ "$1" != -p ] || { name=$2; shift 2; }
+  while :; do
+    code=0
+    builtin wait -n -p ENDED || code=$?
+    [ -n "${ENDED-}" ] || break
+    if [ "$ENDED" = "$1" ]; then passed=$code; continue; fi
+    [ -z "$passed" ] || { ENDED=$1 code=$passed; break; }
+    for id in "$@"; do [ "$id" != "$ENDED" ] || break 2; done
+  done
+  [ -z "$name" ] || printf -v "$name" %s "${ENDED-}"
+  return "$code"
+}"#;
+
+/// The bound on a lane whose `wait` passed over a job's end, and on the rest of a stop whose
+/// `wait` did. It stands below the 30 seconds of a stop's grace and the ten minutes of the
+/// fetch's deadline: where the timer is the next child of the shell to end, the lane takes that
+/// long.
+const PASSED_OVER: Duration = Duration::from_secs(20);
+
+fn missed(lane: &Lane, command: &mut Command, function: &str) {
+    command
+        .env(WAIT, MISSED)
+        .env("STUB_MISSED", function)
+        .env("STUB_PASSED", lane.path("passed"));
+}
+
+/// The lane learns of a job's end that its `wait -n` passed over when another child of its shell
+/// ends, and the lane's watch on a command ends within a second of the command's reap. The fetch
+/// here fails at once and the lane's `wait` passes over its end: the lane ends with the fetch's
+/// failure inside [`PASSED_OVER`], ahead of the fetch's deadline.
+#[test]
+fn a_fetch_whose_end_the_wait_passes_over_ends_the_lane_ahead_of_its_deadline() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let mut command = quint(&lane, &root, &["quint"]);
+    missed(&lane, &mut command, "deadline");
+    let step = lane.run_within(command, PASSED_OVER);
+    assert_eq!(lane.read("passed"), "deadline\n", "{}", shown(&step));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "curl\n");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "fetch failed; see fetch.txt in the evidence\n"
+    );
+}
+
+/// A stop sends the runner's group `SIGTERM` and waits for the runner under a grace of 30 seconds.
+/// The runner here ends a second after the signal and the stop's `wait` passes over its end: the
+/// lane ends at 143 inside [`PASSED_OVER`] of the signal, ahead of the grace, and removes its
+/// build.
+#[test]
+fn a_stop_whose_wait_passes_over_the_runner_s_end_ends_the_lane_ahead_of_the_grace() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("STUB_HELD", lane.path("held"))
+        .env("STUB_SLOW", "1");
+    missed(&lane, &mut command, "stop_group");
+    let running = lane.start(command);
+    assert!(
+        waited(|| lane.path("held").exists()),
+        "the stand-in runner started"
+    );
+    let (directory, _) = built(&lane, &root);
+    signal(running.pid(), libc::SIGTERM);
+    let (status, stdout, stderr) = running.wait(PASSED_OVER);
+    assert_eq!(lane.read("passed"), "stop_group\n", "{stdout}{stderr}");
     assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
     assert!(absent(&directory), "the stopped lane removes its build");
 }
@@ -1114,7 +1207,7 @@ fn the_cases_leave_the_repository_of_an_exported_git_dir_as_it_stands() {
         .env("GIT_WORK_TREE", &other)
         .env("GIT_INDEX_FILE", other.join(".git/index"))
         .env(EXPORTED, "1");
-    let ran = lane.run_within(inner, std::time::Duration::from_secs(300));
+    let ran = lane.run_within(inner, Duration::from_secs(300));
     assert_eq!(ran.code, Some(0), "{}", shown(&ran));
     let first = "a_failed_tools_step_leaves_no_result_of_an_earlier_run ... ok";
     assert!(
