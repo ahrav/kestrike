@@ -61,7 +61,6 @@ jobs:
         run: |
           bash scripts/tool.sh select-tests check
           bash scripts/tool.sh classify-atomics --help
-          python3 scripts/test-judge-rc11.py
           bash scripts/tool.sh weaken-orderings check
           python3 scripts/test-hit-gate.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
@@ -746,6 +745,10 @@ jobs:
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
+      - name: Judge build
+        run: >-
+          exec timeout --kill-after=30s 5m
+          bash scripts/tool.sh judge-rc11 options > /dev/null
       - name: RC11 litmus oracle
         run: >-
           exec timeout --kill-after=60s 15m
