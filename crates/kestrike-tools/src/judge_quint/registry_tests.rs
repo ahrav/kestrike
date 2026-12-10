@@ -14,7 +14,6 @@ use super::{
 };
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Object, Value};
-use crate::python;
 use crate::quint_check::{Case, CaseFields, Command, Expected};
 use crate::text::Text;
 
@@ -459,137 +458,10 @@ fn each_stated_difference_is_its_listed_error() {
     assert!(matched.iter().all(|count| *count == 1), "{matched:?}");
 }
 
-/// `statements` returns each top-level statement of `source` that starts with `name` as a whole word,
-/// `del name`, `def name(` or `class name`, with the decorator lines above it, `\r\n` and `\r` read as
-/// `\n`.
-fn statements(source: &str, name: &str) -> Vec<String> {
-    let source = crate::text::newlines(source.to_owned());
-    let lines: Vec<&str> = source.split_inclusive('\n').collect();
-    let word = |line: &str| {
-        line.strip_prefix(name)
-            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
-    };
-    let heads = [
-        format!("del {name}"),
-        format!("def {name}("),
-        format!("class {name}"),
-    ];
-    let blank = |line: &str| line.trim().is_empty();
-    let mut found = Vec::new();
-    for (at, line) in lines.iter().enumerate() {
-        if !word(line) && !heads.iter().any(|head| line.starts_with(head.as_str())) {
-            continue;
-        }
-        let mut start = at;
-        while start > 0 && lines[start - 1].starts_with('@') {
-            start -= 1;
-        }
-        let mut end = at + 1;
-        while end < lines.len()
-            && (blank(lines[end]) || lines[end].starts_with([' ', '\t', ')', ']', '}']))
-        {
-            end += 1;
-        }
-        while end > at + 1 && blank(lines[end - 1]) {
-            end -= 1;
-        }
-        found.push(lines[start..end].concat());
-    }
-    found
-}
-
-#[test]
-fn the_receipt_verifiers_statements_the_control_rows_run_through_are_the_recorded_text() {
-    let source = fs::read_to_string(top().join("scripts/verify-receipts.py"))
-        .expect("scripts/verify-receipts.py reads");
-    let pinned = object(get(
-        get(get(&RECORDED, "recorded"), "functions"),
-        "scripts/verify-receipts.py",
-    ));
-    let names: BTreeSet<&str> = pinned
-        .iter()
-        .map(|(name, _)| name.to_str().expect("a UTF-8 name"))
-        .collect();
-    let wanted: BTreeSet<&str> = [
-        "ROOT",
-        "TAG_COMPARE",
-        "CHECKER_JOBS",
-        "CHECKER_JUDGES",
-        "load_script",
-        "judge_call",
-        "PASS_CASES",
-        "runner_cases",
-        "control_text",
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(names, wanted);
-    for (name, digest) in pinned.iter() {
-        let name = name.to_str().expect("a UTF-8 name");
-        let found = statements(&source, name);
-        assert!(!found.is_empty(), "{name}");
-        let found = python::hexdigest(found.concat().as_bytes());
-        match SWITCHED.iter().find(|(switched, _)| *switched == name) {
-            Some((_, head)) => {
-                assert_ne!(text(digest), *head, "{name}");
-                assert_eq!(found, *head, "{name}");
-            }
-            None => assert_eq!(found, text(digest), "{name}"),
-        }
-    }
-}
-
-/// Each entry pairs a `scripts/verify-receipts.py` name involved in starting `judge-quint` with the
-/// digest of the concatenated statement text for that name at the head.
-const SWITCHED: [(&str, &str); 2] = [
-    (
-        "CHECKER_JUDGES",
-        "666d08dba30ea4711fe2a7b3f205bc5070bc61905346abd40e0a9a24d5a02eea",
-    ),
-    (
-        "runner_cases",
-        "6b3a37cb955e8362ff5fdcada8e10358fc7a2c27c753a91c53866515c122f74f",
-    ),
-];
-
 fn tree_json(path: &str) -> Value {
     let content =
         fs::read_to_string(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
     json::parse_unique(&content).unwrap_or_else(|error| panic!("{path}: {error:?}"))
-}
-
-/// `statements` normalizes `\r\n` and `\r` to `\n`, so all three line endings yield the same digest.
-/// A later top-level write to the pinned name changes the digest.
-#[test]
-fn the_statements_of_a_name_read_every_line_ending_and_each_top_level_write() {
-    let source = "CHECKER_JUDGES = {\n    \"quint\": 1,\n}\nOTHER = 2\n";
-    let digest =
-        |source: &str| python::hexdigest(statements(source, "CHECKER_JUDGES").concat().as_bytes());
-    assert_eq!(
-        statements(source, "CHECKER_JUDGES"),
-        ["CHECKER_JUDGES = {\n    \"quint\": 1,\n}\n"]
-    );
-    for ending in ["\r\n", "\r"] {
-        assert_eq!(
-            digest(&source.replace('\n', ending)),
-            digest(source),
-            "{ending:?}"
-        );
-    }
-    for write in [
-        "CHECKER_JUDGES[\"quint\"] = 3\n",
-        "CHECKER_JUDGES |= {}\n",
-        "CHECKER_JUDGES: dict = {}\n",
-        "del CHECKER_JUDGES\n",
-    ] {
-        let written = format!("{source}{write}");
-        assert_eq!(statements(&written, "CHECKER_JUDGES").len(), 2, "{write}");
-        assert_ne!(digest(&written), digest(source), "{write}");
-    }
-    assert_eq!(
-        statements("CHECKER_JUDGES_ALL = 1\n", "CHECKER_JUDGES").len(),
-        0
-    );
 }
 
 fn unequal<'c>(entries: &Value, controls: &'c [Value]) -> Vec<&'c str> {

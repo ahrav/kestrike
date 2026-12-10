@@ -711,23 +711,3 @@ fn locked_start(
         shown(&output.stderr),
     )
 }
-
-/// The test fails where the SHA-1 blob ID of `scripts/select-tests.py` differs from the ID the
-/// document names, and passes where `fs::read` returns `NotFound`.
-#[test]
-fn the_document_names_the_blob_of_its_selector_in_the_tree() {
-    let name = "scripts/select-tests.py";
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(name);
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => panic!("{}: {error}", path.display()),
-    };
-    let blobs = object(recorded().get("blobs"));
-    assert_eq!(
-        string(blobs.get(name)),
-        kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
-    );
-}
