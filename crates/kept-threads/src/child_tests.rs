@@ -1832,12 +1832,67 @@ fn listened(call: libc::c_long) -> OwnedFd {
     listener(&mut filter)
 }
 
+fn filters() -> usize {
+    let status = fs::read_to_string("/proc/thread-self/status")
+        .expect("premise: `/proc` shows the thread's status");
+    let counted = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Seccomp_filters:"));
+    counted
+        .and_then(|counted| counted.trim().parse().ok())
+        .unwrap_or_else(|| panic!("premise: the thread's status counts its filters: {status}"))
+}
+
+/// The test matches this prefix to tell a failed listener check from other
+/// panics.
+const NO_LISTENER: &str = "premise: the installation adds one filter and returns its listener";
+
+/// `listener` installs `filter` with a user-notification listener and owns
+/// the number the installation returns only when the thread holds one more
+/// filter and the number names a seccomp listener. Otherwise it panics and
+/// leaves the descriptor at that number to its present owner.
 fn listener(filter: &mut [libc::sock_filter]) -> OwnedFd {
+    let before = filters();
     let listener = installed(filter, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER);
+    let added = filters();
     let listener = RawFd::try_from(listener).unwrap();
-    // SAFETY: `listener` is the new descriptor that the `seccomp` call
-    // above returned, and this value alone owns it.
+    let names = fs::read_link(format!("/proc/thread-self/fd/{listener}"));
+    let listens = names
+        .as_ref()
+        .is_ok_and(|names| names.as_os_str() == "anon_inode:seccomp notify");
+    assert!(
+        before.checked_add(1) == Some(added) && listens,
+        "{NO_LISTENER}: {before} filters before, {added} after, and {listener} names {names:?}"
+    );
+    // SAFETY: `listener` names a seccomp listener, which the `seccomp`
+    // call above created with the one filter it added, and this value
+    // alone owns it.
     unsafe { OwnedFd::from_raw_fd(listener) }
+}
+
+/// An earlier filter answers the installation of a listener with 0, where
+/// descriptor 0 holds a pipe. `listener` panics and leaves the pipe open.
+#[test]
+fn a_listener_that_no_installation_returned_stays_unowned() {
+    let id = "child::tests::a_listener_that_no_installation_returned_stays_unowned";
+    run(id, DEADLINE, || {
+        let _held = held_at_zero(b"held");
+        answered(&[libc::SYS_seccomp], libc::SECCOMP_RET_ERRNO);
+        let adopted =
+            std::panic::catch_unwind(|| listened(libc::SYS_getppid).as_raw_fd()).map_err(|told| {
+                told.downcast_ref::<String>()
+                    .is_some_and(|told| told.starts_with(NO_LISTENER))
+            });
+        assert_eq!(
+            adopted,
+            Err(true),
+            "the fixture owns a listener it was not given"
+        );
+        assert_eq!(
+            read_through_zero().map_err(|error| error.raw_os_error()),
+            Ok(b"held".to_vec())
+        );
+    });
 }
 
 #[test]
