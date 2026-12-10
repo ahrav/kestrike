@@ -37,17 +37,16 @@ block device.
 - Before pushing changes to the test inventory, test registry, test selector
   (`crates/kestrike-tools/src/selector/`), obligation catalog, its list of control-less records
   (`verification/control-less.json`), intake register (`verification/intake/`), or
-  receipt validation scripts, run
+  the receipt verifier (`crates/kestrike-tools/src/verify_receipts/`), run
   `bash scripts/tool.sh select-tests check` and
-  `python3 scripts/verify-receipts.py admit`. Both must pass; Cargo checks do
+  `bash scripts/tool.sh verify-receipts admit`. Both must pass; Cargo checks do
   not exercise these contracts. Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover` or `net` that defines its own
   `unit_test!`: `check` holds those names and modules to the test target
   that builds them, and the pre-push hook starts it for neither change.
-  `admit` starts the Quint judge's tool, which
-  runs on Linux alone: from another host, run `admit` on a Linux host before
-  the push. `check` runs the selector's rules and none of
+  `admit` runs on Linux alone: from another host,
+  run it on a Linux host before the push. `check` runs the selector's rules and none of
   its library's cases, which compare the inventory with the sources: after a
   change to the inventory or under `crates/kestrike-tools/src/selector/`, also
   run
@@ -61,7 +60,7 @@ block device.
   `verification/control-less.json`, as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
   state. After a change to an `invariant` of the catalog, name the base:
-  `python3 scripts/verify-receipts.py admit --base origin/main` refuses a
+  `bash scripts/tool.sh verify-receipts admit --base origin/main` refuses a
   changed `invariant` that no new `contract-change` row names, as
   [the intake rules](docs/agents/ci.md#intake) state.
 - Before pushing changes to `verification/verus/inventory.json` or any source
@@ -99,7 +98,7 @@ block device.
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
 - Before pushing a change to `verification/models/links.json`, a model it
   enrolls, a file one of its rows names,
-  `scripts/judge-verus.py`, `scripts/judge-rc11.py` or the tools crate's
+  `scripts/judge-rc11.py` or the tools crate's
   library sources under `crates/kestrike-tools/src/`, run
   `bash scripts/tool.sh model-links check`. After a change to the links module
   under `crates/kestrike-tools/src/links/`, its unit cases in

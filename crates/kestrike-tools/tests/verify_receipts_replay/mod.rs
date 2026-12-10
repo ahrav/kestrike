@@ -1,0 +1,183 @@
+#![cfg(target_os = "linux")]
+//! `admit` and `credit` start the census, and the aggregate reads each artifact and judges each
+//! lane again, in a child of the verifier's own image. These rows run the built tools binary as
+//! the launcher starts it: the binary, the checkout's top, the tool's name and the row's
+//! arguments. Each recorded file holds the frozen script's result on each row of one command, in
+//! the form of the recorded files beside the library's replay.
+//!
+//! The rows hold the script's rules as they stood when it was frozen. A change that departs from
+//! one of those rules by intent removes the rows that rule decides in the same change and names
+//! them with its reason.
+
+use std::any::Any;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use kestrike_tools::temp_dir::make_temp_dir;
+use kestrike_tools::{json, python};
+
+use crate::pre_push_checks::push::{BINARY, Tool, finished};
+
+mod runner;
+use runner::{Seam, control, document, escaping, planting, refusing, replayed};
+
+/// Removes its directory on drop.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The command line's seam: the built binary in a process of its own, with the checkout as its
+/// working directory and the row's variables as its whole environment.
+struct CommandLine;
+
+impl Seam for CommandLine {
+    fn scratch(&self) -> (PathBuf, Box<dyn Any>) {
+        let made = make_temp_dir(
+            "verify-receipts-replay-",
+            crate::scratch_support::scratch_root(),
+        )
+        .expect("the scratch directory is made");
+        (made.clone(), Box::new(Removed(made)))
+    }
+
+    fn run(
+        &self,
+        top: &Path,
+        args: &[OsString],
+        environ: &[(OsString, OsString)],
+    ) -> (u8, Vec<u8>, Vec<u8>) {
+        let child = Command::new(BINARY)
+            .arg(top)
+            .arg("verify-receipts")
+            .args(args)
+            .env_clear()
+            .envs(environ.iter().map(|(name, value)| (name, value)))
+            .current_dir(top)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the tool starts");
+        let run = finished(Tool::from(child));
+        let code = run.code.and_then(|code| u8::try_from(code).ok());
+        (
+            code.unwrap_or_else(|| {
+                panic!("the tool ended with no exit status of its own: {run:?}")
+            }),
+            run.stdout.into_bytes(),
+            run.stderr.into_bytes(),
+        )
+    }
+}
+
+const ADMIT: &str = include_str!("admit_replay_recorded.json");
+
+/// The name of the case below, by which another case runs it in a process of its own.
+const ADMIT_CASE: &str =
+    "verify_receipts_replay::admit_replays_its_recorded_rows_through_the_command_line";
+
+#[test]
+fn admit_replays_its_recorded_rows_through_the_command_line() {
+    assert_eq!(replayed(&CommandLine, "admit", &document(ADMIT)), Ok(67));
+}
+
+#[test]
+fn an_altered_admit_verdict_fails_the_command_line_replay() {
+    control(&CommandLine, "admit", ADMIT, "base-changed-unnamed");
+}
+
+const CREDIT: &str = include_str!("credit_replay_recorded.json");
+
+#[test]
+fn credit_replays_its_recorded_rows_through_the_command_line() {
+    assert_eq!(replayed(&CommandLine, "credit", &document(CREDIT)), Ok(70));
+}
+
+#[test]
+fn an_altered_credit_verdict_fails_the_command_line_replay() {
+    control(&CommandLine, "credit", CREDIT, "import-stale-digest");
+}
+
+const CHILDREN: &str = include_str!("aggregate_children_recorded.json");
+
+#[test]
+fn aggregate_rows_with_an_artifact_replay_through_the_command_line() {
+    assert_eq!(
+        replayed(&CommandLine, "aggregate", &document(CHILDREN)),
+        Ok(22)
+    );
+}
+
+#[test]
+fn an_altered_aggregate_verdict_fails_the_command_line_replay() {
+    control(&CommandLine, "aggregate", CHILDREN, "stale-evidence");
+}
+
+#[test]
+fn the_runner_refuses_a_document_it_cannot_vouch_for_before_it_starts_the_tool() {
+    refusing(&CommandLine, "aggregate", CHILDREN);
+}
+
+#[test]
+fn the_runner_plants_no_member_through_a_symbolic_link() {
+    planting(&CommandLine, "aggregate", CHILDREN);
+}
+
+#[test]
+fn the_command_line_rows_replay_in_a_directory_whose_name_a_report_escapes() {
+    escaping(&CommandLine, "admit", ADMIT, 67);
+    escaping(&CommandLine, "credit", CREDIT, 70);
+    escaping(&CommandLine, "aggregate", CHILDREN, 22);
+}
+
+/// The fixture's Git commands read the environment of the process that starts them, so each run
+/// here is the admit replay in a test process of its own. Each of the three settings changes the
+/// id or the outcome of a commit that reads it: another object format, a commit encoding in the
+/// commit's header, and a template whose `pre-commit` hook fails.
+#[test]
+fn the_admit_rows_replay_under_git_settings_of_the_caller_s_environment() {
+    let template = make_temp_dir(
+        "verify-receipts-template-",
+        crate::scratch_support::scratch_root(),
+    )
+    .expect("the template directory is made");
+    let _removed = Removed(template.clone());
+    let hook = template.join("hooks").join("pre-commit");
+    fs::create_dir(template.join("hooks")).expect("the hooks directory is made");
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("the hook is written");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("the hook runs");
+    let settings: [&[(&str, &OsStr)]; 3] = [
+        &[("GIT_DEFAULT_HASH", OsStr::new("sha256"))],
+        &[
+            ("GIT_CONFIG_COUNT", OsStr::new("1")),
+            ("GIT_CONFIG_KEY_0", OsStr::new("i18n.commitEncoding")),
+            ("GIT_CONFIG_VALUE_0", OsStr::new("ISO-8859-1")),
+        ],
+        &[("GIT_TEMPLATE_DIR", template.as_os_str())],
+    ];
+    for setting in settings {
+        let mut child = Command::new(std::env::current_exe().expect("the test executable"));
+        child
+            .args(["--exact", ADMIT_CASE, "--nocapture", "--test-threads", "1"])
+            .envs(setting.iter().copied());
+        let run = crate::restart::bounded(child, Duration::from_secs(120));
+        let shown = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(run.status.code(), Some(0), "{setting:?}: {shown}");
+        assert!(
+            shown.contains("test result: ok. 1 passed;"),
+            "{setting:?}: {shown}"
+        );
+    }
+}

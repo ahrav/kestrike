@@ -1718,7 +1718,7 @@ const STORAGE_READERS: [&str; 4] = [
     "scripts/rust-lane.sh",
     "verification/barriers/expected.json",
     "verification/orderings/expected.json",
-    "quint/keyops_check.py",
+    "crates/kestrike-tools/src/quint_check/keyops.rs",
 ];
 
 static STORAGE_TEST: LazyLock<Regex> =

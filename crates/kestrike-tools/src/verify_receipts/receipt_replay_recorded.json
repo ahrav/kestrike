@@ -1,0 +1,573 @@
+{
+ "checkout": {
+  ".github/workflows/agent-checks.yml": "name: replay\njobs:\n  workspace:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh workspace\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job workspace --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n  ledger:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh ledger\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job ledger --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n  asan:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh asan\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job asan --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n  qemu:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh qemu\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job qemu --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n  quint:\n    steps:\n      - name: Upload the shard runs\n        uses: actions/upload-artifact@v4\n        with:\n          name: evidence-quint-${{ github.run_id }}-${{ github.run_attempt }}\n          path: |\n            ${{ env.EVIDENCE }}/shards\n  rust-gate:\n    needs: [workspace, ledger, asan, qemu]\n    steps:\n      - name: Gate\n        run: bash scripts/tool.sh verify-receipts gate\n",
+  "crates/replay/src/lib.rs": "use std::sync::atomic::{AtomicU64, Ordering};\n\nstatic COUNTER: AtomicU64 = AtomicU64::new(0);\n\npub fn next() -> u64 {\n    COUNTER.fetch_add(1, Ordering::Relaxed)\n}\n\nmod unit {\n    #[test]\n    fn one() {}\n\n    #[test]\n    fn two() {}\n\n    #[test]\n    #[should_panic(expected = \"the planted violation\")]\n    fn negative_control() {\n        panic!(\"the planted violation\");\n    }\n}\n",
+  "scripts/rust-lane.sh": "CONTRACT_CASE=unit::one\nLIBRARY_PEAK_MIB=64\nUNIT_TEST_PROCESSES=('replay-[0-9a-f]+')\nMOUNT_CASE=unit::two\n",
+  "scripts/test-inventory.json": "{\n  \"baseline\": \"1111111111111111111111111111111111111111\",\n  \"loom\": {\n    \"model\": {\n      \"target\": \"replay\",\n      \"tests\": [\n        \"model::holds\"\n      ]\n    }\n  },\n  \"miri\": {\n    \"crate\": \"replay\",\n    \"target\": \"replay\",\n    \"tests\": [\n      \"heap::reads\"\n    ],\n    \"controls\": [\n      {\n        \"test\": \"heap::negative_control_reads_freed\",\n        \"diagnostic\": \"Undefined Behavior\"\n      }\n    ]\n  },\n  \"miri_sweep\": {\n    \"seeds\": 2,\n    \"tests\": [\n      \"heap::sweeps\"\n    ]\n  },\n  \"ordinary\": {\n    \"replay\": {\n      \"targets\": [\n        \"replay\"\n      ],\n      \"required\": {\n        \"replay\": {\n          \"modules\": [\n            \"unit\"\n          ],\n          \"tests\": [\n            \"unit::one\",\n            \"unit::two\",\n            \"unit::negative_control\"\n          ]\n        }\n      }\n    }\n  },\n  \"qemu\": {\n    \"crate\": \"replay\",\n    \"target\": \"replay\",\n    \"tests\": [\n      \"guest::binds\"\n    ],\n    \"namespace_cases\": [\n      {\n        \"id\": \"guest::namespace_converges\",\n        \"deadline_seconds\": 30\n      }\n    ],\n    \"member_drain_seconds\": 1\n  },\n  \"qualified\": {\n    \"campaigns\": {\n      \"crate\": \"replay\",\n      \"target\": \"replay\",\n      \"ignored\": false,\n      \"tier\": \"pr\",\n      \"rows\": [\n        {\n          \"id\": \"campaign-row\",\n          \"kind\": \"campaign\",\n          \"tests\": [\n            \"camp::runs\"\n          ],\n          \"witnesses\": [\n            \"campaign witness\"\n          ]\n        }\n      ]\n    }\n  },\n  \"asan\": {\n    \"targets\": [\n      \"replay\"\n    ],\n    \"required\": {\n      \"replay\": {\n        \"modules\": [\n          \"unit\"\n        ],\n        \"tests\": []\n      }\n    }\n  }\n}\n",
+  "scripts/test-registry.json": "{\n  \"baseline\": \"1111111111111111111111111111111111111111\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"replay\",\n      \"id\": \"guest::binds\",\n      \"class\": \"guest-privileged\",\n      \"cause\": \"the case needs the guest's controller\"\n    }\n  ]\n}\n",
+  "verification/atomics/census.json": "{\n  \"surfaces\": [\n    {\n      \"surface\": \"bind/wc job dispenser\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"native/containment exchange\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"native/ena callback flag\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"native/env once-election\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"native/registration issuance counter\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"net/serving signal word\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"net/client shard route binding\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/gate word\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/cache one-shot cutoff\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/closing cursor\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/maintain cursor\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/expire advisory bound\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/finalize exclusive owner\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/evict serialized writer\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/volume/attach election\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/journal durable prefix\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/coverage epoch word\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/coverage positions\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/journal parked marker\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/record generation column\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    },\n    {\n      \"surface\": \"storage/readiness word\",\n      \"path\": \"crates/replay/src/lib.rs\",\n      \"operations\": [\n        \"fetch_add\"\n      ],\n      \"writers\": [\n        {\n          \"fn\": \"next\",\n          \"actor\": \"a caller of next\",\n          \"evidence\": \"COUNTER.fetch_add(1, Ordering::Relaxed)\"\n        }\n      ],\n      \"writers_at_once\": \"many\",\n      \"disposition\": \"needs-kernel\",\n      \"obligation\": {\n        \"observation\": \"the value next returns\",\n        \"actor\": \"two callers of next\",\n        \"fault\": \"a wrap of the counter\"\n      }\n    }\n  ]\n}\n",
+  "verification/control-less.json": "[\n  \"ledger-one\",\n  \"unit-two\"\n]\n",
+  "verification/intake/": "",
+  "verification/obligations.json": "{\n  \"baseline\": \"1111111111111111111111111111111111111111\",\n  \"records\": [\n    {\n      \"id\": \"unit-one\",\n      \"property\": \"the property of unit-one\",\n      \"transition\": \"the transition of unit-one\",\n      \"invariant\": \"the invariant of unit-one\",\n      \"job\": \"workspace\",\n      \"tests\": [\n        \"unit::one\"\n      ],\n      \"controls\": [\n        {\n          \"test\": \"unit::negative_control\",\n          \"violation\": \"the planted violation\"\n        }\n      ],\n      \"reference\": \"the reference of unit-one\"\n    },\n    {\n      \"id\": \"unit-two\",\n      \"property\": \"the property of unit-two\",\n      \"transition\": \"the transition of unit-two\",\n      \"invariant\": \"the invariant of unit-two\",\n      \"job\": \"workspace\",\n      \"tests\": [\n        \"unit::two\"\n      ],\n      \"controls\": [],\n      \"reference\": \"the reference of unit-two\"\n    },\n    {\n      \"id\": \"ledger-one\",\n      \"property\": \"the property of ledger-one\",\n      \"transition\": \"the transition of ledger-one\",\n      \"invariant\": \"the invariant of ledger-one\",\n      \"job\": \"ledger\",\n      \"tests\": [\n        \"unit::one\"\n      ],\n      \"controls\": [],\n      \"reference\": \"the reference of ledger-one\"\n    },\n    {\n      \"id\": \"ledger-negative\",\n      \"property\": \"the property of ledger-negative\",\n      \"transition\": \"the transition of ledger-negative\",\n      \"invariant\": \"the invariant of ledger-negative\",\n      \"job\": \"ledger\",\n      \"tests\": [],\n      \"controls\": [\n        {\n          \"test\": \"unit::negative_control\",\n          \"violation\": \"the planted violation\"\n        }\n      ],\n      \"reference\": \"the reference of ledger-negative\"\n    }\n  ]\n}\n"
+ },
+ "recorded": {
+  "command": "receipt",
+  "commit": "db18ff4326c17afd40a04306a15c3aaf24d5a175",
+  "invocation": "env -i PATH=/usr/bin:/bin [the row's env] python3 -I -B scripts/verify-receipts.py [the row's args], in the row's checkout",
+  "modules": {
+   "scripts/classify-atomics.py": "1853c2832d7d1131ce1aa0671e6a672777f77988",
+   "scripts/hardware-lane.py": "1e353d5d2597a7036225570dbe0c15c9662eb969",
+   "scripts/hit-gate.py": "073e238128145665bdb8525794311a68aa962d65",
+   "scripts/judge-genmc.py": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "scripts/judge-kani.py": "646590eec03f521ef7f496dc1bf937ece955fc7b",
+   "scripts/judge-quint.py": "07981c88102312de164f6b859935a838e2c31e28",
+   "scripts/judge-rc11.py": "760007728e15658de02779c576dee08de4b85a9a",
+   "scripts/judge-tlc.py": "4a940ee07489e93260dc2eb86e57e3bb6dc0362b",
+   "scripts/judge-verus.py": "d6910c58708ad5207449b7c8a6c921ebf93de044",
+   "scripts/peak-rss.py": "2996a86f52d5a633f18d922d0fe9296f51184f4c",
+   "scripts/reproduce-test.py": "628a70ce01803ebde8059e9edd6e02b53981e88a",
+   "scripts/run-receipt-selftests.py": "8b695a95fbaf3422e2d759fbce8b45e23871d7b0",
+   "scripts/scan-barriers.py": "6c6ed5860891f8249dce441bfd862da8540253dd",
+   "scripts/scan-tag-compare.py": "f0321215cd31768148d112e7dc3f3d1e4d63d231",
+   "scripts/select-tests.py": "84629a5c5fe63e1706d18a49f043febe83d628e3",
+   "scripts/verify-receipts.py": "8e81b51a9c3a48c9a7abb0d99cc8cbbcd1fcef64"
+  },
+  "python": "3.9.25",
+  "rows": [
+   "receipt-ledger",
+   "receipt-no-directory",
+   "receipt-timeout",
+   "receipt-failure",
+   "receipt-report-junk",
+   "receipt-report-list",
+   "receipt-evidence-link",
+   "receipt-read-only",
+   "receipt-no-inventory",
+   "receipt-empty-workspace",
+   "receipt-empty-campaigns",
+   "receipt-empty-miri",
+   "receipt-empty-sweep",
+   "receipt-empty-asan",
+   "receipt-empty-qemu",
+   "receipt-empty-nosuch",
+   "receipt-empty-loom",
+   "receipt-workspace"
+  ],
+  "script": "8e81b51a9c3a48c9a7abb0d99cc8cbbcd1fcef64",
+  "switch": {
+   ".github/workflows/agent-checks.yml": [
+    "bash scripts/tool.sh verify-receipts",
+    "python3 scripts/verify-receipts.py"
+   ]
+  }
+ },
+ "rows": [
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "ledger",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-ledger",
+   "rule": "a complete lane's receipt binds its evidence files and the three committed inputs",
+   "script": {
+    "code": 0,
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"completed\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [],\n  \"bounds\": {\n    \"exit\": 0,\n    \"targets\": {\n      \"replay\": {\n        \"executed\": 3\n      }\n    }\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"completed\",\n  \"detail\": null,\n  \"executed\": [\n    \"unit::negative_control\",\n    \"unit::one\",\n    \"unit::two\"\n  ],\n  \"executions\": 3,\n  \"failed\": [],\n  \"inputs\": {\n    \"exit.txt\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\",\n    \"pins.txt\": \"22ed2a078e1d3498e6434962506c850b574bc6865dcd56206185fc72d5fbf60a\",\n    \"report.json\": \"c73ee9c632e7414290c05705a40bdfdc73fc59ccab0edb550b4074c3dae37488\",\n    \"run.txt\": \"477f8f7cb03b9a209fcde9d68637882908a05678c166d220c8c19c206320db6c\",\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"ledger\",\n  \"lane\": \"ledger\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh ledger\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": \"ordinary\",\n    \"credited\": true,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test\",\n    \"provenance\": [\n      \"- rustc 1.99.0\"\n    ]\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/exit.txt": "0\n",
+    "e/pins.txt": "- rustc 1.99.0\n",
+    "e/report.json": "{\"credited\": true, \"reason\": null, \"cfg\": \"ordinary\", \"module\": null, \"targets\": {\"replay\": {\"executed\": 3}}}\n",
+    "e/run.txt": "     Running unittests src/lib.rs (target/debug/deps/replay-0a1b2c3d4e5f6a7b)\n\nrunning 3 tests\ntest unit::negative_control - should panic ... ok\ntest unit::one ... ok\ntest unit::two ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "ledger",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-no-directory",
+   "rule": "the receipt command makes an evidence directory that is absent",
+   "script": {
+    "code": 0,
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"skipped\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"ledger\",\n  \"lane\": \"ledger\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh ledger\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {}
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "ledger",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-timeout",
+   "rule": "an exit status of 124 completes the lane as a timeout",
+   "script": {
+    "code": 0,
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"timeout\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [],\n  \"bounds\": {\n    \"exit\": 124,\n    \"targets\": {\n      \"replay\": {\n        \"executed\": 3\n      }\n    }\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"timeout\",\n  \"detail\": \"the run exited 124\",\n  \"executed\": [\n    \"unit::negative_control\",\n    \"unit::one\",\n    \"unit::two\"\n  ],\n  \"executions\": 3,\n  \"failed\": [],\n  \"inputs\": {\n    \"exit.txt\": \"ca2ebdf97d7469496b1f4b78958f9dc8447efdcb623953fee7b6996b762f6fff\",\n    \"pins.txt\": \"22ed2a078e1d3498e6434962506c850b574bc6865dcd56206185fc72d5fbf60a\",\n    \"report.json\": \"c73ee9c632e7414290c05705a40bdfdc73fc59ccab0edb550b4074c3dae37488\",\n    \"run.txt\": \"477f8f7cb03b9a209fcde9d68637882908a05678c166d220c8c19c206320db6c\",\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"ledger\",\n  \"lane\": \"ledger\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh ledger\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": \"ordinary\",\n    \"credited\": true,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test\",\n    \"provenance\": [\n      \"- rustc 1.99.0\"\n    ]\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/exit.txt": "124\n",
+    "e/pins.txt": "- rustc 1.99.0\n",
+    "e/report.json": "{\"credited\": true, \"reason\": null, \"cfg\": \"ordinary\", \"module\": null, \"targets\": {\"replay\": {\"executed\": 3}}}\n",
+    "e/run.txt": "     Running unittests src/lib.rs (target/debug/deps/replay-0a1b2c3d4e5f6a7b)\n\nrunning 3 tests\ntest unit::negative_control - should panic ... ok\ntest unit::one ... ok\ntest unit::two ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "ledger",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-failure",
+   "rule": "a failure.txt beside a credited report completes the lane as a tool failure",
+   "script": {
+    "code": 0,
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"tool failure\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [],\n  \"bounds\": {\n    \"exit\": 1,\n    \"targets\": {\n      \"replay\": {\n        \"executed\": 3\n      }\n    }\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"tool failure\",\n  \"detail\": \"it broke\",\n  \"executed\": [\n    \"unit::negative_control\",\n    \"unit::one\",\n    \"unit::two\"\n  ],\n  \"executions\": 3,\n  \"failed\": [],\n  \"inputs\": {\n    \"exit.txt\": \"4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865\",\n    \"failure.txt\": \"19beb0948db1b747bfa56240e042dae0832a6bf6468e4b160605aed0c68d03da\",\n    \"pins.txt\": \"22ed2a078e1d3498e6434962506c850b574bc6865dcd56206185fc72d5fbf60a\",\n    \"report.json\": \"c73ee9c632e7414290c05705a40bdfdc73fc59ccab0edb550b4074c3dae37488\",\n    \"run.txt\": \"477f8f7cb03b9a209fcde9d68637882908a05678c166d220c8c19c206320db6c\",\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"ledger\",\n  \"lane\": \"ledger\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh ledger\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": \"ordinary\",\n    \"credited\": true,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test\",\n    \"provenance\": [\n      \"- rustc 1.99.0\"\n    ]\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/exit.txt": "1\n",
+    "e/failure.txt": "it broke\n",
+    "e/pins.txt": "- rustc 1.99.0\n",
+    "e/report.json": "{\"credited\": true, \"reason\": null, \"cfg\": \"ordinary\", \"module\": null, \"targets\": {\"replay\": {\"executed\": 3}}}\n",
+    "e/run.txt": "     Running unittests src/lib.rs (target/debug/deps/replay-0a1b2c3d4e5f6a7b)\n\nrunning 3 tests\ntest unit::negative_control - should panic ... ok\ntest unit::one ... ok\ntest unit::two ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "ledger",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-report-junk",
+   "rule": "a report.json that is no JSON is a crash",
+   "script": {
+    "code": 2,
+    "stderr": "verify-receipts: crash: unreadable {work}/e/report.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\n",
+    "stdout": "{\"command\": \"receipt\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"Crash: unreadable {work}/e/report.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\"}\n",
+    "written": {}
+   },
+   "stated": {
+    "difference": "reader diagnostic",
+    "tool": {
+     "code": 2,
+     "stderr": "verify-receipts: crash: unreadable {work}/e/report.json: expected a key at byte 1\n",
+     "stdout": "{\"command\": \"receipt\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"Crash: unreadable {work}/e/report.json: expected a key at byte 1\"}\n",
+     "written": {}
+    }
+   },
+   "work": {
+    "e/exit.txt": "0\n",
+    "e/pins.txt": "- rustc 1.99.0\n",
+    "e/report.json": "{not json",
+    "e/run.txt": "     Running unittests src/lib.rs (target/debug/deps/replay-0a1b2c3d4e5f6a7b)\n\nrunning 3 tests\ntest unit::negative_control - should panic ... ok\ntest unit::one ... ok\ntest unit::two ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "ledger",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-report-list",
+   "rule": "a report.json that is no object is a crash",
+   "script": {
+    "code": 2,
+    "stderr": "verify-receipts: crash: {work}/e/report.json holds no JSON object\n",
+    "stdout": "{\"command\": \"receipt\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"Crash: {work}/e/report.json holds no JSON object\"}\n",
+    "written": {}
+   },
+   "work": {
+    "e/exit.txt": "0\n",
+    "e/pins.txt": "- rustc 1.99.0\n",
+    "e/report.json": "[]",
+    "e/run.txt": "     Running unittests src/lib.rs (target/debug/deps/replay-0a1b2c3d4e5f6a7b)\n\nrunning 3 tests\ntest unit::negative_control - should panic ... ok\ntest unit::one ... ok\ntest unit::two ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "ledger",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-evidence-link",
+   "rule": "an evidence directory that holds a symbolic link is refused unread",
+   "script": {
+    "code": 2,
+    "stderr": "verify-receipts: crash: lane evidence '{work}/e' holds 'linked.json', a symbolic link or special file\n",
+    "stdout": "{\"command\": \"receipt\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"Refusal: lane evidence '{work}/e' holds 'linked.json', a symbolic link or special file\"}\n",
+    "written": {}
+   },
+   "work": {
+    "e/exit.txt": "0\n",
+    "e/linked.json": {
+     "link": "report.json"
+    },
+    "e/pins.txt": "- rustc 1.99.0\n",
+    "e/report.json": "{\"credited\": true, \"reason\": null, \"cfg\": \"ordinary\", \"module\": null, \"targets\": {\"replay\": {\"executed\": 3}}}\n",
+    "e/run.txt": "     Running unittests src/lib.rs (target/debug/deps/replay-0a1b2c3d4e5f6a7b)\n\nrunning 3 tests\ntest unit::negative_control - should panic ... ok\ntest unit::one ... ok\ntest unit::two ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "ledger",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--read-only"
+   ],
+   "name": "receipt-read-only",
+   "rule": "--read-only belongs to credit --receipt alone",
+   "script": {
+    "code": 2,
+    "stderr": "usage: verify-receipts.py [-h] [--lanes LANES] [--event EVENT]\n                          [--action ACTION] [--run RUN]\n                          [--run-attempt RUN_ATTEMPT] [--job JOB]\n                          [--module MODULE] [--evidence EVIDENCE]\n                          [--revision REVISION] [--receipt RECEIPT]\n                          [--read-only] [--base BASE]\n                          {admit,receipt,credit,aggregate,gate}\nverify-receipts.py: error: --read-only judges an imported receipt: it needs credit --receipt\n",
+    "stdout": "",
+    "written": {}
+   },
+   "stated": {
+    "difference": "usage and program name",
+    "tool": {
+     "code": 2,
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: --read-only judges an imported receipt: it needs credit --receipt\n",
+     "stdout": "",
+     "written": {}
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "ledger",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "files": {
+    "scripts/test-inventory.json": null
+   },
+   "name": "receipt-no-inventory",
+   "rule": "a checkout with no inventory cannot be judged",
+   "script": {
+    "code": 1,
+    "stderr": "Traceback (most recent call last):\n  File \"{top}/scripts/verify-receipts.py\", line 440, in <module>\n    LANES = json.loads(COMMITTED[0].read_text())[\"qualified\"]\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1194, in read_text\n    with self.open(mode='r', encoding=encoding, errors=errors) as f:\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1180, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1038, in _opener\n    return self._accessor.open(self, flags, mode)\nFileNotFoundError: [Errno 2] No such file or directory: '{top}/scripts/test-inventory.json'\n",
+    "stdout": "",
+    "written": {}
+   },
+   "stated": {
+    "difference": "input read at the script's import",
+    "tool": {
+     "code": 2,
+     "stderr": "verify-receipts: crash: unreadable {top}/scripts/test-inventory.json: [Errno 2] No such file or directory: '{top}/scripts/test-inventory.json'\n",
+     "stdout": "{\"command\": \"receipt\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"Crash: unreadable {top}/scripts/test-inventory.json: [Errno 2] No such file or directory: '{top}/scripts/test-inventory.json'\"}\n",
+     "written": {}
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "workspace",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-empty-workspace",
+   "rule": "an empty evidence directory of workspace is a skipped lane",
+   "script": {
+    "code": 0,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"skipped\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"workspace\",\n  \"lane\": \"workspace\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh workspace\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "campaigns",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-empty-campaigns",
+   "rule": "an empty evidence directory of campaigns is a skipped lane",
+   "script": {
+    "code": 0,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"skipped\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [\n    \"the worker's cases on one thread under the workspace dev profile\"\n  ],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"campaigns\",\n  \"lane\": \"campaigns\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh campaigns\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "miri",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-empty-miri",
+   "rule": "an empty evidence directory of miri is a skipped lane",
+   "script": {
+    "code": 0,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"skipped\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [\n    \"interpreted heap and simulated-device paths only; the SPDK and DPDK pins are build-time inputs\",\n    \"default Stacked Borrows and detectors, seed 0, one test thread\",\n    \"one sampled schedule; weak-memory emulation is bounded and incomplete\",\n    \"integer-to-pointer casts accepted without warning; strict provenance unestablished\"\n  ],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"controls\": [],\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"miri\",\n  \"lane\": \"miri\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh miri\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo miri test\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "sweep",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-empty-sweep",
+   "rule": "an empty evidence directory of sweep is a skipped lane",
+   "script": {
+    "code": 0,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"skipped\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [\n    \"seeds are samples of the interpreter's schedules and weak-memory outcomes\",\n    \"SC-fence weakening evidence belongs to the RC11 lanes\",\n    \"removing the sequence bracket's Release fence went undetected over all 64 seeds\",\n    \"the publication bracket's physical clock sample lies outside the kernels\"\n  ],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"sweep\",\n  \"lane\": \"sweep\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh sweep\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo miri test\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "asan",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-empty-asan",
+   "rule": "an empty evidence directory of asan is a skipped lane",
+   "script": {
+    "code": 0,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"skipped\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [\n    \"address sanitizer over the Rust and native code of the spdk-sys and kestrike library tests; leak detection is off and earns no credit\",\n    \"the sanitized install's compilers and the Rust sanitizer runtime are recorded, and their compatibility is evidenced by the shim overflow control alone\",\n    \"the unfiltered run attributes the bind, native and index modules; the three stay attributable beside it through the selection report\"\n  ],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"asan\",\n  \"lane\": \"asan\",\n  \"module\": null,\n  \"qualified\": null,\n  \"replay\": \"bash scripts/rust-lane.sh asan\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test -Zbuild-std -Zsanitizer=address\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "qemu",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-empty-qemu",
+   "rule": "an empty evidence directory of qemu is a skipped lane",
+   "script": {
+    "code": 0,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"skipped\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [\n    \"one disposable QEMU guest over an emulated NVMe controller behind the guest IOMMU; physical DMA and containment stay with the hardware lanes\",\n    \"the guest's test executable and kernel are runner inputs recorded by digest; the host listing at the same revision binds the guest's census\",\n    \"the portable artifact reference is checked against the committed bindings, and the lane requires its install to select them and to hold the archives it names\"\n  ],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"guest\": null,\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"qemu\",\n  \"lane\": \"qemu\",\n  \"module\": null,\n  \"qualified\": null,\n  \"replay\": \"bash scripts/rust-lane.sh qemu\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"scripts/guest-binder.py\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "nosuch",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-empty-nosuch",
+   "rule": "an empty evidence directory of nosuch is a skipped lane",
+   "script": {
+    "code": 0,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"skipped\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"nosuch\",\n  \"lane\": \"nosuch\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh nosuch\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "loom",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--module",
+    "model"
+   ],
+   "name": "receipt-empty-loom",
+   "rule": "an empty evidence directory of a Loom module is a skipped lane",
+   "script": {
+    "code": 0,
+    "removed": [
+     "e/"
+    ],
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"skipped\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [\n    \"covers the shimmed model only\",\n    \"release profile: debug assertions disabled\"\n  ],\n  \"bounds\": {\n    \"exit\": null,\n    \"targets\": {}\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"skipped\",\n  \"detail\": \"the lane wrote no report.json\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"loom\",\n  \"lane\": \"loom model\",\n  \"module\": \"model\",\n  \"replay\": \"bash scripts/rust-lane.sh loom model\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": null,\n    \"credited\": false,\n    \"module\": null,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"cargo test\",\n    \"provenance\": []\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/": ""
+   }
+  },
+  {
+   "args": [
+    "receipt",
+    "--job",
+    "workspace",
+    "--evidence",
+    "{work}/e",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567"
+   ],
+   "name": "receipt-workspace",
+   "rule": "a workspace receipt holds the selection judged again from the raw listings and run",
+   "script": {
+    "code": 0,
+    "stderr": "",
+    "stdout": "{\"code\": 0, \"command\": \"receipt\", \"completion\": \"completed\", \"credited\": true, \"receipt\": \"{work}/e/receipt.json\", \"refusals\": []}\n",
+    "written": {
+     "e/receipt.json": "{\n  \"assumptions\": [],\n  \"bounds\": {\n    \"exit\": 0,\n    \"targets\": {\n      \"replay\": {\n        \"declared_ignored\": 1,\n        \"executed\": 4,\n        \"failed\": 0,\n        \"filtered\": 0,\n        \"listed\": 5,\n        \"observed_ignored\": 1,\n        \"runnable\": 4,\n        \"witnesses\": {\n          \"controls\": [\n            \"unit::negative_control\",\n            \"unit::one\",\n            \"unit::two\"\n          ],\n          \"executed_modules\": {\n            \"unit\": 3\n          },\n          \"runnable_modules\": {\n            \"unit\": 3\n          }\n        }\n      }\n    }\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"completed\",\n  \"detail\": null,\n  \"executed\": [\n    \"camp::runs\",\n    \"unit::negative_control\",\n    \"unit::one\",\n    \"unit::two\"\n  ],\n  \"executions\": 4,\n  \"failed\": [],\n  \"inputs\": {\n    \"contract.txt\": \"7e5b284af979dde8c4f97bbac0beca411421faa77490404401f0b3dd83e055b2\",\n    \"exit.txt\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\",\n    \"ignored.txt\": \"931c18eafe8b20bce4970a1d19d9ee87548e262c9dd9991f5e253ec6a0b8e685\",\n    \"list.txt\": \"e10901a6d360cd27e6d0dc3bd1055076f31be422cf18795066cafdad76cd92d4\",\n    \"peak-rss.txt\": \"33d3e0e191c948398626b02aee1080046fb1dfa0b54715f733f23c367c343019\",\n    \"pins.txt\": \"22ed2a078e1d3498e6434962506c850b574bc6865dcd56206185fc72d5fbf60a\",\n    \"report.json\": \"239fbc459a3d79f9842a29d6d299ce27faf298d21fbf2edb49f12bf07d551903\",\n    \"run.txt\": \"181ef76477e2b1b77ba26b4c5d1914d4f9681311de5e313e6f98d0e8f1b6117d\",\n    \"scripts/test-inventory.json\": \"e97ae6256f1b0b33b018656bb74a146ce69b04fc0da0b827c8d5be8004e0d5e1\",\n    \"scripts/test-registry.json\": \"5178d03e63960ff134af9a307b37a965a062437e9cd615a1e2b2393d1883dd55\",\n    \"unheld.txt\": \"a0ab1fb6f154a9f7bd032b98f38c4dabdeb42bf18ff828a16a8a4127451bdf72\",\n    \"verification/obligations.json\": \"5418d8bce0335f2cffcf04c10931b4d6d2f7bb8fc52dc6f8a453b3122971b25c\"\n  },\n  \"job\": \"workspace\",\n  \"lane\": \"workspace\",\n  \"module\": null,\n  \"replay\": \"bash scripts/rust-lane.sh workspace\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"selection\": {\n    \"cfg\": \"ordinary\",\n    \"credited\": true,\n    \"module\": null,\n    \"reason\": null,\n    \"report\": {\n      \"credited\": true,\n      \"differs\": [],\n      \"reason\": null\n    },\n    \"unbound\": []\n  },\n  \"tool\": {\n    \"name\": \"cargo test\",\n    \"provenance\": [\n      \"- rustc 1.99.0\"\n    ]\n  },\n  \"violation\": null\n}\n"
+    }
+   },
+   "work": {
+    "e/contract.txt": "     Running unittests src/lib.rs (target/debug/deps/replay-0a1b2c3d4e5f6a7b)\n\nrunning 1 test\ntest unit::one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.01s\n",
+    "e/exit.txt": "0\n",
+    "e/ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/replay-0a1b2c3d4e5f6a7b)\nguest::binds: test\n\n1 test, 0 benchmarks\n",
+    "e/list.txt": "     Running unittests src/lib.rs (target/debug/deps/replay-0a1b2c3d4e5f6a7b)\ncamp::runs: test\nguest::binds: test\nunit::negative_control: test\nunit::one: test\nunit::two: test\n\n5 tests, 0 benchmarks\n",
+    "e/peak-rss.txt": "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\n",
+    "e/pins.txt": "- rustc 1.99.0\n",
+    "e/report.json": "{\"baseline\": \"1111111111111111111111111111111111111111\", \"cfg\": \"ordinary\", \"code\": 0, \"credited\": true, \"module\": null, \"policy_gaps\": [], \"reason\": null, \"rows\": [], \"targets\": {\"replay\": {\"declared_ignored\": 1, \"executed\": 4, \"failed\": 0, \"filtered\": 0, \"listed\": 5, \"observed_ignored\": 1, \"runnable\": 4, \"witnesses\": {\"controls\": [\"unit::negative_control\", \"unit::one\", \"unit::two\"], \"executed_modules\": {\"unit\": 3}, \"runnable_modules\": {\"unit\": 3}}}}, \"verdict\": \"credited\"}\n",
+    "e/run.txt": "     Running unittests src/lib.rs (target/debug/deps/replay-0a1b2c3d4e5f6a7b)\n\nrunning 5 tests\ntest camp::runs ... ok\ntest guest::binds ... ignored\ntest unit::negative_control - should panic ... ok\ntest unit::one ... ok\ntest unit::two ... ok\n\ntest result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+    "e/unheld.txt": "test unit::two ... ok\n"
+   }
+  }
+ ]
+}

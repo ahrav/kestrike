@@ -15,7 +15,7 @@ use crate::paths::tests::Scratch;
 use crate::restart::{Start, runs_its_own_rows, started_again};
 use crate::text::Text;
 use crate::verus::check::tests::{at, head, items, members, named, rows, text, utf8};
-use crate::verus::command::tests::{CUT, committed_blob, script_blob};
+use crate::verus::command::tests::committed_blob;
 use crate::verus::command::{WORDS, command};
 use crate::verus::declaration::read_within;
 
@@ -833,7 +833,7 @@ fn each_in_process_row_has_its_rule() {
 }
 
 #[test]
-fn each_recorded_script_is_the_checkout_s_script() {
+fn each_recorded_script_is_the_recorded_commit_s_script() {
     assert_eq!(utf8(at(head(), "commit")), RECORDED_AT);
     let scripts = members(at(head(), "scripts"));
     let names: Vec<&str> = scripts
@@ -841,7 +841,6 @@ fn each_recorded_script_is_the_checkout_s_script() {
         .map(|(name, _)| name.to_str().expect("UTF-8"))
         .collect();
     assert_eq!(names, SCRIPTS);
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let commit = utf8(at(head(), "commit"));
     for script in SCRIPTS {
         assert_eq!(
@@ -849,15 +848,6 @@ fn each_recorded_script_is_the_checkout_s_script() {
             utf8(at(scripts, script)),
             "{script}"
         );
-    }
-    let blob = |script: &str| script_blob(&top, script).unwrap_or_else(|error| panic!("{error}"));
-    // Where `scripts/judge-verus.py` is absent, the case skips every comparison of a script's blob.
-    if blob(SCRIPTS[0]).is_none() {
-        return;
-    }
-    for script in SCRIPTS.into_iter().filter(|script| *script != CUT) {
-        let found = blob(script).unwrap_or_else(|| panic!("{script} stands beside {}", SCRIPTS[0]));
-        assert_eq!(found, utf8(at(scripts, script)), "{script}");
     }
 }
 

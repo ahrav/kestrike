@@ -4,18 +4,25 @@
 
 use std::fs;
 
-use super::push::{BINARY, Fixture, finished, spawn_with_input, top};
+use super::chaos_checks::{CONTRACT_CHECK, contract_command};
+use super::push::{ADMIT, BINARY, Fixture, finished, spawn_with_input, top};
 use super::sent::tracks_an_unrelated_root;
 
-const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
+/// The checks a push of [`ignore_an_existing_test`]'s tip runs through the stand-in.
+const SELECTION: [&str; 1] = [CONTRACT_CHECK];
 
+/// `ignore_an_existing_test` commits a test and then, under `message`, the same test with an ignore
+/// attribute beside a file under `chaos/`, which selects the contract check at a tip that holds it.
 fn ignore_an_existing_test(fx: &Fixture, message: &str) -> (String, String) {
     let existing = fx.commit(&[("crates/plain.rs", "#[test]\nfn churn() {}\n")]);
     let head = fx.commit_with(
-        &[(
-            "crates/plain.rs",
-            "#[test]\n#[ignore = \"slow\"]\nfn churn() {}\n",
-        )],
+        &[
+            (
+                "crates/plain.rs",
+                "#[test]\n#[ignore = \"slow\"]\nfn churn() {}\n",
+            ),
+            ("chaos/notes.md", "n\n"),
+        ],
         message,
     );
     (existing, head)
@@ -27,7 +34,7 @@ fn scan_failure(base: &str, head: &str) -> String {
 
 #[test]
 fn an_existing_test_that_gains_an_ignore_fails_the_push_and_the_checks_still_run() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let (existing, head) = ignore_an_existing_test(&fx, "change");
     let run = fx.push(&[(&head, &existing)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -51,16 +58,17 @@ fn an_existing_test_that_gains_an_ignore_fails_the_push_and_the_checks_still_run
     let checked = run
         .stderr
         .find(&format!(
-            "pre-push: {}: python3 scripts/verify-receipts.py admit",
-            &head[..12]
+            "pre-push: {}: {}",
+            &head[..12],
+            contract_command()
         ))
-        .expect("the admission is announced");
+        .expect("the contract check is announced");
     assert!(scanned < checked, "{}", run.stderr);
 }
 
 #[test]
 fn a_blocking_finding_on_the_second_ref_line_fails_the_push() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let (existing, head) = ignore_an_existing_test(&fx, "change");
     let run = fx.push(&[(&head, &fx.base), (&head, &existing)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -94,7 +102,7 @@ fn a_blocking_finding_on_the_second_ref_line_fails_the_push() {
 
 #[test]
 fn the_pushed_tip_and_not_the_checkout_is_scanned() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let (existing, head) = ignore_an_existing_test(&fx, "change");
     fx.commit_with(
         &[("crates/plain.rs", "#[test]\nfn churn() {}\n")],
@@ -112,7 +120,7 @@ fn the_pushed_tip_and_not_the_checkout_is_scanned() {
 
 #[test]
 fn a_lowered_budget_alone_fails_the_push_with_no_worktree_check() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let budget = fx.commit(&[("crates/plain.rs", "const SEEDS: u64 = 12;\n")]);
     let head = fx.commit(&[("crates/plain.rs", "const SEEDS: u64 = 11;\n")]);
     let run = fx.push(&[(&head, &budget)]);
@@ -156,8 +164,11 @@ fn an_inherited_step_summary_is_left_alone() {
 
 #[test]
 fn a_scan_that_fails_for_another_reason_fails_the_push() {
-    let fx = Fixture::new();
-    let head = fx.commit(&[("scripts/test-inventory.json", "not json")]);
+    let fx = Fixture::checking();
+    let head = fx.commit(&[
+        ("scripts/test-inventory.json", "not json"),
+        ("chaos/notes.md", "n\n"),
+    ]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(
@@ -170,7 +181,7 @@ fn a_scan_that_fails_for_another_reason_fails_the_push() {
 
 #[test]
 fn an_acknowledged_ignore_of_an_existing_test_passes_the_push() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let (existing, head) = ignore_an_existing_test(
         &fx,
         "Ignore churn\n\nWeakens-Test: ignore-existing:crates/plain.rs: needs a cgroup scope",
@@ -188,12 +199,12 @@ fn an_acknowledged_ignore_of_an_existing_test_passes_the_push() {
 
 #[test]
 fn a_ref_without_a_comparison_base_prints_the_skipped_scan_and_runs_every_check() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     tracks_an_unrelated_root(|args| fx.git(args));
     let (_, head) = ignore_an_existing_test(&fx, "change");
     let run = fx.push(&[(&head, super::push::ZERO)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(
         run.stderr.contains(&format!(
             "pre-push: {}: no comparison base; weakened-test scan skipped",
@@ -202,7 +213,9 @@ fn a_ref_without_a_comparison_base_prints_the_skipped_scan_and_runs_every_check(
         "{}",
         run.stderr
     );
-    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
+    run.admitted(&[ADMIT]);
+    assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
@@ -221,7 +234,7 @@ fn scan_lines<'a>(stderr: &'a str, head: &str) -> Vec<&'a str> {
 
 #[test]
 fn a_scan_through_the_tool_gives_the_lines_and_code_of_scan_weakened_tests() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let (existing, blocked) = ignore_an_existing_test(&fx, "change");
     fx.git(&["checkout", "-q", "--detach", &existing]);
     let acknowledged = fx.commit_with(

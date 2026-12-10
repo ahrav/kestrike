@@ -801,9 +801,8 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// `with_storage` replaces the scratch top's link to `crates` with a directory that holds a copy of
-/// the kernel crate's `storage` sources, the one directory [`super::storage_unit_cited`] reads there,
-/// and returns the copy's path.
+/// `with_storage` gives the scratch top a `crates` directory of its own, which every case may edit
+/// independently of the checkout.
 fn with_storage(scratch: &Top) -> PathBuf {
     let crates = scratch.scratch.0.join("crates");
     fs::remove_file(&crates).expect("the link is removed");
@@ -811,6 +810,10 @@ fn with_storage(scratch: &Top) -> PathBuf {
     fs::create_dir_all(&source).expect("the source directory is made");
     let storage = source.join("storage");
     copy_tree(&top().join("crates/kestrike/src/storage"), &storage);
+    let keyops = "crates/kestrike-tools/src/quint_check/keyops.rs";
+    fs::create_dir_all(crates.join("kestrike-tools/src/quint_check"))
+        .expect("the directory is made");
+    fs::copy(top().join(keyops), scratch.scratch.0.join(keyops)).expect("the driver is copied");
     storage
 }
 
