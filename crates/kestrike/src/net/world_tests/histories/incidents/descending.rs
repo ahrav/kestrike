@@ -8,13 +8,6 @@
 //! owner answered while a request held the wire slot's binding is never
 //! admitted once the binding frees.
 //!
-//! I24 in descending order realizes one schedule of `quint/settle.qnt`,
-//! its directed run `settle-run-refused-order` (`RUNS` in
-//! `quint/settle_check.py`): a higher and then a lower generation are
-//! answered under a held binding, the lower is ignored, and both are stale
-//! once the binding frees. The simulator runs that one schedule against
-//! the owner; it does not check the model.
-//!
 //! A GET is cancelled with its read held, so its request keeps the slot
 //! bound. The first successor takes the slot at the next generation; the
 //! link withholds every frame of it toward the owner, so it ends at its

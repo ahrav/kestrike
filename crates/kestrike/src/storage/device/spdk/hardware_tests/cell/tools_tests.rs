@@ -170,6 +170,11 @@ const FULL_OWNER: &str = "storage::device::spdk::hardware_tests::cell::commands_
 const FULL_HOLD: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop";
 const FULL_FILL: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_fill_behind_a_refused_open_exits_1_where_the_error_stream_is_a_full_device";
 const NO_IOMMU_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit";
+const DIGEST_MISMATCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::start_exits_1_with_no_open_line_where_its_owner_confirms_another_workload_than_start_read";
+const DIGEST_MATCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::start_opens_where_its_owner_confirms_the_workload_start_read";
+const DIGEST_HELD: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_digest_case_reads_its_child_s_result_from_its_captured_output_and_the_descriptor_it_made";
+const STALLED_MISMATCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_start_whose_owner_confirms_another_workload_unwinds_ahead_of_a_stalled_diagnostic";
+const STALLED_PRELAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_start_that_cannot_launch_hands_its_volume_back_ahead_of_a_stalled_diagnostic";
 const IDENTITY: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::each_command_forwards_the_process_s_own_identity_to_its_guard";
 const UNRECORDED_START: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing";
 const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables";
@@ -203,7 +208,13 @@ fn launched_alone(id: &str, said: &Path, clock: Clock<'_>) -> Result<(ExitStatus
     let mut launched = Command::new(std::env::current_exe().unwrap());
     launched
         .args(["--exact", id, "--test-threads=1"])
+        .env_remove("EXACT_CHILD")
         .stderr(File::create_new(said).unwrap());
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"KESTRIKE_CELL_CASE_") {
+            launched.env_remove(name);
+        }
+    }
     // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
     unsafe { launched.pre_exec(launcher_s_signals) };
     super::units::ran(id, launched, true, clock)
@@ -230,6 +241,11 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (FULL_HOLD, 1),
         (FULL_FILL, 2),
         (NO_IOMMU_LAUNCH, 3),
+        (DIGEST_MISMATCH, 1),
+        (DIGEST_MATCH, 1),
+        (DIGEST_HELD, 3),
+        (STALLED_MISMATCH, 1),
+        (STALLED_PRELAUNCH, 2),
         (IDENTITY, 5),
         (UNFINISHED, 2),
     ];
@@ -260,6 +276,85 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
             ran.unwrap_or_else(|ran| panic!("{id}: {}\n{said}", String::from(ran)));
         let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
         assert!(passed, "{id}: {status:?}\n{printed}\n{said}");
+        let as_child = super::commands_tests::lines_of(&printed, super::commands_tests::ENDED);
+        assert!(as_child.is_empty(), "{id}: run as its own child\n{printed}");
+    }
+}
+
+#[test]
+fn the_case_launcher_scrubs_an_inherited_stalled_marker() {
+    const CASE: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::",
+        "the_case_launcher_scrubs_an_inherited_stalled_marker",
+    );
+    const MARKER: &str = "KESTRIKE_CELL_CASE_STALLED_MISMATCH";
+    const LIMIT_S: u64 = super::commands_tests::CHILD_LIMIT_S + 10;
+
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    if !crate::exact_child::is_child(CASE) {
+        let missing = scratch.path().join("absent");
+        let child =
+            crate::exact_child::ExactChild::spawn(CASE, &[(MARKER, missing.to_str().unwrap())])
+                .unwrap();
+        let outcome = child.finish(Instant::now() + Duration::from_secs(LIMIT_S));
+        assert!(crate::exact_child::credited(CASE, &outcome), "{outcome:?}");
+        return;
+    }
+
+    assert!(
+        std::env::var_os(MARKER).is_some(),
+        "launcher inherited {MARKER}"
+    );
+    crate::exact_child::report(&crate::exact_child::entered(CASE));
+    let said = scratch.path().join("stderr");
+    let mut clock = super::measure::clock_us;
+    let limit = clock()
+        .unwrap()
+        .checked_add((LIMIT_S - 5) * 1_000_000)
+        .unwrap();
+    let ran = launched_alone(STALLED_MISMATCH, &said, (&mut clock, limit));
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+    let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+    assert!(
+        passed,
+        "{STALLED_MISMATCH}: {status}\n{printed}\n{}",
+        error_stream(&said)
+    );
+    assert!(super::commands_tests::lines_of(&printed, super::commands_tests::ENDED).is_empty());
+}
+
+#[test]
+fn a_digest_case_refuses_a_stale_child_marker_before_reporting_a_result() {
+    use super::commands_tests::{CHILD_LIMIT_S, DIGEST_LAUNCH, ENDED, lines_of};
+
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let missing = scratch.path().join("absent");
+    let rows = [
+        (
+            OsStr::new("stale"),
+            "expected an absolute scratch directory",
+        ),
+        (missing.as_os_str(), "inspect scratch directory"),
+    ];
+    for id in [DIGEST_MISMATCH, DIGEST_MATCH, DIGEST_HELD] {
+        for (marker, reason) in rows {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", id, "--test-threads=1"])
+                .env(DIGEST_LAUNCH, marker)
+                .stderr(Stdio::null());
+            let mut clock = super::measure::clock_us;
+            let limit = clock()
+                .unwrap()
+                .checked_add(CHILD_LIMIT_S * 1_000_000)
+                .unwrap();
+            let (status, out) = super::units::ran(id, child, true, (&mut clock, limit)).unwrap();
+            assert!(!status.success(), "{id} accepted {marker:?}:\n{out}");
+            assert!(out.contains(&format!("{DIGEST_LAUNCH}: {reason}")), "{out}");
+            assert!(lines_of(&out, ENDED).is_empty(), "{out}");
+        }
     }
 }
 
