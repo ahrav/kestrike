@@ -37,12 +37,25 @@ fn prepare() -> (Run, PathBuf, PathBuf) {
         fs::read_to_string(package.join("tests/chaos_recorded/judges_limit_command_recorded.json"))
             .unwrap();
     let corpus = object(&corpus);
-    let ledger = member(member(held(&corpus, "texts"), "ledger"), "text");
-    fs::write(
-        top.join("chaos/ledger.json"),
-        string(ledger).unwrap().as_bytes(),
-    )
-    .unwrap();
+    let ledger = member(held(&corpus, "texts"), "ledger");
+    let path = "chaos/ledger.json";
+    assert_eq!(string(member(ledger, "from")).unwrap(), &path);
+    let recorded = held(&corpus, "recorded");
+    let commit = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
+    assert_eq!(string(member(recorded, "commit")).unwrap(), &commit);
+    let blob = string(member(ledger, "blob")).unwrap();
+    assert_eq!(Some(blob), string(member(member(recorded, "blobs"), path)));
+    let output = Command::new("git")
+        .args(["--no-replace-objects", "show", &format!("{commit}:{path}")])
+        .current_dir(package)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.status);
+    assert_eq!(
+        blob.to_str(),
+        Some(crate::red_green::tree::blob_id::<sha1::Sha1>(&output.stdout).as_str())
+    );
+    fs::write(top.join(path), output.stdout).unwrap();
     let files = package.join("../../chaos/runs").join(RUN);
     for name in ["findings.json", "history.jsonl", "suspects.jsonl"] {
         run.write(name, &fs::read(files.join(name)).unwrap());
