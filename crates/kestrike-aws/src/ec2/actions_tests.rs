@@ -361,6 +361,14 @@ fn an_unsendable_create_is_unknown_before_any_request() {
         ("non-ASCII token", "jeton-é", LAYOUT),
         ("layout fills the volume", TOKEN, Layout { units, ..LAYOUT }),
         (
+            "layout leaves one payload unit",
+            TOKEN,
+            Layout {
+                units: units - 1,
+                ..LAYOUT
+            },
+        ),
+        (
             "layout past u64",
             TOKEN,
             Layout {
@@ -400,7 +408,7 @@ fn an_unsendable_create_is_unknown_before_any_request() {
         assert_eq!(replay.count(), 0, "{name}");
     }
     let longest = "a".repeat(64);
-    for (fits, tag) in [(units - 1, "131071999"), (30, "30")] {
+    for (fits, tag) in [(units - 2, "131071998"), (30, "30")] {
         let replay = Replay::new([ok(&fixture("create-volume.xml"))]);
         let layout = Layout {
             units: fits,
@@ -1606,7 +1614,11 @@ fn the_adapter_builds_only_for_its_zone_and_a_spec_that_holds_the_layout() {
         iops: 4_000,
         kms_key: None,
     };
-    for (units, built) in [((4 << 18) - 1, true), (4 << 18, false)] {
+    for (units, built) in [
+        ((4 << 18) - 2, true),
+        ((4 << 18) - 1, false),
+        (4 << 18, false),
+    ] {
         let replacement = Layout {
             units,
             slots: 3,

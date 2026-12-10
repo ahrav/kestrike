@@ -1587,6 +1587,7 @@ fn actuate_refuses_a_superseded_rewound_overrun_or_repeated_survey() {
 
 #[test]
 fn each_store_error_maps_to_its_verdict() {
+    use crate::failover::records::LayoutRefusal;
     use crate::failover::standbys::Refusal as PopulationRefusal;
     use crate::storage::store::{Refusal, StoreError};
     let rows = [
@@ -1600,6 +1601,18 @@ fn each_store_error_maps_to_its_verdict() {
         ),
         (ReconcileError::Stale, Verdict::Wait(Reason::Moved)),
         (ReconcileError::Conflict, Verdict::Wait(Reason::Moved)),
+        (
+            ReconcileError::Layout(LayoutRefusal::NoDeltaBlock { units: 18 }),
+            Verdict::Alarm(Reason::Step(ReconcileError::Layout(
+                LayoutRefusal::NoDeltaBlock { units: 18 },
+            ))),
+        ),
+        (
+            ReconcileError::Layout(LayoutRefusal::TooWide { units: 2, max: 1 }),
+            Verdict::Alarm(Reason::Step(ReconcileError::Layout(
+                LayoutRefusal::TooWide { units: 2, max: 1 },
+            ))),
+        ),
         (ReconcileError::Held, Verdict::Wait(Reason::Held)),
         (
             ReconcileError::Store(StoreError::Unavailable),

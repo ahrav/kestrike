@@ -7,7 +7,8 @@
 //! - ZONE-BOUNDS: a [`ZoneBounds`] exists only as the result of [`ZoneConfig::validate`]. Every timer, count and
 //!   limit of its configuration is nonzero, and so is every owners' bound except the clock error. The replacement
 //!   layout meets [`Layout::check_created`] (LAYOUT-CREATED in `failover::records`), whose entry cap may be zero,
-//!   so every step that creates a volume of it admits it. The configuration meets every relation a
+//!   so the successor step and the replacement steps of the reconciler admit it; a provider checks apart that
+//!   the layout fits a volume of its own size. The configuration meets every relation a
 //!   [`ConfigRefusal`] names, and each derived window fits `u64`.
 //! - A population cap below the zone's shard count passes validation; [`ZoneBounds::cap_below_shards`] reports it.
 
@@ -458,8 +459,9 @@ impl ZoneConfig {
         if bounds.pair_cap() < 3 {
             return Err(ConfigRefusal::PairCap);
         }
-        let r = self.replacement;
-        r.check_created().map_err(ConfigRefusal::Layout)?;
+        self.replacement
+            .check_created()
+            .map_err(ConfigRefusal::Layout)?;
         if self.fresh_periods < 2 {
             return Err(ConfigRefusal::FreshPeriods);
         }

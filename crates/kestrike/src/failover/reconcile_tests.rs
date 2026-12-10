@@ -6552,6 +6552,57 @@ fn a_create_refuses_a_receipt_below_the_floor_or_past_its_generation() {
     }
 }
 
+/// LAYOUT-CREATED at a replacement: a receipt starts, and an open receipt is issued, only for a layout
+/// `Layout::check_created` admits. Each refusal comes ahead of the receipt write and of the provider call.
+#[test]
+fn a_replacement_starts_and_issues_only_a_layout_the_created_rule_admits() {
+    use crate::failover::records::{LayoutRefusal, prefix_floor};
+    use crate::storage::PREFIX_UNIT_MAX;
+    let gate = StandbyGate::qualified();
+    let floor = prefix_floor(u64::from(layout().slots), u64::from(layout().entries)).unwrap();
+    let cases = [
+        (floor, LayoutRefusal::NoDeltaBlock { units: floor }),
+        (
+            PREFIX_UNIT_MAX + 1,
+            LayoutRefusal::TooWide {
+                units: PREFIX_UNIT_MAX + 1,
+                max: PREFIX_UNIT_MAX,
+            },
+        ),
+    ];
+    for (units, clause) in cases {
+        let refused = Layout { units, ..layout() };
+        assert_eq!(refused.check_floor(), Ok(()), "{clause:?}");
+        let store = world();
+        bump(&store);
+        assert_eq!(
+            reconciler(&store).replacement(&gate, sid(), lost_active(), 0, refused),
+            Err(ReconcileError::Layout(clause)),
+            "a receipt starts"
+        );
+        assert_eq!(commits(&store, Key::Replacement(sid())), 0, "{clause:?}");
+
+        let store = world();
+        bump(&store);
+        let open = Receipt {
+            layout: refused,
+            ..crate::failover::loss::tests::receipt()
+        };
+        client(&store)
+            .create(Key::Replacement(sid()), open.clone())
+            .unwrap();
+        let mut provider = Provisioner::default();
+        assert_eq!(
+            create(&store, &mut provider),
+            Err(ReconcileError::Layout(clause)),
+            "an open receipt is issued"
+        );
+        assert_eq!(provider.calls, 0, "{clause:?}");
+        assert_eq!(stored_receipt(&store), open, "{clause:?}");
+        assert_eq!(commits(&store, Key::Replacement(sid())), 1, "{clause:?}");
+    }
+}
+
 /// CORRELATED-HOLD latches. A loss beside another impaired volume writes a held receipt, and the create refuses
 /// `Held` with no provider call; a restarted reconciler deciding `Provision` after the impairment cleared keeps it
 /// held. The operator's release opens it and marks it released, so a later hold of the same replacement, the AZ

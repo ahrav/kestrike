@@ -605,10 +605,10 @@ pub enum ReconcileError {
     Named,
     /// The shard record to create names a spare, a checkpoint, a cut, an ancestry, an attempt, a label or a binding.
     Unclean,
-    /// `Layout::check_floor` rejects the layout `provision` was asked to record, or the layout of a replacement
-    /// receipt to start or to create; or [`Layout::check_created`] rejects the layout of the successor
-    /// [`Reconciler::supersede`] was given. The refusal judges the caller's layout and no stored record, so the same
-    /// call refuses again.
+    /// `Layout::check_floor` rejects the layout `provision` was asked to record or the layout of an issued
+    /// replacement receipt; or [`Layout::check_created`] rejects the layout of a replacement receipt to start, the
+    /// stored layout of an open receipt to issue, or the layout of the successor [`Reconciler::supersede`] was
+    /// given. The same layout refuses again.
     Layout(LayoutRefusal),
     /// The standby population refuses the candidate or the slot.
     Population(PopulationRefusal),
@@ -678,8 +678,9 @@ impl Successor {
 
     /// Refuses a successor whose creation could not complete, before the successor write and before a resumed
     /// creation: [`ReconcileError::Layout`] for a layout [`Layout::check_created`] refuses, which no rerun with
-    /// this successor passes, then [`ReconcileError::Conflict`] for an era below [`MIN_ERA`], which
-    /// [`Reconciler::record_attach`] refuses the same way.
+    /// this successor passes, then [`ReconcileError::Conflict`] for an era below [`MIN_ERA`]. The era is refused
+    /// here, ahead of the successor write, because the first attach of a provisioning record fails its encoding
+    /// for such an era.
     fn check(&self) -> Result<(), ReconcileError> {
         self.layout
             .check_created()
@@ -1436,8 +1437,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// # Errors
     ///
     /// [`ReconcileError::Exhausted`] for a loss at the last generation a replacement can activate, with no write;
-    /// [`ReconcileError::Layout`] before any receipt write for a layout [`Layout::check_floor`] refuses, when the step
-    /// starts a receipt; [`ReconcileError::Conflict`] when a receipt of this replacement that this step does not latch
+    /// [`ReconcileError::Layout`] before any receipt write for a layout [`Layout::check_created`] refuses, when the
+    /// step starts a receipt; [`ReconcileError::Conflict`] when a receipt of this replacement that this step does not latch
     /// records another layout, and before starting a receipt over one that records a volume the shard record names in
     /// no role and whose record is not yet retired, so the caller retires that volume first; the store client's
     /// errors; [`ReconcileError::Retry`] with no receipt write after `REPLACEMENT_ROUNDS` rounds in each of which
@@ -1479,7 +1480,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     }
                 }
                 _ => {
-                    layout.check_floor().map_err(ReconcileError::Layout)?;
+                    layout.check_created().map_err(ReconcileError::Layout)?;
                     if let Some(prior) = &read {
                         match self.prior(record.value(), prior.value())? {
                             Prior::Unresolved => return Err(ReconcileError::Conflict),
@@ -1591,7 +1592,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// # Errors
     ///
     /// [`ReconcileError::Held`] for a held receipt, or one this step latched, before any provider call;
-    /// [`ReconcileError::Layout`] before any write or provider call for a layout below the floor;
+    /// [`ReconcileError::Layout`] before any write or provider call for a layout below the floor, and before the
+    /// issue write for an open receipt's layout that [`Layout::check_created`] refuses; an issued receipt keeps its
+    /// token under the floor check alone, since its create may have reached the provider;
     /// [`ReconcileError::Stale`] for a created receipt whose generation the shard record already holds;
     /// [`ReconcileError::Stale`] for an open receipt past its generation before any write or provider call, and for an
     /// issued receipt past its generation after step 4, by either shard read; [`ReconcileError::Create`]
@@ -1689,6 +1692,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Phase::Issued => read,
             _ if !due => return Err(ReconcileError::Stale),
             _ => {
+                current
+                    .layout
+                    .check_created()
+                    .map_err(ReconcileError::Layout)?;
                 let next = Receipt {
                     phase: Phase::Issued,
                     ..current.clone()
@@ -1952,7 +1959,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// [`ReconcileError::Conflict`] when `successor.host` differs from the host the evidence names. On
     /// `Decision::Provision`, an existing record at `Key::Volume(successor.volume)` yields
-    /// [`ReconcileError::Conflict`]. `Decision::Hold` yields [`ReconcileError::Exhausted`].
+    /// [`ReconcileError::Conflict`]. `Decision::Hold` yields [`ReconcileError::Exhausted`]. A `Decision::Provision`
+    /// of another generation than the successor names yields [`ReconcileError::Stale`] before any write.
+    /// [`ReconcileError::Retry`] follows an acknowledged write-back of the read record behind an unknown reply, and
+    /// a reread that still provisions behind a refused successor write or a lost write-back.
     /// Before the successor write and before a resumed creation, `successor.check()` returns
     /// [`ReconcileError::Layout`] for a layout [`Layout::check_created`] refuses and [`ReconcileError::Conflict`]
     /// for an era below [`MIN_ERA`]. `create_successor` returns [`ReconcileError::Conflict`] for a stored record of
