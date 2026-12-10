@@ -595,6 +595,9 @@ fn checks_in(
             if let Some(file) = &output {
                 started.stdout(file.try_clone()?);
             }
+            if *check == Check::Judges {
+                judge_profile(started);
+            }
             if row.image {
                 started.arg(tree);
             }
@@ -736,6 +739,13 @@ fn private_build(top: &Path, tree: &Path, revision: &Text) -> Result<Result<(), 
     Ok(Ok(()))
 }
 
+/// The deeply nested chaos inputs fit the test threads' stacks in the workspace lane profile.
+fn judge_profile(cargo: &mut Command) {
+    cargo
+        .env("CARGO_PROFILE_DEV_OPT_LEVEL", "1")
+        .env("CARGO_PROFILE_DEV_DEBUG", "line-tables-only");
+}
+
 fn base_results(
     environ: &Environ,
     top: &Path,
@@ -766,6 +776,7 @@ fn base_results(
                 .process_group(0)
                 .stdout(file.try_clone()?);
             if check == Check::Judges {
+                judge_profile(cmd);
                 let target = tree.join(TOOLS_TARGET);
                 cmd.env("CARGO_TARGET_DIR", &target)
                     .env("CARGO_BUILD_BUILD_DIR", &target)

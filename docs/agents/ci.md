@@ -3799,7 +3799,9 @@ For each ref that selects either chaos row, the hook runs the same command in
 a detached checkout of its base with a separate build target. For an updated
 ref the base is the reported remote commit; a new ref uses its merge base
 with `refs/remotes/origin/main`. The validator prints `row: rule: detail`;
-the comparison keeps the ledger path, row, rule and full detail. The judges'
+the comparison keeps the ledger path, row, rule and full detail. Both judges'
+Cargo commands use the workspace lane's `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only` for the nested-input cases. The
 comparison keeps failing case names from a completed libtest summary whose
 counts match its named outcomes. A new finding or failing case refuses the
 push. A missing base, failed checkout or build, or unreadable, ambiguous or

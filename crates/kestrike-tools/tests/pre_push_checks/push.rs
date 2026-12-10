@@ -302,6 +302,7 @@ elif [ -n "${STUB_HOLD-}" ]; then
   while [ ! -e "$STUB_LOG.hold" ] && [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done
 fi
 if [ "$line" = 'cargo test --locked --package kestrike-tools --lib -- chaos_' ]; then
+  printf '%s %s\n' "$CARGO_PROFILE_DEV_OPT_LEVEL" "$CARGO_PROFILE_DEV_DEBUG" >> "$STUB_LOG.judge-profile"
   if [ -f case-results ]; then cat case-results; exit "$(cat case-exit)"; fi
   report_pass
 fi

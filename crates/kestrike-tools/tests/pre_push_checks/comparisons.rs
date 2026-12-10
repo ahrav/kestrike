@@ -70,7 +70,9 @@ fn an_unavailable_old_tip_refuses_even_when_origin_main_equals_the_tip() {
 
 #[test]
 fn a_new_ref_names_its_origin_main_merge_base() {
-    let fx = Fixture::new();
+    let mut fx = Fixture::new();
+    fx.set("CARGO_PROFILE_DEV_OPT_LEVEL", "0");
+    fx.set("CARGO_PROFILE_DEV_DEBUG", "full");
     contract(&fx);
     let base = validator(&fx, "r: rule: message\n");
     fx.git(&["update-ref", "refs/remotes/origin/main", &base]);
@@ -84,6 +86,7 @@ fn a_new_ref_names_its_origin_main_merge_base() {
     let targets = fx.targets();
     assert_eq!(targets.len(), 2);
     assert_ne!(targets[0], targets[1]);
+    assert_eq!(fx.lines(".judge-profile"), ["1 line-tables-only"; 2]);
     assert_eq!(fx.worktrees(), 1);
 }
 
