@@ -525,8 +525,14 @@ fn a_bind_refused_ahead_of_the_driver_move_leaves_the_device_on_its_kernel_drive
         changed(&record, |nvme| nvme.pci = (0x1d0f, 0xcd02)),
     ];
     for other in others {
-        let why = "the bound record is not of the stated parts".to_owned();
-        assert_eq!(parts(Ok(other.0)), Err((why, false, false)));
+        let why =
+            "the bound record is not of the stated parts; release: the mappings file: mappings";
+        assert_eq!(parts(Ok(other.0)), Err((why.to_owned(), false, false)));
+        assert_eq!(
+            unmoved(),
+            before,
+            "no record stands, and the release moves nothing"
+        );
     }
     let failed = || BindError::Unrestored(Box::new((BindError::Changed, BindError::Posture)));
     assert_eq!(
@@ -545,6 +551,66 @@ fn a_bind_refused_ahead_of_the_driver_move_leaves_the_device_on_its_kernel_drive
     assert!(kinded.starts_with("the controller: KindModel"), "{kinded}");
     assert_eq!(ebs.record(), None);
     assert_eq!((ebs.driver(), std::fs::read(&attribute).unwrap()), stood);
+}
+
+/// A bind whose record names another cache name than the stated one is refused, and the refusal releases the
+/// record the bind wrote: the mappings file is removed and the saved override is restored. A mappings file that
+/// differs from the bind's record in one field stays, with the device as it stood.
+#[test]
+fn a_bind_whose_record_is_of_another_stated_part_releases_the_whole_record_it_wrote() {
+    let _quiet = spawn_quiet();
+    let refused = "the bound record is not of the stated parts";
+    let renamed = |record: &Record| {
+        changed(record, |nvme| {
+            nvme.volume = "vol-0123456789abcdef1".to_owned()
+        })
+    };
+    for (what, replaced) in [
+        ("the bind's record stands", false),
+        ("another stands", true),
+    ] {
+        let sample = Record::local();
+        let cell = Planted::new(&sample, LOCAL_SERIAL, INSTANCE_STORAGE);
+        let wrote = renamed(&sample.approved_on(&cell.host));
+        let standing = match replaced {
+            true => changed(&wrote, |nvme| nvme.capacity += 4096),
+            false => wrote.clone(),
+        };
+        standing.write(&cell.state);
+        let attribute = on_driver(&cell.host, BDF, "nvme");
+        let local = cell.local(nvme());
+        let stood = || {
+            let attribute = std::fs::read_to_string(&attribute).unwrap();
+            (cell.record(), cell.driver(), attribute)
+        };
+        let before = stood();
+        assert!(before.0.is_some(), "{what}");
+        let bound = freed(|| {
+            let bound = local.bound_as(Ok(wrote.0.clone()));
+            bound.map_err(|unbound| {
+                assert!(!unbound.unrestored && !unbound.manifest, "{unbound:?}");
+                unbound.why
+            })
+        });
+        let why = bound.unwrap_err();
+        match replaced {
+            false => {
+                assert_eq!(
+                    why,
+                    format!("{refused}: its release handed the device back")
+                );
+                let after = stood();
+                assert_eq!((after.0, after.2.as_str()), (None, "\n"), "{what}");
+                assert_eq!(after.1, before.1, "{what}: the kernel driver's link");
+            }
+            true => {
+                let kept = format!("{refused}; release: the mappings file: mappings-volume");
+                assert_eq!(why, kept, "{what}");
+                assert_eq!(stood(), before, "{what}");
+            }
+        }
+        assert!(!cell.state.join(HANDOFF).exists(), "{what}");
+    }
 }
 
 struct Handed {

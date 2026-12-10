@@ -81,6 +81,16 @@ impl Stated {
         })
     }
 
+    fn recorded(nvme: &NvmeBinding) -> Self {
+        Self {
+            kind: nvme.kind,
+            given: nvme.volume.clone(),
+            volume: nvme.volume.clone(),
+            serial: nvme.serial.clone(),
+            pci: nvme.pci,
+        }
+    }
+
     pub(crate) fn named(&self, word: &str) -> Result<(), String> {
         match DeviceKind::parse(word) {
             Some(kind) if kind == self.kind => Ok(()),
@@ -207,11 +217,23 @@ impl Local {
 
     fn bound_as(&self, bound: Result<Mappings, BindError>) -> Result<Option<Recorded>, Unbound> {
         match bound.map(|mappings| mappings.nvme) {
-            Ok(Some(nvme)) if self.stated.other_part(&nvme).is_some() => {
-                Err(unbound("the bound record is not of the stated parts", None))
-            }
+            Ok(Some(nvme)) if self.stated.other_part(&nvme).is_some() => Err(self.misbound(nvme)),
             Ok(nvme) => Ok(nvme.map(Recorded)),
             Err(error) => Err(unbound(&error.to_string(), Some(&error))),
+        }
+    }
+
+    /// On a parts mismatch, `misbound` attempts release using the identity recorded in `nvme`.
+    fn misbound(&self, nvme: NvmeBinding) -> Unbound {
+        let own = Self {
+            binder: self.binder.clone(),
+            stated: Stated::recorded(&nvme),
+        };
+        let wrote = Recorded(nvme);
+        let why = "the bound record is not of the stated parts";
+        match own.released(wrote.serial(), Some(&wrote)) {
+            Ok(_) => unbound(&format!("{why}: its release handed the device back"), None),
+            Err(kept) => unbound(&format!("{why}; {kept}"), None),
         }
     }
 

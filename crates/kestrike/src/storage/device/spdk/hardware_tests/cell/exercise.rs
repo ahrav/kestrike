@@ -42,8 +42,8 @@ Required variables:
                              no white space;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most;
                              for start, on a file system that gives an unnamed file (O_TMPFILE), with
-                             /proc mounted: start links the identity record from such a file through
-                             /proc/self/fd and takes its lifecycle lock through /proc/thread-self/fd;
+                             /proc mounted: start links the identity record from such a file and takes
+                             its lifecycle lock through /proc/thread-self/fd;
                              a scan of its records counts each of its entries but its two lock files,
                              cell-lifecycle.lock and bind.lock, and refuses past 16384:
                              start, fill and check then exit 2, and stop exits 1 behind the unit's end
@@ -52,17 +52,20 @@ Required variables:
                              the entries and the command's reserve (64 for start, 8 for fill, 8 for
                              check) pass 16384, and start's refusal may leave its lifecycle lock
                              file; the owner refuses its entry with the code history
-                             where the entries and its reserve of 12 (the tenure, took, open, ready
+                             where the entries and its reserve of 13 (the tenure, took, open, ready
                              and end records, the custody mark, the owner socket, the owner file,
-                             its scope record and the release's handoff directory, with a staging
-                             name for the tenure record and one for the publishes behind it) pass
-                             16384, and refuses behind its attach where the entries and the 10 of
+                             its scope record, the release's handoff directory and the soak-store
+                             directory of its authority's draw, with a staging name for the tenure
+                             record and one for the publishes behind it) pass 16384, and refuses
+                             behind its attach where the entries and the 11 of
                              that reserve it has yet to write pass 16384; its
                              check at its handback that its start is still the last reads the start
                              records with no such bound, so that an owner that stopped cleanly past
                              the bound still clears its custody mark and hands the device back.
-                             stop accepts control characters in the state path for recovery; other commands refuse them.
-                             Commands other than stop refuse Unicode noncharacters in the state path.
+                             stop accepts control characters that are not white space in the state path
+                             for recovery; other commands refuse them.
+                             Commands other than stop refuse Unicode noncharacters in the state path, and
+                             start refuses one in any value that it passes to its unit.
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
@@ -105,6 +108,9 @@ ahead of its serve stretch and its refill. No command here zeroes: such a file s
 refused the same way, until the operator empties the state directory.
 start exits 0 for a warm or cold open it reports successfully, 1 for a refused open or a unit that ended
 with no open record, 2 if a unit of the cycle is still active or the state directory's lifecycle lock is held.
+fill and check take that lock without waiting, count their reserve again under it and hold it through the
+writes that add the ledger and the pattern record; each exits 2 with neither written while a start, a stop,
+a fill or a check holds the lock, and where the entries and its reserve then pass 16384.
 start exits 1 if writing or flushing its OPEN line fails. start exits 1 too where the units' listing,
 the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
@@ -141,6 +147,8 @@ tenure, took and ready records, each tenure record, the open record of each read
 start, open and end records. Over a state directory of another
 identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
 end failed, and 2 where it ended none and no custody mark holds it at 1.
+Over a mappings file that reads whole and records a device of another kind than ebs, stop exits 2 and ends
+no unit.
 While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and
 retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and
 releases nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
@@ -340,16 +348,21 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
 /// unrelated names.
 pub(crate) const SCAN_ENTRIES: usize = 16_384;
 
-/// `START_RESERVE` budgets 64 state-directory entries for `start`.
+/// `START_RESERVE` budgets 64 state-directory entries for one start and the commands behind it: the identity
+/// record, the start record and its staging name, the mappings file, the owner's `OWNER_RESERVE`, one
+/// `FILL_RESERVE` and one `CHECK_RESERVE`.
 pub(crate) const START_RESERVE: usize = 64;
-/// `FILL_RESERVE` budgets 8 state-directory entries for `fill`.
+/// `FILL_RESERVE` budgets 8 state-directory entries for `fill`: the ledger, the pattern record and that record's
+/// staging name.
 pub(crate) const FILL_RESERVE: usize = 8;
-/// `CHECK_RESERVE` budgets 8 state-directory entries for `check`.
+/// `CHECK_RESERVE` budgets 8 state-directory entries for `check`: the ledger, which `check` creates where none
+/// stands.
 pub(crate) const CHECK_RESERVE: usize = 8;
-/// `OWNER_RESERVE` budgets 12 state-directory entries for an owner's tenure: ten names (the tenure, took, open,
-/// ready and end records, the custody mark, the owner socket, the owner file, its scope record and the release's
-/// handoff directory) and two staging names.
-pub(crate) const OWNER_RESERVE: usize = 12;
+/// `OWNER_RESERVE` budgets 13 state-directory entries for an owner's tenure: eleven names (the tenure, took, open,
+/// ready and end records, the custody mark, the owner socket, the owner file, its scope record, the release's
+/// handoff directory and the `soak-store` directory that the authority's draw creates) and two staging names, one
+/// for the tenure record and one for the publishes behind it.
+pub(crate) const OWNER_RESERVE: usize = 13;
 /// `OWNER_REMAINDER` budgets the entries of `OWNER_RESERVE` that an owner has yet to write behind its attach:
 /// the reserve less the tenure record and its staging name.
 pub(crate) const OWNER_REMAINDER: usize = OWNER_RESERVE - 2;

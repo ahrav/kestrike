@@ -69,8 +69,50 @@ fn failed(why: &str) -> i32 {
 /// `told` lets its caller continue after a write or flush error of the error stream. Each diagnostic between an
 /// unproven driver stop and the owner's hold goes through `told`, so the owner reaches the hold.
 fn told(line: std::fmt::Arguments<'_>) {
+    let queued = QUEUED.with_borrow_mut(|queued| {
+        let lines = queued.as_mut()?;
+        lines.push(line.to_string());
+        Some(())
+    });
+    if queued.is_none() {
+        written(&line);
+    }
+}
+
+fn written(line: &dyn std::fmt::Display) {
     let mut err = std::io::stderr().lock();
     let _ = writeln!(err, "cell: {line}").and_then(|()| err.flush());
+}
+
+thread_local! {
+    static QUEUED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While a `Deferred` scope is open on a thread, `told` queues each diagnostic of that thread. Nested `Deferred`
+/// scopes share the outer scope's queue. The outer scope writes the queued lines in order on drop.
+pub(crate) struct Deferred(bool);
+
+impl Deferred {
+    pub(crate) fn begin() -> Self {
+        QUEUED.with_borrow_mut(|queued| match queued {
+            Some(_) => Self(false),
+            None => {
+                *queued = Some(Vec::new());
+                Self(true)
+            }
+        })
+    }
+}
+
+impl Drop for Deferred {
+    fn drop(&mut self) {
+        if !self.0 {
+            return;
+        }
+        for line in QUEUED.take().unwrap_or_default() {
+            written(&line);
+        }
+    }
 }
 
 /// The deadline of one wait: `limit_s` seconds after the clock's reading at the call, so each wait has its own window.
@@ -103,23 +145,14 @@ fn state_path_ruled(base: &Base, owner: u32, form: StatePath) -> Result<(), Stri
     {
         return Err(stated("a path with no parent step".to_owned()));
     }
-    let Some(text) = base
-        .state
-        .to_str()
+    let text = (base.state.to_str())
         .filter(|text| !text.chars().any(char::is_whitespace))
-    else {
-        return Err(stated(
-            "a path of UTF-8 text with no white space".to_owned(),
-        ));
-    };
+        .ok_or_else(|| stated("a path of UTF-8 text with no white space".to_owned()))?;
     if matches!(form, StatePath::UnitEnvironment) {
         if text.chars().any(char::is_control) {
             return Err(stated("a path with no control character".to_owned()));
         }
-        if text.chars().any(|ch| {
-            let point = u32::from(ch);
-            matches!(point, 0xfdd0..=0xfdef) || matches!(point & 0xffff, 0xfffe | 0xffff)
-        }) {
+        if text.chars().any(noncharacter) {
             return Err(stated("a path with no Unicode noncharacter".to_owned()));
         }
     }
@@ -129,6 +162,18 @@ fn state_path_ruled(base: &Base, owner: u32, form: StatePath) -> Result<(), Stri
     }
     super::binding::private_state_dir(&base.state, owner)
         .map_err(|shared| stated(format!("{} is writable by another user", shared.display())))
+}
+
+fn noncharacter(ch: char) -> bool {
+    let point = u32::from(ch);
+    matches!(point, 0xfdd0..=0xfdef) || matches!(point & 0xffff, 0xfffe | 0xffff)
+}
+
+pub(crate) fn passable(env: &[(String, String)]) -> Result<(), String> {
+    match (env.iter()).find(|(_, value)| value.chars().any(noncharacter)) {
+        Some((name, _)) => Err(format!("{name}: a value with no Unicode noncharacter")),
+        None => Ok(()),
+    }
 }
 
 fn caller_ruled((euid, host): (u32, &Host)) -> Result<(), String> {
@@ -263,11 +308,15 @@ impl Owner for Binder {
 }
 
 pub(crate) fn unit_env(var: Var<'_>, ordinal: u64) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = (PASSED.iter())
-        .filter_map(|short| Some((Reader::name(short), Reader(var).set(short).ok()??)))
-        .collect();
+    let mut env = passed_env(var);
     env.push((Reader::name(ORDINAL), ordinal.to_string()));
     env
+}
+
+fn passed_env(var: Var<'_>) -> Vec<(String, String)> {
+    (PASSED.iter())
+        .filter_map(|short| Some((Reader::name(short), Reader(var).set(short).ok()??)))
+        .collect()
 }
 
 /// `blank` rejects a ledger that already holds acts because each cycle's pattern is written once.
@@ -1025,26 +1074,21 @@ thread_local! {
 /// `lodged` links its file there stays in place, and `lodged` returns `false`.
 fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
     use std::os::unix::fs::OpenOptionsExt;
-    let (target, staged) = (dir.join(name), dir.join(format!("{name}.tmp")));
-    let _ = std::fs::remove_file(&staged);
+    let target = dir.join(name);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create_new(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&staged)?;
+        .custom_flags(libc::O_TMPFILE)
+        .open(dir)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     #[cfg(test)]
     if let Some(between) = PLACING.take() {
         between();
     }
-    let linked = written.and_then(|()| std::fs::hard_link(&staged, &target));
-    let unstaged = std::fs::remove_file(&staged);
-    let own = match linked {
+    let own = match written.and_then(|()| super::ledger::linked(&file, &target)) {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
         linked => linked.map(|()| true)?,
     };
-    unstaged?;
     state::sync_directory(dir)?;
     match own {
         true => state::installed(&target, &file).map(|()| true),
@@ -1223,7 +1267,9 @@ fn tenure(
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     reported(&mut rig.started);
+    let waiting = Deferred::begin();
     let noted = announced(base, ordinal, &record, workload_sha256);
+    let mut waiting = noted.is_err().then_some(waiting);
     let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
         serve(
             rig,
@@ -1247,6 +1293,7 @@ fn tenure(
     let stopped = match idle {
         false => {
             std::mem::forget((env, arena));
+            drop(waiting.take());
             Stopped::Unproven("a driver's stop is unproven".to_owned())
         }
         true => match finish(env, arena) {
@@ -1255,6 +1302,7 @@ fn tenure(
         },
     };
     let parted = hand.parted(boot, &binding, stopped, lock);
+    drop(waiting);
     if let Err(Some(unheld)) = noted {
         unheld.tell();
     }
@@ -1484,6 +1532,7 @@ pub(crate) fn unwound(
 }
 
 pub(crate) const LIFECYCLE: &str = "cell-lifecycle.lock";
+const BUSY: &str = "another start, fill, check or stop of this state directory runs";
 
 /// `lifecycle` takes the state directory's start lock without waiting and fails with `WouldBlock` while another
 /// holder has it. The returned `File` keeps the lock held.
@@ -1626,9 +1675,16 @@ pub(crate) fn start_as<U: Units>(
 
 /// `worded` returns the workload's kind word and the SHA-256 of the one snapshot the word was read from.
 fn worded(exercise: &Exercise) -> Result<(String, String), String> {
-    let snapshot = exercise.snapshot()?;
-    let (word, _, _) = exercise.kinded(&snapshot)?;
-    Ok((word, sha256_of(&snapshot)))
+    let workload = admitted_workload(exercise)?;
+    let (word, _, _) = exercise.kinded(&workload)?;
+    Ok((word, sha256_of(&workload)))
+}
+
+fn admitted_manifest(exercise: &Exercise, owner: u32) -> Result<Manifest, String> {
+    let (state, path) = (&exercise.base.state, &exercise.base.wc_manifest);
+    let route = super::workload::routed(state, path, "WC_MANIFEST")?;
+    Manifest::read(&route.named(), owner)
+        .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))
 }
 
 /// `start_by` passes `launch` the SHA-256 of the workload snapshot whose kind word selected the binder.
@@ -1642,6 +1698,7 @@ pub(crate) fn start_by<U: Units>(
     let read = Exercise::read(var).and_then(|exercise| {
         ruled(&exercise.base, owner, caller)?;
         super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
+        passable(&passed_env(var))?;
         let given = [
             ("WORKLOAD", exercise.workload.as_path()),
             ("WC_MANIFEST", exercise.base.wc_manifest.as_path()),
@@ -1649,9 +1706,9 @@ pub(crate) fn start_by<U: Units>(
         outside_state(&exercise.base.state, &given)?;
         reserved(&exercise.base.state, "start", START_RESERVE)?;
         let (word, workload_sha256) = worded(&exercise)?;
-        let manifest = Manifest::read(&exercise.base.wc_manifest, owner)
-            .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
+        let manifest = admitted_manifest(&exercise, owner)?;
         let binder = kind(binder(&exercise.base), Some(&word))?;
+        passable(&binder.passed())?;
         Ok((exercise, manifest, binder, workload_sha256))
     });
     let (exercise, manifest, binder, workload_sha256) = match read {
@@ -1697,6 +1754,7 @@ pub(crate) fn launched(
     let Some(first) = first else {
         return usage("the clock");
     };
+    let _said = Deferred::begin();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let Some((_, boot)) = host.instance_and_boot() else {
         return usage("the host's boot id is unreadable");
@@ -1711,7 +1769,7 @@ pub(crate) fn launched(
     let cycle = match lifecycle(&within(&held)) {
         Ok(cycle) => cycle,
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            return usage("another start or a stop of this state directory runs");
+            return usage(BUSY);
         }
         Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
     };
@@ -1831,7 +1889,12 @@ pub(crate) fn submitted(
 }
 
 fn stop_command(var: Var<'_>) -> i32 {
-    stop_of(var, &ebs)
+    stop_of(var, &ebs_stop)
+}
+
+pub(crate) fn ebs_stop(binder: Binder, word: Option<&str>) -> Result<Box<dyn Owner>, String> {
+    super::binding::kind_held(binder.state_dir())?;
+    ebs(binder, word)
 }
 
 pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
@@ -1877,6 +1940,7 @@ pub(crate) fn stop_run(
     release: impl FnOnce(&str, u64) -> bool,
     (boot, no_iommu): (Option<&str>, bool),
 ) -> i32 {
+    let _said = Deferred::begin();
     let (_cycle, before) = match alone(base, units, clock) {
         Ok(alone) => alone,
         Err(error) => return failed(&error),
@@ -2220,20 +2284,42 @@ pub(crate) fn filled<C: Call>(
         return usage(&reason);
     }
     let dir = exercise.base.state.as_path();
-    let filled = connect(exercise, &pattern, &opening).and_then(|mut call| {
-        let mut book = blank_book(dir, &exercise.header())?;
-        let (record, standing) = patterned(exercise, &workload)?;
-        if !standing {
-            state::publish(dir, PATTERN, record.as_bytes())
-                .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
-        }
-        let session = opening.session.ok_or("the open record names no session")?;
-        super::exercise::filled(&mut call, &mut book, session, &pattern)
+    let filled = connect(exercise, &pattern, &opening).map_err(|error| (1, error));
+    let filled = filled.and_then(|mut call| {
+        let admitted =
+            roomed(&exercise.base, "fill", FILL_RESERVE).map_err(|reason| (2, reason))?;
+        let written = (blank_book(dir, &exercise.header())).and_then(|book| {
+            let (record, standing) = patterned(exercise, &workload)?;
+            if !standing {
+                state::publish(dir, PATTERN, record.as_bytes())
+                    .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
+            }
+            Ok(book)
+        });
+        drop(admitted);
+        let mut book = written.map_err(|error| (1, error))?;
+        let session = opening.session.ok_or("the open record names no session");
+        session
+            .map_err(str::to_owned)
+            .and_then(|session| super::exercise::filled(&mut call, &mut book, session, &pattern))
+            .map_err(|error| (1, error))
     });
     match filled {
         Ok(()) => 0,
-        Err(error) => failed(&error),
+        Err((2, reason)) => usage(&reason),
+        Err((_, error)) => failed(&error),
     }
+}
+
+/// `roomed` takes the state directory's lifecycle lock without waiting and counts `reserve` under it. The caller
+/// holds the returned lock until it finishes adding the reserved entries.
+pub(crate) fn roomed(base: &Base, command: &str, reserve: usize) -> Result<std::fs::File, String> {
+    let cycle = lifecycle(&base.state).map_err(|error| match error.kind() {
+        std::io::ErrorKind::WouldBlock => BUSY.to_owned(),
+        kind => format!("{LIFECYCLE}: {kind:?}"),
+    })?;
+    reserved(&base.state, command, reserve)?;
+    Ok(cycle)
 }
 
 type Rows = std::io::BufReader<std::fs::File>;
@@ -2411,7 +2497,13 @@ pub(crate) fn checked<C: Call>(
         (Opened::Refused, Ok(Some((_, false)))) | (_, Ok(None)) => {}
     }
     let peered = peer.as_ref().map(beside);
-    let (ledger, mut book, strayed) = match ledgered(exercise, &pattern, &opening, peered) {
+    let admitted = match roomed(base, "check", CHECK_RESERVE) {
+        Ok(admitted) => admitted,
+        Err(reason) => return usage(&reason),
+    };
+    let ledgered = ledgered(exercise, &pattern, &opening, peered);
+    drop(admitted);
+    let (ledger, mut book, strayed) = match ledgered {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };

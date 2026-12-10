@@ -1278,15 +1278,18 @@ fn the_usage_text_says_stop_can_recover_state_paths_with_control_characters() {
     let (_, after_state) = USAGE.split_once("  KESTRIKE_CELL_STATE ").unwrap();
     let (state, _) = after_state.split_once("  KESTRIKE_CELL_LIMIT_S ").unwrap();
     assert!(state.contains(
-        "stop accepts control characters in the state path for recovery; other commands refuse them."
+        "stop accepts control characters that are not white space in the state path\n                             for recovery; other commands refuse them."
     ));
 }
 
 #[test]
 fn the_usage_text_says_which_commands_refuse_noncharacters_in_state_paths() {
     assert!(
-        USAGE.contains("Commands other than stop refuse Unicode noncharacters in the state path.")
+        USAGE.contains(
+            "Commands other than stop refuse Unicode noncharacters in the state path, and"
+        )
     );
+    assert!(USAGE.contains("start refuses one in any value that it passes to its unit."));
 }
 
 #[test]
@@ -1379,7 +1382,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }
     let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
-    let unnamed = "107 bytes at most; for start, on a file system that gives an unnamed file (O_TMPFILE), with /proc mounted: start links the identity record from such a file through /proc/self/fd and takes its lifecycle lock through /proc/thread-self/fd; a scan of its records";
+    let unnamed = "107 bytes at most; for start, on a file system that gives an unnamed file (O_TMPFILE), with /proc mounted: start links the identity record from such a file and takes its lifecycle lock through /proc/thread-self/fd; a scan of its records";
     assert!(words.contains(unnamed), "{unnamed}");
     let scan = format!(
         "a scan of its records counts each of its entries but its two lock files, cell-lifecycle.lock and bind.lock, and refuses past {}: start, fill and check then exit 2, and stop exits 1 behind the unit's end and the release, a refused release included",
@@ -1395,7 +1398,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     );
     assert!(words.contains(&reserve), "{reserve}");
     let unbounded = format!(
-        "may leave its lifecycle lock file; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records, the custody mark, the owner socket, the owner file, its scope record and the release's handoff directory, with a staging name for the tenure record and one for the publishes behind it) pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
+        "may leave its lifecycle lock file; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records, the custody mark, the owner socket, the owner file, its scope record, the release's handoff directory and the soak-store directory of its authority's draw, with a staging name for the tenure record and one for the publishes behind it) pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
         super::exercise::OWNER_RESERVE,
         super::exercise::OWNER_REMAINDER,
         budget = super::exercise::SCAN_ENTRIES
@@ -3995,6 +3998,29 @@ fn a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply() {
     );
 }
 
+/// The entries that the draw and the take of one authority add to a state directory that holds a mappings file
+/// and the owner lock. The start form of the binding file draws from no store, and its reserve keeps the entry.
+fn drawn_names() -> Vec<String> {
+    use super::binding::{OwnerLock, Record};
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return vec![crate::soak::STORE_DIR.to_owned()];
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    Record::sample().write(dir);
+    let mut lock = OwnerLock::acquire(dir).unwrap();
+    let names = || -> std::collections::BTreeSet<String> {
+        let entries = std::fs::read_dir(dir).unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        names.collect()
+    };
+    let before = names();
+    for draw in super::device::authorities(&mut lock, 1) {
+        assert!(draw.unwrap().take(&lock.0).is_ok(), "the authority's take");
+    }
+    names().difference(&before).cloned().collect()
+}
+
 #[test]
 fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
     use super::binding::OwnerLock;
@@ -4081,7 +4107,13 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
     let handed = "let dir = lock.0.state_dir().join(HANDOFF);";
     let release = include_str!("binding.rs").matches(handed).count();
     assert_eq!(release, 1, "the release's handoff directory");
-    let behind = wrote.len() - 1 + release + 1;
+    let store = drawn_names();
+    assert_eq!(
+        store,
+        [crate::soak::STORE_DIR],
+        "the names of an authority's draw"
+    );
+    let behind = wrote.len() - 1 + release + store.len() + 1;
     assert_eq!(behind, OWNER_REMAINDER, "behind the attach");
     assert_eq!(behind + 2, OWNER_RESERVE, "with the tenure record");
 }

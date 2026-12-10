@@ -580,6 +580,18 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     }
 }
 
+const OTHER_KIND: &str = "the mappings file records a device of another kind";
+
+/// `kind_held` returns an error for a mappings file that reads whole and that `standing` refuses as another
+/// kind's. Every other file, an absent or unread one included, returns `Ok`.
+pub(crate) fn kind_held(state: &Path) -> Result<(), String> {
+    let read = Mappings::read_regular(&bind::mappings_path(state));
+    match read.map(|mappings| standing(&mappings, Ok(()))) {
+        Ok(Err(why)) if why == OTHER_KIND => Err(why),
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn read_bytes(
     path: &Path,
     bound: u64,
