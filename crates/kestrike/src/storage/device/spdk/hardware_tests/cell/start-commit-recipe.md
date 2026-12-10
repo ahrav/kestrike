@@ -214,7 +214,9 @@ Run them in bash from the root of a checkout of the commit that holds this file.
 block is one parenthesized command, which runs in a subshell: paste or run it whole, as a command of its
 own. It sets `set -e -o pipefail` inside the parentheses, so it ends at the first failure that its own text
 does not handle, a command that feeds a pipeline included, and nothing of the block runs behind such a
-refusal: a `cargo tree` that fails ends its block ahead of the listing's hash and comparison, and the one
+refusal: a `cargo tree` that fails ends its block at the command that holds it, a later build ahead of the
+listing's hash and comparison, a further tree of the start form at its compare with the kind's listing and
+a seeding ahead of both renames and the receipt, with its two staged files removed, and the one
 inside `depends` ends it ahead of the filters. A block handles some failures itself, in an `if` or with
 `||`, where its text names the next step. That holds for a block run as a command of its own. As the
 condition of an `if`, or ahead of `||` or `&&`, bash ignores the `set -e` inside the parentheses and the
@@ -426,7 +428,8 @@ original() {
   local seed="$kind.seed" text sums
   regular "$seed" "$kind/start-form.lock" "$kind/closure.txt" || {
     printf 'original: %s, or start-form.lock or closure.txt in %s, is no regular file\n' "$seed" "$kind" >&2; return 1; }
-  case "$(stat -c '%h %A' -- "$seed")" in "1 -"????-??-?) ;; *)
+  text="$(stat -c '%h %A' -- "$seed")" || { printf 'original: stat cannot read %s\n' "$seed" >&2; return 1; }
+  case "$text" in "1 -"????-??-?) ;; *)
     printf 'original: %s has a second name, or its group or others may write it\n' "$seed" >&2; return 1 ;; esac
   text="$(head -c 4096 -- "$seed" | tr '\0' '\001' && printf x)" || return 1
   sums="$(cd -- "$kind" && sha256sum -- start-form.lock closure.txt && printf x)" || return 1
@@ -492,12 +495,16 @@ else
   closure="$(mktemp "$kind/closure.XXXXXX")"
   cp Cargo.lock "$seeded"
   whole="$(sha256sum < Cargo.lock)"
-  listed="$(listing | tee "$closure" | sha256sum)"
+  exec 8< "$closure"
+  test ! -L "$closure" && test "$closure" -ef /dev/fd/8 || { printf '%s is not the file this block staged\n' "$closure" >&2; false; }
+  listed="$(listing | tee /dev/fd/8 | sha256sum)"
+  exec 8<&-
   chmod 0644 "$seeded" "$closure"
   mv -T "$closure" "$kind/closure.txt"
   mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }
   trap - EXIT
   (umask 022; set -C; printf 'seeded %s\n%s  start-form.lock\n%s  closure.txt\n' "$head" "${whole%% *}" "${listed%% *}" > "$kind.seed")
+  chmod 0644 "$kind.seed"
   original
   printf 'start-form.lock is seeded from the tracked Cargo.lock of %s\n' "$head"
 fi
@@ -713,7 +720,8 @@ original() {
   local seed="$kind.seed" text sums
   regular "$seed" "$kind/start-form.lock" "$kind/closure.txt" || {
     printf 'original: %s, or start-form.lock or closure.txt in %s, is no regular file\n' "$seed" "$kind" >&2; return 1; }
-  case "$(stat -c '%h %A' -- "$seed")" in "1 -"????-??-?) ;; *)
+  text="$(stat -c '%h %A' -- "$seed")" || { printf 'original: stat cannot read %s\n' "$seed" >&2; return 1; }
+  case "$text" in "1 -"????-??-?) ;; *)
     printf 'original: %s has a second name, or its group or others may write it\n' "$seed" >&2; return 1 ;; esac
   text="$(head -c 4096 -- "$seed" | tr '\0' '\001' && printf x)" || return 1
   sums="$(cd -- "$kind" && sha256sum -- start-form.lock closure.txt && printf x)" || return 1
@@ -859,16 +867,22 @@ full id of the commit whose recipe seeded the kind; the SHA-256 of `start-form.l
 name; and the SHA-256 of `closure.txt`, two spaces and that name. The first block ends, ahead of its working
 copy of the lock file, where an entry stands at the receipt's name while the kind holds no `start-form.lock`.
 It takes the two digests from its own bytes outside the kind's directory: the working copy of the lock in
-the start tree, and the listing's output, hashed from the one stream that it stages. Behind both renames of
+the start tree, and the listing's output, hashed from the one stream that it stages. It stages that stream
+through a descriptor: it opens the listing's staging file once, for reading, ends with a message where the
+staging name is then a symbolic link or names another file than the open one, and has `tee` write to that
+descriptor as `/dev/fd/8`, so a link put at the staging name behind the check receives no byte of the
+listing. Behind both renames of
 the seeding it creates the receipt exclusively from those two digests, in a subshell under a umask of 022,
-so neither its group nor others may write it whatever umask the caller has, and holds the installed files
+and then sets its mode to 0644 with `chmod`,
+so neither its group nor others may write it whatever umask the caller has and whatever default access
+control list the directory beside the kind carries, and holds the installed files
 to it once. A file replaced in the kind between its staging and that hold ends the block, and the receipt
 that then stands names the block's own bytes.
 
 The function `original` holds the kind's two files to the receipt. It ends the block, with a message, where
 the receipt, `start-form.lock` or `closure.txt` is missing, is a symbolic link or is no regular file, where
 the receipt has a second name or may be written by its group or by others, by the link count and the mode
-that `stat` reads at the check, and
+that `stat` reads at the check, where that `stat` fails, whatever it printed, and
 where the receipt's bytes, read once through `head -c 4096` with each NUL turned into a byte of value 1, are
 not exactly those three lines for the digests it takes of the two files as they stand: a first line of
 another form, a digest that differs and a fourth line each end it. A further tree of the start form calls it
@@ -885,8 +899,9 @@ that parent directory can replace the receipt with the two files, which the reco
 kind's directory and its parents covers. The comparison reads the three files by name, one after another,
 so an exchange made and taken back between two reads is not seen, and the link count and the mode say what
 stood at the check alone. The receipt's mode keeps out a writer that is neither its owner nor root. A seeding
-that ends between its last rename and the receipt's creation leaves a kind with no receipt, which every
-later run refuses. Ahead of the next seeding the start tree of that run is then removed from the checkout
+that ends behind its last rename leaves a kind that every later run refuses: a kind with no receipt where
+it ended ahead of the receipt's creation, and a kind beside a receipt that fails `original` where it ended
+at the `chmod` or at the hold behind the creation. Ahead of the next seeding the start tree of that run is then removed from the checkout
 whose recipe made it, with `git worktree remove --force` while its directory stands and with
 `git worktree prune` where the directory is already gone, and the kind's directory of that run and a
 receipt it left are removed by hand.
@@ -915,6 +930,7 @@ unset -n "${@:5}"
 unset -v "${@:5}"
 test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
 kind="$1" trees="$2" into="$3" receipt="$4"
+kind="${kind%"${kind##*[!/]}"}"
 test -n "$kind"; test -n "$into"; test -n "$receipt"
 [[ "$trees" =~ ^[0123456789abcdef]{40}([0123456789abcdef]{24})?-[0123456789abcdef]{40}([0123456789abcdef]{24})?$ ]] || {
   echo "trees is not two object ids joined by -" >&2; false; }
@@ -929,37 +945,38 @@ held="$(realpath -e -- "$kind" && echo x)"; held="${held%$'\n'x}"
 case "$given/" in "$held"/*) printf '%s stands in %s\n' "$receipt" "$kind" >&2; false ;; esac
 measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256"
 for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$name"; done
-test -f "$kind/.publish.lock"; test ! -L "$kind/.publish.lock"
-exec 9< "$kind/.publish.lock"
+test -f "$held/.publish.lock"; test ! -L "$held/.publish.lock"
+exec 9< "$held/.publish.lock"
 flock -n -s 9 || { echo "a run holds $kind" >&2; false; }
 for name in "$held.seed" "$held/start-form.lock" "$held/closure.txt"; do
   test -f "$name" && test ! -L "$name" || { printf '%s is no regular file\n' "$name" >&2; false; }
 done
-case "$(stat -c '%h %A' -- "$held.seed")" in "1 -"????-??-?) ;; *)
+seed="$(stat -c '%h %A' -- "$held.seed")" || { printf 'stat cannot read %s\n' "$held.seed" >&2; false; }
+case "$seed" in "1 -"????-??-?) ;; *)
   printf '%s has a second name, or its group or others may write it\n' "$held.seed" >&2; false ;; esac
 seed="$(head -c 4096 -- "$held.seed" | tr '\0' '\001' && printf x)"
 sums="$(cd -- "$held" && sha256sum -- start-form.lock closure.txt && printf x)"
 [[ "$seed" =~ ^seeded\ [0123456789abcdef]{40}([0123456789abcdef]{24})?$'\n' ]] && test "${seed#*$'\n'}" = "$sums" || {
   printf '%s is not the receipt of start-form.lock and closure.txt in %s\n' "$held.seed" "$kind" >&2; false; }
 for name in "$pair" "$measure" "$binder"; do
-  test -f "$kind/$name" && test ! -L "$kind/$name" || { printf '%s is no regular file\n' "$kind/$name" >&2; false; }
+  test -f "$held/$name" && test ! -L "$held/$name" || { printf '%s is no regular file\n' "$held/$name" >&2; false; }
 done
-test -f "$kind/$measure.units" && test ! -L "$kind/$measure.units" || {
-  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2; false; }
-rows="$(head -c 4096 -- "$kind/$pair" | tr '\0' '\001' && printf x)"
-test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$kind/$pair" >&2; false; }
-case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$kind/$pair" >&2; false ;; esac
+test -f "$held/$measure.units" && test ! -L "$held/$measure.units" || {
+  printf '%s does not hold the digest of %s and the count 1\n' "$held/$measure.units" "$into/$measure" >&2; false; }
+rows="$(head -c 4096 -- "$held/$pair" | tr '\0' '\001' && printf x)"
+test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$held/$pair" >&2; false; }
+case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$held/$pair" >&2; false ;; esac
 rows="$(printf '%s' "${rows%x}")"
 test "$(sed -e 's/^[0123456789abcdef]\{64\}  //' <<<"$rows")" = "$measure"$'\n'"$binder"
 given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)"
 test "$given" = "trees $trees"$'\n'"$rows"$'\n'"${rows%% *}  codegen-units=1"$'\n'x || {
-  printf '%s is not the receipt of %s\n' "$receipt" "$kind/$pair" >&2; false; }
-cp "$kind/$measure" "$kind/$binder" "$into/" && chmod 0755 "$into/$measure" "$into/$binder" \
+  printf '%s is not the receipt of %s\n' "$receipt" "$held/$pair" >&2; false; }
+cp -- "$held/$measure" "$held/$binder" "$into/" && chmod 0755 "$into/$measure" "$into/$binder" \
   && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {
   rm -f -- "$into/$measure" "$into/$binder"; false; }
-cmp -s -- "$kind/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {
+cmp -s -- "$held/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {
   rm -f -- "$into/$measure" "$into/$binder"
-  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2; false; }
+  printf '%s does not hold the digest of %s and the count 1\n' "$held/$measure.units" "$into/$measure" >&2; false; }
 printf '%s  codegen-units=1\n' "${rows%% *}" || { rm -f -- "$into/$measure" "$into/$binder"; false; }
 )
 ```
@@ -1020,10 +1037,14 @@ with no copy in `$into`. The count file is compared, behind the copies' check, w
 Under the lock and ahead of its read of the pair file the block holds the kind's kept lock and listing to
 the receipt of the kind's seeding, which the section "The kind's receipt" gives: the file whose name is the
 physical path of the kind's directory, read with `realpath` and taken whole with its trailing line ends, and
-`.seed`. It reads the kept lock and the listing under that same physical path. It ends, with a message that
+`.seed`. It reads the lock file, the kept lock, the listing, the pair file, both copies and the count file
+under that same physical path, `$held` in the block, and its messages name those files by it, so a link in
+the caller's spelling of `kind` that is replaced behind that one read names no file the block reads. Ahead
+of its test that `kind` is no symbolic link the block takes every trailing `/` off the value, so a link
+named with a trailing slash ends the block as the link's bare name does. It ends, with a message that
 names the entry, where that receipt, `start-form.lock` or `closure.txt` is missing, is a symbolic link or is
 no regular file, and, with a message, where the receipt has a second name or may be written by its group or
-by others, or where its bytes are not its three lines for the digests of the two files as they stand. No
+by others, where the `stat` that reads its link count and mode fails, or where its bytes are not its three lines for the digests of the two files as they stand. No
 copy stands in `$into` then.
 
 A pass says that the two files in `$into` hold the bytes whose SHA-256 values the writer recorded in the

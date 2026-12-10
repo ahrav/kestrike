@@ -1696,11 +1696,14 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"  closure="$(mktemp "$kind/closure.XXXXXX")""#,
             r#"  cp Cargo.lock "$seeded""#,
             r#"  whole="$(sha256sum < Cargo.lock)""#,
-            r#"  listed="$(listing | tee "$closure" | sha256sum)""#,
+            r#"  exec 8< "$closure""#,
+            r#"  test ! -L "$closure" && test "$closure" -ef /dev/fd/8 || { printf '%s is not the file this block staged\n' "$closure" >&2; false; }"#,
+            r#"  listed="$(listing | tee /dev/fd/8 | sha256sum)""#,
             r#"  mv -T "$closure" "$kind/closure.txt""#,
             r#"  mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }"#,
             "  trap - EXIT",
             RECEIPTED,
+            r#"  chmod 0644 "$kind.seed""#,
             "  original",
             "fi",
         ]);
@@ -2266,7 +2269,14 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            " > \"$kind.seed\")\n  original\n",
+            " > \"$kind.seed\")\n  chmod 0644 \"$kind.seed\"\n  original\n",
+            " > \"$kind.seed\")\n  chmod 0644 \"$kind.seed\"\n",
+            key,
+        ),
+        (
+            first,
+            true,
+            " > \"$kind.seed\")\n  chmod 0644 \"$kind.seed\"\n",
             " > \"$kind.seed\")\n",
             key,
         ),
@@ -2287,8 +2297,23 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "  listed=\"$(listing | tee \"$closure\" | sha256sum)\"\n",
+            "  listed=\"$(listing | tee /dev/fd/8 | sha256sum)\"\n",
             "  listing >| \"$closure\"\n  listed=\"$(sha256sum < \"$closure\")\"\n",
+            key,
+        ),
+        (
+            first,
+            true,
+            "  listed=\"$(listing | tee /dev/fd/8 | sha256sum)\"\n",
+            "  listed=\"$(listing | tee \"$closure\" | sha256sum)\"\n",
+            key,
+        ),
+        (first, true, "  exec 8< \"$closure\"\n", "", key),
+        (
+            first,
+            true,
+            "  test ! -L \"$closure\" && test \"$closure\" -ef /dev/fd/8 || ",
+            "  : || ",
             key,
         ),
         (first, true, "\nshopt -u nocasematch\n", "\n", key),
@@ -2755,6 +2780,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"unset -v "${@:5}""#,
         r#"test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }"#,
         r#"kind="$1" trees="$2" into="$3" receipt="$4""#,
+        r#"kind="${kind%"${kind##*[!/]}"}""#,
         r#"test -n "$kind"; test -n "$into"; test -n "$receipt""#,
         r#"[[ "$trees" =~ ^[0123456789abcdef]{40}([0123456789abcdef]{24})?-[0123456789abcdef]{40}([0123456789abcdef]{24})?$ ]] || {"#,
         r#"  echo "trees is not two object ids joined by -" >&2; false; }"#,
@@ -2769,37 +2795,38 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"case "$given/" in "$held"/*) printf '%s stands in %s\n' "$receipt" "$kind" >&2; false ;; esac"#,
         r#"measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256""#,
         r#"for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$name"; done"#,
-        r#"test -f "$kind/.publish.lock"; test ! -L "$kind/.publish.lock""#,
-        r#"exec 9< "$kind/.publish.lock""#,
+        r#"test -f "$held/.publish.lock"; test ! -L "$held/.publish.lock""#,
+        r#"exec 9< "$held/.publish.lock""#,
         r#"flock -n -s 9 || { echo "a run holds $kind" >&2; false; }"#,
         r#"for name in "$held.seed" "$held/start-form.lock" "$held/closure.txt"; do"#,
         r#"  test -f "$name" && test ! -L "$name" || { printf '%s is no regular file\n' "$name" >&2; false; }"#,
         "done",
-        r#"case "$(stat -c '%h %A' -- "$held.seed")" in "1 -"????-??-?) ;; *)"#,
+        r#"seed="$(stat -c '%h %A' -- "$held.seed")" || { printf 'stat cannot read %s\n' "$held.seed" >&2; false; }"#,
+        r#"case "$seed" in "1 -"????-??-?) ;; *)"#,
         r#"  printf '%s has a second name, or its group or others may write it\n' "$held.seed" >&2; false ;; esac"#,
         r#"seed="$(head -c 4096 -- "$held.seed" | tr '\0' '\001' && printf x)""#,
         r#"sums="$(cd -- "$held" && sha256sum -- start-form.lock closure.txt && printf x)""#,
         "[[ \"$seed\" =~ ^seeded\\ [0123456789abcdef]{40}([0123456789abcdef]{24})?$'\\n' ]] && test \"${seed#*$'\\n'}\" = \"$sums\" || {",
         r#"  printf '%s is not the receipt of start-form.lock and closure.txt in %s\n' "$held.seed" "$kind" >&2; false; }"#,
         r#"for name in "$pair" "$measure" "$binder"; do"#,
-        r#"  test -f "$kind/$name" && test ! -L "$kind/$name" || { printf '%s is no regular file\n' "$kind/$name" >&2; false; }"#,
+        r#"  test -f "$held/$name" && test ! -L "$held/$name" || { printf '%s is no regular file\n' "$held/$name" >&2; false; }"#,
         "done",
-        r#"test -f "$kind/$measure.units" && test ! -L "$kind/$measure.units" || {"#,
-        r#"  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2; false; }"#,
-        r#"rows="$(head -c 4096 -- "$kind/$pair" | tr '\0' '\001' && printf x)""#,
-        r#"test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$kind/$pair" >&2; false; }"#,
-        r#"case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$kind/$pair" >&2; false ;; esac"#,
+        r#"test -f "$held/$measure.units" && test ! -L "$held/$measure.units" || {"#,
+        r#"  printf '%s does not hold the digest of %s and the count 1\n' "$held/$measure.units" "$into/$measure" >&2; false; }"#,
+        r#"rows="$(head -c 4096 -- "$held/$pair" | tr '\0' '\001' && printf x)""#,
+        r#"test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$held/$pair" >&2; false; }"#,
+        r#"case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$held/$pair" >&2; false ;; esac"#,
         r#"rows="$(printf '%s' "${rows%x}")""#,
         "test \"$(sed -e 's/^[0123456789abcdef]\\{64\\}  //' <<<\"$rows\")\" = \"$measure\"$'\\n'\"$binder\"",
         r#"given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)""#,
         "test \"$given\" = \"trees $trees\"$'\\n'\"$rows\"$'\\n'\"${rows%% *}  codegen-units=1\"$'\\n'x || {",
-        r#"  printf '%s is not the receipt of %s\n' "$receipt" "$kind/$pair" >&2; false; }"#,
-        "cp \"$kind/$measure\" \"$kind/$binder\" \"$into/\" && chmod 0755 \"$into/$measure\" \"$into/$binder\" \\",
+        r#"  printf '%s is not the receipt of %s\n' "$receipt" "$held/$pair" >&2; false; }"#,
+        "cp -- \"$held/$measure\" \"$held/$binder\" \"$into/\" && chmod 0755 \"$into/$measure\" \"$into/$binder\" \\",
         r#"  && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {"#,
         r#"  rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
-        r#"cmp -s -- "$kind/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {"#,
+        r#"cmp -s -- "$held/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {"#,
         r#"  rm -f -- "$into/$measure" "$into/$binder""#,
-        r#"  printf '%s does not hold the digest of %s and the count 1\n' "$kind/$measure.units" "$into/$measure" >&2; false; }"#,
+        r#"  printf '%s does not hold the digest of %s and the count 1\n' "$held/$measure.units" "$into/$measure" >&2; false; }"#,
         r#"printf '%s  codegen-units=1\n' "${rows%% *}" || { rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
         ")",
     ];
@@ -4849,7 +4876,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     };
     let compared = concat!(
         "test \"$given\" = \"trees $trees\"$'\\n'\"$rows\"$'\\n'\"${rows%% *}  codegen-units=1\"$'\\n'x || {\n",
-        "  printf '%s is not the receipt of %s\\n' \"$receipt\" \"$kind/$pair\" >&2; false; }\n",
+        "  printf '%s is not the receipt of %s\\n' \"$receipt\" \"$held/$pair\" >&2; false; }\n",
     );
     let uncompared = reader().replacen(compared, "", 1);
     assert_ne!(uncompared, reader());
@@ -8184,20 +8211,85 @@ fn a_kind_s_lock_and_listing_replaced_together_pass_no_later_build_and_no_reader
         "a seeding beside a standing receipt"
     );
     let unreceipted = "is not the receipt of start-form.lock and closure.txt in ";
-    let window = dir.join("window");
-    std::fs::create_dir(&window).unwrap();
-    let swapped = [("KIND", window.join("kind").as_os_str().to_owned())];
-    let swapped = [(swapped[0].0, swapped[0].1.as_os_str()), set[1]];
-    let exchange = "printf 'a v1\\nc v2\\n' > \"$kind/closure.txt\"\n";
-    let (code, output) = ran(&tree, &seeding(exchange), &swapped);
-    assert!(
-        code == Some(1) && output.contains(unreceipted) && !output.contains(&said),
-        "a listing replaced in the kind between its rename and the receipt: {output}"
+    let beside = |name: &str| {
+        let place = dir.join(name);
+        std::fs::create_dir(&place).unwrap();
+        place.join("kind").into_os_string()
+    };
+    for (source, place, exchange) in [
+        (
+            "a listing",
+            "window-listing",
+            "printf 'a v1\\nc v2\\n' > \"$kind/closure.txt\"\n",
+        ),
+        (
+            "a lock",
+            "window-lock",
+            "printf 'other-lock\\n' > \"$kind/start-form.lock\"\n",
+        ),
+    ] {
+        let swapped = beside(place);
+        let (code, output) = ran(&tree, &seeding(exchange), &[("KIND", &*swapped), set[1]]);
+        assert!(
+            code == Some(1) && output.contains(unreceipted) && !output.contains(&said),
+            "{source} replaced in the kind between its rename and the receipt: {output}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(place).join("kind.seed")).ok(),
+            Some(receipt(lock, listing)),
+            "{source}: the receipt names the seeding's own bytes and no replacement"
+        );
+    }
+    let victim = dir.join("victim");
+    std::fs::write(&victim, "victim\n").unwrap();
+    let relinked = concat!(
+        "mktemp() {\n  local made\n  made=\"$(command mktemp \"$@\")\" || return 1\n",
+        "  case \"$made\" in */closure.*) rm -f -- \"$made\" && ln -s \"$VICTIM\" \"$made\" || return 1 ;; esac\n",
+        "  printf '%s\\n' \"$made\"\n}\n",
     );
+    let planted = beside("relinked");
+    let given = [("KIND", &*planted), set[1], ("VICTIM", victim.as_os_str())];
+    let (code, output) = ran(&tree, &[relinked, &seeding("")].concat(), &given);
     assert_eq!(
-        std::fs::read_to_string(window.join("kind.seed")).ok(),
-        Some(receipt(lock, listing)),
-        "the receipt names the seeding's own bytes and no replacement"
+        std::fs::read_to_string(&victim).ok().as_deref(),
+        Some("victim\n"),
+        "a link at the listing's staging name leaves its target's bytes: {output}"
+    );
+    assert!(
+        code == Some(1)
+            && output.contains(" is not the file this block staged\n")
+            && !output.contains(&said),
+        "a link at the listing's staging name: {output}"
+    );
+    assert!(
+        held_by(std::path::Path::new(&planted)).is_empty()
+            && !dir.join("relinked/kind.seed").exists(),
+        "that seeding leaves no staged file, no kept file and no receipt"
+    );
+    let unmasked = beside("unmasked");
+    let script = ["umask 000\numask() { :; }\n", &seeding("")].concat();
+    let (code, output) = ran(&tree, &script, &[("KIND", &*unmasked), set[1]]);
+    let made = std::fs::metadata(dir.join("unmasked/kind.seed")).ok();
+    assert_eq!(
+        (
+            code,
+            output.as_str(),
+            made.map(|meta| meta.permissions().mode() & 0o777)
+        ),
+        (Some(0), said.as_str(), Some(0o644)),
+        "a receipt whose create leaves it writable by its group and by others"
+    );
+    let unlisted = beside("listing-failed");
+    let failed = listed.replacen("; }", "; false; }", 1);
+    assert_ne!(failed, listed);
+    let script = [&set_up(first), &named, &failed, staging, tail].concat();
+    let (code, output) = ran(&tree, &script, &[("KIND", &*unlisted), set[1]]);
+    assert!(
+        code == Some(1)
+            && !output.contains(&said)
+            && held_by(std::path::Path::new(&unlisted)).is_empty()
+            && !dir.join("listing-failed/kind.seed").exists(),
+        "a seeding whose listing fails leaves no staged file, no kept file and no receipt: {output}"
     );
 
     assert_eq!(function(first, "original"), function(later, "original"));
@@ -8584,5 +8676,74 @@ fn a_kind_s_lock_and_listing_replaced_together_pass_no_later_build_and_no_reader
         (code, copies, output.contains(" is no regular file\n")),
         (Some(1), Vec::new(), true),
         "that kind beside a receipt of the directory whose name lacks the line end: {output}"
+    );
+
+    written(lock, listing, Some(&own), "");
+    let failing = "stat() { command stat \"$@\"; return 1; }\n";
+    let listed = [("LISTED", os(listing.trim_end()))];
+    let set = [&set[..], &listed[..]].concat();
+    for (read, script) in [
+        ("a later build's first read", &at_first),
+        ("a publishing block's second read", &at_second(first)),
+        ("a further tree's copy of the kept lock", &at_copy),
+    ] {
+        let (code, output) = ran(&tree, &[failing, script].concat(), &set);
+        assert!(
+            code == Some(1)
+                && output.contains("original: stat cannot read ")
+                && !output.contains("passed"),
+            "a stat that prints the receipt's line and then fails, at {read}: {output}"
+        );
+    }
+    let (code, copies, output) = read(kind.as_os_str(), failing);
+    assert_eq!(
+        (code, copies, output.contains("stat cannot read ")),
+        (Some(1), Vec::new(), true),
+        "a stat that prints the receipt's line and then fails, at the reader: {output}"
+    );
+
+    symlink("kestrike-kind", dir.join("kind-link")).unwrap();
+    for named in ["kind-link", "kind-link/", "kind-link//"] {
+        let (code, copies, output) = read(os(named), "");
+        assert_eq!(
+            (code, copies),
+            (Some(1), Vec::new()),
+            "a link to the kind's directory, named {named}: {output}"
+        );
+    }
+    let hyphened = dir.join("-kind");
+    let (one, two) = (dir.join("one"), dir.join("two"));
+    for place in [&hyphened, &one.join("kind"), &two.join("kind")] {
+        std::fs::create_dir_all(place).unwrap();
+        for name in ["start-form.lock", "closure.txt"] {
+            std::fs::copy(kind.join(name), place.join(name)).unwrap();
+        }
+        for name in [MEASURE, BINDER, PAIR, COUNT, ".publish.lock"] {
+            std::fs::copy(kind.join(name), place.join(name)).unwrap();
+        }
+        receipted(place);
+    }
+    let (code, copies, output) = read(os("-kind"), "");
+    assert_eq!(
+        (code, copies),
+        (Some(0), taken.clone()),
+        "a kind whose relative name starts with a hyphen: {output}"
+    );
+    std::fs::write(two.join("kind").join(MEASURE), "another measure\n").unwrap();
+    symlink("one", dir.join("alias")).unwrap();
+    let exchanged = concat!(
+        "flock() {\n  command flock \"$@\" || return 1\n",
+        "  rm -f -- alias && ln -s two alias\n}\n",
+    );
+    let (code, copies, output) = read(os("alias/kind"), exchanged);
+    assert_eq!(
+        std::fs::read_link(dir.join("alias")).ok(),
+        Some(std::path::PathBuf::from("two")),
+        "the reader ran the exchange: {output}"
+    );
+    assert_eq!(
+        (code, copies),
+        (Some(0), taken.clone()),
+        "a link in the caller's spelling of the kind, exchanged behind the reader's lock: {output}"
     );
 }
