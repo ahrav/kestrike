@@ -99,7 +99,8 @@ pub(super) fn soft_size(device: &File) -> io::Result<u32> {
 /// # Errors
 ///
 /// The request's error: `EACCES` without `CAP_SYS_ADMIN`, `EINVAL` for a
-/// size the device does not take or a descriptor without the claim.
+/// size the device does not take, `EBUSY` for a descriptor without the
+/// claim while another holder claims the device.
 pub(super) fn set_soft_size(device: &File, size: u32) -> io::Result<()> {
     let mut size = libc::c_int::try_from(size).map_err(|_| io::ErrorKind::InvalidInput)?;
     request(device, SET_SOFT_SIZE, &mut size)

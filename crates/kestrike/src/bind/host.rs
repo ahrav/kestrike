@@ -143,7 +143,8 @@ pub trait Kernel {
     /// # Errors
     ///
     /// The request's error: `EACCES` without `CAP_SYS_ADMIN`, `EINVAL` for
-    /// a size the device does not take or a descriptor without the claim.
+    /// a size the device does not take, `EBUSY` for a descriptor without
+    /// the claim while another holder claims the device.
     fn set_block_size(&self, device: &File, size: u32) -> io::Result<()>;
 
     /// Writes back every dirty page of the block device `device` is open
