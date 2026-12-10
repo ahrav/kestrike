@@ -3,9 +3,9 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 40 |
 | Status | DRAFT |
-| Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md). |
+| Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in format 4 while that format lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
 | Entry conditions | A release with a format set for the target and every reported digest, a matching format comparison record from RB-activation step 11 showing every listed set matched its artifact, an authorization from the controller, the zone's deploy phase open, and no emergency stop of the zone waiting at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
 | Global abort | A safety alarm pages in the zone (a page of the ownership, recovery, store or device routes), or a step would start a second wave in the zone. |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` starts; `{oncall}` requests and `{approver}` approves a resume and an abandon. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 7, an abandon); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for a resume (step 6) |
 | Execution ownership | `{oncall}` executes through the controller; `{approver}` observes a resume and an abandon. |
-| Verification | For the `Done` ending: `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), and every restarted host reports the target digest and serves, and each owner the wave restarted runs the target's executable at its new tenure: the read of that executable is `TBD - BLOCKS EXECUTION` (a host's report carries the digest of the process that seals it). A host of the color that owns no shard is outside the wave: read its digest apart. For the other ending: `gate.state` reads `Halted` or `Held` on each later tick, with the reason step 5 or step 4 diagnosed; a tick that reads either admitted no wave action and no retry (`Gate::advance` in `failover/rollout/gate.rs`). An admitted action can stand unreleased in this ending: its evidence has not arrived, and step 7 abandons it only under one of its proofs. The readback that shows each admitted action as released, on its evidence or by an `Abandon`, or as still unreleased: `TBD - BLOCKS EXECUTION` (`Gate::unreleased`, the controller's action log). Record each action that readback shows unreleased, with its id and the reason it stands. For the step 1 ending before any send: its evidence shows why the release's format comparison record did not pass the check, that one of its two lists could not be read, or that a build of the first list declares writes of volume format 4 while volume format 4 lies outside the volume read range the target's set declares, or that a build of the second list declares writes of recovery block version `0x8005` while `0x8005` lies outside the recovery block read range the target's set declares, and no `Start` of the release was sent, so `gate.state` reads as it did before the step: `Idle` where no wave was installed. The current artifact stays in place. For a pending send stopped by step 2 or on its return to step 1: step 2's evidence shows which check stopped the send, that send was not made, and where a wave of the release was installed that evidence names its stop by RB-emergency-stop with each host that wave had restarted. |
+| Verification | For the `Done` ending: `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), and every restarted host reports the target digest and serves, and each owner the wave restarted runs the target's executable at its new tenure: the read of that executable is `TBD - BLOCKS EXECUTION` (a host's report carries the digest of the process that seals it). A host of the color that owns no shard is outside the wave: read its digest apart. For the other ending: `gate.state` reads `Halted` or `Held` on each later tick, with the reason step 5 or step 4 diagnosed; a tick that reads either admitted no wave action and no retry (`Gate::advance` in `failover/rollout/gate.rs`). An admitted action can stand unreleased in this ending: its evidence has not arrived, and step 7 abandons it only under one of its proofs. The readback that shows each admitted action as released, on its evidence or by an `Abandon`, or as still unreleased: `TBD - BLOCKS EXECUTION` (`Gate::unreleased`, the controller's action log). Record each action that readback shows unreleased, with its id and the reason it stands. For the step 1 ending before any send: its evidence shows why the release's format comparison record did not pass the check, that one of its two lists could not be read, or that a build of the first list declares writes of volume format 4 while volume format 4 lies outside the volume read range the target's set declares, or that a build of the first list declares writes of shard record format 4, or a shard record read in step 1 is stored in format 4, while shard record format 4 lies outside the shard record read range the target's set declares, or that a build of the second list declares writes of recovery block version `0x8005` while `0x8005` lies outside the recovery block read range the target's set declares, and no `Start` of the release was sent, so `gate.state` reads as it did before the step: `Idle` where no wave was installed. The current artifact stays in place. For a pending send stopped by step 2 or on its return to step 1: step 2's evidence shows which check stopped the send, that send was not made, and where a wave of the release was installed that evidence names its stop by RB-emergency-stop with each host that wave had restarted. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned release; `wave-halted` (page) through the deploy guide `RB-route-deploy`. |
 | Evidence | The `gate` field of each tick, the commands sent, the authorization, the format comparison record or why it did not pass the check, step 1's two lists, of the builds that ran against `{store_table}` and of the builds that attached a device of the zone, with each build's declared format set, each read of those lists that step 2 or step 6 made ahead of a send, each read of them that step 3 made ahead of a host's move outside the gate, in `{evidence_store}`. |
@@ -128,7 +128,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   wave ends here with the current artifact in place and no start sent: a list that was not read shows no build's
   writes. Where a build of the first list declares writes of volume format 4 and volume format 4 lies outside the
   volume read range the target's set declares, the target cannot read the volume records that build named a shard
-  on: the wave ends here the same way. Where a build of the second list declares writes of recovery block version
+  on: the wave ends here the same way. Where a build of the first list declares writes of shard record format 4
+  and shard record format 4 lies outside the shard record read range the target's set declares, the store may
+  retain a format-4 shard record that build wrote, also where the build no longer reports, and the target
+  refuses that record: the wave ends here the same way. The first list's stop holds on either format. Where a
+  build of the second list declares writes of recovery block version
   `0x8005` and `0x8005` lies outside the recovery block read
   range the target's set declares, a device the zone retains may hold a `0x8005` root that build wrote, which
   the target does not decode: the wave ends here the same way. Otherwise
@@ -137,8 +141,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   format set for the target and for each digest a fresh host of the zone reports. The descriptor's format sets
   and the builds' declarations are read under the marks above and in RB-activation step 11:
   `TBD - BLOCKS EXECUTION`. Read the shard record of every shard row before the start
-  ([reading a store record](README.md#reading-a-store-record)) and note each record's reach, attempt count and
-  label. No shipped build writes a format-4 record of single reach at attempt zero with a label: such bytes come
+  ([reading a store record](README.md#reading-a-store-record)) and note each record's format, reach, attempt
+  count and label. Where a record is stored in format 4 and shard record format 4 lies outside the shard record
+  read range the target's set declares, the wave ends here as it does on the first list's stop, whichever
+  builds that list shows: a rewrite keeps a single-reach shard record in format 4 under a build that declares
+  writes of formats 2 to 3, so the record can outlast every report of the build that first wrote it. No shipped build writes a format-4 record of single reach at attempt zero with a label: such bytes come
   from a hand-planted record, a fixture or a build of an unmerged commit. This step uses the release's listed
   sets as compared with their artifacts in the format comparison record. The gate compares the listed sets
   with each other and reads no artifact. Where this step is entered on a return from step 2 with a wave of the
@@ -158,7 +165,12 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   that shape. The target reads volume format 4 where a build that declares writes of it has run
   against `{store_table}`: the gate reads no list of such builds, and its format check passes the volume record
   family for a target whose declared read range leaves format 4 out once every reported build's writes lie
-  inside that range and the target's writes inside each of theirs. The target reads recovery block version `0x8005` where a build that declares writes
+  inside that range and the target's writes inside each of theirs. The target reads shard record format 4 where
+  a build that declares writes of it has run against `{store_table}` or a shard record of the zone is stored in
+  it: the gate reads no list of such builds and no stored record, and its format check passes the shard record
+  family for a target that reads shard formats 2 to 3 once every reported build declares writes of 2 to 3, as a
+  build of this revision does while it keeps a retained record in format 4.
+  The target reads recovery block version `0x8005` where a build that declares writes
   of it has attached a device of the zone: the gate reads no list of such builds, and its format check passes that
   family for a target whose declared read range leaves `0x8005` out once every reported build's writes lie inside
   that range and the target's writes inside each of theirs.
@@ -257,7 +269,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   taken
   before the last read of the two lists ahead of a send and standing until the end this action states for it, is
   `TBD - BLOCKS EXECUTION`: on runs against `{store_table}` by builds that declare writes of volume
-  format 4, where volume format 4 lies outside the volume read range the target's set declares, and on attaches
+  format 4, where volume format 4 lies outside the volume read range the target's set declares, on runs against
+  it by builds that declare writes of shard record format 4, where shard record format 4 lies outside the
+  shard record read range the target's set declares, and on attaches
   by builds that declare writes of `0x8005`, where the target's declared recovery block read range leaves `0x8005`
   out. The hold names the target's digest, `{store_table}` and each device the zone retains, and it stops only a
   run or an attach that begins while it stands: a run against `{store_table}` or an attach of a device of the
@@ -345,11 +359,18 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   evidence that the checked deployment holds until the move has ended, as the last deployment check rule of
   RB-activation step 11's per-release entry states for a move. Where a check fails or cannot be completed, the
   report is not fresh, the record lacks a verified set for one of those digests, a family fails in either
-  direction or that evidence cannot be shown, the host is not moved. Last of all, read again that the host
+  direction or that evidence cannot be shown, the host is not moved. Where the deployment check finds an
+  owner that the wave restarted on the build the wave replaces, the installed wave is stopped as well, also
+  where it reads `Done`: stop it by [RB-emergency-stop](RB-emergency-stop.md) and record each host it
+  restarted toward the target. Last of all, read again that the host
   still owns no shard, and hold that reading through the move as the deployment check is held: the
   controller's evidence that the host gains no shard until the move has ended is `TBD - BLOCKS EXECUTION`
-  (O-12). A host that gained a shard is not moved outside the gate: it stays in place and takes the gate's
-  path, a restart that the wave admits.
+  (O-12). A host that gained a shard is not moved outside the gate. Where the color has not read `Done`, the
+  host stays in place and takes the gate's path, a restart that the wave admits. Where the color has read
+  `Done`, it stays done (`Started::done`), and `Gate::advance` returns `Done` ahead of `Gate::candidates`, so
+  the wave proposes no restart for a shard gained behind that point: record the host and the shard it
+  gained and escalate to `{escalation_owner}`. That shard reaches the target only through a `Start` of
+  another release id under step 2.
 - **Expected invariant:** each admitted restart is a same-host restart that loads warm; an owner and its standby
   are never in flight together.
 - **Timeout:** `{wave_progress_us}` from its admission, per unreleased action that has not resumed in place; a
@@ -359,7 +380,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Rollback or roll-forward:** none.
 - **Evidence:** the documents, and the two lists as read ahead of each move of a host outside the gate. For
   each such move, keep the checks made ahead of it with the digest the host reported, or the check that kept
-  the host from moving.
+  the host from moving. For a wave stopped at a restarted owner found on the build the wave replaces, the
+  owner, the build it ran and each host the wave restarted toward the target. For a host that gained a shard
+  behind its color's `Done`, the host, the shard and the escalation.
 
 ### Step 4: A held wave
 
@@ -480,7 +503,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   lists again and apply its stops to the installed release's target; for an installed rollback, read both lists of [RB-rollback](RB-rollback.md)
   step 1 and apply its two history-list stops to the earlier artifact (its step 3). Where a list cannot be read or a stop
   holds, send no `Resume`, leave the halt latched and escalate to `{escalation_owner}`: a `Resume` reads neither
-  list, and while the wave stood halted a build that declares writes of volume format 4 can have run against the
+  list, and while the wave stood halted a build that declares writes of volume format 4 or of shard record
+  format 4 can have run against the
   store, or one that declares writes of recovery block version `0x8005` attached a device of the zone.
   The stop below applies in two cases and in no other: that read could not read a list or met a stop, or an
   abandoned restart of the installed wave holds none of the proofs of [RB-emergency-stop](RB-emergency-stop.md)
@@ -492,7 +516,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   abandoned restart lacks such a proof, the stop does not apply. The current deployment check is then made
   again last, behind that read, as the last deployment check rule of
   RB-activation step 11's per-release entry states: where it fails or its evidence cannot be shown, send no
-  `Resume` and leave the halt latched. Behind that check the `Resume` goes out alone, with no `Start` of
+  `Resume`, leave the halt latched, move no host of the color outside the gate and escalate to
+  `{escalation_owner}`. Behind that check the `Resume` goes out alone, with no `Start` of
   another release id in its batch, under
   this step's precondition.
   A `Resume` behind a halt with no wave installed takes neither those two checks nor that read nor that stop: no
@@ -579,8 +604,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Timeout:** two ticks.
 - **Deviation:** the canary was abandoned: go forward only by a `Start` or `Rollback` of another release id
   ([RB-rollback](RB-rollback.md)). Send that `Start` through step 2 and that `Rollback` through RB-rollback
-  step 2: each Action's pre-send checks apply to the release being sent. Where the wave is halted, the `Resume`
-  goes first and alone, behind step 6's checks and read for the installed release's target. Where the wave reads `Held` with
+  step 2: each Action's pre-send checks apply to the release being sent. Where the wave is halted, a replacement
+  `Start` waits for the `Resume`, which goes first and alone, behind step 6's checks and read for the installed
+  release's target: the gate refuses a `Start` `halted` while a halt is latched (step 2's Deviation). A
+  `Rollback` of another release id takes no `Resume` ahead of it: it goes out through RB-rollback step 2 under
+  the latched halt, and the gate clears the halt where it installs that rollback (`Gate::start`). So an
+  installed descriptor that cannot pass step 6's checks holds back the replacement `Start` alone and no valid
+  rollback. Where the wave reads `Held` with
   `authorization`, the replacement's `Start` stands under step 4's precondition, and a `Rollback` of another
   release id stands under [RB-rollback](RB-rollback.md) step 2's precondition alone, also at `Held` with
   `authorization`; this step supplies the proof and the release id for both.
