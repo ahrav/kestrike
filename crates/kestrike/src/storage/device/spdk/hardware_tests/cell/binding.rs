@@ -168,6 +168,10 @@ pub(crate) fn attach<'l>(
     SpdkDisk::attach_without_authority(&host.0, &lock.0, registration, config, own, limits)
 }
 
+pub(crate) fn authority_pair(authority: &crate::storage::ServingAuthority) -> Option<Pair> {
+    crate::storage::gate_fixture::token_pair(authority)
+}
+
 type Seal = (Crc32c, crate::storage::device::BlockWrite);
 
 pub(crate) fn seal(storage: &Storage<TestPlatform>) -> Option<Seal> {

@@ -40,7 +40,27 @@ Required variables:
                              /var/run as spelled and as resolved;
                              its path spelled as its components, with no parent step, no final link
                              and no white space;
-                             its path with /owner.sock fits a Unix socket address, 107 bytes at most
+                             its path with /owner.sock fits a Unix socket address, 107 bytes at most;
+                             for start, on a file system that gives an unnamed file (O_TMPFILE), with
+                             /proc mounted: start links the identity record from such a file and takes
+                             its lifecycle lock through /proc/self/fd;
+                             a scan of its records counts each of its entries but its two lock files,
+                             cell-lifecycle.lock and bind.lock, and refuses past 16384:
+                             start, fill and check then exit 2, and stop exits 1 behind the unit's end
+                             and the release, a refused release included; start, fill and check also
+                             exit 2, leaving no record, where
+                             the entries and the command's reserve (64 for start, 8 for fill, 8 for
+                             check) pass 16384, and start's refusal may leave its lifecycle lock
+                             file; the owner refuses its entry with the code history
+                             where the entries and its reserve of 12 (the tenure, took, open, ready
+                             and end records, the custody mark, the owner socket, the owner file,
+                             its scope record and the release's handoff directory, with a staging
+                             name for the tenure record and one for the publishes behind it) pass
+                             16384, and refuses behind its attach where the entries and the 10 of
+                             that reserve it has yet to write pass 16384; its
+                             check at its handback that its start is still the last reads the start
+                             records with no such bound, so that an owner that stopped cleanly past
+                             the bound still clears its custody mark and hands the device back
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
@@ -81,8 +101,10 @@ refused the same way, until the operator empties the state directory.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
 a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the
-open record fails, and where an identity record that start wrote stays behind a failed sync of the state
-directory; a failed sync behind a standing identity record is a refused state directory, exit 2.
+open record fails, where an identity record that start wrote stays behind a failed sync of the state
+directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a
+standing identity record is a refused state directory, exit 2, and so is
+an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 Behind a failed launch or wait, start releases the device only
 where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
@@ -105,7 +127,8 @@ owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
 writes the mark again each second, and ending it there is a killed owner. A record that stop reads and
-refuses ends stop with 1 behind the unit's end and the release: stop reads the names of the start, open, end,
+refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
+names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
@@ -120,9 +143,9 @@ stop ended no unit now and the last start's end record claims no clean stop, sto
 scan, stop reads the listed open records up to the first it refuses, including one its read finds gone.
 check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
 fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
-unless standard output took RESULT and refused CLOCK: the last start's end record is unreadable; behind a warm
-or cold open with a pattern record, the last start's owner has ended; behind a refused open, a clean end record
-stands, the socket's
+unless standard output took RESULT and refused CLOCK: the last start's end record's contents are unreadable or
+malformed; behind a warm or cold open with a pattern record, the last start's owner has ended; behind a refused
+open, an end record that claims a clean stop stands, the socket's
 probe fails or an owner listens and the connect fails; no owner
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
 answers an accepted open under another session than its open record's, refuses or fails the read of a key,
@@ -132,9 +155,12 @@ line's; a check of a cut or of a replace finds a pattern line under its open's s
 standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under
 a session below the session of the row before it, or under a session no tenure activated, is such a row.
 fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind
-those reads leaves the ledger as it stood: fill's exit 1 behind a refused open or an ended owner, and check's exit 1
-behind an unreadable end record, an ended owner or a clean end record beside a refused open. A ledger that the
-reader would refuse is not reached there.
+those reads leaves the ledger as it stood: fill's exit 1 behind a refused open, an ended owner or an end record
+whose contents are unreadable or malformed, and check's exit 1 behind an end record whose contents are unreadable
+or malformed, an owner that ended behind a warm or cold open, or an end record that claims a clean stop beside a
+refused open. Beside a refused open, a failed end record leaves check going on to the ledger and the probe. An
+end record's name whose entry is no regular file exits 2 ahead of
+those reads. A ledger that the reader would refuse is not reached there.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
@@ -302,31 +328,130 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
+/// `ordinals` counts every directory entry toward `SCAN_ENTRIES`, including staging entries and entries with
+/// unrelated names.
+pub(crate) const SCAN_ENTRIES: usize = 16_384;
+
+/// `START_RESERVE` budgets 64 state-directory entries for `start`.
+pub(crate) const START_RESERVE: usize = 64;
+/// `FILL_RESERVE` budgets 8 state-directory entries for `fill`.
+pub(crate) const FILL_RESERVE: usize = 8;
+/// `CHECK_RESERVE` budgets 8 state-directory entries for `check`.
+pub(crate) const CHECK_RESERVE: usize = 8;
+/// `OWNER_RESERVE` budgets 12 state-directory entries for an owner's tenure: ten names (the tenure, took, open,
+/// ready and end records, the custody mark, the owner socket, the owner file, its scope record and the release's
+/// handoff directory) and two staging names.
+pub(crate) const OWNER_RESERVE: usize = 12;
+/// `OWNER_REMAINDER` budgets the entries of `OWNER_RESERVE` that an owner has yet to write behind its attach:
+/// the reserve less the tenure record and its staging name.
+pub(crate) const OWNER_REMAINDER: usize = OWNER_RESERVE - 2;
+
+/// `reserved` returns `Ok(())` when the scan succeeds within `SCAN_ENTRIES.saturating_sub(reserve)` entries.
+///
+/// # Errors
+///
+/// For a `QuotaExceeded` entry error, `reserved` returns `the state directory: QuotaExceeded; {command} reserves
+/// {reserve} of the scan's {SCAN_ENTRIES} entries`. For all other errors, `reserved` returns
+/// `the state directory: {kind:?}`, where `kind` is `error.kind()`.
+pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), String> {
+    let unread = |error: std::io::Error| format!("the state directory: {:?}", error.kind());
+    let room = SCAN_ENTRIES.saturating_sub(reserve);
+    for entry in budgeted(counted(std::fs::read_dir(dir).map_err(unread)?), room) {
+        entry.map_err(|error| match error.kind() {
+            std::io::ErrorKind::QuotaExceeded => format!(
+                "the state directory: QuotaExceeded; {command} reserves {reserve} of the scan's {SCAN_ENTRIES} entries"
+            ),
+            _ => unread(error),
+        })?;
+    }
+    Ok(())
+}
+
+/// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`, and skips each staging
+/// name `cell-<kind>.<ordinal>.tmp`. On success it has visited every entry of `dir`.
+///
+/// # Errors
+///
+/// A name under the prefix that holds no canonical ordinal, or a matching entry that is no regular file, ends the
+/// walk with `InvalidData`; an entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends
+/// with `QuotaExceeded`, whose text names the budget.
 pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
+    let entries = budgeted(counted(std::fs::read_dir(dir)?), SCAN_ENTRIES);
+    numbered(entries, kind).collect()
+}
+
+/// The owner lock's file name in the state directory.
+pub(crate) const OWNER_LOCK: &str = "bind.lock";
+
+/// `counted` leaves the state directory's two lock files out of a scan's entries. A command creates each where
+/// it is absent and removes neither, so a command at the budget stays within it behind its own lock files.
+fn counted(entries: std::fs::ReadDir) -> impl Iterator<Item = std::io::Result<std::fs::DirEntry>> {
+    let locks = [super::commands::LIFECYCLE, OWNER_LOCK];
+    entries.filter(move |entry| {
+        let lock = |entry: &std::fs::DirEntry| locks.iter().any(|lock| entry.file_name() == *lock);
+        !entry.as_ref().is_ok_and(lock)
+    })
+}
+
+/// `ordinals` and `last_start` pass `entries` through `budgeted`; `last_start_of_all` passes every entry of the
+/// directory.
+fn numbered<'k>(
+    entries: impl Iterator<Item = std::io::Result<std::fs::DirEntry>> + 'k,
+    kind: &'k str,
+) -> impl Iterator<Item = std::io::Result<u64>> + 'k {
+    entries.filter_map(move |entry| entry.and_then(|entry| ordinal_of(&entry, kind)).transpose())
+}
+
+fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u64>> {
     use std::os::unix::ffi::OsStrExt;
     let prefix = format!("cell-{kind}.");
     let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
-    let mut ordinals = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(rest) = name.as_bytes().strip_prefix(prefix.as_bytes()) else {
-            continue;
-        };
-        if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
-            continue;
+    let name = entry.file_name();
+    let Some(rest) = name.as_bytes().strip_prefix(prefix.as_bytes()) else {
+        return Ok(None);
+    };
+    if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
+        return Ok(None);
+    }
+    let ordinal = canonical(rest)
+        .ok_or_else(|| invalid(format!("a name under {prefix} holds no ordinal")))?;
+    if !entry.file_type()?.is_file() {
+        return Err(invalid(format!(
+            "{} is no regular file",
+            record_name(kind, ordinal)
+        )));
+    }
+    Ok(Some(ordinal))
+}
+
+fn last_of(mut ordinals: impl Iterator<Item = std::io::Result<u64>>) -> std::io::Result<u64> {
+    ordinals.try_fold(0, |last, ordinal| Ok(last.max(ordinal?)))
+}
+
+/// `budgeted` forwards errors unchanged and counts only successful entries toward `budget`. In place of the
+/// first successful entry past `budget`, `budgeted` yields one `QuotaExceeded` error and stops polling `entries`.
+pub(crate) fn budgeted<T>(
+    mut entries: impl Iterator<Item = std::io::Result<T>>,
+    budget: usize,
+) -> impl Iterator<Item = std::io::Result<T>> {
+    let (mut visited, mut over) = (0_usize, false);
+    std::iter::from_fn(move || {
+        if over {
+            return None;
         }
-        let ordinal = canonical(rest)
-            .ok_or_else(|| invalid(format!("a name under {prefix} holds no ordinal")))?;
-        if !entry.file_type()?.is_file() {
-            return Err(invalid(format!(
-                "{} is no regular file",
-                record_name(kind, ordinal)
+        let entry = entries.next()?;
+        if entry.is_ok() {
+            visited += 1;
+        }
+        if visited > budget {
+            over = true;
+            return Some(Err(std::io::Error::new(
+                std::io::ErrorKind::QuotaExceeded,
+                format!("the state directory holds more than {budget} entries"),
             )));
         }
-        ordinals.push(ordinal);
-    }
-    Ok(ordinals)
+        Some(entry)
+    })
 }
 
 fn canonical(digits: &[u8]) -> Option<u64> {
@@ -340,7 +465,12 @@ fn canonical(digits: &[u8]) -> Option<u64> {
 }
 
 pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
-    Ok(ordinals(dir, "start")?.into_iter().max().unwrap_or(0))
+    let entries = budgeted(counted(std::fs::read_dir(dir)?), SCAN_ENTRIES);
+    last_of(numbered(entries, "start"))
+}
+
+pub(crate) fn last_start_of_all(dir: &Path) -> std::io::Result<u64> {
+    last_of(numbered(std::fs::read_dir(dir)?, "start"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -478,7 +608,8 @@ pub(crate) fn opening(
         return Ok(None);
     };
     let line = format!("{value}\n");
-    let opening = Opening::parse(&line).ok_or("the open record's fields")?;
+    let opening = Opening::parse(&line)
+        .ok_or_else(|| format!("{}'s fields do not parse", record_name("open", ordinal)))?;
     Ok(Some((opening, line)))
 }
 

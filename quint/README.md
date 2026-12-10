@@ -130,10 +130,15 @@ Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 0.62.1 under `QUINT_HOME/apalache-dist-0.62.1`:
 
 ```sh
-python3 quint/check.py --quint "$(command -v quint)" --workers 8
+bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
-The lane, `bash scripts/rust-lane.sh quint`, installs the pinned tools itself.
+The tool `quint-check` runs on Linux alone; `scripts/tool.sh` builds it with
+the toolchain the workflow pins, and the tool then replaces its own process
+with `python3 quint/check.py` and the operands it is given, so the script's
+exit is the run's and the script writes the output directory. The lane,
+`bash scripts/rust-lane.sh quint`, installs the pinned tools itself and
+starts the runner through the same command.
 
 ### Registry, counts and the recipe step
 
@@ -154,11 +159,15 @@ declares twice, or the `tests` list names twice, is drift. A name repeated in
 one JSON object of the registry, `identity.json` or `results.json`, the JSON
 files the judge parses, and a JSON root other than an object are a tool
 failure. The judge's self-tests keep the entries in name order, one
-line each, as `pins` prints them, and
-apply these checks to the committed tree on every pull request, and require
-the entry of each control an obligation record cites to equal the text
-`control_text` of `scripts/verify-receipts.py` gives for that control, which
-`verify-receipts.py admit` requires the control's violation text to equal.
+line each, as `pins` prints them, and hold the JSON readers' refusals. The
+cases of `crates/kestrike-tools/src/judge_quint/registry_tests.rs` hold the
+checks of the runner's names, of the `tests` list, of the `cases` map and of
+the `blocked` map, over parsed values, to rows recorded from the judge, and
+require the committed entry of each control an obligation record of the Quint
+job cites to equal the text `control_text` of `scripts/verify-receipts.py`
+gave for that control when the rows were recorded. `verify-receipts.py admit`
+requires the control's violation text to equal its `control_text` at the
+time it runs.
 
 A count is exact and belongs to the tool pins: a tool bump or a model edit
 updates the counts in the same change. The judge compares the count the
@@ -172,7 +181,7 @@ the pin changes, with the pinned tools and worker count and an output
 directory that does not exist yet:
 
 ```sh
-python3 quint/check.py --quint BIN --workers 8 --case NAME --output DIR
+bash scripts/tool.sh quint-check --quint BIN --workers 8 --case NAME --output DIR
 ```
 
 The case's distinct count is the second element of its `states` in
@@ -187,9 +196,10 @@ python3 scripts/judge-quint.py pins --evidence evidence
 ```
 
 `pins` applies every check of `judge` except the comparisons with the `cases`
-map, the reads of the receipt's inputs included, and prints each entry, with
-each count read from the case's log, only for a run those checks credit. It
-writes no report or receipt. For any other run it prints nothing on stdout,
+map, including the receipt's inputs and the build inputs of the replay writers
+`binder_fixtures`, `detect_route_fixtures` and `detect_witness_fixtures`. It prints
+each entry and its count from the case's log only for a run those checks credit.
+It writes no report or receipt. For any other run it prints nothing on stdout,
 writes the refusal to stderr and exits with the refusal's code. That is the
 code `judge` gives the same evidence when the `cases` map is current and each
 pinned count equals its log. A `cases` map that names other cases or outcomes
@@ -236,7 +246,10 @@ minting and eight hexadecimal digits from the system's random source. Mint
 one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
 shard and on the host that joins, with `GITHUB_RUN_ID` and
 `GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
-modified tracked file. The lane script reads the pinned toolchain's name from
+modified tracked file, and with no untracked or ignored file under the trace
+writer's sources (`crates/kestrike-tools`, `crates/kept-threads`,
+`crates/unit-test-attribute` and `scripts/tool.sh`): the lane ends at any
+such entry. The lane script reads the pinned toolchain's name from
 `STABLE` for every lane, and only the workflow sets it, so each shell that runs
 the script exports it first, and each host installs that toolchain. The replay
 cases build `kestrike`'s library tests, which link the pinned SPDK install, so
@@ -453,8 +466,9 @@ actions against the Rust route core; `net::client::route::tests` and
 client's session table.
 
 [detect_route_check.py](detect_route_check.py) declares legal reachability and
-control recipes and generates the four committed ITF fixtures. For each family,
-run `python3 quint/detect_route_check.py --quint /path/to/quint --family detect --output /path/to/new-directory`
+control recipes, and the tool `detect_route_fixtures` writes the four committed
+ITF fixtures. For each family, run
+`bash scripts/tool.sh detect_route_fixtures --quint /path/to/quint --family detect --output /path/to/new-directory`
 with `detect` or `route`. Rust replay checks the committed model digest, that
 each recorded action and its arguments are the declared recipe action, and each
 decision's projected state. The lane's replay cases regenerate the traces with
@@ -1077,8 +1091,10 @@ produce it, each holding a field or a kind format 2 lacks:
 `Reconciler::record_standby` writes an attach entry that binds its host's
 instance (A3), `Reconciler::end_attach` marks a live entry ended and
 `Reconciler::release_attach` marks an ended entry gone. The zone loop calls
-all three (`zone_loop::actuate` and `zone_loop::reclaim`), and each takes a
-`StandbyGate`, which only test builds construct. Every later write of a record
+the first and the third, and ends an entry through
+`Reconciler::end_attach_bound`, which runs `end_attach`'s step for an entry
+that binds its instance (`zone_loop::actuate` and `zone_loop::reclaim`). Each
+takes a `StandbyGate`, which only test builds construct. Every later write of a record
 that holds a bound, ended or gone entry or a removed sequence number,
 `enroll_standby`'s included, encodes format 3 as well (`VolumeRecord::encode`).
 Each attach has a reservation
@@ -3566,15 +3582,20 @@ refinement mapping to the implementation is claimed.
 
 ### Replay against the fill table
 
-`python3 quint/fill_check.py --quint QUINT --output DIR` writes nine traces
+`bash scripts/tool.sh fill_fixtures --quint QUINT --output DIR` writes nine traces
 with `quint run --mbt`: five directed recipes (`replacement`, `exhausted`,
 `full`, `in_progress`, `second_record`) and four traces of eight steps of the
 model's own `step` under pinned seeds. They are committed under
 `crates/kestrike/src/storage/fill_replay_fixtures`, each naming the
-model's sha256, its recipe, its seed and its step count, and
-`scripts/test-judge-quint.py` requires the committed traces to carry the
-names and the metadata `fill_check.fixtures()` declares and one state for
-`init` and one for each step. `storage::fill_replay_tests` replays them
+model's sha256, its recipe, its seed and its step count. The case
+`a_directory_binds_or_is_refused_at_its_first_fault` of
+`crates/kestrike-tools/src/quint_check/traces_tests.rs` requires those
+committed traces to carry the names and the metadata `fill_check.fixtures()`
+declares and a `states` value whose length is one more than the declared
+steps; its expected results are rows recorded from `quint/check.py` into
+`crates/kestrike-tools/src/quint_check/traces_recorded.json`, recorded again
+as the row `crates/kestrike-tools/src/quint_check/` of the table Rules held
+twice in `docs/agents/tools.md` says. `storage::fill_replay_tests` replays them
 against `Storage::begin_fill`, `Storage::invalidate`, `FillAttempt::abort`
 and `Storage::service_fills` on the heap-backed test platform, on one
 thread. The replay refuses a directed trace whose state records another
@@ -5058,7 +5079,7 @@ refinement mapping to the implementation is claimed.
 
 ### Replay of the visit model
 
-`python3 quint/visit_check.py --quint QUINT --output DIR` writes eight
+`bash scripts/tool.sh visit_fixtures --quint QUINT --output DIR` writes eight
 traces with `quint run --mbt`, with `BOUND` set to each trace's length: four
 directed recipes (`three_extents`, `right_held`, `beside`, `direct`) and four
 traces of sixteen steps of the model's own `step` under pinned seeds. They
@@ -6732,11 +6753,21 @@ fixtures and replays them.
 [detect_witness_fixtures.py](detect_witness_fixtures.py) declare the traces
 committed under `crates/kestrike/src/failover/creation_replay_fixtures`
 and `crates/kestrike/src/failover/detect_witness_fixtures`.
-`scripts/test-judge-quint.py` binds each directory to its declaration: the
-trace names, each trace's model digest, its recipe, its seed and step count
-where the declaration names them, and one state more than its steps. The
-`creation-replay` and `detect-witness-replay` cases check the same binding,
-regenerate each declared trace with Quint and require its states to equal
+The case `a_directory_binds_or_is_refused_at_its_first_fault` of
+`crates/kestrike-tools/src/quint_check/traces_tests.rs` binds each of these
+two directories to its declaration: the trace names, each trace's model
+digest, its recipe, its seed and step count where the declaration names them,
+and a `states` value one longer than its steps. Its expected results are rows
+recorded from `quint/check.py` into
+`crates/kestrike-tools/src/quint_check/traces_recorded.json`, recorded again
+as the row `crates/kestrike-tools/src/quint_check/` of the table Rules held
+twice in `docs/agents/tools.md` says. `scripts/test-judge-quint.py` compares
+the steps that `creation-replay` and `detect-witness-replay` count with the
+tables of `creation_fixtures.py` and `detect_witness_fixtures.py`, as it does
+for the other replays it names. The `creation-replay` and
+`detect-witness-replay` cases of `quint/check.py` bind their directories in
+the same way, regenerate each declared trace with Quint and require its
+states to equal
 the committed fixture before the replay; the detect witness traces replay
 against the detector and arbiter cores.
 
@@ -6921,8 +6952,13 @@ still recorded, where Rust's format-2 `Attach::of` still counts the pair and
 the event (slot reuse in Rust waits for U31 and U37).
 
 The attach end, which the ticket calls `endAttach`, is
-`Reconciler::end_attach`, `detachable` and `release_attach` in Rust, which
-the zone loop's reclaim calls. The model takes it in
+`Reconciler::end_attach`, `detachable` and `release_attach` in Rust. The
+zone loop's reclaim calls the last two and reaches the first through
+`Reconciler::end_attach_bound`, which is `end_attach`'s step for an entry
+that binds its instance. For an entry that binds none it binds the instance
+the zone loop's directory lists for the host in the write that ends the
+entry (END-BINDS in `failover/reconcile.rs`); the model holds no instance
+and no step for that write. The model takes the end in
 two steps. `endRead(s, h)` decides the end of a live attach whose host the
 shard record names neither owner nor standby at `E > 0`. The decision reads
 no census, as `Reconciler::end_attach` of #264 reads none, so a census entry
@@ -7908,6 +7944,16 @@ traces do not reach or that the driver's fixed inputs make vacuous:
   foreign key) and its return over an ended entry: the model's `endRead`
   holds them as guards, and the driver passes the active volume and the
   host's latest entry number;
+- `end_attach_bound`'s branch that binds an instance to an entry that binds
+  none and ends it in one write, which the zone loop's end takes for such an
+  entry where `end_attach` refuses it, and `end_binds`, which admits it: the
+  driver calls `end_attach` and passes no unbound entry, so no model step and
+  no trace holds that write. Its tests are
+  `reconcile_tests::end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it`
+  and
+  `reconcile_tests::end_binds_admits_an_unbound_attach_for_a_free_instance_and_refuses_where_end_ready_refuses`,
+  and the zone loop's tests of the binding end
+  (`failover/zone_loop_tests/reclaim.rs`);
 - `release_attach`'s return over an entry already gone, its listing rule
   (`omits`) and its settle timing: the driver passes two empty listings one
   time unit apart, right after `detachable`;
@@ -7945,6 +7991,74 @@ A wider sample: 432 traces, each of the 27 prefix roots of
 above (a reservation or release whose shard read precedes a flip and whose
 volume read follows it, 11; a designation whose census read follows a flip
 and a fresh acquisition, 3).
+
+## Binding end model
+
+No lane of this repository checks [endbind.qnt](endbind.qnt) until the
+family is enrolled in the Rust runner. The case
+`the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts`
+in `crates/kestrike-tools/src/quint_check/endbind_tests.rs` holds the 27
+committed traces under `crates/kestrike/src/failover/endbind_replay_fixtures`
+to the model's digest and to their declaration in
+`crates/kestrike-tools/src/quint_check/endbind.rs`. The replay in
+`crates/kestrike/src/failover/endbind_replay_tests.rs` reads those traces
+against the reconciler and not against the model: it compares the digest
+each trace records with the model file's bytes, reads the actions of the
+model's `step` from its text, and runs no state of the model. The model's
+runner cases stand in `crates/kestrike-tools/src/quint_check/endbind.rs`,
+where no lane runs them, and the generator that makes a trace stands in no
+file here, so `safety` below is the model's statement and no checked result
+of this tree.
+
+The file models the end of a live attach, the detach judge and the gone mark
+over one volume record whose entries bind instances:
+`Reconciler::end_attach_bound` and `end_attach`, `detachable` and
+`release_attach` in `crates/kestrike/src/failover/reconcile.rs`, and the
+instance clause of the volume record's successor rule,
+`VolumeRecord::succeeds` in `failover/records.rs`, one store request per
+step. It restates END-BINDS as that module's documentation states it: every
+entry an end leaves ended names the instance its detach witness and its gone
+mark are judged against.
+
+The record is a list of entries, each a host, a kind (`attach`, `detach`,
+`ended` or `gone`) and the instance it binds, 0 for none; an entry's number
+is its place. Two processes each run one operation at a time, an end or a
+gone mark, one store request a step. A write commits only at the version its
+operation read; a write's reply may be lost with or without its commit.
+`bind` is any other writer: it proposes an instance for an entry, and the
+write commits where the successor rule's instance clause admits it: the
+instance stays, or the entry binds none, is its host's live attach and takes
+an instance that no attach or ended entry binds. The constant `ROOT` chooses
+the record a search starts on, one of four.
+
+The model leaves out, and so the replay of its traces does not show:
+
+- a recorded pair: no entry of the model holds one;
+- a shard record that moves: it is fixed, host 1 owns the shard at `E = 1`
+  and no host stands by;
+- a new entry: no action adds one, so a host's latest entry never moves;
+- the listings of a gone mark: the mark reads the volume record twice and
+  writes, and sees no listing;
+- a second held write: at most one write is held at a time;
+- a write that changes two entries or appends one: each write of the model
+  changes one entry;
+- a root that holds two entries on one instance: none of the four does.
+
+`safety` is the conjunction of eleven invariants:
+
+| Invariant | Statement |
+|---|---|
+| `EndBinds` | Every ended entry that the root did not hold ended names an instance (END-BINDS). |
+| `BindsInTheEndingWrite` | A write of an end changes an entry's instance only as it moves the entry from attach to ended. |
+| `EndBindsAFreeInstance` | The instance a write of an end gives an entry is bound by no other attach or ended entry of the record it lands on. |
+| `NoRowRefuses` | The volume read of an end of a live attach that binds none, with no row for its host, ends the operation there with the record as it was. |
+| `TakenRefuses` | The same where an attach or ended entry binds the listed instance. |
+| `EndedTakesNone` | An ended or gone entry keeps the instance it holds, none included. |
+| `NoLiveAttachTakesNone` | An attach that is not its host's live attach keeps the instance it holds. |
+| `BoundTakesNoSecond` | An entry that binds an instance keeps it. |
+| `GoneNamesItsInstance` | Every gone entry that the root did not hold gone names an instance. |
+| `OneEntryBindsAnInstance` | No two attach or ended entries bind one instance, in every state reached from a root whose record held no such two. |
+| `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
 
 ## Parked table model
 
@@ -8492,3 +8606,204 @@ at the revision this section read, `9b0ef14ed2`; a passing lane says nothing
 of the code behind it; a maintainer reads the mapping again when a source this
 section names changes.
 
+## Single-reach tenure model
+
+[mint.qnt](mint.qnt) models the tenure of one shard on a device that one
+host alone reaches, the reach the `nvme` and `hdd` device kinds take: the
+bound bump of the shard record, the mint of the fencing value and the
+crossing of the fencing boundary. It restates two clauses of the module
+documentation of `crates/kestrike/src/failover/single_reach.rs` as its two
+properties. The obligation record `b-mint-after-acknowledged-bump` holds
+the Rust tests of the mint's order and `b-fresh-crash-table-no-retention`
+those of the fresh and restart choice, one sequence at a time; this model
+adds a bounded search over overlapping incarnations. Its steps stand for
+the restart and fresh sequences of that module and the store client's
+bound bump. The model is a design model and claims no mapping to them.
+
+| Property | Source clause | Guarantee |
+|---|---|---|
+| `NoEpochReuse` | "the next start runs the fresh sequence at `E = 0` and the restart sequence at `E > 0`, which mints the next session's fencing value after its own bump is acknowledged" | No two incarnations cross the fencing boundary under one session. |
+| `MintAfterBump` | "each sequence mints its fencing value from the driver's live statement after its own bump is acknowledged" | Each fencing value is minted behind the same incarnation's acknowledged bound bump. |
+
+### The instance
+
+The instance has one shard, one generation, one record of `E`, version
+and binding, and three incarnation slots, 1 to 3, that may overlap. An
+incarnation is its shard, generation and slot; a session is its
+generation and activated epoch, so with one generation a session is its
+epoch. The search starts from two records:
+
+| Initial record | Runs | Pre-bump `n` | Committed `n + 1` | Session `2n + 2` | Version | Binding |
+|---|---|---|---|---|---|---|
+| `E = 0` | the first bump is a fresh run's, the later ones are restarts' | 0, 1, 2 | 1, 2, 3 | 2, 4, 6 | 0 to 4 | no incarnation, then the slot, 1 to 3, of the last committed bump |
+| `E = 1`, already bumped | three restarts | 1, 2, 3 | 2, 3, 4 | 4, 6, 8 | 0 to 4 | an earlier holder, then the slot, 1 to 3, of the last committed bump |
+
+The version starts at 0 and rises by one at each committed bump and at
+the one outside write. The record of `E = 1` carries the three-run case of
+`single_reach_tests.rs`, translated: that case starts at `n = 3` and
+crosses at pre-bump 4, epoch 10; its `n` is the model's 1 and its
+crossing the model's pre-bump 2, epoch 6.
+
+An incarnation passes the phases idle, read, issued, acknowledged, minted,
+crossed and ended. It reads once and issues one bound bump. One that reads
+`E = 0` runs the fresh order, in which the ready follows the acknowledged
+bump; one that reads a higher `E` runs the restart order, in which the
+ready precedes the bump. Each action is one step:
+
+- `read`: the slot reads the record as it stands, also behind a late
+  commit, and keeps its `E` and version.
+- `ready`: the device's ready flag for the slot. It stands for the
+  driver's single-reach statement, which the model trusts.
+- `issue`: the slot's one bump leaves it: `E + 1` and the slot's binding
+  at the version it read.
+- `decide`: the store decides the bump once, also after its sender
+  stopped. It commits where the record holds the version the sender read
+  and refuses the condition otherwise. A bump the store never decides is a
+  lost request, and a duplicated request is one decision.
+- `deliver`: one delivery of a decided bump's reply to any slot. A reply
+  is delivered at most twice; one never delivered is a lost reply. The
+  sender accepts a reply's first delivery alone, where it reaches the
+  sender while its bump is in flight: a commit acknowledges the bump and
+  a refusal ends the run. Every other delivery, also a second behind a
+  first that reached another slot, changes the delivery count alone.
+- `mint`, `crossing`: the acknowledged and ready slot mints the fencing
+  value of epoch `2n + 2` and crosses the fencing boundary under it. The
+  model orders no two crossings: a slot that minted an older session may
+  cross behind a newer one, and `NoEpochReuse` reads session equality
+  alone. Refusing a session below a page's fence is outside this model.
+- `stop`: the slot ends between any two steps; its pending bump and
+  reply stay. A slot stopped with its bump in flight ends with the
+  outcome unknown and mints nothing, also where the write committed.
+- `write`: the one outside write moves the record's version and keeps
+  its value.
+
+The model has no clock: order is the interleaving of steps. Five ghost
+sets record the store's commits, the slot that each accepted commit's
+first delivery reached while its sender's bump was in flight, the mints,
+the crossings and the slots whose run ended ahead of its mint. No guard
+reads them, and the two properties read the first four alone. Three
+further invariants stand beside them in `safety`: `EndedMintsNothing`
+says that a slot whose run ended ahead of its mint, by a stop, an
+unknown outcome or a refusal, mints nothing, also where a reply lands
+behind the end; `CrossBehindMint` says that a slot crosses under the
+session it minted; `InDomain` holds the initial record and each minted
+or crossed session to the table above, `E` to the initial value plus
+the number of commits, the version to the number of commits and outside
+writes, and the binding to the initial one while `E` is the initial
+value and otherwise to the slot whose bump committed the record's `E`.
+No invariant reads the ready flag, and the phases alone keep a slot to
+one mint.
+
+### The step bound
+
+`BOUND` is 28 steps, and every action above counts one step. A slot's
+longest life is nine steps (read, ready, issue, decide, two deliveries,
+mint, crossing, stop), so three whole lives and the outside write take
+28, the longest history of the instance. The named histories take:
+
+| History | Steps |
+|---|---|
+| Both crossings from `E = 0`: a fresh run (read, issue, decide, deliver, ready, mint, crossing) and a restart (read, ready, issue, decide, deliver, mint, crossing) | 14 |
+| The same with a stop of each slot and the outside write | 17 |
+| A stale refusal: two reads of one version, one commit, the other bump refused and its refusal delivered | 7 |
+| A delayed commit: a restart issues and stops, a second restart reads, the store commits the first bump | 6 |
+| The three-run history: a lost bump, its commit behind the rerun's read, the rerun refused, and the final restart's crossing | 17 |
+| The three-run history with a stop of the third run and the outside write | 19 |
+| The three-run history from `E = 0`, whose first two runs are fresh | 15 |
+| Three crossings from either record: seven actions of each slot | 21 |
+
+The case `mint-bound` tests the premise that 28 steps cut no history: it
+runs the instance with `BOUND` at 29 and the invariant
+`BoundCutsNoHistory`, which says that no history takes step 29. It
+passes on a completed search of the model's own `step` at depth 29,
+the 29 states of a history of 28 steps. The premise holds, so the
+label is "exhaustive within the instance".
+
+### The cases
+
+[mint_check.py](mint_check.py) declares forty-one cases. `mint-typecheck`
+runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
+
+- `mint-safety` checks `safety`, the conjunction of the two properties
+  and the three further invariants, from both records under the free
+  scheduler, and must reach depth 29. Five `mint-holds-` cases complete
+  the same search on each of the five by name. The registry pins the
+  count of distinct states of each completed search.
+- `mint-bound` decides the label, as above.
+- `mint-run-three-runs` steps the three-run history from `E = 1` as a
+  directed run of 17 actions and requires its last state: the record at
+  `E = 3`, version 2, bound to slot 3, slot 1 ended unknown with its
+  reply undelivered, slot 2 refused, both in `quit`, and one mint and one
+  crossing, slot 3's under epoch 6.
+  `mint-run-three-runs-reached` shows that the run reaches that state.
+  `mint-run-three-runs-fresh` and its `-reached` case step the same
+  history from `E = 0` in 15 actions: the first two runs are fresh, and
+  the third, a restart, crosses under pre-bump 1, epoch 4.
+  `mint-run-stray-then-second-delivery` and its `-reached` case step 12
+  actions from `E = 1`: two restarts read one version, the store commits
+  the first bump and refuses the second, and the first copy of each reply
+  reaches another slot and the second copy its sender. The run requires
+  the end state of every slot, the record and the ghost sets: both
+  senders in flight, slot 3 as it started, and no acknowledgment, end or
+  mint. Each `-reached` case requires a trace that holds the whole
+  recipe.
+
+Nine witnesses are each checked as the inverted invariant `not(witness)`:
+
+| Witness | History it reaches |
+|---|---|
+| `witnessFreshThenRestart` | from `E = 0` a fresh crossing under epoch 2 beside a restart's under epoch 4, the two genuine crossings of issue #1393 |
+| `witnessThreeCrossingsFresh` | from `E = 0` three crossings whose sessions are the record's three, in any order; it implies the first |
+| `witnessThreeCrossingsRestarts` | the same from `E = 1` |
+| `witnessWriteRefuses` | from `E = 0` a fresh run's bump, read at a version below the record's, that the outside write alone refuses |
+| `witnessWriteRefusesRestart` | the same for a restart's bump from `E = 1` |
+| `witnessDeliveriesSpent` | both deliveries of a committed reply spent with its sender's bump still in flight |
+| `witnessStopOutsideIssue` | two slots in `quit`: one stopped ahead of its issue beside one stopped behind its accepted reply, both of whose deliveries are spent |
+| `witnessStaleRefused` | the losing race: a stale-version bump refused with no mint |
+| `witnessLostCommit` | a lost bump, its reply undelivered, that commits behind a restart's read and mints nothing; the place of the sender's stop is left open, and the two three-run cases fix it |
+
+Eighteen mutations each change one line of the model's copy, and each
+case must end in the violation of its one invariant. The last column
+names the other invariants the mutant violates, each run once on the
+case's scheduler and recipe; every other invariant held on a completed
+search of that run. A directed row's run steps its recipe. Of the
+fourteen free-scheduler rows, the runs of the two late-reply rows,
+`stopped-slot-mints` and `crossing-under-the-record` were made at
+`BOUND` 22 and at 28, and those of the other ten at `BOUND` 22 alone.
+For those ten, a violation within 22 steps is a history at 28 too, and
+a "none" or an unnamed invariant is a completed search at 22, which
+states nothing for 28.
+
+| Case | Change | Violation | Also violated |
+|---|---|---|---|
+| `mint-mutant-mint-from-the-read-phase` | `mint` from the read phase, the model's form of the plant `MintWithoutBump` | `MintAfterBump` | `NoEpochReuse` |
+| `mint-mutant-lost-reply-adopts-the-record` | a slot whose reply is lost adopts the record's higher `E` at its stop, in a directed run of 14 actions: two slots read one `E`, the first commits and crosses, the second's refusal is never delivered, and it adopts and crosses under the same session | `NoEpochReuse` | `MintAfterBump`, `EndedMintsNothing` |
+| `mint-mutant-late-reply-acknowledges` | a slot stopped with its outcome unknown accepts its reply | `EndedMintsNothing` | `MintAfterBump` |
+| `mint-mutant-late-reply-acknowledges-outside-the-flight` | the same change | `MintAfterBump`: `acks` counts a reply accepted in flight | `EndedMintsNothing` |
+| `mint-mutant-stopped-slot-mints` | a slot stopped behind its accepted acknowledgment mints | `EndedMintsNothing` | none: the commit and the acknowledgment are present |
+| `mint-mutant-reply-to-another-slot-acknowledges` | a reply that reached another slot acknowledges its sender | `MintAfterBump`, the commit present | none |
+| `mint-mutant-second-copy-acknowledges` | the sender accepts a second copy behind a first that reached another slot | `MintAfterBump`: `acks` counts first deliveries | none |
+| `mint-mutant-refusal-acknowledges` | an accepted refusal acknowledges, in a directed run of 10 actions: two slots read one `E`, the store commits the first bump and refuses the second, and the second slot mints behind its accepted refusal | `MintAfterBump`: the acknowledgment is the slot's own and the commit of that value another slot's | none |
+| `mint-mutant-store-ignores-the-version` | the store commits every bump | `NoEpochReuse` | `InDomain` |
+| `mint-mutant-commit-keeps-the-binding` | a commit keeps the record's binding | `InDomain` | none |
+| `mint-mutant-commit-keeps-the-first-binding` | the first commit binds its slot and later commits keep it, which an oracle accepting any committed slot passes | `InDomain` | none |
+| `mint-mutant-commit-keeps-the-value` | a commit moves the version and keeps `E` and the binding | `InDomain` | `NoEpochReuse` |
+| `mint-mutant-write-skips-a-version` | the outside write moves the version by two | `InDomain` | none |
+| `mint-mutant-write-moves-the-binding` | the outside write binds slot 1, in a directed run of that one action from `E = 1` | `InDomain`: the binding at the initial `E`, an earlier holder | none |
+| `mint-mutant-write-moves-the-fresh-binding` | the same change, in a directed run of that one action from `E = 0` | `InDomain`: the binding at the initial `E`, no incarnation | none |
+| `mint-mutant-epoch-off-the-rule` | mints under `2n + 3` | `InDomain` | `MintAfterBump` |
+| `mint-mutant-crossing-ahead-of-the-mint` | the crossing from the acknowledged phase | `CrossBehindMint` | none |
+| `mint-mutant-crossing-under-the-record` | a minted slot crosses under the session of the record's last commit | `CrossBehindMint`: the slot minted another session | `NoEpochReuse` |
+
+### Trusted base
+
+The check holds for the model alone. It rests on: the store as a
+linearizable whole record with exact-version writes and truthful
+acknowledgments; the driver's truthful single-reach statement, abstracted
+as the ready flag; Quint 0.33.0, Apalache 0.62.1 with the TLC it bundles,
+JDK Temurin 21.0.12.1+1 and Node v24.22.3, from the archives
+`verification/quint/expected.json` pins; `check.py`, which gives each
+command 1,100 seconds; and `scripts/judge-quint.py`. The model holds no
+kernel lock, since the incarnations overlap. Conformance to the code, a
+replay against the sequences and a run on a real device are outside this
+check.

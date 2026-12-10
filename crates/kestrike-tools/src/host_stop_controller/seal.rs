@@ -57,12 +57,15 @@ struct Sealing {
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
-    /// `seal` returns 0 when it writes `injection/collected.json`. A link that finds an entry at
-    /// that name is the refusal that the seal is written once, and the entry keeps its bytes. Any
+    /// `seal` returns 0 when it writes `injection/collected.json`. A failed link that the mark's
+    /// write reports with `EEXIST` makes `seal` return `Err(written_once())`, and the entry at
+    /// that name keeps its bytes. Any
     /// other failed write returns 1: a failure before the link leaves no mark, and a sync that
     /// fails after the link leaves the mark removed with the removal synced, removed with the
     /// removal unsynced, or standing whole with its durability unknown, and `seal` prints the
-    /// SHA-256 of the bytes it linked. `seal` publishes the mark bytes the judge's loader admitted.
+    /// SHA-256 of the bytes it linked. A link whose outcome is unknown leaves a mark that may
+    /// stand, and `seal` prints the SHA-256 of that mark's bytes. `seal` publishes the mark bytes
+    /// the judge's loader admitted.
     ///
     /// After taking the lock, `seal` arms the signal record, ends a hold an earlier command left on
     /// it and reads it. It then checks that the name `injection/` gives the directory it locked,
@@ -273,10 +276,13 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 ..
             })) => return Err(written_once()),
             Err(failed) => {
+                let left = match &failed {
+                    Halt::Fault(Fault::MayStand(_)) => "that may stand",
+                    _ => "this seal linked",
+                };
                 if self.failed_write("collected.json", failed)? {
-                    let linked = format!(
-                        "{TOOL}the mark this seal linked: injection/collected.json sha256 {digest}"
-                    );
+                    let linked =
+                        format!("{TOOL}the mark {left}: injection/collected.json sha256 {digest}");
                     self.cx.say(Stream::Out, &Text::from(linked));
                 }
                 return Ok(1);

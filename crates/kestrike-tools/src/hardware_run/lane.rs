@@ -111,20 +111,25 @@ impl Role {
     }
 }
 
-/// One case of a role: its `id` and its deadline in seconds from the start.
+/// The checked manifest fields used to supervise and close one case.
 #[derive(Clone, Debug)]
 pub struct Case {
     pub(super) id: Text,
     pub(super) deadline: f64,
+    pub(super) grace: f64,
+    pub(super) grace_shown: String,
+    pub(super) closes_on_sigterm: bool,
+    pub(super) restoration: Value,
 }
 
 impl Case {
-    /// `new` reads `id` and `deadline` from the case's manifest object.
+    /// The caller supplies a checked manifest case within the JSON reader's nesting limit.
+    /// The restoration value travels unchanged in the containment request.
     ///
     /// # Errors
     ///
-    /// `new` returns a [`REJECTED`] refusal unless `id` is text and `deadline` is a finite number
-    /// above 0.
+    /// A missing field, a non-text ID, a non-boolean close declaration, or a deadline or grace
+    /// outside the positive finite seconds gives a [`REJECTED`] refusal.
     pub fn new(case: &Object) -> Result<Self, Error> {
         let Some(Value::String(id)) = case.get("id") else {
             return Err(Error::refused(Text::from("a case's id is no text")));
@@ -136,9 +141,30 @@ impl Case {
             .ok_or_else(|| {
                 Error::refused(text!(id, "'s deadline is no count of seconds above 0"))
             })?;
+        let grace = case
+            .get("grace")
+            .and_then(seconds_of)
+            .filter(|grace| *grace > 0.0)
+            .ok_or_else(|| Error::refused(text!(id, "'s grace is no count of seconds above 0")))?;
+        let Some(Value::Bool(closes_on_sigterm)) = case.get("closes_on_sigterm") else {
+            return Err(Error::refused(text!(
+                id,
+                "'s closes_on_sigterm is no boolean"
+            )));
+        };
+        let restoration = case
+            .get("restoration")
+            .ok_or_else(|| Error::refused(text!(id, " has no restoration")))?;
         Ok(Self {
             id: id.clone(),
             deadline,
+            grace,
+            grace_shown: case
+                .get("grace")
+                .map(crate::python::repr)
+                .unwrap_or_default(),
+            closes_on_sigterm: *closes_on_sigterm,
+            restoration: restoration.clone(),
         })
     }
 }
@@ -156,7 +182,7 @@ pub enum Error {
     /// An observer error that `Lane::supervise` leaves to the ending step, or one of `wait_after`'s
     /// reads and append.
     Observer(ObserverError),
-    /// A custody marker's census, the group's admission as a leader or its hold failed.
+    /// A custody census, leader check, group signal or stop proof failed.
     Custody(StopError),
     /// A read of the process table failed.
     Processes(CustodyError),
@@ -229,6 +255,9 @@ pub struct Lane<'a, C: Clocks> {
     pub(super) guarded: Option<u32>,
     pub(super) claim: Vec<u8>,
     pub(super) id: u64,
+    pub(super) relayed: Vec<(PathBuf, u64)>,
+    pub(super) gate: std::sync::Arc<super::controller::Gate>,
+    pub(super) marks: super::controller::Marks,
 }
 
 impl<C: Clocks> Drop for Lane<'_, C> {
@@ -314,6 +343,13 @@ impl<'a, C: Clocks> Lane<'a, C> {
             }
             claimed.push(claim.clone());
         }
+        let marks = super::controller::Marks {
+            directory: directory.clone(),
+            boot: host.boot.to_owned(),
+            episode: Text::from_os(&role.episode),
+            profile: role.profile.clone(),
+            role: role.name.clone(),
+        };
         let custody = Custody::new(
             &directory,
             table,
@@ -344,6 +380,9 @@ impl<'a, C: Clocks> Lane<'a, C> {
             guarded: None,
             claim,
             id: LANES.fetch_add(1, Ordering::Relaxed),
+            relayed: Vec::new(),
+            gate: std::sync::Arc::default(),
+            marks,
         })
     }
 
@@ -552,7 +591,7 @@ fn resolved(custody: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn seconds_of(value: &Value) -> Option<f64> {
+pub(super) fn seconds_of(value: &Value) -> Option<f64> {
     let seconds = match value {
         Value::Integer(integer) => integer.to_string().parse().ok()?,
         Value::Float(float) => *float,

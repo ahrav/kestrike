@@ -2,7 +2,8 @@
 //! references, [`unquote`] decodes percent escapes, and [`decoded`] applies both in that order and
 //! then drops each backslash, each control character but the line feed and each format character.
 //! Where `blanks` is set, [`decoded`] writes a space for each tab and form feed that stands between
-//! the two steps.
+//! the two steps. [`referenced`] reads one character reference of a link's destination as the page
+//! reads it there.
 //! The tables of named references, replaced numbers, dropped code points and format characters are
 //! recorded data of Python 3.9.25 with Unicode 13.0.0, and the first use parses them once. A decimal
 //! character reference of more than 4,300 digits, leading zeros counted, is a fault.
@@ -197,6 +198,47 @@ fn named(after: &str, decoded: &mut String) -> Option<usize> {
     decoded.push_str(replacement);
     decoded.push_str(&after[prefix..end]);
     Some(end)
+}
+
+/// The most digits of a numeric character reference that the page's renderer decodes, in either
+/// radix. The GitHub Flavored Markdown specification, section 6.2, states seven decimal and six
+/// hexadecimal digits; the renderer `cmark-gfm` reads eight of either.
+const PAGE_DIGITS: usize = 8;
+
+/// Eight hexadecimal digits are the most that a `u32` holds, which [`referenced`] relies on.
+const _: () = assert!(PAGE_DIGITS <= 8);
+
+/// `referenced` reads `reference` as the page's renderer reads a character reference in a link's
+/// destination, and returns its text, or `None` where the renderer keeps the reference as written.
+/// A reference is `&`, a body and `;`. A body that the named references' table holds with its `;`
+/// decodes to the table's text. A body of `#` and one to eight ASCII digits, or of `#x` or `#X` and
+/// one to eight ASCII hexadecimal digits of either case, decodes to the character of that number,
+/// and to U+FFFD for the number 0, a surrogate and a number above U+10FFFF. `referenced` decodes
+/// `&#150;` to U+0096 and `&#1;` to U+0001, where [`unescape`] decodes the first to U+2013 and the
+/// second to nothing. `referenced` returns `None` if the table lacks a named reference's body with
+/// its `;`, if the count of digits falls outside one to eight, or if a character after the numeric
+/// prefix (`#`, `#x` or `#X`) falls outside the digits of its radix.
+pub(super) fn referenced(reference: &str) -> Option<String> {
+    let body = reference.strip_prefix('&')?.strip_suffix(';')?;
+    let Some(number) = body.strip_prefix('#') else {
+        return TABLES.named.get(&reference[1..]).cloned();
+    };
+    let (digits, radix) = match number.strip_prefix(['x', 'X']) {
+        Some(digits) => (digits, 16),
+        None => (number, 10),
+    };
+    if !(1..=PAGE_DIGITS).contains(&digits.len())
+        || !digits.bytes().all(|byte| char::from(byte).is_digit(radix))
+    {
+        return None;
+    }
+    let code =
+        u32::from_str_radix(digits, radix).expect("eight digits of either radix fit 32 bits");
+    let read = match char::from_u32(code) {
+        Some(read) if code != 0 => read,
+        _ => '\u{FFFD}',
+    };
+    Some(read.to_string())
 }
 
 /// `unquote` decodes the percent escapes in each longest run of ASCII characters of `text`: `%` and two

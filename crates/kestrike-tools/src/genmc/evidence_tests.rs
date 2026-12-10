@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 
-use super::{Roots, check_command, check_config, relative_to};
+use super::{Roots, Site, check_command, check_config, relative_to};
 use crate::genmc::case::tests::{declaration, packaged, root};
 use crate::genmc::refusal::Error;
 use crate::json::{Object, Text, Value, parse};
@@ -148,6 +148,7 @@ fn commanded(evidence: &Path, command: &Command) -> Result<Roots, String> {
         &command.argv,
         &command.env,
         evidence,
+        Site::Lane,
     )
     .map_err(|error| match error {
         Error::Refusal(refusal) => refusal
@@ -401,6 +402,7 @@ fn a_refused_command_names_the_manifest_in_its_normal_form() {
         &["x".to_owned()],
         &Object::new(),
         evidence,
+        Site::Lane,
     );
     let Err(Error::Refusal(refusal)) = result else {
         panic!("a refusal, not {result:?}");
@@ -419,7 +421,7 @@ fn a_refused_command_names_the_manifest_in_its_normal_form() {
 }
 
 #[test]
-fn a_graph_path_that_loops_is_a_runtime_error() {
+fn a_graph_path_that_loops_is_a_loop_error() {
     let scratch = Scratch::new("check-command-loop");
     let evidence = &scratch.0;
     let graph = evidence.join("genmc-join-production.dot");
@@ -437,8 +439,9 @@ fn a_graph_path_that_loops_is_a_runtime_error() {
         &good.argv,
         &good.env,
         evidence,
+        Site::Lane,
     );
-    assert!(matches!(result, Err(Error::Runtime(_))), "{result:?}");
+    assert!(matches!(result, Err(Error::Loop(_))), "{result:?}");
     let outside = check_command(
         &root(),
         "join-production",
@@ -447,8 +450,9 @@ fn a_graph_path_that_loops_is_a_runtime_error() {
         &good.argv,
         &good.env,
         evidence,
+        Site::Lane,
     );
-    assert!(matches!(outside, Err(Error::Runtime(_))), "{outside:?}");
+    assert!(matches!(outside, Err(Error::Loop(_))), "{outside:?}");
 }
 
 /// The admitted `target` table admits no other shaping entry beside it, and the same value under
@@ -508,6 +512,7 @@ fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
             argv,
             &good.env,
             evidence,
+            Site::Lane,
         )
     };
     let roots = |result: Result<Roots, Error>| match result {
@@ -554,7 +559,7 @@ fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
     std::os::unix::fs::symlink(&looped, &looped).expect("the link is made");
     assert!(matches!(
         check(&looped, &packaged("/kernels/pkg"), &good.argv),
-        Err(Error::Runtime(_))
+        Err(Error::Loop(_))
     ));
     let manifest = evidence.join("run-join-production/Cargo.toml");
     let mut itself = good.argv.clone();
@@ -729,6 +734,7 @@ fn a_command_compares_the_values_it_was_given() {
             &command.argv,
             &command.env,
             evidence,
+            Site::Lane,
         )
     };
     for at in [3, 4] {
@@ -790,6 +796,7 @@ fn a_nul_in_a_recorded_path_counts_where_the_resolution_looks_its_name_up() {
             &command.argv,
             &command.env,
             evidence,
+            Site::Lane,
         ) {
             Ok(_) => None,
             Err(Error::Value(reason)) => Some(reason),

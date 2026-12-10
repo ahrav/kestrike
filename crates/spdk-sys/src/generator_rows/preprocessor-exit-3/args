@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT_SUM)$
+sh
+-c
+cat >/dev/null; i=0; while [ $i -lt 300 ]; do printf "\303\251 line %s\n" $i >&2; i=$((i+1)); done; exit 3

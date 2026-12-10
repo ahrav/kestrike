@@ -22,7 +22,6 @@ pub fn any(_: &Text) -> Result<(), String> {
 ///
 /// For a text that `int` refuses, `integer` returns `invalid int value: ` and the text as
 /// [`Text::repr`] writes it, which keeps a code point that Unicode 13.0 leaves unassigned as it is.
-#[cfg(target_os = "linux")]
 pub(crate) fn integer(text: &Text) -> Result<crate::json::Integer, String> {
     let digits = text.to_str().map_or_else(
         || text.clone(),
@@ -32,7 +31,6 @@ pub(crate) fn integer(text: &Text) -> Result<crate::json::Integer, String> {
         .map_err(|_| format!("invalid int value: {}", text.repr()))
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn integer_check(text: &Text) -> Result<(), String> {
     integer(text).map(drop)
 }
@@ -79,11 +77,44 @@ pub enum Kind {
     /// takes the first leftover argument that reads as a value, and one `--` directly before or behind
     /// that argument leaves the leftovers.
     Positional,
+    /// Each occurrence takes one value from `choices`. At a value outside them the parser reports
+    /// `invalid choice: <repr> (choose from <repr>, ...)`. `required` and a repeated occurrence behave as
+    /// under [`Kind::Value`].
+    Choice {
+        required: bool,
+        choices: &'static [&'static str],
+    },
 }
 
 impl Opt {
     fn name(&self) -> String {
         self.names.join("/")
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Judge {
+    Check(Check),
+    Choices(&'static [&'static str]),
+}
+
+impl Judge {
+    fn judge(self, text: &Text) -> Result<(), String> {
+        match self {
+            Self::Check(check) => check(text),
+            Self::Choices(choices) if choices.iter().any(|choice| *text == *choice) => Ok(()),
+            Self::Choices(choices) => {
+                let shown: Vec<String> = choices
+                    .iter()
+                    .map(|choice| Text::from(*choice).repr())
+                    .collect();
+                Err(format!(
+                    "invalid choice: {} (choose from {})",
+                    text.repr(),
+                    shown.join(", ")
+                ))
+            }
+        }
     }
 }
 
@@ -389,7 +420,8 @@ impl<'t> Reader<'t> {
                     }
                     continue;
                 }
-                Kind::Value { check, .. } | Kind::Repeated { check } => check,
+                Kind::Value { check, .. } | Kind::Repeated { check } => Judge::Check(check),
+                Kind::Choice { choices, .. } => Judge::Choices(choices),
                 Kind::Positional => unreachable!("a positional row selects by no option name"),
             };
             let value = match (found.explicit, kinds.get(at + 1)) {
@@ -405,7 +437,7 @@ impl<'t> Reader<'t> {
             };
             at += 1;
             let value = OsStr::from_bytes(value);
-            if let Err(message) = check(&Text::from_os(value)) {
+            if let Err(message) = check.judge(&Text::from_os(value)) {
                 return self.refuse(format!("argument {}: {message}", option.name()));
             }
             let kept = &mut values[found.option];
@@ -436,6 +468,7 @@ impl<'t> Reader<'t> {
                     option.kind,
                     Kind::Value { required: true, .. }
                         | Kind::Many { required: true, .. }
+                        | Kind::Choice { required: true, .. }
                         | Kind::Positional
                 ) && value.is_empty()
             })
@@ -564,6 +597,7 @@ pub struct Word<'a> {
 /// [`Commands::parse`] reads a command word and the options after it, as `argparse` reads a parser with
 /// required subparsers named `command`.
 pub struct Commands<'a> {
+    destination: &'a str,
     top: Reader<'a>,
     words: &'a [Word<'a>],
 }
@@ -579,7 +613,19 @@ impl<'a> Commands<'a> {
     /// takes them; its one option is `-h`/`--help`, which a unique prefix selects. `words` holds each
     /// command word with the reader of its options.
     pub fn new(tool: &'a str, usage: &'a str, help: &'a str, words: &'a [Word<'a>]) -> Self {
+        Self::with_destination(tool, usage, help, words, "command")
+    }
+
+    /// `destination` names the required command word in diagnostics.
+    pub fn with_destination(
+        tool: &'a str,
+        usage: &'a str,
+        help: &'a str,
+        words: &'a [Word<'a>],
+        destination: &'a str,
+    ) -> Self {
         Self {
+            destination,
             top: Reader::new(tool, usage, help, Prefixes::Select, &TOP),
             words,
         }
@@ -620,9 +666,10 @@ impl<'a> Commands<'a> {
         }
         let trailing = args.get(at).is_some_and(|arg| arg == "--") && at + 1 == args.len();
         let Some(given) = args.get(at).filter(|_| !trailing) else {
-            return self
-                .top
-                .refuse("the following arguments are required: command".to_owned());
+            return self.top.refuse(format!(
+                "the following arguments are required: {}",
+                self.destination
+            ));
         };
         let Some(index) = self
             .words
@@ -635,7 +682,8 @@ impl<'a> Commands<'a> {
                 .map(|word| Text::from(word.word).repr())
                 .collect();
             return self.top.refuse(format!(
-                "argument command: invalid choice: {} (choose from {})",
+                "argument {}: invalid choice: {} (choose from {})",
+                self.destination,
                 Text::from_os(given).repr(),
                 choices.join(", ")
             ));
