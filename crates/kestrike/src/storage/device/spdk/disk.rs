@@ -236,7 +236,7 @@ pub(crate) const SCRIPTED_QPAIR: usize = 0x3000;
 
 #[cfg(test)]
 thread_local! {
-    /// `FREED` counts the staging and log-page request allocations that driver drops freed on this thread.
+    /// `FREED` counts the cleanup branches that driver drops ran on this thread: one for the staging slots and one for the log-page request.
     pub(super) static FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
