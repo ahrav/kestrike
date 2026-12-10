@@ -33,11 +33,11 @@ request's branch and a new archive built from it.
     makes neither. Both wait, in the owner's place, for the campaign that works the
     pull request's ticket: it marks the pull request ready and lands it as
     `docs/DECISIONS.md` states under "Landing", and a pull request that changes a
-    path under `frozen_paths` is marked ready and merged by the route of the item on
-    an edit under `frozen_paths` below. Set at: #297, "Landing and Review Policy" (a
-    pull request opens as a draft); `docs/DECISIONS.md`, "Landing", for how a pull
-    request lands, and, under "Guidance", the entry of 2026-12-10, for the owner's
-    words that give every merge to the campaign;
+    path under `frozen_paths` takes, beside that, the route of the item on an edit
+    under `frozen_paths` below. Set at: #297, "Landing and Review Policy" (a pull
+    request opens as a draft); `docs/DECISIONS.md`, "Landing", for how a pull request
+    lands, and, under "Guidance", the entry of 2026-12-10, for the owner's words that
+    give every merge to the campaign;
   - a change to an existing issue: the loop adds, edits and deletes no issue comment,
     and an edit or a close of an issue waits for the owner's approval of the exact
     change. Set at: #297, "Landing and Review Policy", which binds
