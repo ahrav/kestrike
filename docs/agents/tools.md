@@ -727,7 +727,11 @@ with `the evidence directory is unreadable: OSError`, where the script lists it.
 records which of the descriptors 0, 1 and 2 the process started without during `.init_array`
 processing on Linux alone (`record` of `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`);
 on another target each standard descriptor reads as open, and a tool writes to the null device the
-Rust runtime opened where the script's interpreter holds `None`. `chaos-validate-contract` starts on
+Rust runtime opened where the script's interpreter holds `None`. That recorder is the binary's one
+initializer, and the chaos tools read it through `closed_at_start` of the same file; the case
+`cargo test -p kestrike-tools --test tools -- start_recorder::` reads the package's sources and fails on a
+second `link_section`, on a second `fn closed_at_start` and on a call of `fcntl` with `F_GETFD` in the
+recorder's file that passes other than three operands. `chaos-validate-contract` starts on
 every target, and off Linux it also keeps UTF-8 for names, arguments and output whatever the locale,
 where on Linux it takes the codec of the locale's codeset
 (`chaos_contract::locale::of_environment`). A judge's results under an address space limit rest on
