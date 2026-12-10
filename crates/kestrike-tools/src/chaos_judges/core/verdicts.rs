@@ -1,18 +1,19 @@
 //! A verdict rests on records that agree, a sweep that exited 0 with no verdict flag in its totals and
 //! no missed run, and a run that meets its scenario row: each profile's witness minimum, a replay,
 //! suspects of class violation alone, the row's reach minimums and a caught control where the root
-//! holds controls.
+//! holds controls. A refused reservation for a check or its detail returns a `MemoryError` verdict.
 
 use crate::json::{self, Object, Text, Value};
-use crate::text::text;
+use crate::text::{try_format, try_join_str, try_text};
 
 use super::evidence::Evidence;
+use super::forms::{identity_class_is, try_identity};
 use super::listing::kinds;
 use super::record::recorded_exit;
 use super::recorded::recorded;
-use super::rows::{distinct, minimum, minimum_under, scenario_profiles};
-use super::values::{count, cut, fault, held, member, named, object, quoted, string};
-use super::{INVALID, Verdict, identity};
+use super::rows::{minimum, minimum_under, scenario_profiles, try_distinct};
+use super::values::{count, fault, held, member, object, string, try_cut, try_named, try_quoted};
+use super::{INVALID, Verdict};
 
 /// The totals keys that [`trusted`] refuses whenever one is present. A sweep exits 1 for each of them
 /// and for `no_window`, which the ordering family checks itself.
@@ -30,7 +31,7 @@ fn entries(status: &Object) -> Result<&Object, Verdict> {
 fn ended(entry: &Value) -> Result<Option<&Text>, Verdict> {
     let keys = object(member(entry, "suspect_keys"))
         .ok_or_else(|| fault("a status entry lost its suspect_keys"))?;
-    let other = |key: &&Text| identity(key).0 != "violation";
+    let other = |key: &&Text| !identity_class_is(key, "violation");
     Ok(keys.iter().map(|(key, _)| key).filter(other).min())
 }
 
@@ -52,72 +53,67 @@ pub fn trusted(scenario: &Object, evidence: &mut Evidence) -> Result<Object, Ver
     let mut flags = Object::new();
     for flag in SWEEP_FLAGS {
         if let Some(value) = status.get(flag) {
-            flags.insert(flag, value.clone());
+            flags.try_insert(try_text!(flag)?, value.try_clone()?)?;
         }
     }
     if !flags.is_empty() {
-        let carried: String = json::line_sorted(&Value::Object(flags))
-            .chars()
-            .take(300)
-            .collect();
-        return Err(invalid(text!("the totals carry ", carried)));
+        let mut carried = json::try_line_sorted(&Value::Object(flags))?;
+        if let Some((end, _)) = carried.char_indices().nth(300) {
+            carried.truncate(end);
+        }
+        return Err(invalid(try_text!("the totals carry ", carried)?));
     }
     if code != 0 {
         let rule = " and its totals carry none of ";
-        let detail = text!(
+        let detail = try_text!(
             "campaign sweep exited ",
             i32::from(code),
             rule,
-            SWEEP_FLAGS.join(", ")
-        );
+            try_join_str(", ", SWEEP_FLAGS)?
+        )?;
         return Err(invalid(detail));
     }
     let entries = entries(&status)?;
     if !evidence.live() {
-        let defect = evidence.defect();
+        let defect = evidence.try_defect()?;
         let swept = evidence
-            .profiles()
+            .try_profiles()?
             .iter()
             .any(|profile| defect == profile.as_str());
         let Some(entry) = entries.get_text(&defect).filter(|_| swept) else {
             let rule = " is the run's label and no swept profile";
-            return Err(invalid(text!("the control ", defect, rule)));
+            return Err(invalid(try_text!("the control ", defect, rule)?));
         };
         let runs = count(entry, "runs", &defect)?;
         let replays = count(entry, "replays", &defect)?;
         let missed = count(entry, "missed", &defect)?;
         if runs == 0 || replays == 0 || missed != 0 {
-            let detail = format!(
+            let detail = try_format(format_args!(
                 "the control {defect} has {runs} runs, {replays} replays and {missed} missed; a valid \
                  control run has runs, a replay and no miss"
-            );
+            ))?;
             return Err(invalid(detail));
         }
         if let Some(first) = ended(entry)? {
-            let class = quoted(&cut(&identity(first).0, 120));
+            let class = try_quoted(&try_cut(&try_identity(first)?.0, 120)?)?;
             let rule = ": a run or replay of it ended other than by its own exit, so it is no replay \
                         of the control";
-            let detail = text!(
+            let detail = try_text!(
                 "the control ",
                 defect,
                 " has a suspect of class ",
                 class,
                 rule
-            );
+            )?;
             return Err(invalid(detail));
         }
     }
     for (profile, entry) in entries.iter() {
-        let missed = count(entry, "missed", &text!("profile ", profile))?;
+        let missed = count(entry, "missed", &try_text!("profile ", profile)?)?;
         if missed > 0 {
             let rule = " missed runs: a control's plant met no check, or a history that declares its \
                         failure passed";
-            return Err(invalid(text!(
-                profile,
-                " counts ",
-                missed.to_string(),
-                rule
-            )));
+            return Err(invalid(try_text!(profile, " counts ", missed, rule)?));
         }
     }
     Ok(status)
@@ -135,12 +131,14 @@ pub fn witnessed(
     evidence: &Evidence,
     status: &Object,
 ) -> Result<Vec<Text>, Verdict> {
-    let (entries, swept) = (entries(status)?, evidence.profiles());
+    let (entries, swept) = (entries(status)?, evidence.try_profiles()?);
+    let profiles = try_distinct(&scenario_profiles(scenario)?)?;
     let mut parts = Vec::new();
-    for profile in distinct(&scenario_profiles(scenario)?) {
+    parts.try_reserve_exact(profiles.len())?;
+    for profile in profiles {
         let Some(entry) = entries.get(&profile).filter(|_| swept.contains(&profile)) else {
             let head = "the status holds no entry for the scenario's profile ";
-            return Err(invalid(text!(head, profile)));
+            return Err(invalid(try_text!(head, profile)?));
         };
         let kinds = kinds(evidence, status, &profile)?;
         let (field, key) = match (kinds.failing, kinds.cluster) {
@@ -148,25 +146,27 @@ pub fn witnessed(
             (false, true) => ("covered", "min_covered_per_profile"),
             (false, false) => ("pass", "min_passes_per_profile"),
         };
-        let what = text!("profile ", profile);
+        let what = try_text!("profile ", profile)?;
         let need = minimum(scenario, "load_delivery", key)?;
         let got = count(entry, field, &what)?;
         if got < need {
-            let detail = format!(
+            let detail = try_format(format_args!(
                 "minimum unmet: {profile} has {got} runs under {field}, and the row requires {need}"
-            );
+            ))?;
             return Err(invalid(detail));
         }
         let replays = count(entry, "replays", &what)?;
         if replays == 0 {
             let rule = " has no replay, so no run of it was shown to replay in a fresh process";
-            return Err(invalid(text!(profile, rule)));
+            return Err(invalid(try_text!(profile, rule)?));
         }
         if let Some(first) = ended(entry)? {
             let head = " has a suspect of another class than violation: ";
-            return Err(invalid(text!(profile, head, cut(first, 200))));
+            return Err(invalid(try_text!(profile, head, try_cut(first, 200)?)?));
         }
-        let part = format!("{profile} {got} {field} of {need} required, {replays} replays");
+        let part = try_format(format_args!(
+            "{profile} {got} {field} of {need} required, {replays} replays"
+        ))?;
         parts.push(Text::from(part));
     }
     Ok(parts)
@@ -185,38 +185,44 @@ pub fn reached(
     evidence: &Evidence,
     status: &Object,
 ) -> Result<Vec<Text>, Verdict> {
-    let id = named(held(scenario, "id"));
+    let id = try_named(held(scenario, "id"))?;
     let empty = Value::Object(Object::new());
     let reach = object(scenario.get("reach").unwrap_or(&empty));
     let kind = string(member(held(scenario, "fault"), "kind"));
     let (Some(reach), Some(kind)) = (reach, kind) else {
-        return Err(invalid(text!(
+        return Err(invalid(try_text!(
             id,
             ": reach is no object or fault names no kind"
-        )));
+        )?));
     };
-    let mut events: Vec<&Text> = reach.iter().map(|(key, _)| key).collect();
-    events.retain(|key| **key != "text");
-    events.sort();
+    let mut events = Vec::new();
+    events.try_reserve_exact(reach.len())?;
+    for (event, _) in reach.iter() {
+        if *event != "text" {
+            events.push(event);
+        }
+    }
+    events.sort_unstable();
     let faults = events.iter().any(|event| **event == "faults");
     if *kind != "none" && (events.is_empty() || (*kind == "link-faults" && !faults)) {
         let rule = " names no reach event the core judge counts, so no run of it shows the fault \
                     delivered";
-        return Err(invalid(text!(id, ": the row's fault ", kind, rule)));
+        return Err(invalid(try_text!(id, ": the row's fault ", kind, rule)?));
     }
     if events.is_empty() {
         return Ok(Vec::new());
     }
     let mut clusters = Vec::new();
-    for profile in distinct(&scenario_profiles(scenario)?) {
+    for profile in try_distinct(&scenario_profiles(scenario)?)? {
         if kinds(evidence, status, &profile)?.cluster {
+            clusters.try_reserve(1)?;
             clusters.push(profile);
         }
     }
     if clusters.is_empty() {
         let detail = "the row's reach names coverage events and no profile of the scenario is a \
                       cluster profile";
-        return Err(invalid(detail));
+        return Err(invalid(try_text!(detail)?));
     }
     let entries = entries(status)?;
     for event in &events {
@@ -227,27 +233,30 @@ pub fn reached(
                 .ok_or_else(|| fault("the status lost a profile"))?;
             let events_of = object(member(entry, "reached"));
             let counts = events_of.and_then(|events_of| events_of.get_text(event));
-            let what = text!(profile, "'s reached.", event);
+            let what = try_text!(profile, "'s reached.", event)?;
             let got = count(counts.unwrap_or(&Value::Null), "runs", &what)?;
             if got < need {
-                let detail = text!(
+                let detail = try_text!(
                     "reach unmet: ",
-                    got.to_string(),
+                    got,
                     " covered passes of ",
                     profile,
                     " reached ",
                     event,
                     ", and the row requires ",
-                    need.to_string()
-                );
+                    need
+                )?;
                 return Err(invalid(detail));
             }
         }
     }
-    Ok(vec![text!(
+    let mut clause = Vec::new();
+    clause.try_reserve_exact(1)?;
+    clause.push(try_text!(
         "reached ",
-        Text::join(", ", events.iter().copied())
-    )])
+        Text::try_join(", ", events.iter().copied())?
+    )?);
+    Ok(clause)
 }
 
 /// `held_run` gives the detail of a valid run from the status [`trusted`] returned for it: the clauses of
@@ -262,10 +271,14 @@ pub fn reached(
 /// or without a caught run.
 pub fn held_run(scenario: &Object, evidence: &Evidence, status: &Object) -> Result<Text, Verdict> {
     let mut parts = witnessed(scenario, evidence, status)?;
-    parts.extend(reached(scenario, evidence, status)?);
+    let reach = reached(scenario, evidence, status)?;
+    parts.try_reserve(reach.len())?;
+    for clause in reach {
+        parts.push(clause);
+    }
     let (totals, what) = (
         held(status, "controls"),
-        Text::from("the status's controls"),
+        try_text!("the status's controls")?,
     );
     let controls = count(totals, "runs", &what)?;
     let entries = entries(status)?;
@@ -275,29 +288,30 @@ pub fn held_run(scenario: &Object, evidence: &Evidence, status: &Object) -> Resu
         if controls == 0 {
             let detail =
                 "the root holds controls of the scenario's profiles and controls.runs is 0";
-            return Err(invalid(detail));
+            return Err(invalid(try_text!(detail)?));
         }
         if caught == 0 {
-            let detail = format!(
+            let detail = try_format(format_args!(
                 "the root's {controls} control runs caught none, so no check of this build was shown to \
                  fail on a planted defect"
-            );
+            ))?;
             return Err(invalid(detail));
         }
-        parts.push(Text::from(format!(
+        parts.try_reserve(1)?;
+        parts.push(Text::from(try_format(format_args!(
             "{controls} control runs, {caught} caught"
-        )));
+        ))?));
     }
     if !evidence.live() {
-        let defect = evidence.defect();
+        let defect = evidence.try_defect()?;
         let entry = entries
             .get_text(&defect)
             .ok_or_else(|| fault("the status lost the control"))?;
         let (runs, replays) = (
-            named(member(entry, "runs")),
-            named(member(entry, "replays")),
+            try_named(member(entry, "runs"))?,
+            try_named(member(entry, "replays"))?,
         );
-        let clause = text!(
+        let clause = try_text!(
             "control ",
             defect,
             " ",
@@ -305,10 +319,11 @@ pub fn held_run(scenario: &Object, evidence: &Evidence, status: &Object) -> Resu
             " runs, ",
             replays,
             " replays, none missed"
-        );
+        )?;
+        parts.try_reserve(1)?;
         parts.push(clause);
     }
-    Ok(text!("valid: ", Text::join("; ", &parts)))
+    Ok(try_text!("valid: ", Text::try_join("; ", &parts)?)?)
 }
 
 /// `validity` checks the run record of `evidence` against `scenario` ([`Evidence::check`]) ahead of
