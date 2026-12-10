@@ -463,14 +463,15 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     assert_eq!(fx.ran(), ["test_judges.py"]);
     assert!(run.reconciled(&head), "{}", run.stderr);
     let [tree, away] = gone("verification");
-    let refused = sentence(fx.command("git"), &listing(&head, REGISTRY));
+    let registry = listed(&head, &[REGISTRY, "verification", "verification/models"]).join(" ");
+    let refused = sentence(fx.command("git"), &registry);
     fx.clear();
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(
         (run.code, run.stderr),
         (Some(2), format!("pre-push: {refused}\n"))
     );
-    assert_eq!(fx.lines(".git").last(), Some(&listing(&head, REGISTRY)));
+    assert_eq!(fx.lines(".git").last(), Some(&registry));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     fs::rename(&away, &tree).expect("the tree is put back");
     fx.clear();
