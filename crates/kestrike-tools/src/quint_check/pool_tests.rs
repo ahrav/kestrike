@@ -1,3 +1,5 @@
+//! `pool_recorded.json` records the expected cases, texts and commands from the pool family's Python module.
+
 use super::super::extent::tests::{cases_follow, refusals_follow, witnesses_follow};
 
 const DOCUMENT: &str = include_str!("pool_recorded.json");
