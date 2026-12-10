@@ -563,7 +563,7 @@ const SOAK_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal.
-const REPLACEMENTS: [(&str, &str, &str); 42] = [
+const REPLACEMENTS: [(&str, &str, &str); 43] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -805,6 +805,50 @@ const REPLACEMENTS: [(&str, &str, &str); 42] = [
         ADAPTER,
         "/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.\n",
         "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "\n",
+            "/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds the stated serial beside the cache's name.\n",
+            "fn exercised(mappings: &Mappings) -> Result<String, String> {\n",
+            "    if !boot_id(&mappings.boot) {\n",
+            "        return Err(\"the mappings record: a stored boot ID that is empty or malformed\".to_owned());\n",
+            "    }\n",
+            "    let nvme = volume_alone(mappings)?;\n",
+            "    let named = match nvme.kind {\n",
+            "        DeviceKind::Ebs | DeviceKind::Hdd => serial_of(&nvme.volume),\n",
+            "        DeviceKind::Nvme => Some(nvme.serial.clone()),\n",
+            "    };\n",
+            "    match named {\n",
+            "        Some(serial) if serial == nvme.serial => Ok(serial),\n",
+            "        _ => Err(\"the mappings file records a serial of another volume ID\".to_owned()),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. It returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a format 4 record that `exercised` admits or a valid format 3 record. It returns `Err` for every other record.\n",
+            "pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {\n",
+            "    let path = bind::mappings_path(state);\n",
+            "    match Mappings::read_regular(&path) {\n",
+            "        Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),\n",
+            "        Err(MappingsError::Version) => {\n",
+            "            let bytes = Mappings::read_bytes(&path, FORMAT_3_BYTES, |_| true)\n",
+            "                .map_err(|error| format!(\"the mappings record: {:?}\", error.kind()))?;\n",
+            "            let text = String::from_utf8(bytes).map_err(|_| \"the mappings record: UTF-8\")?;\n",
+            "            format_3_serial(&text).map(Some)\n",
+            "        }\n",
+            "        Err(error) => Err(format!(\"the mappings record: {error:?}\")),\n",
+            "        Ok(mappings) => exercised(&mappings).map(Some),\n",
+            "    }\n",
+            "}\n",
+        ),
+        concat!(
+            "\n",
+            "/// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. The start form's record holds no kind, so the read is `recorded_serial`.\n",
+            "pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {\n",
+            "    recorded_serial(state)\n",
+            "}\n",
+        ),
     ),
     (
         ADAPTER,

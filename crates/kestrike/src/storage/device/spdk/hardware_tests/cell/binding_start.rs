@@ -200,10 +200,8 @@ macro_rules! refusal_cases {
 }
 pub(crate) use refusal_cases;
 
-fn standing(
-    mappings: &Mappings,
-    check: Result<(), MappingsError>,
-) -> Result<(Recorded, bool), String> {
+/// `volume_alone` returns the volume entry of a record that holds one, holds no ENI entry, and was bound from the kernel driver `nvme`.
+fn volume_alone(mappings: &Mappings) -> Result<&NvmeBinding, String> {
     if mappings.eni.is_some() {
         return Err("the mappings file records an ENI".to_owned());
     }
@@ -211,6 +209,14 @@ fn standing(
     if nvme.original_driver != KERNEL_DRIVER {
         return Err("the mappings file records another original driver than nvme".to_owned());
     }
+    Ok(nvme)
+}
+
+fn standing(
+    mappings: &Mappings,
+    check: Result<(), MappingsError>,
+) -> Result<(Recorded, bool), String> {
+    let nvme = volume_alone(mappings)?;
     let serial = serial_of(&nvme.volume).ok_or("the mappings file records no volume ID")?;
     let recorded = Recorded {
         nvme: nvme.clone(),
@@ -468,6 +474,11 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
             standing(&mappings, Ok(())).map(|(recorded, _)| Some(recorded.serial().to_owned()))
         }
     }
+}
+
+/// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. The start form's record holds no kind, so the read is `recorded_serial`.
+pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
+    recorded_serial(state)
 }
 
 pub(crate) fn read_bytes(

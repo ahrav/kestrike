@@ -96,6 +96,12 @@ calls at the driver's teardown, which returns whether the controller detached: i
 takes the driver by value and answers with a `Result`, and in `cell/binding_start.rs` it takes the driver by
 mutable reference and answers with a `bool`, as the start commit's detach does.
 
+The binding file also holds the function `exercise_serial`, the read of the mappings record that `cell/exercise.rs`
+makes ahead of `fill` and `check`. In `cell/binding.rs` it returns the serial of a format 4 record of kind `ebs`,
+`nvme` or `hdd`: the serial of the recorded volume ID for `ebs` and `hdd`, and the stated serial for `nvme`. In
+`cell/binding_start.rs`, whose record holds no kind, it is `recorded_serial`. The `ebs` owner's preflight reads
+through `recorded_serial` in both forms.
+
 ## The install tick
 
 The warm load installs at most `INSTALL_RUN` entries a lane, and publishes as many pairs a destination, in one

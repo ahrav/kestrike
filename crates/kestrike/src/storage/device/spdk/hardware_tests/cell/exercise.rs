@@ -306,10 +306,11 @@ pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String>
 }
 
 /// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
-/// in `dir`, if present, names the same NVMe serial.
+/// in `dir`, if present, names the same NVMe serial. The mappings record is one the binding file's
+/// `exercise_serial` admits, of whichever device kind `start` bound.
 pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     let serial = identity_serial(dir, base)?;
-    serial_named(serial, super::binding::recorded_serial(dir)?)
+    serial_named(serial, super::binding::exercise_serial(dir)?)
 }
 
 pub(crate) fn serial_named(serial: String, recorded: Option<String>) -> Result<String, String> {

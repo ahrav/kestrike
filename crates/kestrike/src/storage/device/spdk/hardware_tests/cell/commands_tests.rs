@@ -5393,6 +5393,34 @@ fn fill_then_check_of_a_warm_owner_exit_0_and_time_only_on_the_hosts_clock() {
     }
 }
 
+/// `fill` and `check` read the mappings record of whichever kind `start` bound. Over a record of kind `nvme` that names the identity record's serial they run as over no record, and over one that names another serial each exits 2 ahead of its connect and leaves the state directory as it was. The start form's record holds no kind, so this case ends there at its first line.
+#[test]
+fn fill_then_check_run_over_a_record_of_kind_nvme_that_names_the_identity_record_s_serial() {
+    let Some(other) = Record::sample().of_another_kind() else {
+        return;
+    };
+    let cell = Cell::new(Opened::Warm);
+    other.write(cell.dir());
+    let before = tree(cell.dir());
+    let mut mem = Mem::new();
+    assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "another serial");
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(
+        (exit, out.as_str(), mem.asked),
+        (2, "", 0),
+        "another serial"
+    );
+    assert_eq!((cell.connects.get(), tree(cell.dir())), (0, before));
+
+    let held = other.restated("vol0simulated").unwrap();
+    held.write(cell.dir());
+    assert_eq!(cell.fill(&mut mem), 0);
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "{out}");
+    let result = tagged(&out, "RESULT").unwrap();
+    assert_eq!(result["ok"], Value::Bool(true), "{out}");
+}
+
 fn torn_ledger(cell: &Cell) {
     let header = serde_json::to_string(&cell.exercise.header()).unwrap();
     let torn = format!("{header}\n{{\"seq\":0");
