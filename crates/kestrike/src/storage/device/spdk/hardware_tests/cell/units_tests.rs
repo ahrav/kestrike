@@ -1745,12 +1745,26 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
     let waited = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 77));
     assert_eq!((waited, units.handed), (Ok(None), vec![77, 77]));
 
+    // The clock stands at 0 until the child runs, reads one under the enclosing limit three times and then reaches it, so the call ends a running child at the limit it was handed and not at its own window of 600 s.
     let (live, ended) = (dir.join("live"), dir.join("ended"));
     std::fs::write(&live, "").unwrap();
+    let started = dir.join("started");
+    let script = format!(": > '{}'; {}", started.display(), marked(&live, &ended));
+    let (enclosing, mut under) = (300, 0);
+    let mut clock = || match started.exists() {
+        false => Some(0),
+        true if under < 3 => {
+            under += 1;
+            Some(enclosing - 1)
+        }
+        true => Some(enclosing),
+    };
     let units = Systemd::new(600);
-    let words = ["-c".to_owned(), marked(&live, &ended)];
-    let late = units.ran("sh", &words, (false, within(300))).unwrap_err();
+    let words = ["-c".to_owned(), script];
+    let late = units.ran_by("sh", &words, (false, enclosing), &mut clock);
+    let late = late.unwrap_err();
     assert!(late.contains("unfinished at the limit"), "{late}");
+    assert_eq!(under, 3, "a reading under the handed limit ends no wait");
     unended(&live, &ended);
 }
 
@@ -1951,8 +1965,18 @@ fn shell(script: &str) -> std::process::Command {
     command
 }
 
-fn within(millis: u64) -> u64 {
-    clock_us().unwrap() + millis * 1_000
+/// A clock for one call of `ran`, beside a limit of `millis`. It reads 0 at the reading ahead of the spawn guard and at the reading with the guard held, and the real time since that second reading behind it, so the limit bounds the child's run and no part of the wait for the guard.
+fn from_the_guard(millis: u64) -> (impl FnMut() -> Option<u64>, u64) {
+    let (mut readings, mut held) = (0, None);
+    let clock = move || {
+        readings += 1;
+        if readings <= 2 {
+            held = clock_us();
+            return held.map(|_| 0);
+        }
+        Some(clock_us()?.saturating_sub(held?))
+    };
+    (clock, millis * 1_000)
 }
 
 fn outlasting(live: &Path) -> String {
@@ -2053,7 +2077,8 @@ fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes
 #[test]
 fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
     let env = system_tool("env").unwrap();
-    let (status, text) = ran("env", env, true, (&mut clock_us, within(10_000))).unwrap();
+    let (mut clock, limit) = from_the_guard(10_000);
+    let (status, text) = ran("env", env, true, (&mut clock, limit)).unwrap();
     assert!(status.success());
     assert_eq!(text, format!("PATH={TOOL_PATH}\n"));
     let absent = system_tool("no-such-systemd-tool").unwrap_err();
@@ -2062,29 +2087,21 @@ fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
 
 #[test]
 fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
-    let limit = || within(10_000);
-    let (status, text) = ran(
-        "sh",
-        shell("echo listed; exit 3"),
-        true,
-        (&mut clock_us, limit()),
-    )
-    .unwrap();
+    let timed = |script: &str, listing: bool| {
+        let (mut clock, limit) = from_the_guard(10_000);
+        ran("sh", shell(script), listing, (&mut clock, limit))
+    };
+    let (status, text) = timed("echo listed; exit 3", true).unwrap();
     assert_eq!((status.code(), text.as_str()), (Some(3), "listed\n"));
-    let (status, text) = ran("sh", shell("echo listed"), false, (&mut clock_us, limit())).unwrap();
+    let (status, text) = timed("echo listed", false).unwrap();
     assert_eq!((status.code(), text.as_str()), (Some(0), ""));
     let over = format!("head -c {} /dev/zero", LISTING_BYTES + 1);
-    let over = ran("sh", shell(&over), true, (&mut clock_us, limit()));
+    let over = timed(&over, true);
     assert!(matches!(over, Err(Ran::Unknown(why)) if why.contains("bytes of output")));
     let exact = format!("head -c {LISTING_BYTES} /dev/zero");
-    let (_, text) = ran("sh", shell(&exact), true, (&mut clock_us, limit())).unwrap();
+    let (_, text) = timed(&exact, true).unwrap();
     assert_eq!(text.len(), LISTING_BYTES);
-    let invalid = ran(
-        "sh",
-        shell("printf '\\377'"),
-        true,
-        (&mut clock_us, limit()),
-    );
+    let invalid = timed("printf '\\377'", true);
     assert!(matches!(invalid, Err(Ran::Unknown(why)) if why.contains("UTF-8")));
 
     let scratch = Scratch::new();
@@ -2107,6 +2124,41 @@ fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
     assert!(!touched.exists(), "no child starts past the limit");
 }
 
+/// `ran` waits for the spawn guard with no bound of that wait's own, so the limit can pass inside it. The case holds the guard across a first reading inside the limit and moves the clock to the limit before it frees the guard: `ran` reads the clock once more with the guard held, starts no child and reads it no further.
+#[test]
+fn a_limit_that_passes_in_the_wait_for_the_spawn_guard_starts_no_child() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let scratch = Scratch::new();
+    let touched = scratch.path().join("touched");
+    let command = shell(&format!("touch '{}'", touched.display()));
+    let now = std::sync::Arc::new(AtomicU64::new(0));
+    let (read, readings) = std::sync::mpsc::channel();
+    let quiet = super::binding::spawn_quiet();
+    let waiter = std::thread::spawn({
+        let now = now.clone();
+        move || {
+            let mut clock = || {
+                let at = now.load(Ordering::SeqCst);
+                let _ = read.send(at);
+                Some(at)
+            };
+            ran("sh", command, false, (&mut clock, 1))
+        }
+    });
+    let first = readings.recv_timeout(Duration::from_secs(60));
+    assert_eq!(first, Ok(0), "the reading ahead of the guard");
+    now.store(1, Ordering::SeqCst);
+    drop(quiet);
+    let late = waiter.join().unwrap();
+    assert!(
+        matches!(&late, Err(Ran::Unstarted(why)) if why.contains("ahead of its start")),
+        "{late:?}"
+    );
+    let behind: Vec<u64> = readings.try_iter().collect();
+    assert_eq!(behind, [1], "one reading with the guard held");
+    assert!(!touched.exists(), "no child starts past the limit");
+}
+
 #[test]
 fn stop_reads_exit_5_as_a_unit_not_loaded_and_any_other_failure_as_an_error() {
     let unit = "made-run-1-4-1";
@@ -2121,40 +2173,24 @@ fn stop_reads_exit_5_as_a_unit_not_loaded_and_any_other_failure_as_an_error() {
 
 #[test]
 fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown_end() {
+    let timed = |name: &str, command: std::process::Command, millis: u64| {
+        let (mut clock, limit) = from_the_guard(millis);
+        ran(name, command, false, (&mut clock, limit))
+    };
     let missing = std::process::Command::new("/nonexistent/systemd-run");
-    let unstarted = ran(
-        "systemd-run",
-        missing,
-        false,
-        (&mut clock_us, within(10_000)),
-    );
+    let unstarted = timed("systemd-run", missing, 10_000);
     assert!(matches!(unstarted, Err(Ran::Unstarted(_))), "{unstarted:?}");
     assert!(matches!(launched(unstarted), Err(Unlaunched::Unstarted(_))));
-    let refused = ran(
-        "sh",
-        shell("exit 1"),
-        false,
-        (&mut clock_us, within(10_000)),
-    );
+    let refused = timed("sh", shell("exit 1"), 10_000);
     let status = ExitStatus::from_raw(256);
     assert_eq!(launched(refused), Err(Unlaunched::Refused(status)));
     assert_eq!(
         Unlaunched::Refused(status).to_string(),
         "systemd-run: exit status: 1"
     );
-    let killed = ran(
-        "sh",
-        shell("exec sleep 4"),
-        false,
-        (&mut clock_us, within(200)),
-    );
+    let killed = timed("sh", shell("exec sleep 4"), 200);
     assert!(matches!(launched(killed), Err(Unlaunched::Unknown(_))));
-    let started = ran(
-        "sh",
-        shell("exit 0"),
-        false,
-        (&mut clock_us, within(10_000)),
-    );
+    let started = timed("sh", shell("exit 0"), 10_000);
     assert_eq!(launched(started), Ok(()));
 }
 

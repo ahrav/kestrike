@@ -573,16 +573,16 @@ pub(crate) fn over_budget(name: &str, ran: Ran) -> Ran {
     })
 }
 
+/// `ran` reads the limit ahead of its wait for the spawn guard and once more with the guard held, since that wait has no bound of its own, and spawns the child only where both readings are inside the limit. `Ran::Unstarted` means that no child ran.
 pub(crate) fn ran(
     name: &str,
     mut command: Command,
     listing: bool,
     (clock, limit_us): Clock<'_>,
 ) -> Result<(ExitStatus, String), Ran> {
+    let late = || Ran::Unstarted(format!("{name}: the limit passed ahead of its start"));
     if !inside(clock(), limit_us) {
-        return Err(Ran::Unstarted(format!(
-            "{name}: the limit passed ahead of its start"
-        )));
+        return Err(late());
     }
     let failed = |error: std::io::Error| format!("{name}: {:?}", error.kind());
     let unknown = Ran::Unknown;
@@ -592,8 +592,12 @@ pub(crate) fn ran(
         Stdio::null()
     };
     let quiet = super::binding::spawn_quiet();
-    let spawned = command.stdin(Stdio::null()).stdout(out).spawn();
+    let spawned = match inside(clock(), limit_us) {
+        true => Some(command.stdin(Stdio::null()).stdout(out).spawn()),
+        false => None,
+    };
     drop(quiet);
+    let spawned = spawned.ok_or_else(late)?;
     let mut child = spawned.map_err(|error| Ran::Unstarted(failed(error)))?;
     let mut listing = match child.stdout.take().map(Listing::over).transpose() {
         Ok(listing) => listing,
@@ -639,23 +643,38 @@ impl Systemd {
         &self,
         program: &str,
         words: &[String],
-        (listing, enclosing_us): (bool, u64),
+        enclosed: (bool, u64),
     ) -> Result<(ExitStatus, String), String> {
-        let limit_us = self.deadline()?.min(enclosing_us);
-        if !inside(clock_us(), limit_us) {
+        self.ran_by(program, words, enclosed, &mut clock_us)
+    }
+
+    /// `ran_by` runs `program` to the earlier of `enclosing_us` and a fresh window of the limit from `clock`'s first reading, and reads every later instant of the call from `clock` too.
+    pub(crate) fn ran_by(
+        &self,
+        program: &str,
+        words: &[String],
+        (listing, enclosing_us): (bool, u64),
+        clock: &mut dyn FnMut() -> Option<u64>,
+    ) -> Result<(ExitStatus, String), String> {
+        let limit_us = self.deadline_from(clock())?.min(enclosing_us);
+        if !inside(clock(), limit_us) {
             return Err(format!("{program}: the limit passed ahead of its start"));
         }
         let mut command = system_tool(program)?;
         command.args(words);
-        ran(program, command, listing, (&mut clock_us, limit_us)).map_err(String::from)
+        ran(program, command, listing, (clock, limit_us)).map_err(String::from)
+    }
+
+    fn deadline_from(&self, now: Option<u64>) -> Result<u64, String> {
+        (now.zip(self.limit_s.checked_mul(1_000_000)))
+            .and_then(|(now, window)| now.checked_add(window))
+            .ok_or_else(|| "the clock".to_owned())
     }
 }
 
 impl Runner for Systemd {
     fn deadline(&self) -> Result<u64, String> {
-        (clock_us().zip(self.limit_s.checked_mul(1_000_000)))
-            .and_then(|(now, window)| now.checked_add(window))
-            .ok_or_else(|| "the clock".to_owned())
+        self.deadline_from(clock_us())
     }
 
     fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
