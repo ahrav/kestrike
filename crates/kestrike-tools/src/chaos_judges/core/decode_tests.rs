@@ -1,4 +1,7 @@
 use super::super::parse;
+use super::{Fault, fault, members};
+use crate::json::tests::{SHAPES, Shape, nested, on_small_stack};
+use crate::json::{MAX_DEPTH, Text};
 
 /// `DIGITS` encodes a JSON array containing a 4301-digit integer, one digit above Python's 4300-digit
 /// conversion limit.
@@ -394,5 +397,44 @@ fn a_planted_ledger_reads_or_fails_with_the_class_and_words_the_script_printed()
         };
         let shown = String::from_utf8_lossy(&text[..text.len().min(60)]).into_owned();
         assert_eq!(said, *printed, "{open} levels around {shown}");
+    }
+}
+
+#[test]
+fn a_text_nested_to_the_budget_is_scanned_on_a_small_stack() {
+    let twice = r#"{"a":1,"a":2}"#;
+    for shape in SHAPES {
+        let deepest = match shape {
+            Shape::Objects => MAX_DEPTH - 1,
+            Shape::Arrays | Shape::Alternating => MAX_DEPTH,
+        };
+        let (read, deeper) = (nested(shape, deepest, "1"), nested(shape, deepest + 1, "1"));
+        let scanned = on_small_stack(|| {
+            (
+                fault(&read, MAX_DEPTH),
+                fault(&deeper, MAX_DEPTH),
+                members(&read, MAX_DEPTH),
+            )
+        });
+        let spans = match shape {
+            Shape::Arrays => None,
+            Shape::Objects | Shape::Alternating => Some(vec![(1..4, 5..read.len() - 1)]),
+        };
+        assert_eq!(
+            scanned,
+            (None, Some(Fault::Deep), Ok(spans)),
+            "{shape:?} read {deepest} levels deep, where an object closes with one call level \
+             for the hook"
+        );
+        let (named, hooked) = (
+            nested(shape, MAX_DEPTH - 3, twice),
+            nested(shape, MAX_DEPTH - 2, twice),
+        );
+        let repeated = on_small_stack(|| [fault(&named, MAX_DEPTH), fault(&hooked, MAX_DEPTH)]);
+        assert_eq!(
+            repeated,
+            [Some(Fault::Repeated(Text::from("a"))), Some(Fault::Deep)],
+            "{shape:?} around an object that closes with two call levels for the hook"
+        );
     }
 }

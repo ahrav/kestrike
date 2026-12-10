@@ -414,7 +414,6 @@ pub fn parse(data: &[u8]) -> Result<Value, ParseError> {
 pub fn parse_within(data: &[u8], levels: usize) -> Result<Value, ParseError> {
     let text = utf8(data)?;
     let read = fallible(|| json::try_parse_unique(text)).map_err(ParseError::Memory)?;
-    // The scanner's own recursion follows `levels`, so the budget stays within the reader's depth.
     let levels = levels.min(json::MAX_DEPTH);
     let unreserved = |_| ParseError::Raised(MEMORY, String::new());
     if let Ok(value) = &read
