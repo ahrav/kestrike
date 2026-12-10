@@ -98,6 +98,8 @@ Decisions that change what this repository holds, each with its reason. A new de
 
 - **2026-12-09. The Quint runner uses the Rust declarations for all 45 families.** The run table and ordered listing cover the same cases. The generated creation, keyops, loss, standbys and tenure replays start their Rust writers and compare the resulting traces with the committed fixtures. The judge uses the Rust runner for its commands, inputs, constants and verdicts. It reads model properties from the committed model text. The Python runner and its self-test leave after the Rust runner and judge land. Reason: the native runner and writers can be verified against frozen results before the judge's dependency on the Python reference leaves.
 
+- **2026-12-10. Three chaos judge self-tests may change their callers during the staged cutover.** In #2137, the validator and harness move to Rust before the Python judges leave. Their self-tests still check those judges. The exceptions for `chaos/tests/test_judges.py`, `chaos/tests/test_reach.py` and `chaos/tests/test_ordering.py` cover only the test changes needed to run those checks, with no net increase in Python lines. Part 3 deletes the three self-tests and their exceptions together.
+
 ## Judges and receipts
 
 - **2026-11-28. A tool acts with the authority of the process that starts it, and a record that a gate credits is computed over the bytes it names, in one read.** Reason: a path that is tested by name and then read again can change between the two.
