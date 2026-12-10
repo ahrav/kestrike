@@ -2475,7 +2475,7 @@ fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
 /// A response that lets the kernel run the reported call as it was made.
 fn continued() -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp {
-        flags: u32::try_from(libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE).unwrap(),
+        flags: u32::from(u8::try_from(libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE).unwrap()),
         ..value(0)
     }
 }
