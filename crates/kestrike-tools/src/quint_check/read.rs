@@ -1,14 +1,8 @@
 //! Deep cases bind `DEEP` before `BOUND`.
 
-use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::{self, Read};
-use std::path::Path;
-
-use super::dispatch::{Family, InputTexts, Module};
-use super::{Case, CaseFields, Command, Expected, Refusal, Settings, Traces, forms};
+use super::dispatch::{Family, Module};
+use super::{Case, Refusal, Settings, Traces, forms};
 use crate::fixtures::case;
-use crate::text::newlines;
 
 #[cfg(test)]
 #[path = "read_tests.rs"]
@@ -20,8 +14,13 @@ pub(super) const READ: Family = Family {
         witness_model: None,
         cases: |_| cases(),
     },
-    inputs,
-    argv,
+    inputs: |case, source| {
+        let bindings = forms::bindings(&CONSTANTS, case);
+        forms::framed(case, source, "read", &bindings, case::grouped)
+    },
+    argv: |case, quint, directory, port, _| {
+        forms::instance_argv(case, quint, directory, port, "read")
+    },
     binds_traces: Traces::None,
 };
 
@@ -143,22 +142,6 @@ fn deep(case: &Case, name: Option<String>, bound: &str) -> Result<Case, Refusal>
     Case::try_from(f)
 }
 
-fn mutant(
-    name: String,
-    property: &str,
-    recipe: &[&str],
-    (old, new): (&str, &str),
-) -> Result<Case, Refusal> {
-    let mut f = CaseFields::new(name);
-    f.family = "read".into();
-    f.invariant = Some(property.into());
-    f.expected = Expected::Violation;
-    f.recipe = recipe.iter().map(|&action| action.into()).collect();
-    f.settings = settings(&[("BOUND", &recipe.len().to_string())]);
-    f.mutations = vec![(old.into(), new.into())];
-    Case::try_from(f)
-}
-
 fn cases() -> Result<Vec<Case>, Refusal> {
     let mut cases = vec![forms::typecheck("read")?, forms::safety("read")?];
     for witness in WITNESSES {
@@ -168,11 +151,13 @@ fn cases() -> Result<Vec<Case>, Refusal> {
         cases.extend(forms::directed("read", name, recipe, outcome)?);
     }
     for (name, property, recipe, mutation) in MUTANTS {
-        cases.push(mutant(
+        cases.push(forms::mutant(
+            "read",
             format!("read-mutant-{name}"),
             property,
-            recipe,
+            &[recipe],
             mutation,
+            None,
         )?);
     }
     let safety = forms::safety("read")?;
@@ -188,11 +173,13 @@ fn cases() -> Result<Vec<Case>, Refusal> {
             cases.push(deep(&case, None, &bound)?);
         }
     }
-    let held = mutant(
+    let held = forms::mutant(
+        "read",
         "read-deep-mutant-HeldBound-ninth-command".into(),
         "HeldBound",
-        DEEP_HELD,
+        &[DEEP_HELD],
         HELD_GRANT,
+        None,
     )?;
     cases.push(deep(&held, None, &DEEP_HELD.len().to_string())?);
     Ok(cases)
@@ -210,58 +197,4 @@ pub(crate) fn instance(values: [&str; 3], extra: &str, recipe: &[&str]) -> Strin
         .collect();
     let extra = format!("{extra}{}", case::grouped(Some(recipe)));
     case::module("readCase", "read", &bindings.join(", "), &extra)
-}
-
-/// `inputs` rejects invalid UTF-8 in `read.qnt` and includes the file path in the refusal.
-fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    inputs_closing(case, source, crate::fixtures::close)
-}
-
-fn inputs_closing(
-    case: &Case,
-    source: &Path,
-    close: impl FnOnce(File) -> io::Result<()>,
-) -> Result<InputTexts, Refusal> {
-    let path = source.join("read.qnt");
-    let failed = |error: io::Error| Refusal(format!("{}: {error}", path.display()));
-    let mut file = File::open(&path).map_err(failed)?;
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
-    close(file).map_err(failed)?;
-    read.map_err(failed)?;
-    let text = forms::mutate(case, newlines(text))?;
-    let f = case.fields();
-    let values = CONSTANTS.map(|(name, default)| {
-        f.settings
-            .entries()
-            .iter()
-            .find(|(key, _)| key == name)
-            .map_or(default, |(_, value)| value.as_str())
-    });
-    let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
-    Ok(vec![
-        ("read.qnt".into(), text),
-        ("case.qnt".into(), instance(values, &f.extra, &recipe)),
-    ])
-}
-
-fn argv(
-    case: &Case,
-    quint: &OsStr,
-    directory: &Path,
-    port: Option<u16>,
-    _: Option<&str>,
-) -> Result<Vec<OsString>, Refusal> {
-    let f = case.fields();
-    if f.command == Command::Typecheck {
-        return Ok(forms::typecheck_argv(quint, "read.qnt"));
-    }
-    let invariant = f
-        .invariant
-        .as_deref()
-        .ok_or_else(|| Refusal(format!("{}: the read command names no invariant", f.name)))?;
-    let step = (!f.recipe.is_empty()).then_some("recipe");
-    Ok(forms::verify_argv(
-        quint, directory, port, "readCase", invariant, step,
-    ))
 }
