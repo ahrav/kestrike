@@ -8,7 +8,7 @@ interface of `chaos/judges/core/common.py`:
 python3 chaos/tests/test_judges.py
 ```
 
-It starts no sweep, needs only `python3`, and runs in no CI suite. A case it builds is a copy of
+The suite runs the built Rust harness against a stand-in campaign. It needs Python, the tools launcher and a delegated cgroup from `systemd-run --user --scope -p Delegate=yes`. A case it builds is a copy of
 a recorded run in a temporary directory, with one record edited the way one falsifier of the
 verdict mapping describes: an absent or incomplete run record, a recorded sweep exit 1, 2, 3 or 4
 beside a clean status document, an empty or unreadable status document, a profile with no
@@ -96,13 +96,7 @@ fixture: the test writes its receipts under `chaos/receipts/` of its temporary t
 receipt names the digests of the two ledger rows it judged, of every file of
 `chaos/judges/core/`, of the harness files and of each evidence file.
 
-The runs were recorded on 2026-11-24 from 09:21 to 09:34 UTC with the harness whose digests
-each `run.json` names. Whoever changes a ledger row a run was judged
-against, a judge file or the harness records the affected runs again in the same change.
-`test_each_recorded_run_keeps_receipts_that_name_the_rows_judges_and_harness_of_the_tree`
-fails until then: it compares each `run.json` and each kept receipt with the rows of the
-ledger the run used, the files of `chaos/judges/core/` and `chaos/harness/`, and the run's
-evidence files.
+The runs were recorded on 2026-11-24 from 09:21 to 09:34 UTC with the Python harness whose digests each `run.json` names. The recorded-run checks compare receipt identity, judge and evidence digests with the tree and the harness map with the run record. The earlier commands below identify how these fixtures were produced.
 
 ## The reach run
 
@@ -121,8 +115,7 @@ falsifier's edit keeps the per-profile counts the judges read (runs, pass, caugh
 reached) and the profile's member of the status's derived `reach` map as a sweep could print
 them, apart from the one the case is about; the root totals and the histories aggregates keep
 their recorded values. For each receipt a judge writes on a run that has a run record, the test
-calls `receipt_accepted` of `chaos/harness/run_scenario.py` with the binding the harness builds
-for that judgement, and fails when the harness would drop the receipt. The harness keeps a broken
+checks the row and run binding, timestamps, judge and evidence digests, and outcome. The harness keeps a broken
 receipt only when its detail holds the row's `control.expect`, so that field of
 `ks-required-events-reached` is the row's property text. The checks: the scope sentence is the
 line of `chaos/project.yaml`, `chaos/READINESS.md` prints it, every
@@ -138,11 +131,11 @@ judge does, the `no_pass` floor that `chaos/project.yaml` prints and the judges 
 `reach-control-1125b`, read by run id, are held and broken on the planted pair. It starts no sweep and runs
 in no CI suite.
 `test_judges.py` runs it in a process of its own, started as `python3 -I`. The pre-push hook runs `test_judges.py` on a
-push that changes a path at or under `chaos/harness/`, `chaos/judges/`, `chaos/tests/`,
+push that changes the Rust harness or either entry point, or a path under `chaos/judges/`, `chaos/tests/`,
 `chaos/receipts/`, in the validator libraries or its tool root listed in `AGENTS.md`, or `chaos/ledger.json`, `chaos/project.yaml` or
 `chaos/approval-policy.md`, and on a push that changes `controls.rs`, `required.rs`, `seeds.rs` or
 `summary.rs` under `crates/campaign-supervisor/src/`. At a tip holding this self-test,
-the hook also selects it for shared inputs: the tools crate's sources and build inputs,
+the hook also selects it for shared inputs: the tools crate's sources and build inputs, the files in the harness digest,
 the launcher, manifests, lockfile, Cargo configuration, toolchain file and workflow pin, the checked
 claim `chaos/READINESS.md`, the ledger, project, receipts and run evidence under `chaos/runs/`,
 and every path covered by `frozen_paths` of the pushed project.

@@ -1,4 +1,4 @@
-//! The command recordings exercise the built validator through the checkout launcher and, for
+//! The command recordings exercise the validator, harness and probe through the checkout launcher and, for
 //! terminal, stream and resource-limit cases, directly. Each run compares the exit, output
 //! and changes to the scratch tree with the recording. Usage text follows the tool name.
 
@@ -25,11 +25,22 @@ use crate::restart::executable;
 use crate::scratch_support::executable_on;
 
 /// `tool_of` uses each row's `tool` member as the script-path key.
-pub(super) const TOOLS: [(&str, &str); 1] = [(
-    "chaos/tools/validate_contract.py",
-    tools::chaos_validate_contract::NAME,
-)];
-const FILES: [&str; 1] = ["contract_command_recorded.json"];
+pub(super) const TOOLS: [(&str, &str); 3] = [
+    (
+        "chaos/tools/validate_contract.py",
+        tools::chaos_validate_contract::NAME,
+    ),
+    ("chaos/harness/reach.py", tools::chaos_reach_probe::NAME),
+    (
+        "chaos/harness/run_scenario.py",
+        tools::chaos_run_scenario::NAME,
+    ),
+];
+const FILES: [&str; 3] = [
+    "contract_command_recorded.json",
+    "neutral_run_command_recorded.json",
+    "neutral_probe_command_recorded.json",
+];
 
 /// The variables the recorder started each script with, ahead of the row's own.
 pub(super) const ENVIRONMENT: [(&str, &str); 2] =
@@ -526,7 +537,7 @@ fn a_limited_stream_is_owed_within_its_limit_under_the_tool_s_name() {
             limited_rows += 1;
         }
     }
-    assert_eq!(limited_rows, 26);
+    assert_eq!(limited_rows, 64);
     let (validator, _) = document("contract_command_recorded.json");
     let row = |id: &str| {
         let row = validator.rows().find(|row| text_of(row, "id") == id);

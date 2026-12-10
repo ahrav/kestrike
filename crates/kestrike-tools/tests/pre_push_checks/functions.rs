@@ -70,7 +70,14 @@ fn each_contract_input_selects_its_checks() {
     let contract = vec![Check::Contract];
     let both = vec![Check::Contract, Check::Judges];
     for (path, expected) in [
-        ("chaos/harness/run_scenario.py", &both),
+        (
+            "crates/kestrike-tools/src/chaos_harness/run.rs",
+            &vec![Check::Links, Check::Contract, Check::Judges],
+        ),
+        (
+            "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
+            &vec![Check::Links, Check::Contract, Check::Judges],
+        ),
         ("chaos/judges/core/common.py", &both),
         ("chaos/tests/test_judges.py", &both),
         ("chaos/tests/runs/fixture/run.json", &both),
@@ -87,7 +94,10 @@ fn each_contract_input_selects_its_checks() {
         ("chaos/project.yaml", &both),
         ("chaos/approval-policy.md", &both),
         ("chaos/judges", &both),
-        ("chaos/harness", &both),
+        (
+            "crates/kestrike-tools/src/chaos_harness",
+            &vec![Check::Links, Check::Contract, Check::Judges],
+        ),
         ("chaos", &contract),
         ("chaos/ledger.json.old", &contract),
         ("chaos/project.yaml.example", &contract),

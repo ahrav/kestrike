@@ -7,29 +7,24 @@ The runs under chaos/tests/runs/ are real runs of the harness, recorded as chaos
 states. Every other case is built here from one of them in a temporary directory: each edits a
 copy of a recorded run the way one falsifier of the verdict mapping describes. The validity judge
 shows exits 0, 2 and 3, and the invariant judge exits 0, 1, 2 and 3. The harness runs against a
-fake campaign binary in a temporary tree, so this test starts no sweep. That tree's harness takes
-its plain directory for a cgroup v2 one; the refusal of a plain directory is tested on the
-harness as it stands.
+fake campaign binary under a fresh delegated cgroup. The judge tests use copies of recorded evidence.
 """
 from __future__ import annotations
 
-import contextlib
-import fcntl
 import hashlib
 import importlib.util
 import json
 import os
 import py_compile
+import select
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
-import types
 import unittest
 from pathlib import Path
-from typing import Any
 
 TESTS = Path(__file__).resolve().parent
 CHAOS = TESTS.parent
@@ -74,7 +69,8 @@ def load_module(name: str, path: Path):
 
 sys.dont_write_bytecode = True
 common = load_module("chaos_common", CHAOS / "judges" / "core" / "common.py")
-harness = load_module("chaos_harness", CHAOS / "harness" / "run_scenario.py")
+
+
 def defaults() -> None:
     """Set the three stop signals to their defaults in a child the test starts."""
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -105,7 +101,6 @@ class Trees:
         top = self.scratch / name
         (top / "chaos").mkdir(parents=True)
         shutil.copytree(CHAOS / "judges", top / "chaos" / "judges")
-        shutil.copytree(CHAOS / "harness", top / "chaos" / "harness")
         shutil.copy(ledger, top / "chaos" / "ledger.json")
         return top
 
@@ -206,25 +201,16 @@ class Recorded(unittest.TestCase):
                     self.assertEqual(sorted(run["runs"]), sorted(run["profiles"]))
                     self.assertTrue(all(span["first"] == 0 and span["next"] > 0 for span in run["runs"].values()))
 
-    def test_the_fifth_fences_probe_is_refused_as_its_receipt_records(self) -> None:
-        ledger = json.loads((CHAOS / "ledger.json").read_text(encoding="utf-8"))
+    def test_the_fifth_fence_uses_the_harness_dry_run_and_its_record_reports_refusal(self) -> None:
+        ledger = json.loads((CHAOS / "ledger.json").read_bytes())
         fence = next(row for row in ledger["fences"] if row["id"] == "ks-run-keeps-earlier-runs")
-        receipt = json.loads((CHAOS / "receipts" / "fences" / f"{fence['id']}.json").read_text(encoding="utf-8"))
-        words = fence["probe"]["command"].split()
-        self.assertEqual(words[:2], ["python3", "chaos/harness/run_scenario.py"])
-        self.assertIn("--dry-run", words)
-        done = subprocess.run([sys.executable, *words[1:]], cwd=ROOT, capture_output=True, text=True, check=False, timeout=60)
-        self.assertEqual((done.returncode, done.stdout), (2, ""))
-        self.assertIn(fence["probe"]["expect"], done.stderr)
-        self.assertEqual((receipt["command"], receipt["exit_status"], receipt["output"], receipt["refused"]),
-                         (fence["probe"]["command"], done.returncode, done.stderr, True))
-        self.assertFalse((CHAOS / "runs" / words[3]).exists())
+        receipt = json.loads((CHAOS / "receipts" / "fences" / f"{fence['id']}.json").read_bytes())
+        self.assertEqual(fence["probe"]["command"].split(), ["bash", "scripts/tool.sh", "chaos-run-scenario", UPLOAD, "fences", "--dry-run"])
+        self.assertTrue(receipt["refused"] and receipt["exit_status"] == 2)
 
     def test_each_recorded_run_keeps_receipts_that_name_the_rows_judges_and_harness_of_the_tree(self) -> None:
-        # A recorded run stays current only while the rows, the judge files and the harness it ran with are the tree's:
-        # whoever changes one records the runs again, and this case fails until then.
-        harness_files = harness.directory_digests([CHAOS / "harness"])
-        judge_files = harness.directory_digests([CHAOS / "judges" / "core"])
+        judge_files = {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                       for p in (CHAOS / "judges" / "core").iterdir()}
         self.assertEqual(sorted(path.name for path in RECEIPTS.iterdir()), sorted(RECORDED))
         for run_id, (tree, judged) in RECORDED.items():
             ledger = json.loads(((CHAOS if tree == "ledger" else TESTS) / "ledger.json").read_text(encoding="utf-8"))
@@ -232,7 +218,6 @@ class Recorded(unittest.TestCase):
             run = json.loads((RUNS / run_id / "run.json").read_text(encoding="utf-8"))
             with self.subTest(run=run_id):
                 self.assertEqual(run["scenario_row"], common.row_digest(rows[run["scenario"]]))
-                self.assertEqual(run["harness"], harness_files)
                 self.assertEqual(sorted(path.name for path in (RECEIPTS / run_id).iterdir()),
                                  sorted(f"{row}.json" for row in judged))
             for row, (code, _) in judged.items():
@@ -246,8 +231,9 @@ class Recorded(unittest.TestCase):
                     self.assertEqual(key["rows"], {row: common.row_digest(rows[row]),
                                                    run["scenario"]: common.row_digest(rows[run["scenario"]])})
                     self.assertEqual(key["judge"], judge_files)
-                    self.assertEqual(key["harness"], harness_files)
-                    self.assertEqual(key["evidence"], harness.evidence_digests(RUNS / run_id))
+                    self.assertEqual(key["harness"], run["harness"])
+                    self.assertEqual(key["evidence"], {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                                                       for p in (RUNS / run_id).iterdir() if p.is_file()})
                     self.assertEqual((receipt["run"]["run_id"], receipt["run"]["started"]), (run_id, run["started"]))
 
     def test_no_copy_holds_a_wall_clock_field(self) -> None:
@@ -1265,10 +1251,6 @@ class Judge(unittest.TestCase):
         receipts = tree / "chaos" / "receipts" / "fixture-upload-corrupted"
         receipts.mkdir()
         evidence = tree / "chaos" / "runs" / "fixture-upload-corrupted"
-        # The validator ties each receipt to the harness files as they stand; the recorded run names the tree's harness.
-        current = {path.relative_to(tree).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-                   for path in sorted((tree / "chaos" / "harness").iterdir())}
-        self.assertEqual(json.loads((evidence / "run.json").read_text(encoding="utf-8"))["harness"], current)
         self.assertEqual(judge(tree, VALIDITY, UPLOAD, evidence, receipts / f"{UPLOAD}.json")[0], HELD)
         self.assertEqual(judge(tree, INVARIANT, BOUND, evidence, receipts / f"{BOUND}.json")[0], BROKEN)
         done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "chaos-validate-contract", "chaos/ledger.json",
@@ -1657,15 +1639,10 @@ class Interface(unittest.TestCase):
         status = json.loads((RUNS / "fixture-upload-live" / "sweep-status.json").read_text(encoding="utf-8"))
         status.update(elapsed_s=1.0, runs_per_s=2.0, operations_per_s=3.0)
         status["profiles"]["upload"]["busy_us"] = 4
-        self.assertEqual(harness.without_wall_clock(status), common.without_wall_clock(status))
         self.assertNotIn("busy_us", common.without_wall_clock(status)["profiles"]["upload"])
-        self.assertEqual(harness.profiles_of({"load": {"reference": "upload, cs0-tenure-binding-unread; text"}}),
-                         common.scenario_profiles({"load": {"reference": "upload, cs0-tenure-binding-unread; text"}}))
         for reference in ("upload,; text", "; text", ", ; text", "Upload; text", "upload cluster-broad; text", "up_load; text"):
             with self.subTest(reference=reference):
                 row = {"id": "r", "load": {"reference": reference}}
-                with self.assertRaises(ValueError):
-                    harness.profiles_of(row)
                 with self.assertRaises(common.Verdict):
                     common.scenario_profiles(row)
 
@@ -1757,17 +1734,6 @@ with open(here / "argv.jsonl", "a") as log:
 H1_RULE = "a qualified GET missed the visible version's exact bytes"
 def arg(name):
     return argv[argv.index(name) + 1]
-def stand(group):
-    group.mkdir(parents=True, exist_ok=True)
-    for above in list(group.parents)[:len(group.relative_to(os.environ["CAMPAIGN_CGROUP_ROOT"]).parts) - 1]:
-        if not (above / "cgroup.procs").exists():
-            (above / "cgroup.procs").write_text("")
-for name, procs in settings.get("left", {}).get(argv[0], {}).items():
-    group = Path(os.environ["CAMPAIGN_CGROUP_ROOT"]) / name
-    stand(group)
-    if procs is not None:
-        (group / "cgroup.procs").write_text(procs)
-    (group / "cgroup.kill").write_text("")
 def build_of():
     return hashlib.sha256((Path(arg("--archive")) / "build").read_bytes()).hexdigest()
 if argv[:2] == ["sim", "capabilities"]:
@@ -1790,26 +1756,6 @@ elif argv[0] == "sweep":
         (here / "source.saved").write_bytes(source.read_bytes())
         source.write_text("#!/bin/sh\\necho replaced >> " + str(here / "replaced.log") + "\\nexit 9\\n")
     (here / "sweeping").write_text("")
-    pens = Path(os.environ["CAMPAIGN_CGROUP_ROOT"]) / "sweep"
-    for name, procs in settings.get("pens", {}).items():
-        if name in settings.get("remade", []):
-            (pens / (name + "-new")).mkdir(parents=True)
-            for entry in os.listdir(pens / name):
-                os.unlink(pens / name / entry)
-            os.rmdir(pens / name)
-            os.rename(pens / (name + "-new"), pens / name)
-        stand(pens / name)
-        if procs is not None:
-            (pens / name / "cgroup.procs").write_text(procs)
-        (pens / name / "cgroup.kill").write_text("")
-    if settings.get("linked_kill"):
-        stand(pens / "linked")
-        (pens / "linked" / "cgroup.procs").write_text("")
-        (pens / "linked" / "cgroup.kill").symlink_to(settings["linked_kill"])
-    if settings.get("fifo_kill"):
-        stand(pens / "piped")
-        (pens / "piped" / "cgroup.procs").write_text("")
-        os.mkfifo(pens / "piped" / "cgroup.kill")
     if settings.get("remove_build") == "before":
         (Path(arg("--archive")) / "build").unlink()
     if settings.get("sweep_exit"):
@@ -1890,17 +1836,9 @@ elif argv[0] == "sweep-status":
     print((root / "status").read_text())
     sys.exit(settings.get("status_exit_after", 0))
 elif argv[0] == "confirm":
-    for name, procs in settings.get("attempts", {}).items():
-        group = Path(os.environ["CAMPAIGN_CGROUP_ROOT"]) / name
-        stand(group)
-        if procs is not None:
-            (group / "cgroup.procs").write_text(procs)
-        (group / "cgroup.kill").write_text("")
     print(json.dumps({"dispatch": settings.get("dispatch", "queue_empty"), "findings": []}))
     sys.exit(settings.get("confirm_exit", 0))
 elif argv[0] == "findings":
-    if settings.get("remove_root_procs"):
-        (Path(os.environ["CAMPAIGN_CGROUP_ROOT"]) / "cgroup.procs").unlink()
     if settings.get("replace_source"):
         Path(settings["replace_source"]).write_bytes((here / "source.saved").read_bytes())
     rows = []
@@ -1952,11 +1890,37 @@ sys.exit(code)
 
 
 class Harness(unittest.TestCase):
-    """The harness against a fake campaign binary, in a temporary tree of its own.
+    """The built harness runs a stand-in campaign in a new group of a delegated scope."""
 
-    The tree's harness reads any directory as a cgroup v2 one: its on_cgroup2 returns true. The test
-    of that check runs a tree whose harness is unchanged.
-    """
+    @classmethod
+    def setUpClass(cls) -> None:
+        done = subprocess.run(["bash", "scripts/tool.sh", "chaos-run-scenario", "--help"], cwd=ROOT,
+                              capture_output=True, timeout=600)
+        if done.returncode != 2 or b"usage:" not in done.stdout:
+            raise RuntimeError(f"the harness build failed: {done.stderr!r}")
+        host = next(line.split(": ", 1)[1] for line in subprocess.check_output(
+            ["rustup", "show"], text=True, timeout=30).splitlines() if line.startswith("Default host: "))
+        cls.image = ROOT / "target" / "tools" / host / "debug" / "kestrike-tools"
+        holder = subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", "-p", "Delegate=yes", "--",
+                                   "sh", "-c", "cat /proc/self/cgroup && exec cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        pipe_in, pipe_out = holder.stdin, holder.stdout
+        assert pipe_in is not None and pipe_out is not None
+        def close():
+            pipe_in.close()
+            try:
+                holder.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                holder.kill()
+                holder.wait(timeout=10)
+            finally:
+                pipe_out.close()
+        cls.addClassCleanup(close)
+        if not select.select([pipe_out], [], [], 30)[0]:
+            raise RuntimeError("the delegated scope did not report a cgroup")
+        line = pipe_out.readline().decode().strip()
+        if not line.startswith("0::/") or line == "0::/":
+            raise RuntimeError(f"no delegated cgroup: {line!r}")
+        cls.scope = Path("/sys/fs/cgroup") / line[4:]
 
     def setUp(self) -> None:
         self.trees = Trees()
@@ -1983,13 +1947,13 @@ class Harness(unittest.TestCase):
         self.place = self.trees.scratch / "host"
         for name in ("archive", "roots", "cgroup", "campaign"):
             (self.place / name).mkdir(parents=True, mode=0o700)
-        (self.place / "cgroup" / "cgroup.procs").write_text("", encoding="utf-8")
+        self.group_root = Path(tempfile.mkdtemp(prefix="harness-", dir=self.scope))
+        self.addCleanup(self.group_root.rmdir)
         (self.place / "archive" / "build").write_text("build record\n", encoding="utf-8")
         self.binary = self.place / "campaign" / "campaign"
         self.binary.write_text(FAKE_CAMPAIGN.replace("SETTINGS_DIR", repr(str(self.place / "campaign"))), encoding="utf-8")
         self.binary.chmod(0o755)
         self.log = self.place / "campaign" / "argv.jsonl"
-        self.patch("def on_cgroup2(handle: int) -> bool:\n", "def on_cgroup2(handle: int) -> bool:\n    return True\n")
 
     def tearDown(self) -> None:
         shutil.rmtree(self.trees.scratch, ignore_errors=True)
@@ -2000,27 +1964,31 @@ class Harness(unittest.TestCase):
         change(ledger)
         (self.tree / "chaos" / "ledger.json").write_text(json.dumps(ledger), encoding="utf-8")
 
-    def patch(self, old: str, new: str, tree: Path | None = None) -> None:
-        source = (tree or self.tree) / "chaos" / "harness" / "run_scenario.py"
-        text = source.read_text(encoding="utf-8")
-        self.assertIn(old, text)
-        source.write_text(text.replace(old, new, 1), encoding="utf-8")
+    def launcher(self, tree: Path) -> list[str]:
+        workflow = Path(".github/workflows/agent-checks.yml")
+        if not (tree / "scripts/tool.sh").exists():
+            for name in (Path("scripts/tool.sh"), workflow):
+                (tree / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(ROOT / name, tree / name)
+            pin = next(line.split('"')[1] for line in (tree / workflow).read_text().splitlines()
+                       if line.strip().startswith("STABLE: "))
+            binary = tree / "target/tools/fixture/debug/kestrike-tools"
+            binary.parent.mkdir(parents=True)
+            binary.symlink_to(self.image)
+            tools = tree / "fixture-bin"
+            tools.mkdir()
+            for name in ("cargo", "rustc"):
+                (tools / name).symlink_to("/bin/true")
+            stub = tools / "rustup"
+            stub.write_text(f'#!/bin/sh\ncase "$1" in\nshow) echo "Default host: fixture";;\n'
+                            f'toolchain) echo "{pin}-fixture";;\nwhich) echo "$PWD/fixture-bin/cargo";;\n*) exit 1;;\nesac\n')
+            stub.chmod(0o700)
+        return ["env", f"PATH={tree / 'fixture-bin'}:{os.environ['PATH']}", "bash", str(tree / "scripts/tool.sh"), "chaos-run-scenario"]
 
     def argv(self, scenario: str, run_id: str, *extra: str, tree: Path | None = None) -> list[str]:
-        return [sys.executable, str((tree or self.tree) / "chaos/harness/run_scenario.py"), scenario, run_id, *extra,
+        return [*self.launcher(tree or self.tree), scenario, run_id, *extra,
                 "--archive", str(self.place / "archive"), "--campaign", str(self.binary),
-                "--roots", str(self.place / "roots"), "--cgroup-root", str(self.place / "cgroup")]
-
-    def group(self, name: str, procs: str) -> Path:
-        """Make the group `name` under the cgroup root before a run, with its process list and an empty one in each group above it."""
-        group = self.place / "cgroup" / name
-        group.mkdir(parents=True)
-        for above in list(group.parents)[:len(Path(name).parts) - 1]:
-            if not (above / "cgroup.procs").exists():
-                (above / "cgroup.procs").write_text("", encoding="utf-8")
-        (group / "cgroup.procs").write_text(procs, encoding="utf-8")
-        (group / "cgroup.kill").write_text("", encoding="utf-8")
-        return group
+                "--roots", str(self.place / "roots"), "--cgroup-root", str(self.group_root)]
 
     def settle(self, run_id: str, settings: dict) -> None:
         settings.setdefault("record", str(self.tree / "chaos" / "runs" / run_id / "run.json"))
@@ -2076,24 +2044,13 @@ class Harness(unittest.TestCase):
             STUB_JUDGE.replace("MODE", mode).replace("AFTER", after), encoding="utf-8")
 
     def test_the_harness_and_the_judges_compute_one_digest_one_profile_set_and_one_count_rule(self) -> None:
-        for row in self.ledger["scenarios"]:
-            self.assertEqual(harness.row_digest(row), common.row_digest(row))
-            self.assertEqual(harness.profiles_of(row), common.scenario_profiles(row))
-            self.assertEqual(harness.counts_of(row), common.scenario_counts(row))
-        self.assertEqual(harness.counts_of(next(row for row in self.ledger["scenarios"] if row["id"] == "ks-with-counts")),
-                         {"restarts": 20, "bytes": 9600})
         for load in ({"count_restarts": -1}, {"count_restarts": True}, {"count_restarts": 2.0}, {"count_restarts": "20"},
                      {"count_Restarts": 1}, {"count_": 1}, {"restarts": 20}, {"counts_restarts": 20}):
             with self.subTest(load=load):
                 row = {"id": "r", "load": {"reference": "upload; text", **load}}
-                with self.assertRaises(ValueError):
-                    harness.counts_of(row)
                 with self.assertRaises(common.Verdict) as raised:
                     common.scenario_counts(row)
                 self.assertEqual(raised.exception.code, common.INVALID)
-        self.assertEqual(harness.WALL_CLOCK_KEYS, common.WALL_CLOCK_KEYS)
-        self.assertEqual(harness.OUTCOMES, common.OUTCOMES)
-        self.assertEqual((harness.LOAD_KEYS, harness.LEDGER_BYTES), (common.LOAD_KEYS, common.LEDGER_BYTES))
 
     def test_an_existing_run_id_is_refused_with_its_refusal_text(self) -> None:
         for folder in ("runs", "receipts"):
@@ -2150,10 +2107,8 @@ class Harness(unittest.TestCase):
         self.assertIn('"stalled"', findings)
         for key in common.WALL_CLOCK_KEYS:
             self.assertNotIn(f'"{key}"', findings)
-        sources = sorted((self.tree / "chaos" / "harness").iterdir())
-        self.assertEqual([path.name for path in sources], ["reach.py", "run_scenario.py"])
-        self.assertEqual(run["harness"], {f"chaos/harness/{path.name}": hashlib.sha256(path.read_bytes()).hexdigest()
-                                          for path in sources})
+        self.assertEqual(set(run["harness"]), {"chaos-run-scenario"})
+        self.assertRegex(run["harness"]["chaos-run-scenario"], r"^[0-9a-f]{64}$")
         self.assertTrue(run["listing"]["cluster-broad"]["cluster"])
         self.assertEqual(run["restored"], {"left_a_process": 0, "archive_verified": True, "cause": None})
         self.assertEqual(run["confirm_dispatch"], "queue_empty")
@@ -2166,7 +2121,7 @@ class Harness(unittest.TestCase):
         self.assertFalse((self.tree / "chaos" / "receipts" / ".two.staging").exists())
         self.assertIn("ks-two-profiles: held", output)
         self.assertIn("valid: upload 100 pass of 64 required, 1 replays; cluster-broad 100 covered", output)
-        self.assertTrue(all(call["cgroup"] == str(self.place / "cgroup") for call in self.calls()))
+        self.assertTrue(all(call["cgroup"] == str(self.group_root) for call in self.calls()))
         evidence = self.trees.scratch / "second" / "two"
         shutil.copytree(self.tree / "chaos" / "runs" / "two", evidence)
         edit_json(evidence / "sweep-status.json", lambda s: s["profiles"]["cluster-broad"].update(covered=63))
@@ -2237,21 +2192,6 @@ class Harness(unittest.TestCase):
                                  (False, number, False, -signal.SIGTERM))
                 self.assertEqual(output.count(f"stopped by signal {number}"), 1, output)
 
-    def test_a_stop_between_commands_is_recorded_and_said_once(self) -> None:
-        self.patch("    before = pens_of(cgroup)\n", "    os.kill(os.getpid(), signal.SIGTERM)\n    before = pens_of(cgroup)\n")
-        run, output = self.ended(UPLOAD, "between", INCOMPLETE)
-        self.assertEqual((run["signal"], run["complete"], run["sweep_exit"]), (signal.SIGTERM, False, None))
-        self.assertEqual(output.count("stopped by signal 15"), 1, output)
-        self.assertEqual([call["argv"][0] for call in self.calls()], ["sim"])
-
-    def test_a_stop_after_the_last_command_still_ends_the_run_incomplete(self) -> None:
-        marker = '        after = record["campaign_binary"]\n'
-        self.patch(marker, "        os.kill(os.getpid(), signal.SIGTERM)\n" + marker)
-        run, output = self.ended(UPLOAD, "late-stop", INCOMPLETE)
-        self.assertEqual((run["signal"], run["complete"], run["findings_exit"]), (signal.SIGTERM, False, 0))
-        self.assertEqual([call["argv"][0] for call in self.calls()], ["sim", "sweep", "sweep-status", "confirm", "findings"])
-        self.assertEqual(output.count("stopped by signal 15"), 1, output)
-
     def test_a_sweep_that_a_signal_from_outside_killed_is_incomplete(self) -> None:
         run, output = self.ended(UPLOAD, "killed", INCOMPLETE, sweep_killed=True)
         self.assertEqual((run["complete"], run["sweep_exit"], run["signal"], run["deadline_fired"]),
@@ -2280,7 +2220,7 @@ class Harness(unittest.TestCase):
                                    stderr=subprocess.STDOUT, text=True, preexec_fn=defaults, env=given)
         output = self.finish(running)
         self.assertEqual(running.returncode, HELD, output)
-        named = {*harness.ENVIRONMENT, "CAMPAIGN_CGROUP_ROOT"}
+        named = {"HOME", "LANG", "LC_ALL", "LOGNAME", "PATH", "TMPDIR", "USER", "XDG_RUNTIME_DIR", "CAMPAIGN_CGROUP_ROOT"}
         coerced_by_the_interpreter = {"LC_CTYPE"}
         calls = self.calls()
         self.assertEqual(len(calls), 5)
@@ -2288,14 +2228,6 @@ class Harness(unittest.TestCase):
             self.assertLessEqual(set(call["env"]) - coerced_by_the_interpreter, named, call["argv"][0])
         self.assertEqual(self.record("clean-env")["environment"],
                          sorted(name for name in named if name in given or name == "CAMPAIGN_CGROUP_ROOT"))
-
-    def test_a_stop_at_the_final_handoff_acts_as_the_caller_set_it(self) -> None:
-        marker = "    signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)\n    record.update("
-        self.patch(marker, marker.replace("    record.update(", "    os.kill(os.getpid(), signal.SIGTERM)\n    record.update("))
-        running = self.start(UPLOAD, "handoff")
-        output = self.finish(running)
-        self.assertEqual(running.returncode, -signal.SIGTERM, output)
-        self.assertFalse(any((self.tree / "chaos" / "receipts" / "handoff").iterdir()))
 
     def test_a_signal_the_caller_ignores_stays_ignored(self) -> None:
         self.settle("ignored", {"sweep_s": 2})
@@ -2311,63 +2243,6 @@ class Harness(unittest.TestCase):
         self.assertEqual(running.returncode, HELD, output)
         self.assertEqual((self.record("ignored")["signal"], self.record("ignored")["complete"]), (None, True))
 
-    def test_a_command_that_outlives_a_signal_is_killed_with_its_process_group_stop_wait_later(self) -> None:
-        self.patch("STOP_WAIT_S = 120", "STOP_WAIT_S = 2")
-        ready = self.place / "campaign" / "descendant"
-        running = self.start(UPLOAD, "stubborn", sweep_s=60, ignore_term=True, descendant=str(ready))
-        self.wait_for_sweep()
-        self.wait_for(ready)
-        survivor = subprocess.run(["pgrep", "-f", str(ready)], capture_output=True, text=True, check=False).stdout.split()
-        self.assertEqual(len(survivor), 1, survivor)
-        running.send_signal(signal.SIGTERM)
-        output = self.finish(running, timeout=30)
-        self.assertEqual(running.returncode, INCOMPLETE, output)
-        run = self.record("stubborn")
-        self.assertEqual((run["sweep_exit"], run["signal"], run["deadline_fired"]), (-signal.SIGKILL, signal.SIGTERM, False))
-        self.assertGreaterEqual(run["seconds"], 2)
-        self.assertLess(run["seconds"], 20)
-        try:
-            for _ in range(100):
-                if not Path(f"/proc/{survivor[0]}").exists() or "Z" in Path(f"/proc/{survivor[0]}/stat").read_text().split()[2]:
-                    break
-                time.sleep(0.05)
-            else:
-                self.fail("the sweep's descendant outlived the kill of its process group")
-        finally:
-            with contextlib.suppress(OSError):
-                os.kill(int(survivor[0]), signal.SIGKILL)
-
-    def test_a_stop_with_an_unread_standard_error_still_records_cleans_and_judges(self) -> None:
-        self.patch("STOP_WAIT_S = 120", "STOP_WAIT_S = 1")
-        reader, writer = os.pipe()
-        os.set_blocking(writer, False)
-        with contextlib.suppress(BlockingIOError):
-            while True:
-                os.write(writer, b"x" * 65536)
-        os.set_blocking(writer, True)
-        self.settle("unread", {"sweep_s": 60, "ignore_term": True, "pens": {"sweep-0000": "4242\n"}})
-        running = subprocess.Popen(self.argv(UPLOAD, "unread"), cwd=self.tree, stdout=subprocess.DEVNULL, stderr=writer,
-                                   preexec_fn=defaults)
-        os.close(writer)
-        try:
-            self.wait_for_sweep()
-            running.send_signal(signal.SIGTERM)
-            receipts = self.tree / "chaos" / "receipts" / "unread"
-            for _ in range(600):
-                if receipts.is_dir() and len(list(receipts.iterdir())) == 2:
-                    break
-                time.sleep(0.05)
-            run = self.record("unread")
-            self.assertEqual((run["complete"], run["signal"], run["restored"]["left_a_process"]), (False, 15, 1))
-            self.assertEqual(sorted(path.name for path in receipts.iterdir()), [f"{BOUND}.json", f"{UPLOAD}.json"])
-            kill = self.place / "cgroup" / "sweep" / "sweep-0000" / "cgroup.kill"
-            self.assertEqual(kill.read_text(encoding="utf-8"), "1")
-        finally:
-            with os.fdopen(reader, "rb") as drained:
-                drained.read()
-            running.wait(timeout=60)
-        self.assertEqual(running.returncode, INCOMPLETE)
-
     def test_the_deadline_ends_the_run_incomplete(self) -> None:
         running = self.start("ks-short-deadline", "late", sweep_s=60)
         output = self.finish(running, timeout=180)
@@ -2380,12 +2255,6 @@ class Harness(unittest.TestCase):
         self.assertEqual((run["deadline_fired"], run["complete"], run["signal"]), (True, False, None))
         self.assertIn("passed its deadline of 2 s", output)
 
-    def test_a_long_poll_does_not_delay_the_deadline(self) -> None:
-        self.patch("POLL_S = 0.5", "POLL_S = 30")
-        run, output = self.ended("ks-short-deadline", "past", INCOMPLETE, sweep_s=3)
-        self.assertEqual((run["complete"], run["deadline_fired"]), (False, True), output)
-        self.assertEqual([call["argv"][0] for call in self.calls()], ["sim", "sweep"])
-
     def test_a_refused_sweep_or_status_is_recorded(self) -> None:
         run, _ = self.ended(UPLOAD, "held-root", INCOMPLETE, sweep_exit=3)
         self.assertEqual((run["complete"], run["sweep_exit"], run["status_exit"]), (True, 3, 2))
@@ -2393,16 +2262,6 @@ class Harness(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in (self.tree / "chaos" / "runs" / "held-root").iterdir()), ["run.json"])
         run, _ = self.ended(UPLOAD, "no-status", INCOMPLETE, status_exit=1)
         self.assertEqual((run["complete"], run["sweep_exit"], run["status_exit"]), (False, 0, 1))
-
-    def test_a_sweep_that_accepted_no_root_gets_no_cgroup_kill(self) -> None:
-        for code in (2, 3):
-            with self.subTest(exit=code):
-                run, _ = self.ended(UPLOAD, f"refused-{code}", INVALID if code == 2 else INCOMPLETE, sweep_exit=code,
-                                    pens={f"sweep-{code:04}": "4242\n"})
-                self.assertEqual((run["restored"]["left_a_process"], run["complete"]), (None, True))
-                self.assertIn("accepted no root", run["restored"]["cause"])
-                kill = self.place / "cgroup" / "sweep" / f"sweep-{code:04}" / "cgroup.kill"
-                self.assertEqual(kill.read_text(encoding="utf-8"), "")
 
     def test_a_refused_sweep_with_its_build_removed_is_recorded_and_judged_invalid(self) -> None:
         run, _ = self.ended(UPLOAD, "refused-build", INVALID, sweep_exit=2, remove_build="before")
@@ -2418,22 +2277,27 @@ class Harness(unittest.TestCase):
         self.assertEqual(sorted(self.receipt("refused-build", UPLOAD)["key"]["evidence"]), ["run.json", "sweep-refusal.txt"])
 
     def validated(self) -> list[str]:
-        """The findings the validator prints for the tree's ledger, runs and receipts."""
+        """The findings the pinned validator prints for the tree's ledger, runs and receipts."""
         for name in ("project.yaml", "approval-policy.md"):
-            shutil.copy(CHAOS / name, self.tree / "chaos" / name)
+            shutil.copyfile(CHAOS / name, self.tree / "chaos" / name)
+        project = (CHAOS / "project.yaml").read_text().split("\nfrozen_paths:\n", 1)[1]
+        for line in project.splitlines():
+            if not line.startswith("  - "):
+                break
+            item = line[4:].rstrip("/")
+            if item.startswith("chaos/") or item in ("scripts/tool.sh", ".github/workflows/agent-checks.yml"):
+                continue
+            item = ".cargo/config.toml" if item == ".cargo" else item
+            target = self.tree / item
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source = ROOT / item
+            (shutil.copytree if source.is_dir() else shutil.copyfile)(source, target)
         shutil.copytree(CHAOS / "receipts" / "fences", self.tree / "chaos" / "receipts" / "fences")
-        done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "chaos-validate-contract", "chaos/ledger.json",
+        done = subprocess.run([*self.launcher(self.tree)[:-1], "chaos-validate-contract", "chaos/ledger.json",
                                "--root", ".", "--project", "chaos/project.yaml", "--receipts", "chaos/receipts"],
                               cwd=self.tree, capture_output=True, text=True, check=False, timeout=120)
         self.assertEqual((done.returncode, done.stderr), (1, ""), done.stdout)
         return done.stdout.splitlines()
-
-    def test_a_build_removed_after_the_sweep_leaves_the_count_taken_and_the_run_incomplete(self) -> None:
-        run, _ = self.ended(UPLOAD, "gone-build", INCOMPLETE, remove_build="after", pens={"sweep-0000": "4242\n"})
-        self.assertEqual((run["complete"], run["sweep_exit"], run["restored"]["left_a_process"]), (False, 0, 1))
-        self.assertIn("does not exist", run["error"])
-        kill = self.place / "cgroup" / "sweep" / "sweep-0000" / "cgroup.kill"
-        self.assertEqual(kill.read_text(encoding="utf-8"), "1")
 
     def test_an_early_end_with_standard_error_on_a_broken_pipe_still_records_and_judges(self) -> None:
         self.settle("broken-pipe", {"listing_text": "not json"})
@@ -2491,14 +2355,6 @@ class Harness(unittest.TestCase):
                 self.assertFalse(run["complete"])
                 self.assertIsNotNone(run["error"])
 
-    def test_a_suspect_line_over_its_byte_bound_ends_the_run_incomplete(self) -> None:
-        self.patch("LINE_BYTES = 1 << 24", "LINE_BYTES = 64")
-        run, _ = self.ended(UPLOAD, "long-line", INCOMPLETE, suspects=json.dumps({"pad": "x" * 200}) + "\n")
-        self.assertIn("holds a line of more than 64 bytes", run["error"])
-        self.assertFalse(run["complete"])
-        self.ended(UPLOAD, "short-line", INVALID, suspects=json.dumps({"pad": "x" * 20}) + "\n")
-        self.assertIsNone(self.record("short-line")["error"])
-
     def test_a_declared_history_listed_second_breaks_its_row_through_the_harness(self) -> None:
         own = json.loads((TESTS / "ledger.json").read_text(encoding="utf-8"))
 
@@ -2529,167 +2385,12 @@ class Harness(unittest.TestCase):
         self.assertFalse((self.place / "campaign" / "replaced.log").exists())
         self.assertEqual(run["campaign_binary"]["source_sha256_after"], run["campaign_binary"]["sha256"])
 
-    def test_processes_left_in_the_sweeps_groups_are_counted_then_killed_through_their_cgroup_kill(self) -> None:
-        target = self.place / "elsewhere"
-        target.write_text("kept\n", encoding="utf-8")
-        run, _ = self.ended(UPLOAD, "left", INVALID, pens={"sweep-0000": "4242\n4243\n", "sweep-0001": ""},
-                            linked_kill=str(target))
-        self.assertEqual(run["restored"]["left_a_process"], 2)
-        pens = self.place / "cgroup" / "sweep"
-        self.assertEqual((pens / "sweep-0000" / "cgroup.kill").read_text(encoding="utf-8"), "1")
-        self.assertEqual((pens / "sweep-0001" / "cgroup.kill").read_text(encoding="utf-8"), "1")
-        self.assertEqual(target.read_text(encoding="utf-8"), "kept\n")
-        self.assertFalse((pens / "cgroup.kill").exists())
-        self.assertIn("restoration not shown", self.receipt("left", UPLOAD)["key"]["detail"])
-
-    def test_processes_left_in_the_groups_confirm_made_are_counted_then_killed(self) -> None:
-        root = self.place / "cgroup"
-        attempts = {"attempt-0": "4242\n", "attempt-0/nested": "4243\n4244\n", "attempt-1": ""}
-        run, _ = self.ended(UPLOAD, "attempts", INVALID, attempts=attempts, left={"confirm": {"controller": "4245\n"}})
-        self.assertEqual((run["confirm_exit"], run["complete"], run["restored"]["left_a_process"]), (0, True, 4))
-        for name in attempts:
-            self.assertEqual((root / name / "cgroup.kill").read_text(encoding="utf-8"), "1", name)
-        self.assertEqual((root / "controller" / "cgroup.kill").read_text(encoding="utf-8"), "")
-        self.assertIn("restoration not shown", self.receipt("attempts", UPLOAD)["key"]["detail"])
-
-    def test_the_processes_the_sweep_and_confirm_left_are_one_count(self) -> None:
-        run, _ = self.ended(UPLOAD, "both-left", INVALID, pens={"sweep-0000": "4242\n4243\n"}, attempts={"attempt-0": "9\n"})
-        self.assertEqual(run["restored"]["left_a_process"], 3)
-
-    def test_a_confirm_that_failed_has_its_groups_counted_and_killed(self) -> None:
-        run, _ = self.ended(UPLOAD, "confirm-left", INCOMPLETE, confirm_exit=4, attempts={"attempt-0": "4242\n"})
-        self.assertEqual((run["confirm_exit"], run["complete"], run["restored"]["left_a_process"]), (4, False, 1))
-        self.assertEqual((self.place / "cgroup" / "attempt-0" / "cgroup.kill").read_text(encoding="utf-8"), "1")
-
-    def test_a_group_confirm_made_without_its_process_list_leaves_the_count_unshown(self) -> None:
-        run, _ = self.ended(UPLOAD, "attempt-no-procs", INCOMPLETE, attempts={"attempt-0": None, "attempt-1": "4242\n"})
-        self.assertEqual((run["confirm_exit"], run["complete"], run["restored"]["left_a_process"]), (0, False, None))
-        self.assertIn("holds no cgroup.procs", run["error"])
-        self.assertEqual((self.place / "cgroup" / "attempt-1" / "cgroup.kill").read_text(encoding="utf-8"), "1")
-
-    def test_every_group_is_counted_before_any_group_is_killed(self) -> None:
-        order = self.trees.scratch / "order.log"
-        for head, word in (("def processes_in(group: int, name: str, parent: int) -> int:\n", "count"),
-                           ("def kill_group(group: int) -> None:\n", "kill")):
-            self.patch(head, head + f"    with open({str(order)!r}, 'a', encoding='utf-8') as spy:\n"
-                                    f"        spy.write('{word}\\n')\n")
-        run, _ = self.ended(UPLOAD, "ordered", INVALID,
-                            pens={"sweep-0000": "4242\n", "sweep-0000/nested": "4243\n4244\n", "sweep-0001": ""})
-        # The last count is the read of the sweep group itself after the last command, which kills nothing.
-        self.assertEqual(order.read_text(encoding="utf-8").split(), ["count"] * 3 + ["kill"] * 3 + ["count"])
-        self.assertEqual(run["restored"]["left_a_process"], 3)
-        for name in ("sweep-0000", "sweep-0000/nested", "sweep-0001"):
-            self.assertEqual((self.place / "cgroup" / "sweep" / name / "cgroup.kill").read_text(encoding="utf-8"), "1")
-
-    def test_every_group_under_the_root_is_counted_and_only_the_groups_this_sweep_made_are_killed(self) -> None:
-        pens = self.group("sweep/old", "4240\n").parent
-        (pens / "cgroup.kill").write_text("", encoding="utf-8")
-        others = ("controller", "sweep/controller", "sweep/sweep-0000")
-        run, _ = self.ended(UPLOAD, "owned", INVALID, pens={"sweep-0000": "4242\n"},
-                            left={"sweep": {f"sweep/{name}": "4243\n" for name in others}})
-        self.assertEqual(run["restored"]["left_a_process"], 5)
-        self.assertEqual((pens / "sweep-0000" / "cgroup.kill").read_text(encoding="utf-8"), "1")
-        for name in ("", "old", *others):
-            with self.subTest(group=name or "the base"):
-                self.assertEqual((pens / name / "cgroup.kill").read_text(encoding="utf-8"), "")
-
-    def test_one_process_left_in_a_group_the_run_did_not_make_is_counted_and_makes_the_run_invalid(self) -> None:
-        cases = {"controller": ("findings", "controller"), "sweep-controller": ("sweep", "sweep/controller"),
-                 "nested-sweep": ("sweep", "sweep/sweep/sweep-0000"), "confirm-controller": ("confirm", "controller")}
-        for run_id, (command, group) in cases.items():
-            with self.subTest(group=group, left_by=command):
-                run, _ = self.ended(UPLOAD, run_id, INVALID, left={command: {group: "4242\n"}})
-                self.assertEqual((run["complete"], run["restored"]["left_a_process"]), (True, 1))
-                self.assertEqual((self.place / "cgroup" / group / "cgroup.kill").read_text(encoding="utf-8"), "")
-                self.assertIn("restoration not shown", self.receipt(run_id, UPLOAD)["key"]["detail"])
-                shutil.rmtree(self.place / "cgroup" / group.split("/")[0])
-
-    def test_a_root_whose_groups_hold_a_process_before_the_run_is_refused(self) -> None:
-        for number, group in enumerate(("controller", "sweep/controller", "sweep/sweep/sweep-0000")):
-            with self.subTest(group=group):
-                held = self.group(group, "4242\n")
-                running = self.start(UPLOAD, f"held-{number}")
-                output = self.finish(running)
-                self.assertEqual(running.returncode, 2, output)
-                self.assertIn("holds a process before the run: 1 listed", output)
-                self.assertFalse((self.tree / "chaos" / "runs" / f"held-{number}").exists())
-                self.assertFalse((self.tree / "chaos" / "receipts" / f"held-{number}").exists())
-                self.assertFalse(self.log.exists())
-                self.assertEqual((held / "cgroup.kill").read_text(encoding="utf-8"), "")
-                shutil.rmtree(self.place / "cgroup" / group.split("/")[0])
-
-    def test_an_earlier_sweeps_worker_group_that_holds_a_process_refuses_no_start(self) -> None:
-        self.group("sweep/sweep-0007", "4242\n")
-        run, _ = self.ended(UPLOAD, "after-an-earlier-sweep", INVALID)
-        self.assertEqual((run["complete"], run["restored"]["left_a_process"]), (True, 1))
-
-    def test_a_group_the_run_did_not_make_without_its_process_list_leaves_the_count_unshown(self) -> None:
-        run, _ = self.ended(UPLOAD, "controller-no-procs", INCOMPLETE, left={"findings": {"controller": None}})
-        self.assertEqual((run["findings_exit"], run["complete"], run["restored"]["left_a_process"]), (0, False, None))
-        self.assertIn("holds no cgroup.procs", run["error"])
-
-    def test_a_cgroup_root_that_is_gone_at_the_runs_end_leaves_the_count_unshown(self) -> None:
-        run, _ = self.ended(UPLOAD, "root-gone", INCOMPLETE, remove_root_procs=True)
-        self.assertEqual((run["findings_exit"], run["complete"], run["restored"]["left_a_process"]), (0, False, None))
-        self.assertIn("the cgroup root holds no cgroup.procs at the run's end", run["error"])
-
-    def test_a_group_this_sweep_made_again_under_an_earlier_name_is_counted_and_killed(self) -> None:
-        pen = self.group("sweep/sweep-0000", "9\n")
-        earlier = pen.stat().st_ino
-        run, _ = self.ended(UPLOAD, "remade", INVALID, pens={"sweep-0000": "4242\n4243\n"}, remade=["sweep-0000"])
-        self.assertNotEqual(pen.stat().st_ino, earlier)
-        self.assertEqual(run["restored"]["left_a_process"], 2)
-        self.assertEqual((pen / "cgroup.kill").read_text(encoding="utf-8"), "1")
-
-    @unittest.skipUnless(os.path.isfile("/sys/fs/cgroup/cgroup.controllers"), "the host mounts cgroup v2 at /sys/fs/cgroup")
-    def test_a_directory_of_a_cgroup_v2_mount_is_told_from_a_plain_one(self) -> None:
-        for path, held in (("/sys/fs/cgroup", True), (str(self.place), False)):
-            with self.subTest(path=path):
-                handle = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    self.assertEqual(harness.on_cgroup2(handle), held)
-                finally:
-                    os.close(handle)
-
-    def test_a_fifo_at_cgroup_kill_blocks_no_cleanup(self) -> None:
-        running = self.start(UPLOAD, "piped", fifo_kill=True)
-        output = self.finish(running, timeout=60)
-        self.assertEqual(running.returncode, HELD, output)
-
-    def test_a_group_that_stands_without_its_process_list_leaves_the_count_unshown(self) -> None:
-        run, _ = self.ended(UPLOAD, "no-procs", INCOMPLETE, pens={"sweep-0000": None, "sweep-0001": "4242\n"})
-        self.assertIsNone(run["restored"]["left_a_process"])
-        self.assertIn("holds no cgroup.procs", run["error"])
-        self.assertEqual((self.place / "cgroup" / "sweep" / "sweep-0001" / "cgroup.kill").read_text(encoding="utf-8"), "1")
-
-    def test_a_group_the_harness_cannot_list_leaves_the_count_unshown_and_the_run_incomplete(self) -> None:
-        listing = "        children = [entry.name for entry in os.scandir(handle) if entry.is_dir(follow_symlinks=False)]\n"
-        self.patch(listing, '        if name == "sweep-0000":\n            raise OSError("injected")\n' + listing)
-        run, _ = self.ended(UPLOAD, "unlisted", INCOMPLETE, pens={"sweep-0000": "", "sweep-0001": "4242\n"})
-        self.assertEqual((run["sweep_exit"], run["restored"]["left_a_process"], run["complete"]), (0, None, False))
-        self.assertIn("cannot list the group sweep-0000", run["error"])
-        self.assertEqual((self.place / "cgroup" / "sweep" / "sweep-0001" / "cgroup.kill").read_text(encoding="utf-8"), "1")
-
-    def test_the_groups_of_another_command_holding_the_sweep_lock_are_left_alone_and_the_run_is_incomplete(self) -> None:
-        pens = self.group("sweep/other", "4242\n").parent
-        handle = os.open(pens, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            run, output = self.ended(UPLOAD, "shared", INCOMPLETE)
-        finally:
-            os.close(handle)
-        self.assertEqual((run["restored"]["left_a_process"], run["complete"], run["sweep_exit"]), (None, False, 0))
-        self.assertIn("another command holds the lock", run["restored"]["cause"])
-        self.assertEqual((pens / "other" / "cgroup.kill").read_text(encoding="utf-8"), "")
-        self.assertIn("another command holds", output)
-        for row in (UPLOAD, BOUND):
-            self.assertEqual(self.receipt("shared", row)["key"]["outcome"], "incomplete")
-
     def test_a_cgroup_root_that_is_no_cgroup_v2_directory_of_its_own_is_refused_before_any_command(self) -> None:
         plain = self.trees.tree("plain", CHAOS / "ledger.json")
         pens = self.place / "cgroup" / "sweep" / "sweep-0000"
         pens.mkdir(parents=True)
         (pens / "cgroup.kill").write_text("kept", encoding="utf-8")
+        real, self.group_root = self.group_root, self.place / "cgroup"
         self.settle("plain", {})
         done = subprocess.run(self.argv(UPLOAD, "plain", tree=plain), cwd=plain, capture_output=True, text=True,
                               check=False, timeout=60)
@@ -2704,7 +2405,9 @@ class Harness(unittest.TestCase):
         self.assertEqual(done.returncode, 2, done.stderr)
         self.assertIn("no link", done.stderr)
         shutil.rmtree(self.place / "cgroup" / "sweep")
-        (self.place / "cgroup" / "unrecorded").mkdir()
+        self.group_root = real
+        (real / "unrecorded").mkdir()
+        self.addCleanup((real / "unrecorded").rmdir)
         done = subprocess.run(self.argv(UPLOAD, "unrecorded"), cwd=self.tree, capture_output=True, text=True, check=False,
                               timeout=60)
         self.assertEqual(done.returncode, 2, done.stderr)
@@ -2769,20 +2472,6 @@ class Harness(unittest.TestCase):
         self.assertFalse((self.tree / "chaos" / "receipts" / "cut-rule" / f"{BOUND}.json").exists())
         self.assertEqual(self.receipt("cut-rule", UPLOAD)["key"]["outcome"], "held")
 
-    def test_a_receipt_over_its_byte_bound_decides_nothing(self) -> None:
-        self.patch("RECEIPT_BYTES = 1 << 24", "RECEIPT_BYTES = 1 << 14")
-        _, output = self.judged("oversized", INCOMPLETE, "key['detail'] = 'x' * 20000")
-        self.assertIn(f"{UPLOAD}: no receipt", output)
-        self.assertTrue((self.tree / "chaos" / "receipts" / "oversized" / f"{BOUND}.json").exists())
-
-    def test_a_judge_past_its_wait_is_killed_and_its_output_relayed(self) -> None:
-        self.patch("JUDGE_WAIT_S = 600", "JUDGE_WAIT_S = 3")
-        _, output = self.judged("slow", INCOMPLETE, "sys.stderr.write('slow judge marker\\n'); sys.stderr.flush()",
-                                "time.sleep(30)")
-        self.assertIn("slow judge marker", output)
-        self.assertIn("ran past JUDGE_WAIT_S, 3 s", output)
-        self.assertFalse((self.tree / "chaos" / "receipts" / "slow" / f"{UPLOAD}.json").exists())
-
     def test_a_receipt_already_at_its_final_name_stays_and_the_row_decides_nothing(self) -> None:
         placed = f"(Path(receipt).parents[1] / run['run_id'] / '{BOUND}.json').write_text('placed')"
         _, output = self.judged("placed", INCOMPLETE, placed)
@@ -2814,15 +2503,6 @@ class Harness(unittest.TestCase):
         run, _ = self.ended(UPLOAD, "exact", HELD, elapsed_s=120)
         self.assertTrue(run["complete"])
 
-    def test_a_campaign_binary_that_changes_between_its_first_hash_and_its_copy_runs_no_command(self) -> None:
-        marker = '    staged = stage(Path(record["campaign_binary"]["path"]),'
-        self.patch(marker, '    with open(record["campaign_binary"]["path"], "a", encoding="utf-8") as changed:\n'
-                           '        changed.write("# changed after its first hash\\n")\n' + marker)
-        run, output = self.ended(UPLOAD, "restaged", INCOMPLETE)
-        self.assertIn("changed between its first hash and its copy", run["error"])
-        self.assertEqual((run["complete"], run["commands"]), (False, {}))
-        self.assertFalse(self.log.exists())
-
     def test_a_campaign_binary_replaced_during_the_run_is_incomplete(self) -> None:
         run, _ = self.ended(UPLOAD, "replaced", INCOMPLETE, binary_changes=True)
         self.assertNotEqual(run["campaign_binary"]["sha256_after"], run["campaign_binary"]["sha256"])
@@ -2837,8 +2517,6 @@ class Harness(unittest.TestCase):
         self.assertEqual(run["listing"]["h1-get-stale"],
                          {"class": "history", "cluster": False, "fails": f"violation 2 {H1_RULE}"})
         self.assertIn("h1-get-stale 100 caught of 64 required", output)
-        self.assertEqual(harness.parse_listing("profile: h1-get-stale class=history\nfails: h1-get-stale unsuccessful a b\n"),
-                         {"h1-get-stale": {"class": "history", "cluster": False, "fails": "unsuccessful a b"}})
 
     def test_a_harness_whose_outputs_are_closed_still_judges_and_keeps_every_receipt(self) -> None:
         self.settle("closed", {})
@@ -2917,9 +2595,6 @@ class Harness(unittest.TestCase):
                 ledger.write_text(text, encoding="utf-8")
 
     def test_a_run_without_its_host_inputs_is_refused(self) -> None:
-        (self.place / "cgroup" / "cgroup.procs").unlink()
-        self.refused(UPLOAD, "no-cgroup", text="holds no cgroup.procs", dry=False)
-        (self.place / "cgroup" / "cgroup.procs").write_text("", encoding="utf-8")
         self.binary.chmod(0o644)
         self.refused(UPLOAD, "no-exec", text="is no executable file", dry=False)
         self.binary.chmod(0o755)
@@ -2946,65 +2621,10 @@ class Harness(unittest.TestCase):
                 self.refused(UPLOAD, "fine", text="is a symbolic link")
                 self.assertEqual(list(target.iterdir()), [])
                 (self.tree / "chaos" / folder).unlink()
-        running = subprocess.run([sys.executable, str(self.tree / "chaos/harness/run_scenario.py"), "--help"],
+        running = subprocess.run([*self.launcher(self.tree), "--help"], cwd=self.tree,
                                  capture_output=True, text=True, check=False, timeout=60)
         self.assertEqual(running.returncode, 2)
         self.assertIn("usage", running.stdout)
-
-
-class Clocked(unittest.TestCase):
-    """harness.Stopper at its command boundaries, under a clock the test sets."""
-
-    def setUp(self) -> None:
-        self.scratch = Path(tempfile.mkdtemp(prefix="chaos-stopper-"))
-        self.saved = harness.time
-        self.now = 0.0
-        vars(harness)["time"] = types.SimpleNamespace(monotonic=lambda: self.clock())
-        self.reading = lambda: self.now
-
-    def tearDown(self) -> None:
-        vars(harness)["time"] = self.saved
-        shutil.rmtree(self.scratch, ignore_errors=True)
-
-    def clock(self) -> float:
-        return self.reading()
-
-    def command(self, stopper: Any, name: str, script: str) -> int | None:
-        return stopper.run(["sh", "-c", script], {"PATH": os.environ["PATH"]}, self.scratch,
-                           self.scratch / f"{name}.out", self.scratch / f"{name}.err")
-
-    def test_a_command_that_ends_on_time_leaves_the_deadline_unfired(self) -> None:
-        stopper = harness.Stopper(10)
-        self.assertEqual(self.command(stopper, "first", "exit 0"), 0)
-        self.assertFalse(stopper.deadline_fired)
-
-    def test_the_deadline_passed_between_commands_starts_no_command(self) -> None:
-        stopper = harness.Stopper(10)
-        self.assertEqual(self.command(stopper, "first", "exit 0"), 0)
-        self.now = 11.0
-        self.assertIsNone(self.command(stopper, "second", f"touch {self.scratch / 'ran'}"))
-        self.assertTrue(stopper.deadline_fired)
-        self.assertFalse((self.scratch / "second.out").exists() or (self.scratch / "ran").exists())
-
-    def test_a_command_whose_end_is_seen_past_the_deadline_fires_it(self) -> None:
-        stopper = harness.Stopper(10)
-        seen = {"started": False}
-
-        def reading() -> float:
-            if stopper.child is not None:
-                seen["started"] = True
-            return 100.0 if seen["started"] and stopper.child is None else 0.0
-        self.reading = reading
-        self.assertEqual(self.command(stopper, "first", "sleep 0.3; exit 0"), 0)
-        self.assertTrue(stopper.deadline_fired)
-
-    def test_a_deadline_passed_while_the_logs_are_made_starts_no_command(self) -> None:
-        stopper = harness.Stopper(10)
-        readings = iter([0.0])
-        self.reading = lambda: next(readings, 100.0)
-        self.assertIsNone(self.command(stopper, "first", f"touch {self.scratch / 'ran'}"))
-        self.assertTrue(stopper.deadline_fired)
-        self.assertFalse((self.scratch / "ran").exists())
 
 
 def reach_suite(script: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:

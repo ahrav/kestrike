@@ -10,6 +10,63 @@ use crate::restart::{Start, started_again};
 use crate::rust_text::FUNCTION;
 use crate::text::Text;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn an_absent_harness_digest_list_refuses_the_push_before_its_checks() {
+    const ROLE: &str = "KESTRIKE_HOOK_MISSING_DIGEST";
+    if let Some(place) = started_again(ROLE) {
+        let missing = crate::hook::table::digest_inputs("absent-harness");
+        assert!(missing.is_err());
+        crate::hook::table::SHARED_INPUTS
+            .set(missing)
+            .expect("a fresh hook process");
+        std::process::exit(i32::from(crate::tools::pre_push_checks::run(&place, &[])));
+    }
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command
+        .args([
+            "--exact",
+            "hook::tests::an_absent_harness_digest_list_refuses_the_push_before_its_checks",
+            "--nocapture",
+        ])
+        .stdin(Stdio::null());
+    let start = Start::of(&mut command, ROLE);
+    command.env("TMPDIR", start.place());
+    let output = crate::restart::bounded(command, std::time::Duration::from_secs(30));
+    start.expect_taken();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        output.stderr,
+        b"pre-push: the build lists no source files for the chaos harness digest\n"
+    );
+}
+
+#[test]
+fn each_harness_build_input_selects_the_contract_and_judges_individually() {
+    let none = Members::default();
+    let files = crate::judges::files("chaos_harness").expect("the build lists the harness inputs");
+    assert!(!files.is_empty());
+    let mut missed = Vec::new();
+    for file in files {
+        let path = crate::judges::below_top(file);
+        let affected = crate::hook::validator_change(&[&path], &[]).expect("the build inventories");
+        let checks = checks_for(
+            &[&path],
+            Some(&none),
+            Some(&none),
+            false,
+            affected,
+            Held::default(),
+        );
+        for required in [Check::Contract, Check::Judges] {
+            if !checks.contains(&required) {
+                missed.push(format!("{path}: missing {required:?}"));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
 /// The run order holds the twelve checks of the hook, each at the index of its `Check`, with the argument
 /// vectors the hook runs.
 #[test]

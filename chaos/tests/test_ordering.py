@@ -3,14 +3,13 @@
 
     python3 chaos/tests/test_ordering.py
 
-test_judges.py runs these tests too. The runs under chaos/tests/runs/ named fixture-ordering-*
-are real runs of the harness, of the scenarios ks-ordering-figure-short and
-ks-ordering-figure-few of this directory's ledger.json, recorded as README.md states. Every other
-case edits a copy of one of them in a temporary directory. The figure judge shows exits 0, 1, 2
+test_judges.py also runs these cases. README.md identifies the recorded runs of ks-ordering-figure-short
+and ks-ordering-figure-few. Each variant edits a copy in a temporary directory. The figure judge shows exits 0, 1, 2
 and 3, and this family's validity judge exits 0, 2 and 3.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import math
@@ -66,11 +65,6 @@ _spec = importlib.util.spec_from_file_location("chaos_ordering_figure", CHAOS / 
 assert _spec is not None and _spec.loader is not None
 figure = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(figure)
-_spec = importlib.util.spec_from_file_location("chaos_ordering_harness", CHAOS / "harness" / "run_scenario.py")
-assert _spec is not None and _spec.loader is not None
-harness = importlib.util.module_from_spec(_spec)
-sys.modules["chaos_ordering_harness"] = harness
-_spec.loader.exec_module(harness)
 
 
 def exact_bound(caught: int, runs: int, confidence: str) -> Decimal:
@@ -288,10 +282,7 @@ class Recorded(unittest.TestCase):
                                     for name in CONTROLS))
 
 
-    def test_the_harness_keeps_every_receipt_the_judges_write_breaks_of_a_live_run_among_them(self) -> None:
-        # The harness keeps a receipt only when receipt_accepted accepts it, and a broken one only when
-        # its detail holds the row's control.expect. Each receipt goes to the harness's own check with the binding
-        # judge_all builds for the run.
+    def test_each_receipt_binds_the_judgement_to_its_inputs(self) -> None:
         ledger = json.loads((self.tree.top / "chaos" / "ledger.json").read_text(encoding="utf-8"))
         rows = {row["id"]: row for section in ("scenarios", "invariants") for row in ledger[section]}
         cases: list[tuple[str, str, int, Any]] = [(run_id, row, code, None) for run_id, judged in RECORDED.items()
@@ -306,17 +297,25 @@ class Recorded(unittest.TestCase):
                 self.assertEqual(exit_code, code, output)
                 run = json.loads((evidence / "run.json").read_text(encoding="utf-8"))
                 folders = sorted({(self.tree.top / script).parent, self.tree.top / "chaos" / "judges" / "core"})
-                judge = {path.relative_to(self.tree.top).as_posix(): harness.sha256(path)
+                judge = {path.relative_to(self.tree.top).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                          for folder in folders for path in sorted(folder.iterdir())}
                 control = rows[name].get("control") if name != run["scenario"] else None
                 expected = {**{key: run[key] for key in ("scenario", "mode", "defect", "system_build", "harness",
                                                          "run_id", "started")},
-                            "evidence": harness.evidence_digests(evidence), "row": name, "command": [script, name],
-                            "rows": {name: harness.row_digest(rows[name]),
-                                     run["scenario"]: harness.row_digest(rows[run["scenario"]])},
-                            "judge": judge, "rule": control.get("expect") if isinstance(control, dict) else None}
-                self.assertTrue(harness.receipt_accepted(receipt.read_bytes(), expected, exit_code),
-                                receipt.read_text(encoding="utf-8"))
+                            "evidence": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in evidence.iterdir()},
+                            "row": name, "command": [script, name],
+                            "rows": {k: figure.common.row_digest(rows[k]) for k in (name, run["scenario"])},
+                            "judge": judge}
+                receipt_data = json.loads(receipt.read_bytes())
+                key, meta = receipt_data["key"], receipt_data["run"]
+                for field in ("run_id", "started"):
+                    self.assertEqual(meta[field], expected.pop(field))
+                self.assertEqual({k: key[k] for k in expected}, expected)
+                self.assertTrue(figure.common.stamp(meta["judged"]) and meta["judged"] >= meta["started"])
+                self.assertEqual(key["outcome"], figure.common.OUTCOMES[exit_code])
+                if exit_code == BROKEN:
+                    assert isinstance(control, dict), "a broken invariant names its control"
+                    self.assertIn(control["expect"], key["detail"])
 
 def more_runs(evidence: Path, control: str, runs: int, **fields) -> None:
     """Record `runs` more runs of `control` in the status, its control totals, run.json and history.jsonl, and set

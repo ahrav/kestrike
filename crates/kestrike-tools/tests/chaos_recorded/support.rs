@@ -54,10 +54,56 @@ fn the_recording_commit_is_present_in_the_checkout_history() {
 pub const PYTHON: &str = "3.9.25";
 
 /// Each recorded script with its blob at [`COMMIT`].
-pub const SCRIPTS: [(&str, &str); 1] = [(
-    "chaos/tools/validate_contract.py",
-    "d25884c62ff4a0389e8f8b58c4a849f9a544354f",
-)];
+pub const SCRIPTS: [(&str, &str); 12] = [
+    (
+        "chaos/tools/validate_contract.py",
+        "d25884c62ff4a0389e8f8b58c4a849f9a544354f",
+    ),
+    (
+        "chaos/judges/core/common.py",
+        "a7facccc7f455507071019019c40569512ce19d2",
+    ),
+    (
+        "chaos/judges/core/invariant.py",
+        "5dda129624c021493096b8c0288b0818a6977de2",
+    ),
+    (
+        "chaos/judges/core/validity.py",
+        "e14cb77c58b2e268eae6242e28cec680886a5511",
+    ),
+    (
+        "chaos/judges/ordering/figure.py",
+        "07bade2b4c7cc950760561bd3515a360b3a8dcda",
+    ),
+    (
+        "chaos/judges/ordering/records.py",
+        "57b9d5b1535fbbc45561646ed023990ab3b0829a",
+    ),
+    (
+        "chaos/judges/ordering/validity.py",
+        "27bb80754e2c13f47714b918f47ce4f2a7ef9b75",
+    ),
+    (
+        "chaos/judges/reach/reach.py",
+        "29ef8782b531bf05d2af60112feae0cf8a18a853",
+    ),
+    (
+        "chaos/judges/reach/shared.py",
+        "a8dd3546ea840851d15ed9838a773baf9f57d0ee",
+    ),
+    (
+        "chaos/judges/reach/validity.py",
+        "8200870f6ed1ffdbaecb322b46eacddb291a1048",
+    ),
+    (
+        "chaos/harness/reach.py",
+        "d31b82b231dee3c8c5a040b1866f8f6c535ad40c",
+    ),
+    (
+        "chaos/harness/run_scenario.py",
+        "350ee72682d28e6dacebbe5c5711c64af4158c4f",
+    ),
+];
 
 /// The word that stands for a row's tree in its arguments, its streams and its files.
 pub const PLACE: &str = "<scratch>";
@@ -70,7 +116,37 @@ const MEMBERS: [&str; 10] = [
 /// Each recorded file of this directory with its text and the count of its rows. The files named
 /// `*_command_recorded.json` hold rows whose command line starts the script from the tree's top
 /// with relative paths.
-pub const DOCUMENTS: [(&str, &str, usize); 3] = [
+pub const DOCUMENTS: [(&str, &str, usize); 9] = [
+    (
+        "neutral_probe_recorded.json",
+        include_str!("neutral_probe_recorded.json"),
+        66,
+    ),
+    (
+        "neutral_probe_command_recorded.json",
+        include_str!("neutral_probe_command_recorded.json"),
+        102,
+    ),
+    (
+        "neutral_run_recorded.json",
+        include_str!("neutral_run_recorded.json"),
+        177,
+    ),
+    (
+        "neutral_run_command_recorded.json",
+        include_str!("neutral_run_command_recorded.json"),
+        100,
+    ),
+    (
+        "neutral_whole_recorded.json",
+        include_str!("neutral_whole_recorded.json"),
+        24,
+    ),
+    (
+        "harness_stopper_recorded.json",
+        include_str!("harness_stopper_recorded.json"),
+        13,
+    ),
     (
         "contract_recorded.json",
         include_str!("contract_recorded.json"),
@@ -84,7 +160,7 @@ pub const DOCUMENTS: [(&str, &str, usize); 3] = [
     (
         "roots_command_recorded.json",
         include_str!("roots_command_recorded.json"),
-        3,
+        11,
     ),
 ];
 
@@ -226,7 +302,12 @@ impl Document {
         if said("python")? != PYTHON {
             return Err(format!("{name} names Python {}", said("python")?));
         }
-        if !said("command")?.starts_with("python3 -I -B record.py ") {
+        let recorder = if name.starts_with("neutral_") {
+            "python3 -I -B neutral.py "
+        } else {
+            "python3 -I -B record.py "
+        };
+        if !said("command")?.starts_with(recorder) {
             return Err(format!("{name} names the recorder {}", said("command")?));
         }
         let blobs = members(head, "blobs", name)?;
@@ -468,6 +549,11 @@ impl Tree {
             root,
             commit: None,
         };
+        if document.name.starts_with("neutral_")
+            && text_of(row, "tool") == "chaos/harness/run_scenario.py"
+        {
+            super::harness::place_judges(&tree);
+        }
         let base = document.base(text_of(row, "base"));
         for file in items_of(base, "files") {
             let file = object(file).expect("a base file is an object");
