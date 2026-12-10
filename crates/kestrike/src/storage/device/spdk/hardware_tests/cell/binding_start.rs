@@ -43,10 +43,12 @@ pub(crate) struct OwnerLock(pub(crate) bind::OwnerLock);
 #[derive(Debug, Clone)]
 pub(crate) struct Host(pub(crate) bind::Host);
 
+/// `Recorded` holds the volume section of a mappings record beside the whole record it was read from or written in. Two values are equal only where their whole records are, so a record admitted against an earlier `Recorded` is that record in every section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Recorded {
     nvme: NvmeBinding,
     serial: String,
+    whole: Mappings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,6 +219,7 @@ fn standing(
     let recorded = Recorded {
         nvme: nvme.clone(),
         serial,
+        whole: mappings.clone(),
     };
     match check {
         Ok(()) => Ok((recorded, true)),
@@ -679,9 +682,13 @@ impl Binder {
     ) -> Result<Option<Recorded>, Unbound> {
         let request = request(serial, &manifest.wc, allow_no_iommu);
         match (self.product_at(self.state_dir.clone(), SysfsKernel)).bind(&request) {
-            Ok(mappings) => Ok(mappings
-                .nvme
-                .and_then(|nvme| serial_of(&nvme.volume).map(|serial| Recorded { nvme, serial }))),
+            Ok(mappings) => Ok((mappings.nvme.clone()).and_then(|nvme| {
+                serial_of(&nvme.volume).map(|serial| Recorded {
+                    nvme,
+                    serial,
+                    whole: mappings,
+                })
+            })),
             Err(error) => Err(Unbound {
                 why: error.to_string(),
                 unrestored: matches!(error, BindError::Unrestored(_)),

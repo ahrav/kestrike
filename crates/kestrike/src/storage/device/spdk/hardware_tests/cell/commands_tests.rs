@@ -3916,6 +3916,7 @@ fn a_replacement_that_differs_in_one_field_alone_is_refused_by_stop_s_release() 
         ("nvme.capacity", "1073741824"),
         ("nvme.original_override", "vfio-pci"),
         ("nvme.pci", "1d0f:8062"),
+        ("wc.patch", "wc-2"),
     ];
     for (field, value) in fields {
         let bound = Bound::on("nvme");

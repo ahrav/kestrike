@@ -563,7 +563,7 @@ const SOAK_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal.
-const REPLACEMENTS: [(&str, &str, &str); 42] = [
+const REPLACEMENTS: [(&str, &str, &str); 41] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -583,11 +583,12 @@ const REPLACEMENTS: [(&str, &str, &str); 42] = [
     (ADAPTER, "mod kinds;\n\n", ""),
     (
         ADAPTER,
-        "pub(crate) struct Recorded(NvmeBinding);\n",
+        "pub(crate) struct Recorded(NvmeBinding, Mappings);\n",
         concat!(
             "pub(crate) struct Recorded {\n",
             "    nvme: NvmeBinding,\n",
             "    serial: String,\n",
+            "    whole: Mappings,\n",
             "}\n",
         ),
     ),
@@ -781,24 +782,15 @@ const REPLACEMENTS: [(&str, &str, &str); 42] = [
             "    if serial_of(&nvme.volume).as_deref() != Some(nvme.serial.as_str()) {\n",
             "        return Err(\"the mappings file records a serial of another volume ID\".to_owned());\n",
             "    }\n",
+            "    let recorded = Recorded(nvme.clone(), mappings.clone());\n",
         ),
         concat!(
             "    let serial = serial_of(&nvme.volume).ok_or(\"the mappings file records no volume ID\")?;\n",
             "    let recorded = Recorded {\n",
             "        nvme: nvme.clone(),\n",
             "        serial,\n",
+            "        whole: mappings.clone(),\n",
             "    };\n",
-        ),
-    ),
-    (
-        ADAPTER,
-        concat!(
-            "        Ok(()) => Ok((Recorded(nvme.clone()), true)),\n",
-            "        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((Recorded(nvme.clone()), false)),\n",
-        ),
-        concat!(
-            "        Ok(()) => Ok((recorded, true)),\n",
-            "        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((recorded, false)),\n",
         ),
     ),
     (
@@ -868,11 +860,15 @@ const REPLACEMENTS: [(&str, &str, &str); 42] = [
     ),
     (
         ADAPTER,
-        "            Ok(mappings) => Ok(mappings.nvme.map(Recorded)),\n",
+        "            Ok(mappings) => Ok(mappings.nvme.clone().map(|nvme| Recorded(nvme, mappings))),\n",
         concat!(
-            "            Ok(mappings) => Ok(mappings\n",
-            "                .nvme\n",
-            "                .and_then(|nvme| serial_of(&nvme.volume).map(|serial| Recorded { nvme, serial }))),\n",
+            "            Ok(mappings) => Ok((mappings.nvme.clone()).and_then(|nvme| {\n",
+            "                serial_of(&nvme.volume).map(|serial| Recorded {\n",
+            "                    nvme,\n",
+            "                    serial,\n",
+            "                    whole: mappings,\n",
+            "                })\n",
+            "            })),\n",
         ),
     ),
     (

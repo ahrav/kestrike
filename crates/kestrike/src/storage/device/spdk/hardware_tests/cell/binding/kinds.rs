@@ -123,11 +123,10 @@ impl Stated {
         if let Some(part) = self.other_part(nvme) {
             return Err(format!("the mappings file records another {part}"));
         }
+        let recorded = Recorded(nvme.clone(), mappings.clone());
         match check {
-            Ok(()) => Ok((Recorded(nvme.clone()), true)),
-            Err(MappingsError::Boot) if super::boot_id(&mappings.boot) => {
-                Ok((Recorded(nvme.clone()), false))
-            }
+            Ok(()) => Ok((recorded, true)),
+            Err(MappingsError::Boot) if super::boot_id(&mappings.boot) => Ok((recorded, false)),
             Err(MappingsError::Boot) => Err(format!("the mappings file: {}", super::UNFORMED_BOOT)),
             Err(error) => Err(format!("the mappings file: {error:?}")),
         }
@@ -209,12 +208,12 @@ impl Local {
     }
 
     fn bound_as(&self, bound: Result<Mappings, BindError>) -> Result<Option<Recorded>, Unbound> {
-        match bound.map(|mappings| mappings.nvme) {
-            Ok(Some(nvme)) if self.stated.other_part(&nvme).is_some() => {
+        let mappings = bound.map_err(|error| unbound(&error.to_string(), Some(&error)))?;
+        match mappings.nvme.clone() {
+            Some(nvme) if self.stated.other_part(&nvme).is_some() => {
                 Err(unbound("the bound record is not of the stated parts", None))
             }
-            Ok(nvme) => Ok(nvme.map(Recorded)),
-            Err(error) => Err(unbound(&error.to_string(), Some(&error))),
+            nvme => Ok(nvme.map(|nvme| Recorded(nvme, mappings))),
         }
     }
 

@@ -45,8 +45,9 @@ pub(crate) struct OwnerLock(pub(crate) bind::OwnerLock);
 #[derive(Debug, Clone)]
 pub(crate) struct Host(pub(crate) bind::Host);
 
+/// `Recorded` holds the volume section of a mappings record beside the whole record it was read from or written in. Two values are equal only where their whole records are, so a record admitted against an earlier `Recorded` is that record in every section.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Recorded(NvmeBinding);
+pub(crate) struct Recorded(NvmeBinding, Mappings);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Resolved(Controller);
@@ -328,9 +329,10 @@ fn standing(
     if serial_of(&nvme.volume).as_deref() != Some(nvme.serial.as_str()) {
         return Err("the mappings file records a serial of another volume ID".to_owned());
     }
+    let recorded = Recorded(nvme.clone(), mappings.clone());
     match check {
-        Ok(()) => Ok((Recorded(nvme.clone()), true)),
-        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((Recorded(nvme.clone()), false)),
+        Ok(()) => Ok((recorded, true)),
+        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((recorded, false)),
         Err(MappingsError::Boot) => Err(format!("the mappings file: {UNFORMED_BOOT}")),
         Err(error) => Err(format!("the mappings file: {error:?}")),
     }
@@ -809,7 +811,7 @@ impl Binder {
     ) -> Result<Option<Recorded>, Unbound> {
         let request = request(serial, &manifest.wc, allow_no_iommu);
         match (self.product_at(self.state_dir.clone(), SysfsKernel)).bind(&request) {
-            Ok(mappings) => Ok(mappings.nvme.map(Recorded)),
+            Ok(mappings) => Ok(mappings.nvme.clone().map(|nvme| Recorded(nvme, mappings))),
             Err(error) => Err(Unbound {
                 why: error.to_string(),
                 unrestored: matches!(error, BindError::Unrestored(_)),

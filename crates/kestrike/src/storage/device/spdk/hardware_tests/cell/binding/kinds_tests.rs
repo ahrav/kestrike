@@ -517,7 +517,7 @@ fn a_bind_refused_ahead_of_the_driver_move_leaves_the_device_on_its_kernel_drive
         Ok(bound) => Ok(bound),
         Err(refused) => Err((refused.why, refused.unrestored, refused.manifest)),
     };
-    let written = record.0.nvme.clone().map(Recorded);
+    let written = (record.0.nvme.clone()).map(|nvme| Recorded(nvme, record.0.clone()));
     assert_eq!(parts(Ok(record.0.clone())), Ok(written));
     let devices = record.with_eni().without_volume();
     assert_eq!(parts(Ok(devices.0)), Ok(None));
@@ -2516,6 +2516,42 @@ fn a_release_over_a_driver_link_that_cannot_be_read_is_refused_with_nothing_writ
     assert!(refused.starts_with("release: NotRecorded("), "{refused}");
     assert_eq!((handed.device(), listing(&handed.cell.state)), before);
     assert!(!handed.control("nvme/bind").exists());
+}
+
+/// A release admits the standing record against the whole record its caller read. A record replaced behind that read that differs in the manifest's patch label alone is refused at the admission, ahead of the handoff copy and of every write, and stands byte for byte. A release against the replacement as its caller reads it finishes.
+#[test]
+fn a_record_replaced_in_its_manifest_alone_behind_the_caller_s_read_is_refused_at_the_admission() {
+    use super::super::super::binding_tests::restated;
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    let state = &handed.cell.state;
+    restated(&mappings_path(state), "wc.patch", "wc-2");
+    let before = (handed.device(), listing(state));
+    let whole = Some(&handed.recorded);
+    let released = freed(|| handed.local.release(LOCAL_SERIAL, whole, NO_WAIT));
+    let refused = "release: the mappings file: mappings-volume".to_owned();
+    assert_eq!(released, Err(refused.clone()));
+    let lock = handed.cell.lock();
+    let forward = Owner::release_under(&handed.local, lock, LOCAL_SERIAL, whole, NO_WAIT);
+    assert_eq!(forward, Err(refused));
+    assert_eq!((handed.device(), listing(state)), before);
+    let lock = handed.cell.lock();
+    let pair = (super::super::INSTANCE, handed.boot.as_str());
+    let (replacement, current) = handed.local.held(&lock, pair).unwrap().unwrap();
+    assert!(current && replacement != handed.recorded);
+    assert_eq!(
+        replacement.0, handed.recorded.0,
+        "the volume section is the same"
+    );
+    drop(lock);
+    let released = freed(|| {
+        handed
+            .local
+            .release(LOCAL_SERIAL, Some(&replacement), NO_WAIT)
+    });
+    assert_eq!(released.as_ref(), Ok(&replacement));
+    let back = handed.device();
+    assert_eq!((back.0, back.2.as_str()), (None, "\n"));
 }
 
 #[test]
