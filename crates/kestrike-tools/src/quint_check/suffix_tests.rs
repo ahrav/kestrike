@@ -233,35 +233,67 @@ fn unhex(digits: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Checks each state row of `label`. While the tree's model has another blob than the recorded
-/// one, a row that reads the tree's model under mutations runs without them where it records
-/// input texts, and is passed over where it records a refusal.
-fn check(label: &str, expected_count: usize) {
+const STRAY_TARGET: &str = "stray: mutation target is not unique";
+
+fn refusal<T>(given: Result<T, Refusal>, args: &Value) -> Result<String, String> {
+    match given {
+        Ok(_) => Err(format!("no refusal for {args:?}")),
+        Err(refusal) => Ok(refusal.to_string()),
+    }
+}
+
+fn agree<T: PartialEq + std::fmt::Debug>(
+    seen: &T,
+    recorded: &T,
+    args: &Value,
+) -> Result<(), String> {
+    if seen == recorded {
+        return Ok(());
+    }
+    Err(format!(
+        "{seen:?} differs from the recorded {recorded:?} for {args:?}"
+    ))
+}
+
+/// Compares each row of `rows` under `label` and returns the counts of rows run and passed over.
+/// A row with no model of its own reads the model in `tree`. While `other` says that model has
+/// another blob than the recorded one, such a row with mutations runs without them where it is an
+/// `inputs` row recorded as `ok`, and is passed over where it is an `inputs` row recorded as
+/// [`STRAY_TARGET`]; every other row is compared as recorded.
+fn compared(
+    rows: &[Value],
+    tree: &Path,
+    other: bool,
+    label: &str,
+) -> Result<(usize, usize), String> {
     let (mut ran, mut passed_over) = (0, 0);
-    for row in STATES
+    for row in rows
         .iter()
         .map(object)
         .filter(|row| text(row.get("label").unwrap()) == label)
     {
         let args = row.get("args").unwrap();
         let case = Case::try_from(fields(args)).unwrap();
-        let tree = matches!(row.get("model").unwrap(), Value::Null);
-        let same = !tree || OTHER.is_none();
-        let ok = text(row.get("result").unwrap()) == "ok";
-        let case = match (same || case.fields().mutations.is_empty(), ok) {
-            (true, _) => case,
-            (false, true) => unmutated(&case).unwrap(),
-            (false, false) => {
+        let same = !(other && matches!(row.get("model").unwrap(), Value::Null));
+        let drifted = !same && !case.fields().mutations.is_empty();
+        let kind = text(row.get("kind").unwrap());
+        let result = text(row.get("result").unwrap());
+        let case = match (drifted, kind, result) {
+            (true, "inputs", STRAY_TARGET) => {
                 passed_over += 1;
                 continue;
             }
+            (true, "inputs", "ok") => unmutated(&case).unwrap(),
+            _ => case,
         };
         ran += 1;
         let made = match row.get("model").unwrap() {
             Value::Null => None,
             model => Some((Scratch::new("quint-suffix-model"), text(model))),
         };
-        let dir = made.as_ref().map_or_else(source, |(dir, _)| dir.0.clone());
+        let dir = made
+            .as_ref()
+            .map_or_else(|| tree.to_path_buf(), |(dir, _)| dir.0.clone());
         if let Some((dir, model)) = &made
             && *model != "absent"
         {
@@ -273,39 +305,35 @@ fn check(label: &str, expected_count: usize) {
             file.write_all(&unhex(model)).unwrap();
         }
         let path = dir.join("suffix.qnt");
-        match (
-            text(row.get("kind").unwrap()),
-            text(row.get("result").unwrap()),
-        ) {
+        match (kind, result) {
             ("inputs", "ok") => {
                 let recorded = object(row.get("inputs").unwrap());
-                let seen = inputs(&case, &dir).unwrap();
-                assert_eq!(
-                    texts_match("stray", &seen, recorded, same),
-                    Ok(()),
-                    "{args:?}"
-                );
+                let seen =
+                    inputs(&case, &dir).map_err(|refusal| format!("{refusal} for {args:?}"))?;
+                texts_match("stray", &seen, recorded, same)?;
             }
-            ("inputs", "raises FileNotFoundError") => assert_eq!(
-                inputs(&case, &dir).unwrap_err().to_string(),
-                format!(
+            ("inputs", "raises FileNotFoundError") => agree(
+                &refusal(inputs(&case, &dir), args)?,
+                &format!(
                     "stray: {}: No such file or directory (os error 2)",
                     path.display()
-                )
-            ),
-            ("inputs", "raises UnicodeDecodeError") => assert_eq!(
-                inputs(&case, &dir).unwrap_err().to_string(),
-                format!(
+                ),
+                args,
+            )?,
+            ("inputs", "raises UnicodeDecodeError") => agree(
+                &refusal(inputs(&case, &dir), args)?,
+                &format!(
                     "stray: {}: stream did not contain valid UTF-8",
                     path.display()
-                )
-            ),
+                ),
+                args,
+            )?,
             ("inputs", message) => {
-                assert_eq!(
-                    inputs(&case, &dir).unwrap_err().to_string(),
-                    message,
-                    "{args:?}"
-                );
+                agree(
+                    &refusal(inputs(&case, &dir), args)?,
+                    &message.to_owned(),
+                    args,
+                )?;
             }
             ("command", "ok") => {
                 let recorded = array(row.get("argv").unwrap());
@@ -314,20 +342,84 @@ fn check(label: &str, expected_count: usize) {
                     let last = recorded.len() - 1;
                     assert_eq!(nulls.iter().filter(|&&null| null).count(), 1);
                     assert!(nulls[last] && text(&recorded[last - 1]) == "--invariant");
-                    assert_eq!(
-                        argv(&case).unwrap_err().to_string(),
-                        "stray: a suffix command other than a typecheck needs an invariant"
-                    );
+                    agree(
+                        &refusal(argv(&case), args)?,
+                        &"stray: a suffix command other than a typecheck needs an invariant"
+                            .to_owned(),
+                        args,
+                    )?;
                 } else {
                     let recorded: Vec<_> = recorded.iter().map(|v| text(v).to_owned()).collect();
-                    assert_eq!(argv(&case).unwrap(), recorded, "{args:?}");
+                    let seen = argv(&case).map_err(|refusal| format!("{refusal} for {args:?}"))?;
+                    agree(&seen, &recorded, args)?;
                 }
             }
-            other => panic!("unknown state row {other:?}"),
+            other => return Err(format!("unknown state row {other:?}")),
         }
     }
+    Ok((ran, passed_over))
+}
+
+/// Checks each state row of `label` on the tree's model.
+fn check(label: &str, expected_count: usize) {
+    let (ran, passed_over) = compared(&STATES, &source(), OTHER.is_some(), label).unwrap();
     assert_eq!(ran + passed_over, expected_count, "{label}");
     assert!(ran > 0, "{label}: no row ran");
+}
+
+/// `rows` with the member `key` of the row at `index` set to `value`.
+fn planted(rows: &[Value], index: usize, key: &str, value: Value) -> Vec<Value> {
+    let mut rows = rows.to_vec();
+    let Value::Object(row) = &mut rows[index] else {
+        panic!("row {index} is no object");
+    };
+    row.insert(key, value);
+    rows
+}
+
+#[test]
+fn a_model_with_another_blob_passes_over_the_stray_target_refusals_alone() {
+    let tree = fs::read_to_string(source().join("suffix.qnt")).unwrap();
+    let appended = Scratch::new("quint-suffix-states");
+    fs::write(
+        appended.0.join("suffix.qnt"),
+        format!("{tree}// another blob\n"),
+    )
+    .unwrap();
+    let mutation = |rows: &[Value]| compared(rows, &appended.0, true, "mutation");
+    assert_eq!(mutation(&STATES), Ok((2, 3)));
+    let result = |row: &Value| text(object(row).get("result").unwrap()).to_owned();
+    let stray = STATES.iter().position(|row| result(row) == STRAY_TARGET);
+    let ok = STATES.iter().position(|row| {
+        let label = text(object(row).get("label").unwrap());
+        label == "mutation" && result(row) == "ok"
+    });
+    let (stray, ok) = (stray.unwrap(), ok.unwrap());
+    for (index, other) in [
+        (stray, "raises FileNotFoundError"),
+        (stray, "stray: another refusal"),
+        (ok, "stray: another refusal"),
+        (ok, "raises UnicodeDecodeError"),
+    ] {
+        let rows = planted(&STATES, index, "result", Value::String(other.into()));
+        let error = mutation(&rows).unwrap_err();
+        assert!(
+            error.contains("no refusal for") || error.contains("differs from the recorded"),
+            "row {index} as {other}: {error}"
+        );
+    }
+    let unknown = planted(&STATES, stray, "kind", Value::String("command".into()));
+    assert_eq!(
+        mutation(&unknown).unwrap_err(),
+        format!("unknown state row (\"command\", {STRAY_TARGET:?})")
+    );
+    let mut other_text = object(object(&STATES[ok]).get("inputs").unwrap()).clone();
+    other_text.insert("case", Value::String("module other {}\n".into()));
+    let rows = planted(&STATES, ok, "inputs", Value::Object(other_text));
+    assert_eq!(
+        mutation(&rows),
+        Err("stray: case.qnt differs from its recorded digest".into())
+    );
 }
 
 #[test]

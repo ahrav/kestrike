@@ -2508,6 +2508,35 @@ fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
     }
 }
 
+#[test]
+fn a_capture_whose_readers_did_not_start_reaps_the_child_and_then_reads_the_record() {
+    for signal in [None, Some(libc::SIGTERM)] {
+        let scratch = crate::paths::tests::Scratch::new("bounded-unread");
+        let marker = scratch.0.join("marker");
+        let script =
+            format!("{NAME}name $$ > \"$m.tmp\" && /bin/mv \"$m.tmp\" \"$m\"; exec /bin/sleep 600");
+        let mut held = shell(&script, &marker);
+        published(&marker);
+        let (child, _) = guarded(&mut held, &marker);
+        let interrupt = Interrupt::new();
+        if let Some(signal) = signal {
+            interrupt.record(signal);
+        }
+        let start = std::io::Error::from_raw_os_error(libc::EAGAIN);
+        let ended = super::unread(held.child(), start, &interrupt);
+        assert!(
+            child.reaped(),
+            "{signal:?}: the child {child:?} is reaped before the return"
+        );
+        match (signal, ended) {
+            (None, Ok(Err(error))) => assert_eq!(error.raw_os_error(), Some(libc::EAGAIN)),
+            (Some(signal), Err(stop)) => assert_eq!(stop, Interrupted(signal)),
+            (signal, ended) => panic!("{signal:?}: {ended:?}"),
+        }
+        drop(held);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shown {
     Finished,

@@ -997,10 +997,10 @@ fn a_signal_recorded_ahead_of_the_first_start_starts_no_program() {
     assert_eq!(fs::read_dir(scratch.0.join("out")).unwrap().count(), 0);
 }
 
-/// A stream that records SIGTERM in `interrupt` with the first bytes it is given.
 struct Signalling<'i> {
     interrupt: &'i Interrupt,
     bytes: Vec<u8>,
+    fault: Option<Fault>,
 }
 
 impl Write for Signalling<'_> {
@@ -1008,12 +1008,23 @@ impl Write for Signalling<'_> {
         if !bytes.is_empty() {
             self.interrupt.record(libc::SIGTERM);
         }
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
+        match self.fault {
+            Some(Fault::Error) => Err(io::Error::from_raw_os_error(libc::EPIPE)),
+            Some(Fault::Short) => Ok(0),
+            Some(Fault::Flush) | None => {
+                self.bytes.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        match self.fault {
+            Some(Fault::Flush) if !self.bytes.is_empty() => {
+                Err(io::Error::from_raw_os_error(libc::EPIPE))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -1046,6 +1057,7 @@ fn a_signal_recorded_while_a_probe_s_standard_error_is_forwarded_ends_the_run_ah
         let mut err = Signalling {
             interrupt: &interrupt,
             bytes: Vec::new(),
+            fault: None,
         };
         let out = &mut Vec::new();
         let (exit, calls) = ran_on(&row, &layout, START_BOUND, &interrupt, out, &mut err);
@@ -1061,6 +1073,39 @@ fn a_signal_recorded_while_a_probe_s_standard_error_is_forwarded_ends_the_run_ah
             0,
             "{start}: no results.json"
         );
+    }
+}
+
+#[test]
+fn a_signal_recorded_while_a_probe_s_forward_fails_outranks_the_stream_s_120() {
+    for start in ["quint", "rev-parse", "status"] {
+        let row = warner(start);
+        for fault in [Fault::Error, Fault::Short, Fault::Flush] {
+            let at = format!("{start}, fault {}", fault as u8);
+            let mut unsignalled = refusing(b"warned", fault);
+            let (exit, _scratch, _top, _) =
+                ran_with(&row, START_BOUND, &mut Vec::new(), &mut unsignalled);
+            assert_eq!(exit, 120, "{at}: the failed forward without a signal");
+
+            let layout = laid_out(&row);
+            let interrupt = Interrupt::new();
+            let mut err = Signalling {
+                interrupt: &interrupt,
+                bytes: Vec::new(),
+                fault: Some(fault),
+            };
+            let out = &mut Vec::new();
+            let (exit, calls) = ran_on(&row, &layout, START_BOUND, &interrupt, out, &mut err);
+            assert_eq!(interrupt.recorded(), Some(libc::SIGTERM), "{at}");
+            assert_eq!(exit, 128 + 15, "{at}");
+            assert_eq!(calls, Vec::<String>::new(), "{at}: no case runs");
+            let output = layout.0.0.join("out");
+            assert_eq!(
+                fs::read_dir(&output).unwrap().count(),
+                0,
+                "{at}: no results.json"
+            );
+        }
     }
 }
 

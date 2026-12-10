@@ -164,6 +164,7 @@ pub fn main(top: &Path, args: &[OsString]) -> u8 {
 /// and reaped or its captured standard error is forwarded, makes `command` return 128 plus the
 /// signal number. A failed kill or reap of a probe's child is a capture failure with exit 1,
 /// whatever the record holds.
+/// A recorded signal takes precedence over a write or flush error during that forwarding.
 ///
 /// A write past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the
 /// handler of [`crate::stream::catch_file_size_signal`], and `command` returns 1 for `results.json`
@@ -549,14 +550,13 @@ fn probe(
         Ok(Err(error)) => return Err(Stop::Failed(abandoned(&mut child, &described, &error))),
         Err(Interrupted(signal)) => return Err(Stop::Signal(signal_exit(signal))),
     };
-    let bytes = match streams {
-        Streams::Joined => [output.stdout, output.stderr].concat(),
-        Streams::Apart | Streams::Git => {
-            written(err, &output.stderr).map_err(|_| Stop::Stream)?;
-            output.stdout
-        }
+    let (bytes, forwarded) = match streams {
+        Streams::Joined => ([output.stdout, output.stderr].concat(), Ok(())),
+        Streams::Apart | Streams::Git => (output.stdout, written(err, &output.stderr)),
     };
+    // A recorded signal outranks a failed forward.
     unsignalled(setting.interrupt)?;
+    forwarded.map_err(|_| Stop::Stream)?;
     let decoded = String::from_utf8(bytes).map_err(|error| {
         Stop::Failed(text!(
             "the output of ",

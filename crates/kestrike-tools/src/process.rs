@@ -2580,8 +2580,10 @@ fn taken(held: &mut Option<io::Result<Drained>>, slot: &Slot) {
 /// The outer `Err` reports a recorded signal. The inner `Err` reports a failed start of a reader thread,
 /// read, kill or wait, or a reader thread that ended without storing a result; a kill or wait failure
 /// takes precedence over a recorded signal. If a reader thread cannot start, `captured_within` calls
-/// `killed` and returns its error in preference to the start's. On poll failure, `captured_within`
-/// returns the poll error and leaves any recorded signal in `interrupt` for the caller.
+/// `killed` and returns its error in preference to the start's. Once that kill and wait succeed,
+/// a recorded signal returns the outer `Err` in preference to the start's error. On poll failure,
+/// `captured_within` returns the poll error and leaves any recorded signal in `interrupt` for the
+/// caller.
 pub(crate) fn captured_within(
     mut child: Child,
     limit: Duration,
@@ -2600,7 +2602,7 @@ pub(crate) fn captured_from(
     let cutoff = Instant::now().checked_add(limit);
     let readers = match Readers::of(child) {
         Ok(readers) => readers,
-        Err(error) => return Ok(killed(child).and(Err(error))),
+        Err(error) => return unread(child, error, interrupt),
     };
     let mut poll = |child: &mut Child| child.try_wait();
     turns(
@@ -2612,6 +2614,20 @@ pub(crate) fn captured_from(
         &Instant::now,
         &thread::sleep,
     )
+}
+
+/// `unread` ends a capture whose reader threads did not start: it kills and reaps `child`, then
+/// reads the record. A failed kill or wait returns its own error, a recorded signal returns the
+/// outer `Err`, and `start` is the inner error otherwise.
+fn unread(
+    child: &mut Child,
+    start: io::Error,
+    interrupt: &Interrupt,
+) -> Result<io::Result<Option<Output>>, Interrupted> {
+    match killed(child) {
+        Ok(()) => interrupt.check().map(|()| Err(start)),
+        Err(cleanup) => Ok(Err(cleanup)),
+    }
 }
 
 /// `poll` must reap `child` whenever it returns a status. `now`, `cutoff` and the readers' instants
