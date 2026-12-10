@@ -244,14 +244,14 @@ impl<'t> Takeover<'t> {
 
 /// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
 ///
-/// `former` and `successor` identify the former and successor owners by their open records' `session` values at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after exclusion.
+/// `here` identifies the former owner: `true` selects the case's own cell; `false` selects the peer. `former` and `successor` record the two tenures' open records' `session` values at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after exclusion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Boundary<'b> {
-    pub(crate) here: bool,
-    pub(crate) former: u64,
-    pub(crate) successor: u64,
-    pub(crate) last_seq: Option<u64>,
-    pub(crate) replies: &'b [(Op, Outcome)],
+    here: bool,
+    former: u64,
+    successor: u64,
+    last_seq: Option<u64>,
+    replies: &'b [(Op, Outcome)],
 }
 
 impl Boundary<'_> {
@@ -427,7 +427,7 @@ impl Case<'_> {
         ((pair.former, pair.successor) != opens).then_some(pair)
     }
 
-    /// Before calling `roles` with a boundary, `histories` requires `boundary.former < boundary.successor`.
+    /// `boundary.here` identifies the former participant: `true` selects the local participant; `false` selects the peer.
     fn roles(&self) -> Option<Roles<'_>> {
         let Peer { open, ledger, .. } = self.peer?;
         let (own, other) = (self.open.session, open.session);
@@ -575,6 +575,12 @@ impl Case<'_> {
                 return Err("the peer ledger's lines are not a pattern's".to_owned());
             }
             unwritten = past.next();
+        }
+        let untenured = |boundary: Boundary<'_>| {
+            !Session::is_activated(boundary.former) || !Session::is_activated(boundary.successor)
+        };
+        if self.boundary.is_some_and(untenured) {
+            return Err("the takeover boundary names a session no tenure activated".to_owned());
         }
         if let Some(pair) = self.mismatched() {
             return Err(format!(
