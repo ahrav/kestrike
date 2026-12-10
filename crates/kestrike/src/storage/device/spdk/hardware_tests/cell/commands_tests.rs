@@ -1223,43 +1223,25 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
     }
 }
 
+/// Behind a refused clean line, an entry of other text at the end name is another writer's: it stays as it is, the owner publishes no failed line over it, and its end reads 1. The owner's own clean line read there confirms the end.
 #[test]
-fn a_clean_end_whose_confirmation_fails_over_other_text_attempts_its_failed_line_and_keeps_its_own_clean_line()
+fn a_clean_end_whose_confirmation_fails_over_other_text_leaves_that_entry_and_keeps_its_own_clean_line()
  {
     let scratch = Scratch::new();
     let base = super::exercise_tests::base(scratch.path());
-    let (clean, failed) = (
-        end_record(&base, 2, Ended::Clean),
-        end_record(&base, 2, Ended::Failed),
-    );
+    let clean = end_record(&base, 2, Ended::Clean);
     let another = end_record(&base, 1, Ended::Clean);
-    let refused = Err("cell-end.2 is no record of this run, cycle and ordinal".to_owned());
-    for (what, planted, spare, exit, stays, status) in [
-        ("other text", "1\n", true, 1, failed.as_str(), Ok(Some(1))),
+    let refused = || Err("cell-end.2 is no record of this run, cycle and ordinal".to_owned());
+    for (what, planted, exit, stays, status) in [
+        ("other text", "1\n", 1, "1\n", refused()),
         (
             "the clean line of another start",
             &another,
-            true,
             1,
-            &failed,
-            Ok(Some(1)),
+            &another,
+            refused(),
         ),
-        (
-            "other text, its failed line refused",
-            "1\n",
-            false,
-            1,
-            "1\n",
-            refused,
-        ),
-        (
-            "the owner's own clean line",
-            &clean,
-            true,
-            0,
-            &clean,
-            Ok(Some(0)),
-        ),
+        ("the owner's own clean line", &clean, 0, &clean, Ok(Some(0))),
     ] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
@@ -1269,11 +1251,8 @@ fn a_clean_end_whose_confirmation_fails_over_other_text_attempts_its_failed_line
         let (mut calls, mut planted_tree) = (0, None);
         let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
             calls += 1;
-            match calls {
-                1 => return state::publish(dir, name, bytes),
-                3 if spare => return state::publish(dir, name, bytes),
-                3 => return Err(std::io::Error::other("the failed line")),
-                _ => {}
+            if calls == 1 {
+                return state::publish(dir, name, bytes);
             }
             std::fs::remove_file(dir.join(name)).unwrap();
             super::owner_tests::put(&dir.join(name), planted.as_bytes()).unwrap();
@@ -1281,8 +1260,7 @@ fn a_clean_end_whose_confirmation_fails_over_other_text_attempts_its_failed_line
             Err(std::io::Error::other("the clean line"))
         };
         let ended = end_published_by(&base, 2, Ended::Clean, &mut planting);
-        let calls_made = 2 + usize::from(exit == 1);
-        assert_eq!((ended, calls), (exit, calls_made), "{what}");
+        assert_eq!((ended, calls), (exit, 2), "{what}: no line over the entry");
         let held = state::read(dir, &name).unwrap();
         assert_eq!(
             held.as_deref(),
@@ -1421,7 +1399,7 @@ fn a_clean_end_whose_pending_record_is_disturbed_reaches_its_clean_line_and_its_
             "other text at the name, the clean line refused",
             Some("1\n"),
             true,
-            (1, 3),
+            (1, 2),
             Ended::Failed,
         ),
     ] {
@@ -1448,10 +1426,58 @@ fn a_clean_end_whose_pending_record_is_disturbed_reaches_its_clean_line_and_its_
         let ended = end_published_by(&base, 1, Ended::Clean, &mut disturbing);
         assert_eq!((ended, calls), ends, "{what}");
         let held = state::read(dir, &name).unwrap();
-        let line = end_record(&base, 1, stands);
-        assert_eq!(held, Some(line), "{what}: the name behind the owner");
         let status = end_status(dir, 1, &base);
-        assert_eq!(status, Ok(Some(i64::from(ended))), "{what}");
+        match (planted, refused) {
+            // Another writer's entry stays behind the refused clean line: no failed line replaces it.
+            (Some(text), true) => {
+                assert_eq!(held.as_deref(), Some(text), "{what}: the other entry");
+                let other = format!("{name} is no record of this run, cycle and ordinal");
+                assert_eq!(status, Err(other), "{what}");
+            }
+            _ => {
+                let line = end_record(&base, 1, stands);
+                assert_eq!(held, Some(line), "{what}: the name behind the owner");
+                assert_eq!(status, Ok(Some(i64::from(ended))), "{what}");
+            }
+        }
+    }
+}
+
+/// A clean end whose final publication fails on another file at the end name takes no text of that file as its confirmation. The file stays by its inode and its bytes, the clean line's own bytes included, and the owner's end reads 1. A publication that fails with any other error is still confirmed by the clean line read at the name.
+#[test]
+fn a_clean_end_takes_no_other_writer_s_file_at_the_end_name_as_its_confirmation() {
+    use std::os::unix::fs::MetadataExt;
+    for another in [true, false] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        tenured(dir, &base, 1);
+        let name = record_name("end", 1);
+        let clean = end_record(&base, 1, Ended::Clean);
+        let identity = |path: &Path| {
+            let meta = std::fs::symlink_metadata(path).unwrap();
+            (meta.dev(), meta.ino())
+        };
+        let planted = std::cell::Cell::new(None);
+        let mut calls = 0;
+        let mut replaced = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            if calls != 2 {
+                return state::publish(dir, name, bytes);
+            }
+            let side = dir.join("side");
+            super::owner_tests::put(&side, bytes).unwrap();
+            std::fs::rename(&side, dir.join(name)).unwrap();
+            planted.set(Some(identity(&dir.join(name))));
+            Err(match another {
+                true => state::another(dir, name),
+                false => std::io::Error::other("a failed directory sync"),
+            })
+        };
+        let ended = end_published_by(&base, 1, Ended::Clean, &mut replaced);
+        assert_eq!((ended, calls), (i32::from(another), 2), "{another}");
+        let stands = Some(identity(&dir.join(&name)));
+        assert_eq!(stands, planted.get(), "{another}: by its inode");
+        assert_eq!(state::read(dir, &name).unwrap(), Some(clean), "{another}");
     }
 }
 
@@ -1484,9 +1510,9 @@ fn a_clean_end_whose_tenure_record_does_not_read_back_is_refused_ahead_of_any_pu
     }
 }
 
-/// Readers can read the failed end record even while a full error stream blocks the owner's first diagnostic.
+/// Behind a refused clean line, another writer's entry at the end name stays, whether it stood at the owner's read or arrived behind it, and readers read it while a full error stream blocks the owner's first diagnostic.
 #[test]
-fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diagnostic() {
+fn a_clean_end_leaves_another_writer_s_end_entry_ahead_of_a_stalled_diagnostic() {
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_CONFIRMATION";
     let name = record_name("end", 1);
     let rows = [
@@ -1494,7 +1520,7 @@ fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diag
             "other text at the name",
             false,
             "Other",
-            "holds the failed record",
+            "holds another writer's entry, which stays",
         ),
         (
             "an entry that arrives behind an absent read",
@@ -1542,7 +1568,7 @@ fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diag
     }
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
-        "a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diagnostic",
+        "a_clean_end_leaves_another_writer_s_end_entry_ahead_of_a_stalled_diagnostic",
     );
     for (row, (what, arrives, reading, words)) in rows.iter().enumerate() {
         let scratch = Scratch::new();
@@ -1550,17 +1576,13 @@ fn a_clean_end_over_other_text_publishes_its_failed_line_ahead_of_a_stalled_diag
         std::fs::create_dir(&state).unwrap();
         super::owner_tests::put(&root.join("row"), row.to_string().as_bytes()).unwrap();
         let base = super::exercise_tests::base(&state);
-        let (stands, status) = match arrives {
-            true => (
-                "1\n".to_owned(),
-                Err(format!(
-                    "{name} is no record of this run, cycle and ordinal"
-                )),
-            ),
-            false => (end_record(&base, 1, Ended::Failed), Ok(Some(1))),
-        };
+        // Another writer's entry stays in both rows; the arriving one stays behind the owner's link and its sync.
+        let stands = "1\n".to_owned();
+        let status = Err(format!(
+            "{name} is no record of this run, cycle and ordinal"
+        ));
         let (text, ended) = stalled(case, (ROOT, root), || {
-            let synced = root.join("synced").exists();
+            let synced = !arrives || root.join("synced").exists();
             match state::read(&state, &name)? {
                 Some(held) if held == stands && synced => Ok(()),
                 held => Err(std::io::Error::other(format!(
@@ -5731,7 +5753,11 @@ fn fill_and_check_refuse_the_end_record_and_stop_releases_where_the_failed_line_
             Err(std::io::Error::other("the clean line or its failed line"))
         };
         let ended = end_published_by(base, 1, Ended::Clean, &mut planting);
-        assert_eq!((ended, calls), (1, 3), "{what}");
+        assert_eq!(
+            (ended, calls),
+            (1, 2),
+            "{what}: no failed line over the entry"
+        );
         let held = state::read(dir, &record_name("end", 1)).unwrap();
         assert_eq!(held.as_deref(), Some(planted.as_str()), "{what}");
         let unread = Err("cell-end.1 is no record of this run, cycle and ordinal".to_owned());
@@ -7503,14 +7529,14 @@ fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_direc
             Rebind::ReadBack,
             Ended::Clean,
             Ended::Failed,
-            (1, 3),
+            (1, 2),
         ),
         (
             "ahead of the cleanup",
             Rebind::Cleanup,
             Ended::Clean,
             Ended::Failed,
-            (1, 3),
+            (1, 2),
         ),
     ] {
         let scratch = Scratch::new();
@@ -7538,12 +7564,19 @@ fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_direc
                 std::fs::rename(&second, &at).unwrap();
             };
             match (calls, rebind) {
-                (1, Rebind::Pending) | (2, Rebind::Publication) | (3, Rebind::Cleanup) => rebound(),
+                (1, Rebind::Pending) | (2, Rebind::Publication) => rebound(),
+                // The name is absent behind the refused clean line, so the cleanup links the failed line.
                 (2, Rebind::ReadBack | Rebind::Cleanup) => {
                     std::fs::remove_file(dir.join(name)).unwrap();
-                    super::owner_tests::put(&dir.join(name), b"1\n").unwrap();
-                    if rebind == Rebind::ReadBack {
-                        rebound();
+                    match rebind == Rebind::ReadBack {
+                        true => rebound(),
+                        false => {
+                            let (at, to, second) = (at.clone(), to.clone(), second.clone());
+                            super::state::PLACING.set(Some(Box::new(move || {
+                                std::fs::rename(&at, &to).unwrap();
+                                std::fs::rename(&second, &at).unwrap();
+                            })));
+                        }
                     }
                     return Err(std::io::Error::other("the clean line"));
                 }

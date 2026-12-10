@@ -1024,12 +1024,14 @@ fn confirmed(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Held::Confirmed;
     };
-    let read = held(dir, name, (pending, line));
+    let read = match held(dir, name, (pending, line)) {
+        // The end's publication failed on another file at the name, so the line read there is that writer's.
+        Held::Confirmed if over.is_some() && state::replaced(&error) => Held::Other,
+        read => read,
+    };
     let cleared =
         match (&read, over) {
-            (Held::Other, Some(text)) => {
-                Some(publish(dir, name, text.as_bytes()).map(|()| "holds the failed record"))
-            }
+            (Held::Other, Some(_)) => Some(Ok("holds another writer's entry, which stays")),
             (Held::Absent, Some(text)) => Some(state::lodged(dir, name, text.as_bytes()).map(
                 |own| match own {
                     true => "holds the failed record",
@@ -1317,10 +1319,12 @@ fn served(
     exit
 }
 
-/// `end_published` returns 0 when `ended` equals `Ended::Clean` and either the clean line's publication succeeds or a
-/// call to `state::read` after a publication error returns the clean line. Otherwise, `end_published` returns 1.
-/// On `Held::Other`, `end_published` attempts to replace the unexpected text with the failed end line. It returns 1
-/// regardless of the replacement outcome.
+/// `end_published` returns 0 when `ended` equals `Ended::Clean` and either the clean line's publication succeeds or,
+/// after a publication error that `state::replaced` reads false for, a call to `state::read` returns the clean line.
+/// Otherwise, `end_published` returns 1. Behind a failed publication of the clean line, an entry of other text at
+/// the end name stays as it is, and so does an entry that holds the clean line where the publication's error names
+/// another file there. The failed end line is installed only where the name is absent, by a link that keeps an entry
+/// that arrives.
 pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
     end_published_by(base, ordinal, ended, &mut state::publish)
 }
