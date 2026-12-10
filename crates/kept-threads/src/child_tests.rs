@@ -2242,6 +2242,25 @@ fn a_program_that_cannot_execute_fails_its_launch_and_leaves_no_child() {
 }
 
 #[test]
+fn a_launchs_search_passes_a_candidate_on_a_device_error() {
+    let id = "child::tests::a_launchs_search_passes_a_candidate_on_a_device_error";
+    run(id, DEADLINE, || {
+        let mut answers = [failure(libc::ENODEV), continued()].into_iter();
+        let searcher = answering(listened(libc::SYS_execve), libc::SYS_execve, 2, move |_| {
+            Ok(answers.next())
+        });
+        let mut launch = Launch::of("true");
+        launch.env("PATH", "/kept-threads/no/such/directory:/usr/bin:/bin");
+        let launched = launch.spawn().map_err(|error| error.raw_os_error());
+        assert_eq!(searcher.join().unwrap(), Ok(()));
+        let mut launched =
+            launched.unwrap_or_else(|errno| panic!("the search stops at errno {errno:?}"));
+        let status = launched.wait().expect("premise: the case waits for `true`");
+        assert!(status.success(), "{status}");
+    });
+}
+
+#[test]
 fn a_launch_refuses_words_the_kernel_cannot_take_and_creates_nothing() {
     let invalid = (io::ErrorKind::InvalidInput, None);
     let mut named = Launch::of("true");

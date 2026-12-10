@@ -306,13 +306,12 @@ unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t) -> ! {
             errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
             match errno {
                 libc::EACCES => denied = true,
-                libc::ENOENT | libc::ENOTDIR => {}
+                errno if missed(errno) => {}
                 _ => break,
             }
         }
-        // An earlier `EACCES` takes precedence over a final `ENOENT` or
-        // `ENOTDIR`.
-        if denied && matches!(errno, libc::ENOENT | libc::ENOTDIR) {
+        // An earlier `EACCES` takes precedence over a final miss.
+        if denied && missed(errno) {
             errno = libc::EACCES;
         }
     }
@@ -323,6 +322,15 @@ unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t) -> ! {
         libc::write(stage.reports, report.as_ptr().cast(), report.len());
         libc::_exit(UNEXECUTED)
     }
+}
+
+/// Whether a candidate's `execve` failed with an error after which the
+/// search tries the next `PATH` entry, as glibc's `execvp` does.
+fn missed(errno: libc::c_int) -> bool {
+    matches!(
+        errno,
+        libc::ENOENT | libc::ENOTDIR | libc::ESTALE | libc::ENODEV | libc::ETIMEDOUT
+    )
 }
 
 pub struct Launch {
