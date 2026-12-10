@@ -107,7 +107,11 @@ pub struct Setting<'a> {
     pub environ: &'a Environ,
     pub bound: Duration,
     pub now: fn() -> SystemTime,
-    /// Startup probes and case runners share the same [`Interrupt`].
+    /// The record of the handled signals. Each startup probe reads it ahead of its start, while it
+    /// waits and behind its capture, and `command` reads it once more behind the last case; a
+    /// recorded signal ends the run with 128 plus its number. [`main`] installs the handlers and
+    /// hands this record to its native case runner. `command` installs no handler, and a
+    /// [`RunCase`] callback receives no record.
     pub interrupt: &'a Interrupt,
 }
 
@@ -156,13 +160,17 @@ pub fn main(top: &Path, args: &[OsString]) -> u8 {
 /// `err` fails, and 1 after one line `quint-check: <sentence>` on `err` for every other failure. A
 /// failed write to `out` writes `quint-check: standard output: <error>` on `err` ahead of the 120.
 /// An attached `--`, as in `--workers=--`, is the value `--`, and `-h=` is a usage fault with exit 2.
-/// When a startup probe observes a recorded signal, `command` returns 128 plus the signal number.
+/// A signal recorded ahead of a startup probe's start, or by the time the probe's child is killed
+/// and reaped or its captured standard error is forwarded, makes `command` return 128 plus the
+/// signal number. A failed kill or reap of a probe's child is a capture failure with exit 1,
+/// whatever the record holds.
 ///
 /// A write past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the
 /// handler of [`crate::stream::catch_file_size_signal`], and `command` returns 1 for `results.json`
 /// and 120 for a stream; under SIGXFSZ's default action that write ends the process. The caller
 /// leaves `command` the sole waiter of each child it starts until `command` reaps it, since the kill
-/// at the bound and the kill behind a failed capture signal the child by its id, and keeps SIGCHLD
+/// at the bound, the kill at a recorded signal and the kill behind a failed capture signal the
+/// child by its id, and keeps SIGCHLD
 /// at `SIG_DFL` or a handler, with `SA_NOCLDWAIT` clear, from each start to its reap; the SIGCHLD
 /// check ahead of the first start reads the disposition alone. A clock reading outside the years 1
 /// to 9999 ends with exit 1 ahead of the first case.
@@ -506,9 +514,7 @@ fn probe(
     args: &[&OsStr],
     streams: Streams,
 ) -> Result<String, Stop> {
-    if let Some(signal) = setting.interrupt.recorded() {
-        return Err(Stop::Signal(signal_exit(signal)));
-    }
+    unsignalled(setting.interrupt)?;
     let described = args
         .iter()
         .fold(Text::from_os(program), |line, arg| text!(line, " ", *arg));
@@ -527,11 +533,7 @@ fn probe(
         .map_err(|error| Stop::Failed(text!(described, " did not start: ", error.to_string())))?;
     let output = match process::captured_from(&mut child, setting.bound, setting.interrupt) {
         Ok(Ok(Some(output))) => output,
-        Ok(Ok(None)) => {
-            let seconds = setting.bound.as_secs_f64().to_string();
-            let line = text!(program, " did not end within ", seconds, " seconds");
-            return Err(Stop::Failed(line));
-        }
+        Ok(Ok(None)) => return Err(overdue(setting.interrupt, program, setting.bound)),
         Ok(Err(error)) => return Err(Stop::Failed(abandoned(&mut child, &described, &error))),
         Err(Interrupted(signal)) => return Err(Stop::Signal(signal_exit(signal))),
     };
@@ -542,6 +544,7 @@ fn probe(
             output.stdout
         }
     };
+    unsignalled(setting.interrupt)?;
     let decoded = String::from_utf8(bytes).map_err(|error| {
         Stop::Failed(text!(
             "the output of ",
@@ -556,6 +559,24 @@ fn probe(
             succeeded(&described, output.status).map(|()| newlines(decoded))
         }
     }
+}
+
+fn unsignalled(interrupt: &Interrupt) -> Result<(), Stop> {
+    match interrupt.recorded() {
+        Some(signal) => Err(Stop::Signal(signal_exit(signal))),
+        None => Ok(()),
+    }
+}
+
+/// The end of a probe whose child the capture killed and reaped at `bound`. The capture reads the
+/// record ahead of that kill alone, so a signal recorded during the kill or the reap ends the probe
+/// here, ahead of the timeout sentence.
+fn overdue(interrupt: &Interrupt, program: &OsStr, bound: Duration) -> Stop {
+    if let Err(stop) = unsignalled(interrupt) {
+        return stop;
+    }
+    let seconds = bound.as_secs_f64().to_string();
+    Stop::Failed(text!(program, " did not end within ", seconds, " seconds"))
 }
 
 fn abandoned(child: &mut Child, described: &Text, error: &io::Error) -> Text {

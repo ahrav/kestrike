@@ -210,25 +210,37 @@ fn ran_with(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> (u8, Scratch, Scratch, Vec<String>) {
-    let (scratch, top, model) = laid_out(row);
+    let layout = laid_out(row);
+    let (exit, calls) = ran_on(row, &layout, bound, &Interrupt::new(), out, err);
+    (exit, layout.0, layout.1, calls)
+}
+
+/// The exit and the case calls of `command` on `row`, in a layout [`laid_out`] made of it.
+fn ran_on(
+    row: &Value,
+    (scratch, top, model): &(Scratch, Scratch, String),
+    bound: Duration,
+    interrupt: &Interrupt,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> (u8, Vec<String>) {
     let args: Vec<OsString> = texts(member(row, "args"))
         .iter()
-        .map(|arg| OsString::from(arg.replace("{scratch}", scratch_text(&scratch))))
+        .map(|arg| OsString::from(arg.replace("{scratch}", scratch_text(scratch))))
         .collect();
-    let environ = environ_of(row, &scratch);
-    let interrupt = Interrupt::new();
+    let environ = environ_of(row, scratch);
     let setting = Setting {
         dispatch: &MADE_DISPATCH,
         environ: &environ,
         bound,
         now: reading,
-        interrupt: &interrupt,
+        interrupt,
     };
     let ends = object(member(row, "ends"));
     let calls = RefCell::new(Vec::new());
-    let mut run = made_run(ends, &model, &calls);
+    let mut run = made_run(ends, model, &calls);
     let exit = command(&setting, &top.0, &args, &mut run, out, err);
-    (exit, scratch, top, calls.take())
+    (exit, calls.take())
 }
 
 fn ran_within(row: &Value, bound: Duration) -> Ran {
@@ -854,13 +866,7 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
             0,
             "{start}: no results.json"
         );
-        let pid = fs::read_to_string(ran.scratch.0.join("started")).unwrap();
-        let pid: u32 = pid.trim().parse().expect("the stand-in writes its id");
-        let stat = fs::read_to_string(format!("/proc/{pid}/stat"));
-        assert!(
-            stat.is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
-            "{start}: the killed child is reaped"
-        );
+        assert_reaped(&ran.scratch, start);
         let control = ran_within(&sleeper(start, 0), START_BOUND);
         assert_eq!(control.exit, 0, "{start}: the control arm");
         assert!(
@@ -870,55 +876,68 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
     }
 }
 
-fn signalled(row: &Value, early: bool) -> (u8, Vec<u8>, Scratch, Vec<String>) {
-    let (scratch, top, model) = laid_out(row);
-    let args: Vec<OsString> = texts(member(row, "args"))
-        .iter()
-        .map(|arg| OsString::from(arg.replace("{scratch}", scratch_text(&scratch))))
-        .collect();
-    let environ = environ_of(row, &scratch);
+/// The child whose id the stand-in of [`sleeper`] wrote is reaped: `/proc` holds no entry of it.
+fn assert_reaped(scratch: &Scratch, start: &str) {
+    let pid = fs::read_to_string(scratch.0.join("started")).unwrap();
+    let pid: u32 = pid.trim().parse().expect("the stand-in writes its id");
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat"));
+    assert!(
+        stat.is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
+        "{start}: the ended child is reaped"
+    );
+}
+
+#[derive(Clone, Copy)]
+enum Sent {
+    /// SIGINT is recorded ahead of the call of `command`.
+    AheadOfTheFirstStart,
+    /// SIGTERM is recorded once the stand-in of [`sleeper`] has written its id.
+    DuringAStart,
+}
+
+fn signalled(row: &Value, sent: Sent) -> (u8, Vec<u8>, Scratch, Vec<String>) {
+    let layout = laid_out(row);
     let interrupt = Interrupt::new();
-    let setting = Setting {
-        dispatch: &MADE_DISPATCH,
-        environ: &environ,
-        bound: START_BOUND,
-        now: reading,
-        interrupt: &interrupt,
+    let mut err = Vec::new();
+    let mut ran = || {
+        let out = &mut Vec::new();
+        ran_on(row, &layout, START_BOUND, &interrupt, out, &mut err)
     };
-    let calls = RefCell::new(Vec::new());
-    let mut run = made_run(object(member(row, "ends")), &model, &calls);
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let started = scratch.0.join("started");
-    if early {
-        interrupt.record(libc::SIGINT);
-        let exit = command(&setting, &top.0, &args, &mut run, &mut out, &mut err);
-        return (exit, err, scratch, calls.take());
-    }
-    let done = std::sync::atomic::AtomicBool::new(false);
-    let exit = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let until = Instant::now() + Duration::from_secs(20);
-            let ready = || fs::read_to_string(&started).is_ok_and(|id| id.ends_with('\n'));
-            while !done.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < until {
-                if ready() {
-                    interrupt.record(libc::SIGTERM);
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        });
-        let exit = command(&setting, &top.0, &args, &mut run, &mut out, &mut err);
-        done.store(true, std::sync::atomic::Ordering::SeqCst);
-        exit
-    });
-    (exit, err, scratch, calls.take())
+    let (exit, calls) = match sent {
+        Sent::AheadOfTheFirstStart => {
+            interrupt.record(libc::SIGINT);
+            ran()
+        }
+        Sent::DuringAStart => {
+            let started = layout.0.0.join("started");
+            let done = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let until = Instant::now() + Duration::from_secs(20);
+                    let ready = || fs::read_to_string(&started).is_ok_and(|id| id.ends_with('\n'));
+                    while !done.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < until
+                    {
+                        if ready() {
+                            interrupt.record(libc::SIGTERM);
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                });
+                let ran = ran();
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                ran
+            })
+        }
+    };
+    (exit, err, layout.0, calls)
 }
 
 #[test]
 fn a_recorded_signal_ends_a_stalled_start_with_the_signal_s_exit_and_leaves_no_record() {
     for start in ["quint", "java", "rev-parse", "status"] {
         let began = Instant::now();
-        let (exit, err, scratch, calls) = signalled(&sleeper(start, 30), false);
+        let (exit, err, scratch, calls) = signalled(&sleeper(start, 30), Sent::DuringAStart);
         assert_eq!((exit, err), (128 + 15, Vec::new()), "{start}");
         assert!(
             began.elapsed() < Duration::from_secs(20),
@@ -931,13 +950,7 @@ fn a_recorded_signal_ends_a_stalled_start_with_the_signal_s_exit_and_leaves_no_r
             0,
             "{start}: no results.json"
         );
-        let pid = fs::read_to_string(scratch.0.join("started")).unwrap();
-        let pid: u32 = pid.trim().parse().expect("the stand-in writes its id");
-        let stat = fs::read_to_string(format!("/proc/{pid}/stat"));
-        assert!(
-            stat.is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
-            "{start}: the signalled child is reaped"
-        );
+        assert_reaped(&scratch, start);
     }
 }
 
@@ -947,10 +960,89 @@ fn a_signal_recorded_ahead_of_the_first_start_starts_no_program() {
     let unsignalled = ran_within(absent, START_BOUND);
     assert_eq!(unsignalled.exit, 1);
     assert!(masked(&unsignalled, &unsignalled.stderr).contains("did not start"));
-    let (exit, err, scratch, calls) = signalled(absent, true);
+    let (exit, err, scratch, calls) = signalled(absent, Sent::AheadOfTheFirstStart);
     assert_eq!((exit, err), (128 + 2, Vec::new()));
     assert_eq!(calls, Vec::<String>::new());
     assert_eq!(fs::read_dir(scratch.0.join("out")).unwrap().count(), 0);
+}
+
+/// A stream that records SIGTERM in `interrupt` with the first bytes it is given.
+struct Signalling<'i> {
+    interrupt: &'i Interrupt,
+    bytes: Vec<u8>,
+}
+
+impl Write for Signalling<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if !bytes.is_empty() {
+            self.interrupt.record(libc::SIGTERM);
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The record-less row with a stand-in at `start` that writes `warned` to its standard error and
+/// ends with exit 0.
+fn warner(start: &str) -> Value {
+    match start {
+        "quint" => with_standin("quint", "#!/bin/sh\necho warned >&2\necho 0.33.0\n"),
+        _ => {
+            let standin =
+                format!("#!/bin/sh\ncase \"$3\" in\n{start}) echo warned >&2 ;;\nesac\necho 0\n");
+            with_standin("bin/git", &standin)
+        }
+    }
+}
+
+#[test]
+fn a_signal_recorded_while_a_probe_s_standard_error_is_forwarded_ends_the_run_ahead_of_the_cases() {
+    for start in ["quint", "rev-parse", "status"] {
+        let row = warner(start);
+        let control = ran_within(&row, START_BOUND);
+        assert_eq!((control.exit, control.stderr), (0, b"warned\n".to_vec()));
+        assert_eq!(
+            control.calls.len(),
+            1,
+            "{start}: the control arm runs its case"
+        );
+        let layout = laid_out(&row);
+        let interrupt = Interrupt::new();
+        let mut err = Signalling {
+            interrupt: &interrupt,
+            bytes: Vec::new(),
+        };
+        let out = &mut Vec::new();
+        let (exit, calls) = ran_on(&row, &layout, START_BOUND, &interrupt, out, &mut err);
+        assert_eq!(
+            (exit, err.bytes),
+            (128 + 15, b"warned\n".to_vec()),
+            "{start}"
+        );
+        assert_eq!(calls, Vec::<String>::new(), "{start}: no case runs");
+        let output = layout.0.0.join("out");
+        assert_eq!(
+            fs::read_dir(&output).unwrap().count(),
+            0,
+            "{start}: no results.json"
+        );
+    }
+}
+
+#[test]
+fn a_signal_recorded_by_the_end_of_the_bound_s_cleanup_outranks_the_timeout_sentence() {
+    let (interrupt, bound) = (Interrupt::new(), Duration::from_secs(1));
+    let unsignalled = overdue(&interrupt, "java".as_ref(), bound);
+    assert!(
+        matches!(&unsignalled, Stop::Failed(line) if *line == Text::from("java did not end within 1 seconds"))
+    );
+    interrupt.record(libc::SIGHUP);
+    let signalled = overdue(&interrupt, "java".as_ref(), bound);
+    assert!(matches!(signalled, Stop::Signal(129)));
 }
 
 struct Watched<'p> {
