@@ -346,10 +346,7 @@ fn a_second_past_the_calendar_names_no_host_run() {
     assert_eq!(host_run_name(first_of_10000, [0; 4]), None);
 }
 
-/// Under `recorded.blobs`, `derive_recorded.json` names `BEFORE_WRITER` for `scripts/judge-quint.py`;
-/// every other `*_recorded.json` file names `BLOB` for that script, and `run_recorded.json` holds
-/// the bytes the cases replay. The script at `BLOB` lists the files of `WRITER` under its own
-/// checkout, which Git refuses beside the scratch checkouts the derive recorder judges.
+/// Pin each replay to the Python source that produced its expected values.
 #[test]
 fn every_recorded_document_names_the_blob_of_the_script() {
     const BLOB: &str = "e3587bee08aafa337d0784ca114dd9bfb4770ab1";
@@ -360,9 +357,7 @@ fn every_recorded_document_names_the_blob_of_the_script() {
     let mut names: Vec<OsString> = fs::read_dir(&directory)
         .expect("the module's directory lists")
         .map(|entry| entry.expect("the module's directory lists").file_name())
-        .filter(|name| {
-            name.as_encoded_bytes().ends_with(b"_recorded.json") && name != "view_recorded.json"
-        })
+        .filter(|name| name.as_encoded_bytes().ends_with(b"_recorded.json"))
         .collect();
     names.sort();
     assert!(
@@ -382,7 +377,23 @@ fn every_recorded_document_names_the_blob_of_the_script() {
         let Ok(Value::Object(document)) = json::parse_unique(&content) else {
             panic!("{name:?} is no JSON object");
         };
-        let blobs = object(get(object(get(&document, "recorded")), "blobs"));
+        let recorded = object(get(&document, "recorded"));
+        if name.as_os_str() == "view_recorded.json" {
+            assert_eq!(content, include_str!("view_recorded.json"));
+            let fields = [
+                ("command", "python3 -I -B $VIEW $RUNNER"),
+                ("commit", "89124748728a9a149164b043544583082d89f2f3"),
+                ("python", "3.9.25"),
+                ("runner", "8747df080ea10438b2836b802fe1524cc37038d0"),
+                ("view_commit", "867c8bccc34964364258aaed343d2fd87c462c80"),
+            ];
+            assert_eq!(recorded.len(), fields.len());
+            for (field, expected) in fields {
+                assert_eq!(string(get(recorded, field)), expected, "{field}");
+            }
+            continue;
+        }
+        let blobs = object(get(recorded, "blobs"));
         let wanted = if name.as_os_str() == "derive_recorded.json" {
             BEFORE_WRITER
         } else {

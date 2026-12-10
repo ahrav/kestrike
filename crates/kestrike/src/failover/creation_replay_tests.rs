@@ -89,8 +89,6 @@ use crate::storage::store_tests::{OWNER, SPARE, record, shard as sid};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/creation.qnt");
 const STATE: &str = "creationCase::creation::st";
-/// The traces `quint/creation_fixtures.py` writes: ten directed recipes, then sixteen seeded runs of twenty-four
-/// steps of the model's `step`, each named `step_` and its seed in hexadecimal.
 const FIXTURES: [(&str, &str); 26] = [
     (
         "create_then_replay",
@@ -677,8 +675,6 @@ fn committed_creation_traces_replay_and_reach_every_step_choice() {
     );
 }
 
-/// Quint regenerates each trace `quint/creation_fixtures.py` declares; the committed fixture must equal the model's
-/// states, so the workspace replay of the committed fixtures replays the model's traces.
 #[test]
 #[ignore = "generated creation traces; the quint lane runs it with Quint on PATH"]
 fn generated_creation_traces_replay() {
