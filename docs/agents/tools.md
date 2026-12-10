@@ -1528,6 +1528,9 @@ The last line of the `requalification` list of `verification/measurement/frame.j
 self-test that the change making `classify-atomics` startable deleted; the frame's pins hold that text, so it
 stays. Its checks are `bash scripts/tool.sh classify-atomics check` over the committed census and
 `cargo test -p kestrike-tools --lib -- classify_atomics::`, whose cases plant defects in the checkout's sources.
+The member `hit_gate.judge` of the same frame names the deleted `scripts/hit-gate.py`, and `JUDGE` of
+`crates/kestrike-tools/src/measurement_frame/frame.rs` requires that text in the frame's check; both stay
+under the frame's pins until a frame revision changes them together. The judge is the tool `hit-gate`.
 
 ## The tool peak-rss
 
