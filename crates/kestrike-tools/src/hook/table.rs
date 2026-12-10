@@ -53,6 +53,9 @@ pub const TOOLS_TARGET: &str = "target/tools";
 pub const LAUNCHER: [&str; 2] = ["bash", "scripts/tool.sh"];
 
 const CONTRACT: &str = "chaos/ledger.json";
+const PROJECT: &str = "chaos/project.yaml";
+const RECEIPTS: &str = "chaos/receipts";
+const CLAIM: &str = "chaos/READINESS.md";
 const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
@@ -134,11 +137,11 @@ pub const ORDER: [Row; 12] = [
             "--root",
             ".",
             "--project",
-            "chaos/project.yaml",
+            PROJECT,
             "--receipts",
-            "chaos/receipts",
+            RECEIPTS,
             "--check-claim",
-            "chaos/READINESS.md",
+            CLAIM,
         ],
         held: Some(CONTRACT),
         tools_target: true,
@@ -382,7 +385,7 @@ const JUDGES_DIRS: [&str; 9] = [
 
 const JUDGES_FILES: [&str; 7] = [
     CONTRACT,
-    "chaos/project.yaml",
+    PROJECT,
     "chaos/approval-policy.md",
     "chaos/READINESS.md",
     "crates/kestrike-tools/src/tools/chaos_run_scenario.rs",
@@ -627,13 +630,15 @@ pub fn validator_change<S: AsRef<str>>(paths: &[S], frozen: &[Text]) -> Result<b
     if frozen.iter().any(|entry| entry.as_bytes() == b".") {
         return Ok(!paths.is_empty());
     }
+    let evidence =
+        crate::chaos_contract::receipt_files::evidence_root(std::path::Path::new(RECEIPTS));
     Ok(paths.iter().any(|path| {
         let path = path.as_ref();
-        if matches!(path, "chaos/READINESS.md" | "chaos/ledger.json")
+        if [CONTRACT, PROJECT, CLAIM].contains(&path)
+            || std::path::Path::new(path).starts_with(RECEIPTS)
+            || std::path::Path::new(path).starts_with(&evidence)
             || at_or_under(
                 &[
-                    "chaos/runs/",
-                    "chaos/receipts/",
                     "chaos/tests/",
                     "crates/kestrike-tools/tests/chaos_recorded/",
                     "crates/kestrike-tools/tests/chaos_contract_streams/",

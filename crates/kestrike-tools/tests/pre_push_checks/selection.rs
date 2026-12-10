@@ -311,6 +311,7 @@ fn each_validator_dependency_alone_selects_both_rows_at_the_pushed_tip() {
         "crates/campaign-supervisor/src/campaign/seeds/required.rs",
         "crates/campaign-supervisor/src/campaign/seeds.rs",
         "crates/campaign-supervisor/src/protocol/summary.rs",
+        "chaos/runs/new/run.json",
         "chaos/READINESS.md",
     ] {
         let head = repository.commit(&[(path, "one change\n")]);
