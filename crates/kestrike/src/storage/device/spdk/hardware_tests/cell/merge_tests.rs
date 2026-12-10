@@ -1209,34 +1209,22 @@ fn a_run_directory_that_is_a_unit_s_by_device_and_inode_under_another_path_is_re
 
 #[test]
 fn a_record_whose_publication_fails_reads_exit_1_or_stands_no_longer() {
+    let landed = Some(Put::Landed(std::io::ErrorKind::Other));
+    let lost = Some(Put::Lost(std::io::ErrorKind::Other));
     for again in [true, false] {
         let pair = Pair::golden();
-        let (run, units) = (
-            pair.run.path(),
-            [pair.units[0].path(), pair.units[1].path()],
-        );
-        let mut records = 0;
-        let mut failing = |dir: &Path, name: &str, bytes: &[u8]| {
-            if name != RECORD {
-                return state::publish(dir, name, bytes);
-            }
-            records += 1;
-            match (records, again) {
-                (1, _) => state::publish(dir, name, bytes)
-                    .and_then(|()| Err(std::io::Error::other("behind the rename"))),
-                (_, true) => state::publish(dir, name, bytes),
-                (_, false) => Err(std::io::Error::other("again")),
-            }
+        let puts: &[Option<Put>] = match again {
+            true => &[landed],
+            false => &[landed, lost],
         };
-        let (exit, printed) = merging_through(run, &units, None, &mut failing);
-        assert_eq!((exit, records), (1, 2), "{printed}");
-        assert_eq!(printed["exit"], 1);
-        assert!(printed["samples_sha256"].is_null());
-        let refusal = printed["refusal"].as_str().unwrap();
+        let failed = failing(&pair, false, puts, &[]);
+        assert_eq!((failed.exit, failed.records), (1, 2), "{again}");
+        assert_eq!(failed.printed["exit"], 1);
+        assert!(failed.printed["samples_sha256"].is_null());
+        let refusal = failed.printed["refusal"].as_str().unwrap();
         assert!(refusal.starts_with("cell-record: "), "{refusal}");
-        assert_eq!(read(run, CELL_SAMPLES), None);
-        let stored = read(run, RECORD).map(|line| serde_json::from_str::<Value>(&line).unwrap());
-        assert_eq!(stored, again.then_some(printed));
+        assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+        assert_eq!(stored(&pair), again.then_some(failed.printed));
     }
 }
 
