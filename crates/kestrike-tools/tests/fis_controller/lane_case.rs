@@ -628,8 +628,12 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
     };
     // The value `pidfd_open` returns is owned once `/proc` shows it as a pidfd of the process that
     // holds `id`.
-    let process =
-        crate::process_support::opened(id).expect("a descriptor names the case's process");
+    let opened = crate::process_support::opened(id);
+    assert!(
+        opened.is_ok(),
+        "a descriptor names the case's process: {opened:?}"
+    );
+    let process = opened.expect("the open's descriptor");
     assert_eq!(case.ended().expect("the look reads"), None, "the case runs");
     nocldwait();
     fs::write(scratch.path().join("go"), "").expect("the gate opens");
