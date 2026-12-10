@@ -653,8 +653,7 @@ fn a_rust_path_that_is_a_directory_at_one_commit_plans_in_both_directions() {
     }
 }
 
-/// A line that adds two Rust files and removes two starts, behind the registry's listing, exactly two
-/// listings: the base's with the two paths the tip adds, then the tip's with the two paths it removes.
+/// After the registry lookups, the hook lists added Rust paths at the base and removed paths at the tip.
 #[test]
 fn a_line_that_adds_and_removes_rust_files_lists_its_base_and_then_its_tip_once_each() {
     let fx = Fixture::new();
@@ -675,6 +674,7 @@ fn a_line_that_adds_and_removes_rust_files_lists_its_base_and_then_its_tip_once_
     asked.retain(|command| lists(command));
     let expected = [
         listed(&tip, &[REGISTRY]),
+        listed(&tip, &["verification", "verification/models"]),
         listed(&two, &["crates/a1.rs", "crates/a2.rs"]),
         listed(&tip, &["crates/r1.rs", "crates/r2.rs"]),
     ];
