@@ -18,13 +18,14 @@ pub fn contract(repository: &Repository) -> String {
     repository.commit(&[
         ("chaos/ledger.json", "{}\n"),
         ("chaos/READINESS.md", "r\n"),
-        ("chaos/tools/validate_contract.py", STUB),
+        ("scripts/tool.sh", super::push::LAUNCHER_STUB),
+        (super::push::VALIDATOR, STUB),
         ("chaos/tests/test_judges.py", STUB),
         ("chaos/harness/run_scenario.py", "h\n"),
         ("chaos/judges/core/common.py", "j\n"),
         ("chaos/receipts/run/row.json", "{}\n"),
         ("chaos/runs/run/run.json", "{}\n"),
-        ("chaos/project.yaml", "p\n"),
+        ("chaos/project.yaml", super::chaos_checks::PROJECT),
         ("chaos/approval-policy.md", "a\n"),
         ("chaos/survey.md", "s\n"),
     ])
