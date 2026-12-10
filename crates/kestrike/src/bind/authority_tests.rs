@@ -4237,6 +4237,17 @@ impl StandIn {
         super::replay_control::ahead_of("directoryChecked", move || stand_in.re_point())
     }
 
+    /// Registers the re-point for the moment the second directory check from now has passed: the act behind the
+    /// first check registers the re-point behind the next one.
+    fn behind_the_second_check(&self) -> impl Sized {
+        let second = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (slot, stand_in) = (std::rc::Rc::clone(&second), self.clone());
+        let first = super::replay_control::ahead_of("directoryChecked", move || {
+            *slot.borrow_mut() = Some(stand_in.behind_the_check());
+        });
+        (first, second)
+    }
+
     /// The names the stand-in holds, sorted.
     fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(&self.state)
@@ -4342,6 +4353,66 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_each_record_act_in_
             Ok(record()),
             "{row}: the read returns the locked directory's record"
         );
+    }
+}
+
+/// The hold's write, probe and removal act in the directory the lock holds. The write runs one directory check,
+/// the probe and the removal two, and the state path is re-pointed at an empty stand-in behind the last of them.
+/// The write lands in the locked directory and leaves the stand-in empty. The probe finds the locked directory's
+/// hold where the stand-in has none, so the exclusion reads as standing. The removal unlinks the locked
+/// directory's hold.
+#[test]
+fn a_state_path_re_pointed_behind_the_directory_check_leaves_the_hold_s_acts_in_the_locked_directory()
+ {
+    let hold =
+        super::authority::unconfirmed_name(record().binding(), record().pair().key.incarnation());
+    for (row, link) in StandIn::ROWS {
+        let setup = Setup::new();
+        let stand_in = StandIn::new(&setup, link);
+        let ahead = stand_in.behind_the_check();
+        let written = fresh_records(&setup).hold(&record());
+        drop(ahead);
+        let (planted, kept) = (stand_in.names(), fs::read(stand_in.aside.join(&hold)));
+        stand_in.restore();
+        assert_eq!(written, Ok(()), "{row}");
+        assert_eq!(
+            kept.ok().map(|bytes| LocalRecord::decode(&bytes)),
+            Some(Ok(record())),
+            "{row}: the locked directory holds the hold"
+        );
+        assert_eq!(planted, [""; 0], "{row}: the stand-in stays empty");
+
+        let stand_in = StandIn::new(&setup, link);
+        let ahead = stand_in.behind_the_second_check();
+        let held = setup.lock.held(&record());
+        drop(ahead);
+        let re_pointed = stand_in.aside.exists();
+        stand_in.restore();
+        assert!(
+            re_pointed,
+            "{row}: the premise: the probe ran behind the re-point"
+        );
+        assert_eq!(
+            held,
+            Ok(true),
+            "{row}: the probe reads the locked directory"
+        );
+
+        let stand_in = StandIn::new(&setup, link);
+        let ahead = stand_in.behind_the_second_check();
+        let released = setup.lock.release_held(&record());
+        drop(ahead);
+        let locked = fs::symlink_metadata(stand_in.aside.join(&hold))
+            .err()
+            .map(|error| error.kind());
+        stand_in.restore();
+        assert_eq!(released, Ok(()), "{row}");
+        assert_eq!(
+            locked,
+            Some(io::ErrorKind::NotFound),
+            "{row}: the locked directory's hold is removed"
+        );
+        assert_eq!(setup.lock.held(&record()), Ok(false), "{row}");
     }
 }
 
