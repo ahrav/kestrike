@@ -1819,6 +1819,10 @@ pub(crate) fn readied(base: &Base, ordinal: u64, workload_sha256: &str) -> std::
 /// after the publication returns an error. After that error `announced` only reads `base.state`. It returns
 /// `false` where the read returns the pending line, other text or an absent entry, and where the read fails.
 /// If publishing the pending line fails, `announced` tries to remove the ready name and returns `false`.
+///
+/// `announced` returns `false` on a failed read even if `ready_name(ordinal)` holds the final line. `start`'s wait
+/// reads `ready_name(ordinal)` independently. If `start` reads the final line, it exits with status 0 even as the
+/// owner ends.
 pub(crate) fn announced(
     base: &Base,
     ordinal: u64,
