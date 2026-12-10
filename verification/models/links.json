@@ -586,7 +586,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "PersistFence",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Persistence => \"qualified-persistence\","},
-        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "55ccc9129377c8bae03498da5a238480f688d50c0f95521e184946e9f72c5f0d"},
+        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "1f98a2700dfc952222de1b4fc0a0bb7426a1ad6557d3416e2614ddf400f81865"},
         {"path": "crates/kestrike/src/storage/device/profile.rs", "quote": "pub fn completion_is_durable(", "digest": "dd391de01715c51688123422f0157a31b5d3ce9f224ff7114b3db5ed899c1238"},
         {"path": "crates/kestrike/src/storage/recovery/persisted.rs", "quote": "pub(crate) fn of(terminal: &Terminal<'_>, recorded: &Recorded, area: &Area) -> Option<Self>", "digest": "728f0fe232599403585b8baae15efd0198d1802f58dac4b43f6a8464d8182af2"}
       ],

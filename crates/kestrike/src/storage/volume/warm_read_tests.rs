@@ -2568,6 +2568,16 @@ fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_al
             let under = (ATTEMPT, label);
             let (warm, cold_root, reads, wrote) =
                 rooted_under(&store, (named, layout), under, false);
+            if area == BlockWrite::Atomic && label != Labeled::Shared {
+                let refused = (MetadataOutcome::FormatMismatch, 0);
+                assert_eq!(
+                    (warm, wrote),
+                    refused,
+                    "{case}: slot A records another unit"
+                );
+                assert!(*store.borrow() == before, "{case}: the media is unchanged");
+                continue;
+            }
             assert_eq!((warm, wrote), (MetadataOutcome::Open, 0), "{case}");
             assert!(*store.borrow() == before, "{case}: the media is unchanged");
             let forced = cold_under(&store, under, None);
@@ -4764,7 +4774,7 @@ fn a_root_at_another_layout_s_position_ends_a_labeled_warm_attach_at_an_8192_byt
 }
 
 #[derive(Clone, Copy)]
-enum Cut {
+enum ScanCut {
     Fault(super::super::super::device::sim::Fault),
     Close,
     RefuseNext,
@@ -4785,7 +4795,7 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
     store.borrow_mut()[activation.clone()].fill(0xA7);
     let _unit = super::super::super::volume_fixture::Unit::hold(UNIT);
     let clean = store.borrow().clone();
-    let run = |label: Labeled, cut: Option<(u64, Cut)>| {
+    let run = |label: Labeled, cut: Option<(u64, ScanCut)>| {
         relaunched_under(
             sourced(),
             (&store, 1, false),
@@ -4803,12 +4813,12 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
                             .find(|(_, start)| *start == at)
                     {
                         match how {
-                            Cut::Fault(fault) => control.fault(token, fault),
-                            Cut::RefuseNext => control.refuse_next(SubmitRefusal {
+                            ScanCut::Fault(fault) => control.fault(token, fault),
+                            ScanCut::RefuseNext => control.refuse_next(SubmitRefusal {
                                 reason: RefusalReason::InvalidRange,
                                 code: None,
                             }),
-                            Cut::Close => {
+                            ScanCut::Close => {
                                 control.hold(token);
                                 control.set_quiesce(QuiesceMode::Reset);
                                 for _ in 0..4 {
@@ -4860,14 +4870,14 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
     let version = u16::from_le_bytes([clean[8] ^ 0x01, clean[9]]);
     let committed = Labeled::Committed(own);
     let unread = MetadataOutcome::SlotUnreadable { slot: Slot::B };
-    let fail = Cut::Fault(Fault::Status(DeviceStatus::Kernel(-5)));
-    let short = |units| Cut::Fault(Fault::Short { units });
+    let fail = ScanCut::Fault(Fault::Status(DeviceStatus::Kernel(-5)));
+    let short = |units| ScanCut::Fault(Fault::Short { units });
     let (slot_b, block_2) = (u64::from(UNIT), 2 * u64::from(UNIT));
     type Row<'a> = (
         &'a str,
         Labeled,
         &'a dyn Fn(&mut [u8]),
-        Option<(u64, Cut)>,
+        Option<(u64, ScanCut)>,
         MetadataOutcome,
         usize,
     );
@@ -4987,7 +4997,7 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
             "a stopped read of block 2",
             committed,
             &none,
-            Some((block_2, Cut::Close)),
+            Some((block_2, ScanCut::Close)),
             unread,
             3,
         ),
@@ -4995,7 +5005,7 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
             "a read of block 2 that the device refuses for good at its submit, armed behind slot B's probe",
             committed,
             &none,
-            Some((slot_b, Cut::RefuseNext)),
+            Some((slot_b, ScanCut::RefuseNext)),
             unread,
             2,
         ),
