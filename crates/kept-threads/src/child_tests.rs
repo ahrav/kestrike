@@ -2582,7 +2582,7 @@ fn forging(
     move |notice| {
         if notice.pid != caller.cast_unsigned() {
             return Err(format!(
-                "thread {} of another process made the call",
+                "thread {}, not the case's thread {caller}, made the call",
                 notice.pid
             ));
         }
@@ -2674,6 +2674,7 @@ fn a_pipe_whose_answer_names_one_descriptor_twice_owns_neither() {
     run(id, DEADLINE, || {
         let (read, _write) = io::pipe().expect("premise: the case makes a pipe");
         let held = read.as_raw_fd();
+        let before = open_descriptors();
         let doubler = answering(
             listened(libc::SYS_pipe2),
             libc::SYS_pipe2,
@@ -2710,13 +2711,15 @@ fn a_pipe_whose_answer_names_one_descriptor_twice_owns_neither() {
             }
         }
         assert!(!closed(held), "the refused pipe closed descriptor {held}");
+        assert_eq!(open_descriptors(), before);
     });
 }
 
-/// Another thread's launch creates a child, which a listener holds at its
-/// `execve`, while this thread's launch is inside its creation. This
-/// launch's child executes at once, and the launch returns it inside its
-/// bound: the other child inherited none of this launch's pipe ends.
+/// Another thread starts a launch, whose child a listener holds at its
+/// `execve`, while a listener holds this thread's launch inside its
+/// creation. This launch's child executes at once, and the launch returns
+/// it inside its bound: the other child inherited none of this launch's
+/// pipe ends.
 #[test]
 fn a_launch_waits_for_no_child_that_another_launch_created() {
     let id = "child::tests::a_launch_waits_for_no_child_that_another_launch_created";

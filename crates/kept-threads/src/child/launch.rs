@@ -48,7 +48,10 @@ const PATH_MAX: usize = 4096;
 
 /// Each launch holds `CREATING` from its first pipe until it has closed
 /// its child's ends, so a child of another launch in this process inherits
-/// none of them.
+/// none of them. A process that other code of the program forks in that
+/// window inherits them and holds them until its own `execve` or exit,
+/// which delays the launch's return by that long; a crate that forks
+/// elsewhere serializes those forks with its starts through its `Start`.
 static CREATING: Mutex<()> = Mutex::new(());
 
 thread_local! {
@@ -765,7 +768,9 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Opt
 /// `confirmed` owns `descriptor` once the child of the creation that
 /// returned `pid` has written its own thread ID, which the kernel wrote
 /// in the child's memory at the creation, as the first word of `report`.
-/// Only a child of this creation holds the report's write end.
+/// No child of another launch holds the report's write end; a process
+/// that other code of the program forks while the launch makes its child
+/// can.
 ///
 /// # Errors
 ///
