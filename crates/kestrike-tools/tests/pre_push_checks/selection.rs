@@ -306,6 +306,7 @@ fn each_validator_dependency_alone_selects_both_rows_at_the_pushed_tip() {
         "rust-toolchain.toml",
         ".github/workflows/agent-checks.yml",
         "outside/contract/member",
+        "chaos/runs/new/run.json",
         "chaos/READINESS.md",
     ] {
         let head = repository.commit(&[(path, "one change\n")]);

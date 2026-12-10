@@ -22,6 +22,10 @@ use crate::python::{equal, hex, str_3_9};
 use crate::text::{strip_str, text};
 use sha2::{Digest as _, Sha256};
 
+pub(crate) fn evidence_root(receipts: &Path) -> std::path::PathBuf {
+    receipts.parent().unwrap_or(receipts).join("runs")
+}
+
 /// The receipt reader reports errors of these classes and of [`SYSTEM_CLASSES`] as `cannot read
 /// receipts under`.
 const CAUGHT: [&str; 5] = [
@@ -200,8 +204,7 @@ impl Checker {
         for (name, receipts) in grouped {
             runs.push(self.run_of(&name, receipts)?);
         }
-        let parent = base.parent().unwrap_or(base);
-        self.evidence(&parent.join("runs"), &mut runs)?;
+        self.evidence(&evidence_root(base), &mut runs)?;
         Ok((runs, probes))
     }
 

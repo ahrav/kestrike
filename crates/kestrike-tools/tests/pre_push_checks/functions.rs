@@ -93,7 +93,6 @@ fn each_contract_input_selects_its_checks() {
         ("chaos/project.yaml.example", &contract),
         ("chaos/approval-policy.md.bak", &contract),
         ("chaos/survey.md", &contract),
-        ("chaos/runs/run/run.json", &contract),
         ("crates/plain.rs", &vec![]),
         (CONTROLS, &vec![Check::Judges]),
         (

@@ -3176,7 +3176,8 @@ require:
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
   which builds the validator at the tip. Shared inputs are the tools crate's sources and
   build inputs from the build inventory, including the launcher, manifests, lockfile,
-  Cargo configuration, toolchain file and workflow pin, the checked claim `chaos/READINESS.md`, and
+  Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked
+  claim `chaos/READINESS.md`, the receipts and their run evidence under `chaos/runs/`, and
   every path covered by `frozen_paths` in the pushed tip's `chaos/project.yaml`. A change
   to any shared input selects the contract check where the tip holds the ledger and the
   judges' test where it holds the self-test. A tip with neither ledger nor project

@@ -175,8 +175,10 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure
     assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
     assert_eq!(fx.isolated(), [JUDGES_RAN]);
     let refused = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    fx.clear();
     let run = fx.push(&[(&refused, &head)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
     assert_eq!(
         run.stdout,
         "chaos-receipt-replay: chaos/runs/run/run.json has system_build None, not 64 lowercase \
