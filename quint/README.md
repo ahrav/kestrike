@@ -1774,7 +1774,7 @@ over another host's recorded pair, as the Rust restart does through
 shard record and issues the lineage preempt. The Rust restart refuses
 `Check::RecordedHolder` for a holder the arm cannot preempt, a recorded pair
 of the host's own earlier attach, and for a resolvable holder at Report #2.
-`tenure_check.py` writes each search's and run's
+The tenure family writes each search's and run's
 instance with only what its case reaches, as the arm root's paragraph above
 states, so the handoff schedule's actions reach the instances of the handoff
 cases alone.
@@ -5698,7 +5698,7 @@ and no repeat of a token follows its volume's retirement, so `dueling` and
 `stale` are the roots that search a flip write under contention and a
 volume record create over a retired record. Each nonempty
 root's safety case also checks, at the prefix's last turn, the root's
-`STANDS` predicate in `loss_check.py`, which reads the receipt, a volume
+`STANDS` predicate in the Rust loss family, which reads the receipt, a volume
 record, the spare or the position of the processes that root names. A
 mutation case takes its first free action only from a state that meets that
 predicate, so a mutation that changes the prefix's path finds no violation.
@@ -5756,7 +5756,7 @@ record names the other shard and one refused on an unused volume whose
 record names no shard, the other shard's first volume, a flip's naming
 write of the volume it displaces, and a flip that finds that volume named
 by the other
-reconciler's flip. `REACHED_BY` in `loss_check.py`
+reconciler's flip. `REACHED_BY` in the Rust loss family
 names, for each statement, the witnesses that reach the states it
 constrains.
 
@@ -5900,7 +5900,7 @@ outcome by construction.
 `crates/kestrike/src/failover/loss_replay_fixtures`: the recipe of each of
 the nine directed runs of [the loss family](../crates/kestrike-tools/src/quint_check/loss.rs), 49 recipes of its
 own (`REPLAY_RECIPES`), and 60 seeded traces, four for each of the fifteen
-roots of `loss_check.py`, each the root's prefix followed by 20 free steps of
+roots of the loss model, each the root's prefix followed by 20 free steps of
 the model's `step` under its seed. From the `issued`, `released` and `failed`
 roots the seed 0x7903 draws the trace of the seed 0x7901, state for state,
 and from the `racing` root the seed 0x7901 draws a trace `left_out` names, a
@@ -7177,7 +7177,7 @@ Abstractions:
   processes, the last event and the attach ends are state variables of
   their own to keep it under that limit, and each search, reach, run,
   mutant and recipe instance holds only the actions, definitions and values
-  its case reaches (`standbys_check.py`'s `prune`). At this revision `quint
+  its case reaches. At this revision `quint
   compile --target json`, given the case's main module, invariant and step,
   gives 18,485,017 characters for `standbys-cross-both-safety`, the largest
   instance, 18,257,013 for `standbys-cross-safety` and 13,405,944 for

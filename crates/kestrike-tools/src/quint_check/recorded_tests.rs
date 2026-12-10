@@ -540,12 +540,7 @@ fn module_blob(name: &str, path: &str, top: &Path) -> Result<String, String> {
     if name == "keyops" {
         return keyops_source_blob(top, path);
     }
-    if RUN_TABLE.contains(&name) {
-        return Ok(super::sweep_tests::frozen_blob(path).to_owned());
-    }
-    fs::read(top.join(path))
-        .map(|bytes| blob_id::<sha1::Sha1>(&bytes))
-        .map_err(|error| format!("{path}: {error}"))
+    Ok(super::sweep_tests::frozen_blob(path).to_owned())
 }
 
 /// Returns whether `quint/<name>.qnt` has its recorded blob, and refuses a module blob that differs
@@ -1317,63 +1312,11 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
     }
 }
 
-/// The first family of the candidates that stands outside the run table shows the other branch:
-/// its recording holds beside the tree's module and refuses once that module's bytes change.
-#[test]
-fn a_family_outside_the_run_table_is_held_to_the_module_in_the_tree() {
-    let candidates = [
-        ("escrow", include_str!("escrow_recorded.json")),
-        ("marklog", include_str!("marklog_recorded.json")),
-        ("settle", include_str!("settle_recorded.json")),
-        ("watchdog", include_str!("watchdog_recorded.json")),
-        ("creation", include_str!("creation_recorded.json")),
-    ];
-    let outside = candidates
-        .iter()
-        .find(|(name, _)| !RUN_TABLE.contains(name));
-    let Some(&(name, document)) = outside else {
-        return;
-    };
-    let dir = Scratch::new("live-module");
-    let module = format!("{name}_check.py");
-    let quint = modelled(&dir.0, &[format!("{name}.qnt"), module.clone()]);
-    // A replay that binds committed traces reads them under the same top as the module.
-    let loaded = DISPATCH.load_cases(&quint).unwrap();
-    for case in loaded.cases().iter().filter(|c| c.fields().family == name) {
-        if let Some(declared) = DISPATCH.replay_traces(case).unwrap() {
-            let staged = dir.0.join(declared.directory());
-            fs::create_dir_all(&staged).unwrap();
-            for entry in fs::read_dir(top().join(declared.directory())).unwrap() {
-                let entry = entry.unwrap();
-                fs::copy(entry.path(), staged.join(entry.file_name())).unwrap();
-            }
-        }
-    }
-    compare(document, name, &dir.0).unwrap();
-    let mut bytes = fs::read(quint.join(&module)).unwrap();
-    bytes.push(b'\n');
-    fs::write(quint.join(&module), &bytes).unwrap();
-    let pairs = blobs(document).unwrap();
-    let path = format!("quint/{module}");
-    let (_, id) = pairs.iter().find(|(named, _)| *named == path).unwrap();
-    assert_eq!(
-        compare(document, name, &dir.0).unwrap_err(),
-        format!(
-            "{path} is blob {}, recorded {id}",
-            blob_id::<sha1::Sha1>(&bytes)
-        )
-    );
-}
-
 #[test]
 fn the_run_table_names_families_of_the_dispatch_in_name_order() {
     assert!(RUN_TABLE.is_sorted_by(|a, b| a < b), "{RUN_TABLE:?}");
-    for name in RUN_TABLE {
-        assert!(
-            DISPATCH.0.iter().any(|(family, _)| family == name),
-            "{name}"
-        );
-    }
+    let declared: Vec<_> = DISPATCH.0.iter().map(|(family, _)| *family).collect();
+    assert_eq!(RUN_TABLE, declared.as_slice());
 }
 
 #[test]
