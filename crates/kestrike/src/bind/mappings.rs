@@ -374,6 +374,13 @@ impl Mappings {
     /// new file in place and visible, its durability unconfirmed. A failed
     /// unlink of a stale temporary file is ignored, and the exclusive
     /// creation then refuses a file that unlink left.
+    ///
+    /// Between its steps the write compares two names with the file it
+    /// wrote. `InvalidData` ahead of the rename means the temporary file's
+    /// name linked another file: `path` and that file stay. An error of
+    /// kind `Other` behind the rename and the directory sync means `path`
+    /// linked another file than the one written: that entry stays at
+    /// `path`, and the record it replaced is gone.
     pub fn write(&self, path: &Path) -> io::Result<()> {
         if self.nvme.is_none() && self.eni.is_none() {
             return Err(io::ErrorKind::InvalidInput.into());

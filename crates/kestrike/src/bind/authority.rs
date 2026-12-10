@@ -715,6 +715,8 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
                 .retained_refusal(owner, record.binding(), record.pair().key.incarnation())?;
             self.lock.write_record_file(&name, record)
         });
+        // The cleanup acts in the directory the lock holds, also where the directory check refused the path, and
+        // an absent record counts as removed only behind that directory's sync.
         if retained.is_err()
             && Mappings::remove_in(self.lock.directory(), OsStr::new(AUTHORITY_NAME)).is_err()
         {
