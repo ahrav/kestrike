@@ -410,7 +410,11 @@ generations only rise across it.
   the move, moves the host only on an `Accepted` decision and while `Gate::host_moves` lists the host with a
   time no older than the gate's last tick, and sends `Command::HostMoved` once the move has ended. The
   evidence holds where the list still names the host on the last tick ahead of that `HostMoved`. Where the
-  `HostMove` is refused or the host has left the list, the host is not moved. A host that gained
+  `HostMove` is refused or the host has left the list, the host is not moved. While the move stands the gate
+  counts its host in the flight, so the wave admits no restart that the move's host would join in the flight
+  until the move has ended: a restart of an owner whose record names that host standby holds
+  `standby-in-flight`, and where the flight with that host holds `{wave_hosts}` hosts every other restart
+  waits `host-cap` ([RB-wave](RB-wave.md) step 4). A host that gained
   a shard is not moved outside the gate: it stays in place and takes the gate's path, a restart that the wave
   admits.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.

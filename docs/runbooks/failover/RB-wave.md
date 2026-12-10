@@ -73,9 +73,15 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   `Command::HostMoved` (OUTSIDE in `failover/rollout/gate.rs`). It decides a `HostMove` on a tick that is
   neither halted nor held, so on whole store reads, and whose view lists the host. It refuses the move `owns`
   where a shard record names the host owner, and `busy` while an unreleased action holds the host or names it
-  a transfer's target, the host reports an exit or a roll in progress, or a report shows an exit in progress on
-  a shard whose record names the host standby (`Gate::host_move`). While the move stands the gate refuses a
-  `Handoff` whose record names the host standby, with `host-move` (`Gate::handoff`). `Gate::host_moves` lists
+  a transfer's target or the host reports an exit or a roll in progress. The move then joins the flight under
+  the check of an admission (`room`): the gate refuses it `host-cap` where the flight already holds
+  `{wave_hosts}` hosts, and `owner-in-flight` while an owner whose record names the host standby is in flight,
+  by an unreleased action, a reported exit or roll, or a slot of the wave (`Gate::host_move`). While the move
+  stands its host is a host in flight (`Gate::flight`): the gate counts it under `{wave_hosts}`, refuses the
+  restart and the transfer of an owner whose record names the host standby `standby-in-flight`, and refuses a
+  `Handoff` whose record names the host standby with `host-move`, ahead of those checks (`Gate::handoff`). The
+  loop plans no designation of the host for an owner in flight (`withhold` in `failover/zone_loop/deploy.rs`).
+  `Gate::host_moves` lists
   each host under a move with the time of the last tick that read the zone's store whole and no shard record
   naming the host owner. A tick that reads a record naming the host owner, a tick whose view no longer lists
   the host, and a rebuild that restores a row on the host or a transfer onto it each end the move, and the host
@@ -368,7 +374,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   of the move, moves the host only on an `Accepted` decision and while `Gate::host_moves` lists the host with
   a time no older than the gate's last tick, and sends `Command::HostMoved` once the move has ended. The
   evidence holds where the list still names the host on the last tick ahead of that `HostMoved`. Where the
-  `HostMove` is refused or the host has left the list, the host is not moved. A host that gained a shard is
+  `HostMove` is refused or the host has left the list, the host is not moved. While the move stands the gate
+  counts its host in the flight, so the wave admits no restart that the move's host would join in the flight
+  until the move has ended: a restart of an owner whose record names that host standby holds
+  `standby-in-flight` (step 4), and where the flight with that host holds `{wave_hosts}` hosts every other
+  restart waits `host-cap`. A host that gained a shard is
   not moved outside the gate: it stays in place and takes the gate's path, a restart that the wave admits.
 - **Expected invariant:** each admitted restart is a same-host restart that loads warm; an owner and its standby
   are never in flight together.
