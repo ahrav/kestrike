@@ -394,7 +394,7 @@ edits each caller's command text; for a script switched one starter at a time, t
 tool is a switch, in the words of the entry of 2026-12-07 on the row files in `docs/DECISIONS.md`. The
 same change removes each row of
 [Rules held twice](#rules-held-twice) that names a file it deletes. A change that deletes a Python file
-deletes the file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/` for
+deletes the file's row file, `<path>.lines` in the directory `rows` of `crates/kestrike-tools/tests/python_lines/`, for
 the Python file at `<path>`, and touches no other row file. By the row files the case
 `python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` holds each
 tracked Python file to a count of lines. A change that removes lines of a Python file that stays leaves
@@ -1372,7 +1372,7 @@ A path whose name ends in `.py` and that the base's exceptions file names fails 
 Such a path gets no fault in every other case: where the commit deletes it, and where the commit
 neither adds it nor changes the type of its entry and Git counts no more lines added than removed. In
 each of the three cases a commit passes for the Python file at `<path>` where it also
-adds that file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/`, or
+adds that file's row file, `<path>.lines` in the directory `rows` of `crates/kestrike-tools/tests/python_lines/`, or
 raises its count above the count that the row file holds as a regular file at the first parent, where
 the row file and the Python file are regular files at the commit, and where the
 row file holds the file's count of line feed bytes at the commit, in the form the case
