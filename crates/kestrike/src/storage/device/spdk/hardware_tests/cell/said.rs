@@ -1,7 +1,4 @@
 //! Cell commands can defer stderr output on a per-thread basis.
-//!
-//! [`said`] queues the line while the calling thread has an active queue. Dropping a [`Deferred`] that opened a
-//! queue calls [`flushed`].
 
 use std::cell::RefCell;
 use std::io::Write;
@@ -27,15 +24,6 @@ fn written(line: &dyn std::fmt::Display) {
     let _ = writeln!(err, "{line}").and_then(|()| err.flush());
 }
 
-/// `flushed` writes the calling thread's queued lines in order and removes the thread's queue.
-pub(crate) fn flushed() {
-    for line in QUEUED.take().unwrap_or_default() {
-        written(&line);
-    }
-}
-
-/// `Deferred::begin` opens the calling thread's queue where none is active. Nested `Deferred` scopes share the
-/// outer scope's queue, which holds its lines in memory until `flushed` runs.
 pub(crate) struct Deferred {
     outer: bool,
     _thread: PhantomData<*const ()>,
@@ -60,7 +48,9 @@ impl Deferred {
 impl Drop for Deferred {
     fn drop(&mut self) {
         if self.outer {
-            flushed();
+            for line in QUEUED.take().unwrap_or_default() {
+                written(&line);
+            }
         }
     }
 }

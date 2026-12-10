@@ -563,7 +563,7 @@ const SOAK_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal.
-const REPLACEMENTS: [(&str, &str, &str); 43] = [
+const REPLACEMENTS: [(&str, &str, &str); 42] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -805,19 +805,6 @@ const REPLACEMENTS: [(&str, &str, &str); 43] = [
         ADAPTER,
         "/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.\n",
         "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
-    ),
-    (
-        ADAPTER,
-        concat!(
-            "    let read = Mappings::read_regular(&bind::mappings_path(state));\n",
-            "    match read.map(|mappings| mappings.nvme) {\n",
-            "        Ok(Some(nvme)) if nvme.kind != DeviceKind::Ebs => {\n",
-            "            Err(\"the mappings file records a device of another kind\".to_owned())\n",
-            "        }\n",
-            "        _ => Ok(()),\n",
-            "    }\n",
-        ),
-        concat!("    let _ = state;\n", "    Ok(())\n"),
     ),
     (
         ADAPTER,

@@ -307,6 +307,12 @@ pub(crate) fn lock_refusal(error: TryLockError) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Link {
+    Ahead,
+    Behind,
+}
+
 /// A `Book` from `create` or `open` holds an exclusive lock on the ledger's descriptor for its lifetime, so one writer assigns sequence numbers.
 pub(crate) struct Book {
     file: File,
@@ -342,41 +348,50 @@ impl Book {
     ///
     /// `create` returns `Err` if `header.form != FORM`, `named` rejects `header.run`, serialization fails, or a file operation fails. If opening the `O_TMPFILE` fails, the error string reports the I/O error kind. An existing entry at `dir.join(LEDGER)` survives a failed `linked` call unchanged. If `state::sync_directory` fails, `create` appends `LEFT` to the formatted error, writes no line feed and unlinks no name. While the created file holds `dir.join(LEDGER)` with its header unterminated, `open` reports `NO_HEADER` and `create` reports `AlreadyExists`; a file that took `dir.join(LEDGER)` ahead of the failed sync stands there unchanged. A subsequent `single` failure also leaves the header unterminated. So does `TAKEN`, which `create` returns when `state::installed` refuses the entry at `dir.join(LEDGER)`. Writing or syncing the terminating line feed can fail after publication.
     pub(crate) fn create(dir: &Path, header: &Header) -> Result<Self, String> {
+        Self::created(dir, header).map_err(|(_, reason)| reason)
+    }
+
+    pub(crate) fn created(dir: &Path, header: &Header) -> Result<Self, (Link, String)> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
+        let ahead = |reason: String| (Link::Ahead, reason);
+        let behind = |reason: String| (Link::Behind, reason);
         if header.form != FORM {
-            return Err("the ledger's header is of another form".to_owned());
+            return Err(ahead("the ledger's header is of another form".to_owned()));
         }
         if !named(&header.run) {
-            return Err(RUN.to_owned());
+            return Err(ahead(RUN.to_owned()));
         }
-        let line = serde_json::to_string(header).map_err(|error| error.to_string())?;
+        let line = serde_json::to_string(header).map_err(|error| ahead(error.to_string()))?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .mode(0o600)
             .custom_flags(libc::O_TMPFILE)
             .open(dir)
-            .map_err(failed)?;
-        file.try_lock().map_err(lock_refusal)?;
+            .map_err(|error| ahead(failed(error)))?;
+        file.try_lock()
+            .map_err(|error| ahead(lock_refusal(error)))?;
         (file.write_all_at(line.as_bytes(), 0))
             .and_then(|()| settled(&file))
-            .map_err(failed)?;
+            .map_err(|error| ahead(failed(error)))?;
         #[cfg(test)]
         if let Some(written) = WRITTEN.take() {
             written();
         }
-        linked(&file, &dir.join(LEDGER)).map_err(failed)?;
+        linked(&file, &dir.join(LEDGER)).map_err(|error| ahead(failed(error)))?;
         if let Err(error) = state::sync_directory(dir) {
-            return Err(format!("{}; {LEFT}", failed(error)));
+            return Err(behind(format!("{}; {LEFT}", failed(error))));
         }
         let len = line.len() as u64;
-        single(&file)?;
+        single(&file).map_err(behind)?;
         if state::installed(&dir.join(LEDGER), &file).is_err() {
-            return Err(TAKEN.to_owned());
+            return Err(behind(TAKEN.to_owned()));
         }
         (file.write_all_at(b"\n", len))
             .and_then(|()| file.sync_data())
-            .map_err(|error| format!("the ledger's header line feed: {:?}", error.kind()))?;
+            .map_err(|error| {
+                behind(format!("the ledger's header line feed: {:?}", error.kind()))
+            })?;
         Ok(Self::over(file, header.keys, len + 1))
     }
 

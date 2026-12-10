@@ -470,10 +470,11 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// `kind_held` returns an error for a mappings file that reads whole and records a device of another kind.
-pub(crate) fn kind_held(state: &Path) -> Result<(), String> {
-    let _ = state;
-    Ok(())
+pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {
+    match Mappings::read_regular(&bind::mappings_path(state)) {
+        Ok(mappings) => standing(&mappings, Ok(())).map(drop),
+        Err(_) => Ok(()),
+    }
 }
 
 pub(crate) fn read_bytes(

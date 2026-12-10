@@ -17,7 +17,7 @@ use super::exercise::{
 };
 use super::inputs::{Base, Reader};
 use super::ledger::{
-    BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, MAX_LEDGER, Unread, streamed,
+    BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, Link, MAX_LEDGER, Unread, streamed,
 };
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, MARK_PAUSE, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured,
@@ -669,7 +669,6 @@ pub(crate) fn yielded(
             Ok((_, Stopped::Clean)) => {}
         }
         if kept != marked {
-            super::said::flushed();
             hold(dir);
         }
         std::mem::forget(lock);
@@ -1228,7 +1227,6 @@ fn tenure(
     reported(&mut rig.started);
     let waiting = Deferred::begin();
     let noted = announced(base, ordinal, &record, workload_sha256);
-    let waiting = noted.is_err().then_some(waiting);
     let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
         serve(
             rig,
@@ -1493,16 +1491,22 @@ pub(crate) const LIFECYCLE: &str = "cell-lifecycle.lock";
 const BUSY: &str = "another start, fill, check or stop of this state directory runs";
 
 /// `lifecycle` takes the state directory's start lock without waiting and fails with `WouldBlock` while another
-/// holder has it. The returned `File` keeps the lock held.
+/// holder has it. An open of the lock file that would block, as under a lease on the file, fails with
+/// `ResourceBusy`. The returned `File` keeps the lock held.
 pub(crate) fn lifecycle(dir: &Path) -> std::io::Result<std::fs::File> {
+    use std::io::ErrorKind;
     use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
+    let opened = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(LIFECYCLE))?;
+        .open(dir.join(LIFECYCLE));
+    let file = opened.map_err(|error| match error.kind() {
+        ErrorKind::WouldBlock => ErrorKind::ResourceBusy.into(),
+        _ => error,
+    })?;
     if !file.metadata()?.is_file() {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
@@ -1851,7 +1855,7 @@ fn stop_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn ebs_stop(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
-    super::binding::kind_held(binder.state_dir())?;
+    super::binding::standing_whole(binder.state_dir())?;
     let base = Reader(var).base()?;
     let recorded = super::binding::recorded_serial(binder.state_dir());
     let held = identity_serial(&base.state, &base);
@@ -2396,7 +2400,21 @@ pub(crate) fn check_as<C: Call>(
     })
 }
 
-fn ledgered(
+const LEDGER_TAKEN: &str = "the ledger's name was taken behind check's read of its absence";
+
+fn unknown_creation() -> String {
+    format!(
+        "the creation's outcome is unknown: the entry {LEDGER} may stand in the state directory"
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static UNLEDGERED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn ledgered(
     exercise: &Exercise,
     pattern: &Pattern,
     opening: &Opening,
@@ -2405,6 +2423,10 @@ fn ledgered(
     let (dir, header) = (exercise.base.state.as_path(), exercise.header());
     let refused = |reason: String| (2, reason);
     let held = Book::open(dir, &header).map_err(refused)?;
+    #[cfg(test)]
+    if let (None, Some(between)) = (&held, UNLEDGERED.take()) {
+        between();
+    }
     let empty = Ledger {
         header: header.clone(),
         lines: Vec::new(),
@@ -2423,7 +2445,16 @@ fn ledgered(
         Some(held) => held,
         None => {
             let admitted = roomed(&exercise.base, "check", CHECK_RESERVE)?;
-            let created = Book::create(dir, &header).map_err(refused);
+            let created = match std::fs::symlink_metadata(dir.join(LEDGER)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Book::created(dir, &header).map_err(|(link, reason)| match link {
+                        Link::Ahead => (2, reason),
+                        Link::Behind => (1, format!("{reason}; {}", unknown_creation())),
+                    })
+                }
+                Err(error) => Err((1, format!("the ledger: {:?}", error.kind()))),
+                Ok(_) => Err((2, LEDGER_TAKEN.to_owned())),
+            };
             drop(admitted);
             (empty, created?)
         }

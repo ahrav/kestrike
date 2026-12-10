@@ -2842,8 +2842,15 @@ fn walked(
             "{}: past {TREE_ENTRIES} entries",
             dir.display()
         );
-        let (mode, bytes) = match meta.is_file() {
-            true => {
+        let child = meta.is_dir().then(|| {
+            if let Some(between) = LISTED.take() {
+                between();
+            }
+            directory_held(&at)
+        });
+        let (mode, bytes) = match (&child, meta.is_file()) {
+            (Some(child), _) => (child.metadata().unwrap().permissions().mode(), Vec::new()),
+            (None, true) => {
                 let file = std::fs::OpenOptions::new()
                     .read(true)
                     .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -2856,14 +2863,51 @@ fn walked(
                 *bytes_read += bytes.len() as u64;
                 (opened.permissions().mode(), bytes)
             }
-            false => (meta.permissions().mode(), Vec::new()),
+            (None, false) => (meta.permissions().mode(), Vec::new()),
         };
         let target = meta.is_symlink().then(|| std::fs::read_link(&at).unwrap());
         names.push((path.clone(), mode, target, bytes));
-        if meta.is_dir() {
-            walked(&directory_held(&at), &path, (dir, names, bytes_read));
+        if let Some(child) = child {
+            walked(&child, &path, (dir, names, bytes_read));
         }
     }
+}
+
+thread_local! {
+    static LISTED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[test]
+fn a_snapshot_takes_a_child_directory_s_mode_and_children_from_one_opening() {
+    let scratch = Scratch::new();
+    let (dir, aside, other) = (
+        scratch.path().join("state"),
+        scratch.path().join("aside"),
+        scratch.path().join("other"),
+    );
+    std::fs::create_dir(&dir).unwrap();
+    for (made, name, mode) in [
+        (dir.join("below"), "kept", 0o700),
+        (other.clone(), "planted", 0o750),
+    ] {
+        std::fs::create_dir(&made).unwrap();
+        std::fs::write(made.join(name), name).unwrap();
+        std::fs::set_permissions(&made, Permissions::from_mode(mode)).unwrap();
+    }
+    let below = dir.join("below");
+    let swapped = below.clone();
+    LISTED.set(Some(Box::new(move || {
+        std::fs::rename(&swapped, &aside).unwrap();
+        std::fs::rename(&other, &swapped).unwrap();
+    })));
+    let read = tree(&dir);
+    assert!(LISTED.take().is_none(), "the child directory was swapped");
+    let entries: Vec<_> = (read.iter())
+        .map(|(path, mode, _, bytes)| (path.clone(), mode & 0o7777, bytes.clone()))
+        .collect();
+    let planted = (below.join("planted"), 0o644, b"planted".to_vec());
+    assert_eq!(entries, [(below, 0o750, Vec::new()), planted]);
 }
 
 /// `HeldTree` holds a directory open beside its snapshot. `after` snapshots the held directory again and requires
@@ -11079,6 +11123,7 @@ impl Call for &mut Probing<'_> {
 /// the lock free.
 #[test]
 fn fill_and_check_hold_the_lifecycle_lock_through_the_ledger_s_creation_alone() {
+    use super::binding::{RecordStep, SCRIPT, Script};
     use super::ledger::{SCANNED, WRITTEN};
     let probed = std::rc::Rc::new(std::cell::Cell::new(0));
     let probe = |cell: &Cell, free: bool| -> Box<dyn FnOnce()> {
@@ -11098,7 +11143,12 @@ fn fill_and_check_hold_the_lifecycle_lock_through_the_ledger_s_creation_alone() 
     };
     let check = |cell: &Cell, probing: &mut Probing<'_>| {
         let unprobed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
-        let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(probing);
+        let dir = cell.dir().to_owned();
+        let connect = move |_: &Exercise, _: &Pattern, _: &Opening| {
+            drop(lifecycle(&dir).expect("the lifecycle lock is free at check's connect"));
+            probing.2 += 1;
+            Ok::<_, String>(probing)
+        };
         let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
         let seen = seen("b1", true);
         checked(
@@ -11115,13 +11165,34 @@ fn fill_and_check_hold_the_lifecycle_lock_through_the_ledger_s_creation_alone() 
     mem.pattern = cell.exercise.loaded().unwrap().0;
     let mut probing = Probing(&mut mem, cell.dir().to_owned(), 0);
     WRITTEN.set(Some(probe(&cell, false)));
+    let published = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (dir, renamed) = (cell.dir().to_owned(), published.clone());
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Rename {
+                let taken = lifecycle(&dir).map(drop).map_err(|error| error.kind());
+                let held = Err(std::io::ErrorKind::WouldBlock);
+                assert_eq!(taken, held, "the lock at the pattern record's rename");
+                renamed.set(renamed.get() + 1);
+            }
+        }),
+    }));
     let call = &mut probing;
     let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(call);
-    assert_eq!(filled(&cell.exercise, connect), 0);
+    let ended = filled(&cell.exercise, connect);
+    SCRIPT.take();
+    assert_eq!(ended, 0);
     assert_eq!(
         probed.get(),
         1,
         "the fill created its ledger under the lock"
+    );
+    assert_eq!(
+        published.get(),
+        1,
+        "the fill published its pattern record under the lock"
     );
     assert!(probing.2 > 0, "the fill's requests ran with the lock free");
 
@@ -11129,7 +11200,10 @@ fn fill_and_check_hold_the_lifecycle_lock_through_the_ledger_s_creation_alone() 
     SCANNED.set(Some(probe(&cell, true)));
     assert_eq!(check(&cell, &mut probing), 0);
     assert_eq!(probed.get(), 2, "the check scanned the standing ledger");
-    assert!(probing.2 > 0, "the check's requests ran with the lock free");
+    assert!(
+        probing.2 > 1,
+        "the check's connect and its requests ran with the lock free"
+    );
     drop(cell);
 
     let cell = Cell::new(Opened::Warm);
@@ -11144,7 +11218,65 @@ fn fill_and_check_hold_the_lifecycle_lock_through_the_ledger_s_creation_alone() 
         3,
         "the check created its ledger under the lock: {exit}"
     );
+    assert_eq!(exit, 0, "the check over its new ledger");
+    assert!(
+        probing.2 > 1,
+        "the check's connect and a request ran with the lock free"
+    );
     assert!(lifecycle(cell.dir()).is_ok(), "the check freed the lock");
+}
+
+#[test]
+fn a_lock_file_whose_open_would_block_is_an_open_error_and_no_held_lock() {
+    use super::commands::roomed;
+    use super::exercise::FILL_RESERVE;
+    use std::io::ErrorKind;
+    use std::os::fd::AsRawFd;
+    const F_SETSIG: libc::c_int = 10;
+    let cell = Cell::new(Opened::Warm);
+    let (dir, base) = (cell.dir(), &cell.exercise.base);
+    let mut mem = Mem::new();
+    mem.pattern = cell.exercise.loaded().unwrap().0;
+    drop(lifecycle(dir).unwrap());
+    let mut opened = std::fs::OpenOptions::new();
+    let leased = opened.write(true).open(dir.join(LIFECYCLE)).unwrap();
+    let fd = leased.as_raw_fd();
+    // SAFETY: `fd` is this test's open descriptor, and each command takes integer arguments.
+    let set = unsafe {
+        let signal = libc::fcntl(fd, F_SETSIG, libc::SIGURG);
+        (signal, libc::fcntl(fd, libc::F_SETLEASE, libc::F_WRLCK))
+    };
+    if set != (0, 0) {
+        let refused = std::io::Error::last_os_error();
+        eprintln!("skipped: the file system gives no lease on the lock file: {refused}");
+        return;
+    }
+    let blocked = lifecycle(dir).map(drop).map_err(|error| error.kind());
+    assert_eq!(blocked, Err(ErrorKind::ResourceBusy), "the leased open");
+    let refused = roomed(base, "fill", FILL_RESERVE).map(drop);
+    let named = format!("{LIFECYCLE}: ResourceBusy");
+    assert_eq!(refused, Err((1, named)), "an open that would block");
+    let listed = || {
+        let names = std::fs::read_dir(dir).unwrap();
+        let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let stood = listed();
+    assert_eq!(cell.fill(&mut mem), 1, "a fill over the leased lock file");
+    assert_eq!(listed(), stood, "the fill added no entry");
+    assert_eq!(mem.asked, 0, "the fill sent no request");
+    // SAFETY: `fd` is this test's open descriptor, and the command takes an integer argument.
+    assert_eq!(
+        unsafe { libc::fcntl(fd, libc::F_SETLEASE, libc::F_UNLCK) },
+        0
+    );
+    drop(leased);
+    let held = lifecycle(dir).unwrap();
+    let busy = roomed(base, "fill", FILL_RESERVE).map(drop);
+    assert_eq!(busy.map_err(|(exit, _)| exit), Err(2), "a held lock");
+    assert_eq!(cell.fill(&mut mem), 2, "a fill beside a held lock");
+    drop(held);
 }
 
 /// The fill's count under the lifecycle lock sees entries that arrive behind its preflight count: the fill exits 2
@@ -11175,19 +11307,98 @@ fn a_fill_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifecy
     }
 }
 
+/// Behind the link, a failed directory sync leaves the created file at the ledger's name with its durability
+/// unknown, so check exits 1. A creation refused at the link, and a name taken between check's read of the ledger's
+/// absence and its lock, exit 2 and the name keeps the entry that took it.
+#[test]
+fn a_check_whose_ledger_creation_fails_behind_its_link_exits_1_and_names_the_ledger() {
+    use super::binding::{RecordStep, SCRIPT, Script, Scripted};
+    use super::commands::{UNLEDGERED, ledgered};
+    use super::ledger::{LEFT, WRITTEN};
+    type Hook = Box<dyn FnOnce()>;
+    let unsynced = || -> Hook {
+        Box::new(|| {
+            SCRIPT.set(Some(Script {
+                outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+                reached: vec![],
+                observe: Box::new(|_| {}),
+            }));
+        })
+    };
+    let taken = |dir: &Path| -> Hook {
+        let name = dir.join(LEDGER);
+        Box::new(move || super::owner_tests::put(&name, b"another").unwrap())
+    };
+    let left = format!(
+        "the ledger: InputOutputError; {LEFT}; the creation's outcome is unknown: the entry {LEDGER} may stand in the state directory"
+    );
+    let rows = [
+        ("behind the link", 1, left.as_str()),
+        ("at the link", 2, "the ledger: AlreadyExists"),
+        (
+            "behind check's read",
+            2,
+            "the ledger's name was taken behind check's read of its absence",
+        ),
+    ];
+    for (row, exit, reason) in rows {
+        let (linked, early) = (row != "behind check's read", row == "at the link");
+        let hooked = |dir: &Path| match row {
+            "behind the link" => WRITTEN.set(Some(unsynced())),
+            "at the link" => WRITTEN.set(Some(taken(dir))),
+            _ => {
+                UNLEDGERED.set(Some(taken(dir)));
+                WRITTEN.set(Some(Box::new(|| {})));
+            }
+        };
+        let cell = Cell::new(Opened::Warm);
+        cell.pattern_published();
+        let dir = cell.dir();
+        let workload = cell.exercise.snapshot().unwrap();
+        let (pattern, _) = cell.exercise.shaped(&workload).unwrap();
+        let (_, opening) = last_open(&cell.exercise, &workload).unwrap();
+        hooked(dir);
+        let refused = ledgered(&cell.exercise, &pattern, &opening, None).map(drop);
+        let script = SCRIPT.take();
+        assert_eq!(refused, Err((exit, reason.to_owned())), "{row}");
+        let began = WRITTEN.take().is_none();
+        assert_eq!(began, linked, "{row}: the creation began");
+        let synced = script.is_some_and(|script| script.outcomes.is_empty());
+        assert_eq!(synced, linked && !early, "{row}: the directory sync");
+        let stands = std::fs::read(dir.join(LEDGER)).unwrap();
+        let own = linked && !early;
+        assert_eq!(stands != b"another", own, "{row}: the ledger's name");
+        assert!(lifecycle(dir).is_ok(), "{row}: the lifecycle lock is free");
+        drop(cell);
+
+        let cell = Cell::new(Opened::Warm);
+        cell.pattern_published();
+        let mut mem = Mem::new();
+        mem.pattern = cell.exercise.loaded().unwrap().0;
+        hooked(cell.dir());
+        let (ended, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        SCRIPT.take();
+        WRITTEN.take();
+        assert_eq!((ended, out.as_str()), (exit, ""), "{row}: check's exit");
+        assert_eq!(mem.asked, 0, "{row}: check sent no request");
+    }
+}
+
 /// A stop of kind `ebs` exits 2 and stops no unit over a mappings file that reads whole and records a device of
 /// another kind, whatever else the file records, or an `ebs` volume of another serial than the identity record's.
-/// Over its own record, over a record its release refuses for another reason, over a file that does not parse and
-/// over no record it ends the cycle's unit.
 #[test]
 fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
     use super::commands::{ebs_stop, stop_by};
     use super::inputs::Reader;
+    use super::measure_steps_tests::made_host;
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     let scratch = private_scratch();
     let state = scratch.path().join("state");
     super::owner_tests::private(&state);
+    let pair = Record::sample();
+    let (instance, boot) = pair.pair();
+    let rooted = made_host(scratch.path(), instance, boot);
     let vars = vars(&state);
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let base = Reader(&var).base().unwrap();
@@ -11220,7 +11431,12 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
         (
             "an ebs record of another original driver",
             wrote(Record::sample().restored_to("vfio-pci")),
-            false,
+            true,
+        ),
+        (
+            "an ebs record with an ENI",
+            wrote(Record::sample().with_eni()),
+            true,
         ),
         ("a file that does not parse", torn, false),
         ("no record", Box::new(|_| {}), false),
@@ -11250,9 +11466,15 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
             lingering: 0,
         };
         let caller = (euid(), (0, &host));
-        let kind = |binder: super::binding::Binder, word: Option<&str>| {
+        let kind = |given: super::binding::Binder, word: Option<&str>| {
             assert_eq!(word, None, "stop is given no kind word");
-            ebs_stop(&var, binder)
+            let own = super::measure::Reads::host(&given).sys() == host.sys();
+            assert!(own, "{what}: stop hands its factory the host's binder");
+            let binder = super::binding::Binder::new(rooted.clone(), state.clone());
+            let owner = ebs_stop(&var, binder)?;
+            let polled = owner.host().sys().starts_with(scratch.path());
+            assert!(polled, "{what}: the stop polls the scratch host");
+            Ok(owner)
         };
         let exit = stop_by(&base, caller, &kind, &mut units, &mut stepping(100_000));
         match refused {
@@ -11478,6 +11700,8 @@ fn a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_
     use super::said::Deferred;
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_ANNOUNCEMENT";
     const UNPROVEN: &str = "a driver's stop is unproven";
+    const HELD: &str =
+        "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
     if let Some(root) = stalled_child_root(ROOT) {
         let (root, owner) = (root.as_path(), root.join("owner"));
         let row = std::fs::read_to_string(root.join("row")).unwrap();
@@ -11504,24 +11728,47 @@ fn a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_
         let storages = super::owner::Storages::default();
         let (record, tenure) = super::owner_tests::opened(&mut rig, &owner, &storages);
         let sync = RecordStep::DirectorySync;
-        let outcomes = vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))];
+        let outcomes = match row.as_str() {
+            "announced" => Vec::new(),
+            _ => vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))],
+        };
         super::owner_tests::put(&root.join("held"), b"").unwrap();
         let waiting = Deferred::begin();
         let announce = || announced(&base, 1, &record, &loaded_digest());
         let (noted, _) = super::owner_tests::scripted(outcomes, Box::new(|_| ()), announce);
-        assert_eq!(noted, Err(None), "the pending ready record is refused");
+        match row.as_str() {
+            "announced" => assert_eq!(noted, Ok(()), "the ready record is confirmed"),
+            _ => assert_eq!(noted, Err(None), "the pending ready record is refused"),
+        }
         let attached = rig.attached();
-        let served = tended(&mut rig, Some(tenure), noted.is_ok(), |_, _| true);
+        let served = tended(&mut rig, Some(tenure), noted.is_ok(), |rig, tenure| {
+            super::device::noted("read-step", &"failed");
+            let _ = super::owner::stop(rig, tenure);
+            false
+        });
         let stopped = format!("{attached} {served} {}", rig.attached());
         super::owner_tests::put(&root.join("stopped"), stopped.as_bytes()).unwrap();
         if row == "teardown" {
             super::device::noted("arena", &"stayed held");
         }
         let stop = match row.as_str() {
-            "unproven" => Unproven(UNPROVEN.to_owned()),
+            "unproven" | "unmarked" => Unproven(UNPROVEN.to_owned()),
             _ => Clean,
         };
-        let parted = hand.parted(boot.to_owned(), &binding, stop, locked(state));
+        let unwritten = match row.as_str() {
+            "unmarked" => vec![(RecordStep::Rename, Scripted::Errno(libc::EIO)); 2],
+            _ => Vec::new(),
+        };
+        let part = || hand.parted(boot.to_owned(), &binding, stop, locked(state));
+        let (parted, left) = super::owner_tests::scripted(unwritten, Box::new(|_| ()), part);
+        let renames = left.iter().filter(|(step, outcome)| {
+            (*step, *outcome) == (RecordStep::Rename, Some(Scripted::Errno(libc::EIO)))
+        });
+        let failed = match row.as_str() {
+            "unmarked" => 2,
+            _ => 0,
+        };
+        assert_eq!(renames.count(), failed, "{row}: the mark's failed writes");
         let (released, marked) = (bound.record().is_none(), custody_held(state, boot));
         let parted = format!("{parted} {released} {marked}");
         super::owner_tests::put(&root.join("parted"), parted.as_bytes()).unwrap();
@@ -11534,6 +11781,7 @@ fn a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_
         "a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_stalled_diagnostic",
     );
     let refused = "cell: the ready record: InputOutputError\n";
+    let unwritten = "cell-unstopped: InputOutputError";
     let rows = [
         ("refused", "true true false", refused.to_owned()),
         (
@@ -11545,6 +11793,16 @@ fn a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_
             "unproven",
             "false false true",
             format!("{refused}cell: {UNPROVEN}\n"),
+        ),
+        (
+            "unmarked",
+            "false false true",
+            format!("{refused}cell: {UNPROVEN}; {unwritten}\n{unwritten}: {HELD}\n"),
+        ),
+        (
+            "announced",
+            "true true false",
+            "measure: read-step: \"failed\"\n".to_owned(),
         ),
     ];
     for (row, marks, said) in rows {
@@ -11576,7 +11834,6 @@ fn a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_
     let order = [
         "let waiting = Deferred::begin();",
         "announced(base, ordinal, &record, workload_sha256)",
-        "let waiting = noted.is_err().then_some(waiting);",
         "tended(&mut rig, tenure, noted.is_ok(), ",
         "hand.parted(boot, &binding, stopped, lock)",
         "drop(waiting);",
@@ -11587,12 +11844,17 @@ fn a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_
     }
     let places = order.map(|step| tenure.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
-    assert_eq!(tenure.matches("waiting").count(), 4, "{tenure}");
-    assert_eq!(tenure.matches("flushed(").count(), 0, "{tenure}");
+    assert_eq!(tenure.matches("waiting").count(), 2, "{tenure}");
+    assert_eq!(source.matches("flushed(").count(), 0, "commands.rs");
+    let said = include_str!("said.rs");
+    assert_eq!(said.matches("fn flushed(").count(), 0, "said.rs");
+    assert_eq!(said.matches("QUEUED.take()").count(), 1, "said.rs");
+    let dropped = &said[said.find("\nimpl Drop for Deferred {").unwrap()..];
+    let dropped = &dropped[..dropped.find("\n}\n").unwrap()];
+    assert!(dropped.contains("QUEUED.take()"), "{dropped}");
     let yielded = crate::oracle::guard_tests::tokens(body("\npub(crate) fn yielded(")).concat();
-    let held = "ifkept!=marked{super::said::flushed();hold(dir);}";
+    let held = "ifkept!=marked{hold(dir);}";
     assert_eq!(yielded.matches(held).count(), 1, "{yielded}");
-    assert_eq!(yielded.matches("flushed(").count(), 1, "{yielded}");
     let marking = yielded.find("custody_ended(dir,&boot,early,").unwrap();
     assert!(marking < yielded.find(held).unwrap(), "{yielded}");
 }

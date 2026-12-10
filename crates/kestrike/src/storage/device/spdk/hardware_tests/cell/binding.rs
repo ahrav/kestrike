@@ -580,14 +580,10 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// `kind_held` returns an error for a mappings file that reads whole and records a device of another kind.
-pub(crate) fn kind_held(state: &Path) -> Result<(), String> {
-    let read = Mappings::read_regular(&bind::mappings_path(state));
-    match read.map(|mappings| mappings.nvme) {
-        Ok(Some(nvme)) if nvme.kind != DeviceKind::Ebs => {
-            Err("the mappings file records a device of another kind".to_owned())
-        }
-        _ => Ok(()),
+pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {
+    match Mappings::read_regular(&bind::mappings_path(state)) {
+        Ok(mappings) => standing(&mappings, Ok(())).map(drop),
+        Err(_) => Ok(()),
     }
 }
 

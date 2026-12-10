@@ -850,9 +850,8 @@ pub(crate) fn mark_written(
             return;
         };
         if !std::mem::replace(&mut printed, true) {
-            let mut err = std::io::stderr().lock();
             let held = "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
-            let _ = writeln!(err, "{UNSTOPPED}: {failed}: {held}").and_then(|()| err.flush());
+            super::said::said(format_args!("{UNSTOPPED}: {failed}: {held}"));
         }
         pause();
     }

@@ -108,12 +108,16 @@ ahead of its serve stretch and its refill. No command here zeroes: such a file s
 refused the same way, until the operator empties the state directory.
 start exits 0 for a warm or cold open it reports successfully, 1 for a refused open or a unit that ended
 with no open record, 2 if a unit of the cycle is still active or the state directory's lifecycle lock is held.
-fill takes that lock without waiting behind its connect, counts its reserve again under it and holds it through
-the writes that add the ledger and the pattern record. check takes it the same way around its creation of a
-ledger where none stands, and a check over a standing ledger takes no lock. Each exits 2, with no ledger and no
-pattern record added, while a start, a stop, a fill or a check holds the lock and where the entries and its
-reserve then pass 16384, and exits 1 where the lock file cannot be opened or locked for another reason. Ahead
-of that refusal fill may have repaired a torn tail of a standing ledger, and each may have created the lock file.
+One rule holds the lifecycle lock for fill and check. fill, behind its connect, and a check that finds no
+ledger take that lock without waiting, count their reserve again under it and hold it through the writes that
+add their entries: fill's ledger and pattern record, check's ledger. A check over a standing ledger takes no
+lock. Each exits 2, with no ledger and no pattern record added, while a start, a stop, a fill or a check holds
+the lock and where the entries and its reserve then pass 16384, and exits 1 where the lock file cannot be
+opened or locked for another reason, an open that would block included. check reads the ledger's absence again
+under the lock and exits 2 where an entry took the ledger's name behind its first read. Where check's creation
+fails behind the link of the ledger's name, its outcome is unknown: check exits 1 and names the entry, which
+may stand. Ahead of a refusal fill may have repaired a torn tail of a standing ledger, and each may have
+created the lock file.
 start exits 1 if writing or flushing its OPEN line fails. start exits 1 too where the units' listing,
 the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
@@ -143,15 +147,18 @@ while a custody mark of this boot stands, and while any mark stands where the bo
 owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
-writes the mark again each second, and ending it there is a killed owner. A record that stop reads and
+writes the mark again each second, and ending it there is a killed owner. The owner writes its diagnostics
+once the mark stands. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
 names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
 end failed, and 2 where it ended none and no custody mark holds it at 1.
-Over a mappings file that reads whole and records a device of another kind than ebs, or an ebs volume of
-another serial than the identity record's, stop exits 2 and ends no unit, a standing custody mark included.
+Over a mappings file that reads whole and that the kind's read of a standing record refuses, such as one that
+records an ENI, another original driver than nvme or a device of another kind than ebs,
+or that records an ebs volume of another serial than the identity record's, stop exits 2 and ends no unit, a
+standing custody mark included.
 While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and
 retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and
 releases nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
