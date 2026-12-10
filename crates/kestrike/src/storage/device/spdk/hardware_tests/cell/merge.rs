@@ -27,7 +27,7 @@ use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
 use super::shape::{DRY_BACKING, Values, budgeted, granted};
 use super::state;
 use super::tape::Header;
-use super::tools::sha256_of;
+use super::tools::{sha256_of, sha256_through};
 use crate::storage::geometry::OBJECT_LIMIT;
 use crate::storage::os::HugepageSize;
 use crate::storage::warm_cycle::read_arrays;
@@ -67,7 +67,8 @@ whose cell-record stands, and reads each unit's cell-record, cell-identity and c
 once each, through one descriptor. A unit's samples file holds the header its record names and the five phases in
 order, and the units' files and the merged file stand in memory together: at most about 16 GiB.
 It refuses, naming the unit: a unit's directory that is no directory of mode 0700 owned by the command's user
-or whose owner lock is held; a record, identity or samples file
+or whose owner lock is held; a record whose executable_sha256 is not the SHA-256 of the executable that runs
+the merge; a record, identity or samples file
 that is missing, of another form or not the form the measure command writes: a record and an identity hold each
 key the measure command writes, of the JSON type it writes, and no other key; a record whose exit is not 0, or
 is 0 beside a cut, teardown, unstopped, release, judge, limit or unsynced mark, with no kernel_read, or beside a
@@ -93,7 +94,11 @@ above the unit's share or above 16384 pages, the 32 GiB that the measure command
 above its free count; an identity whose serial the build's rule refuses or whose namespace is not letters and
 digits alone. The serial's rule in a build of the commit that holds this file: 1 to 20 printable ASCII
 characters with no space and no =, or a volume ID (vol or vol- and hexadecimal digits). In a build of the start
-commit, whose measure command has the EBS kind alone: a volume ID. It also refuses:
+commit, whose measure command has the EBS kind alone: a volume ID. Each bound and rule above is the one of the
+build that runs the merge, the bytes of the read records, the read_ahead limit and the serial's rule among
+them, and the merge takes a unit of that executable alone: a run's units are merged by the executable that
+measured them. It also refuses:
+a run where the merge's read of its own executable fails;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
@@ -600,21 +605,21 @@ struct Identity {
 }
 
 impl Shaped {
-    /// An attach charges at least `read_arrays(read_ops)` bytes to the rig's budget of `ENGINE_BUDGET` bytes, so
-    /// `attachable` refuses a `read_ops` whose arrays alone exceed that budget.
-    fn attachable(&self) -> bool {
-        let values = Values {
+    fn values(&self) -> Values {
+        Values {
             read_ops: self.read_ops,
             read_commands: self.read_commands,
             read_ahead: self.read_ahead,
             buffer_bytes: self.buffer_bytes,
             table_depth: self.table_depth,
             metadata_commands: self.metadata_commands,
-        };
+        }
+    }
+
+    fn formed(&self) -> bool {
+        let values = self.values();
         let depth = u32::from(self.table_depth);
-        let pools = values.pools().and_then(Result::ok);
-        let pooled = pools.is_some_and(|pools| budgeted(&pools).is_ok());
-        let arrays = EngineBudget::new(ENGINE_BUDGET).charge(read_arrays(self.read_ops));
+        let pooled = values.pools().is_some_and(|pools| pools.is_ok());
         let table = granted(IO_UNIT as u64, &values).is_ok_and(|granted| depth <= granted.depth);
         let shares = limits().is_ok_and(|limits| {
             let taken = [
@@ -627,12 +632,24 @@ impl Shaped {
         self.read_ops > 0
             && self.read_commands > 0
             && pooled
-            && arrays.is_ok()
             && self.buffer_bytes.is_multiple_of(CHUNK_LEN)
             && depth >= TICK.submit_burst.max(TICK.terminal_burst)
             && table
             && shares
             && self.read_ahead <= MAX_READ_AHEAD
+    }
+
+    fn charged(&self) -> Result<(), String> {
+        if let Some(Ok(pools)) = self.values().pools() {
+            budgeted(&pools)?;
+        }
+        let arrays = read_arrays(self.read_ops);
+        let held = EngineBudget::new(ENGINE_BUDGET).charge(arrays);
+        held.map(drop).map_err(|_| {
+            format!(
+                "the read records, the ready set and the waiting set take {arrays} bytes, above {ENGINE_BUDGET}"
+            )
+        })
     }
 }
 
@@ -663,7 +680,7 @@ impl Record {
     fn header(&self) -> Option<String> {
         let ruled = Reader(&|_| Some(OsString::from(&self.run))).run().is_ok();
         let digest = |stated: &Option<String>| stated.as_deref().is_some_and(|text| hex(text, 64));
-        let shaped = |Keyed(shape): &Keyed<Shaped>| hex(&shape.sha256, 64) && shape.attachable();
+        let shaped = |Keyed(shape): &Keyed<Shaped>| hex(&shape.sha256, 64) && shape.formed();
         let header = Header {
             kind: self.kind.clone(),
             seed: self.seed,
@@ -687,9 +704,20 @@ impl Record {
     }
 }
 
-fn head(dir: &Path, bound_ppm: u64) -> Result<Head, String> {
+/// `built` returns the running executable's SHA-256, the digest a measure command writes as `executable_sha256`.
+pub(crate) fn built() -> io::Result<String> {
+    sha256_through(&File::open("/proc/self/exe")?)
+}
+
+fn head(dir: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
     let other = |name: &str| format!("{name} is not of the form the measure command writes");
     let record = read_json(dir, RECORD)?;
+    // `head` requires a matching `executable_sha256` before interpreting the record under the merging build's rules.
+    if record["executable_sha256"].as_str() != Some(built) {
+        return Err(format!(
+            "{RECORD} is of another executable than the one that runs the merge"
+        ));
+    }
     let read = Record::deserialize(&record).map_err(|_| other(RECORD))?;
     if read.exit != 0 {
         return Err(format!("{RECORD} reads exit {}", read.exit));
@@ -698,6 +726,11 @@ fn head(dir: &Path, bound_ppm: u64) -> Result<Head, String> {
         return Err(format!("{RECORD} reads exit 0 beside a failure"));
     }
     let header = read.header().ok_or_else(|| other(RECORD))?;
+    if let Some(Keyed(shape)) = &read.shape {
+        let past =
+            |why| format!("{RECORD} holds a shape above a byte bound of the merging build: {why}");
+        shape.charged().map_err(past)?;
+    }
     let Some(Keyed(generator)) = &read.generator else {
         return Err(format!("{RECORD} reads a generator of null"));
     };
@@ -827,7 +860,12 @@ fn passes(limit: u64) -> String {
     format!("the merged file would pass {limit} bytes")
 }
 
-pub(crate) fn read_units(given: &Given, limit: u64) -> Result<(Vec<OwnerLock>, Vec<Unit>), String> {
+/// `built` is the merge executable's SHA-256, which `read_units` compares with each unit's `executable_sha256`.
+pub(crate) fn read_units(
+    given: &Given,
+    limit: u64,
+    built: &str,
+) -> Result<(Vec<OwnerLock>, Vec<Unit>), String> {
     if given.units.is_empty() {
         return Err(NO_UNIT.to_owned());
     }
@@ -847,7 +885,7 @@ pub(crate) fn read_units(given: &Given, limit: u64) -> Result<(Vec<OwnerLock>, V
         let lock =
             lock.map_err(|error| named(k, dir)(format!("the owner lock: {:?}", error.kind())))?;
         locks.push(lock);
-        let head = head(dir, given.bound_ppm).map_err(named(k, dir))?;
+        let head = head(dir, given.bound_ppm, built).map_err(named(k, dir))?;
         if head.len > limit {
             let over = format!(
                 "{SAMPLES} holds {} bytes, above a samples file's limit of {limit}",
@@ -1196,6 +1234,8 @@ fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
 }
 
 pub(crate) struct Effects<'e> {
+    /// `built` returns the merge executable's SHA-256 on success.
+    pub(crate) built: &'e dyn Fn() -> io::Result<String>,
     pub(crate) placed: &'e dyn Fn(&Path) -> io::Result<(u64, u64)>,
     pub(crate) lock: &'e mut dyn FnMut(&Path) -> io::Result<OwnerLock>,
     pub(crate) publish: &'e mut Publish<'e>,
@@ -1301,6 +1341,7 @@ pub(crate) fn command(
     effects: Effects<'_>,
 ) -> i32 {
     let Effects {
+        built,
         placed,
         lock,
         publish,
@@ -1330,7 +1371,10 @@ pub(crate) fn command(
     }
     let ruled = (given.units.iter().enumerate())
         .try_for_each(|(k, dir)| entry_rule(dir, user).map_err(named(k, dir)));
-    let (units, outcome) = match ruled.and_then(|()| read_units(&given, FILE_LIMIT)) {
+    let digest =
+        built().map_err(|error| format!("the executable that runs the merge: {:?}", error.kind()));
+    let read = ruled.and(digest);
+    let (units, outcome) = match read.and_then(|digest| read_units(&given, FILE_LIMIT, &digest)) {
         Ok((locks, units)) => {
             let checked = apart(&units).and_then(|()| in_step(&units));
             let outcome = checked.and_then(|()| Ok((merged(&units, FILE_LIMIT)?, summed(&units)?)));
@@ -1395,6 +1439,7 @@ fn merge() {
         &|name| std::env::var_os(name),
         &mut io::stdout().lock(),
         Effects {
+            built: &built,
             placed: &identity,
             lock: &mut OwnerLock::acquire,
             publish: &mut state::publish,

@@ -31,6 +31,11 @@ use crate::storage::{CpuSet, IO_UNIT, MAX_READ_AHEAD};
 
 const MERGED: &str = include_str!("fixtures/merged.jsonl");
 const CELL_SAMPLES: &str = super::record::SAMPLES;
+const EXECUTABLE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+fn executable() -> std::io::Result<String> {
+    Ok(EXECUTABLE.to_owned())
+}
 
 fn header() -> String {
     header_line(Tape::parse(TAPE).unwrap().header(), "made-run-1")
@@ -122,6 +127,7 @@ fn merging_through(
     publish: &mut Publish<'_>,
 ) -> (i32, Value) {
     let effects = Effects {
+        built: &executable,
         placed: &super::merge::identity,
         lock: &mut OwnerLock::acquire,
         publish,
@@ -636,6 +642,7 @@ fn a_malformed_variable_or_a_run_directory_of_a_unit_is_a_usage_refusal_with_no_
     let exit = |variables: &HashMap<&str, String>| {
         let mut out = Vec::new();
         let effects = Effects {
+            built: &executable,
             placed: &super::merge::identity,
             lock: &mut OwnerLock::acquire,
             publish: &mut state::publish,
@@ -685,21 +692,21 @@ fn a_merged_file_past_the_limit_is_refused_ahead_of_its_text() {
         bound_ppm: BOUND_PPM,
     };
     let whole = MERGED.len() as u64;
-    let (_, units) = read_units(&given, whole).unwrap();
+    let (_, units) = read_units(&given, whole, EXECUTABLE).unwrap();
     assert_eq!(merged(&units, whole).unwrap(), MERGED);
     let past = format!("the merged file would pass {} bytes", whole - 1);
     assert_eq!(merged(&units, whole - 1), Err(past));
     let one = SAMPLES.len() as u64;
-    let early = read_units(&given, one).err();
+    let early = read_units(&given, one, EXECUTABLE).err();
     let passes = Some(format!("the merged file would pass {one} bytes"));
     assert_eq!(early, passes);
     let other = vec![b'x'; SAMPLES.len()];
     for unit in &pair.units {
         state::publish(unit.path(), CELL_SAMPLES, &other).unwrap();
     }
-    let unread = read_units(&given, one).err();
+    let unread = read_units(&given, one, EXECUTABLE).err();
     assert_eq!(unread, passes);
-    let read = read_units(&given, whole).err();
+    let read = read_units(&given, whole, EXECUTABLE).err();
     let digest = "cell-samples is not the file its record's samples_sha256 names";
     assert_eq!(read, Some(unit_named(&pair, 0, digest)));
     assert_eq!(FILE_LIMIT, 8 * 1024 * 1024 * 1024);
@@ -711,9 +718,9 @@ fn a_unit_s_samples_file_above_the_limit_is_refused_by_name_ahead_of_its_read() 
     let (mut given, _) = golden_given(&pair);
     given.units.truncate(1);
     let length = SAMPLES.len() as u64;
-    let at_limit = read_units(&given, length).map(|(_, units)| units.len());
+    let at_limit = read_units(&given, length, EXECUTABLE).map(|(_, units)| units.len());
     assert_eq!(at_limit, Ok(1));
-    let above = read_units(&given, length - 1).map(|(_, units)| units.len());
+    let above = read_units(&given, length - 1, EXECUTABLE).map(|(_, units)| units.len());
     let named = format!(
         "unit 1 {}: cell-samples holds {length} bytes, above a samples file's limit of {}",
         given.units[0].display(),
@@ -722,9 +729,9 @@ fn a_unit_s_samples_file_above_the_limit_is_refused_by_name_ahead_of_its_read() 
     assert_eq!(above, Err(named.clone()));
     let other = vec![b'x'; SAMPLES.len()];
     state::publish(pair.units[0].path(), CELL_SAMPLES, &other).unwrap();
-    let unread = read_units(&given, length - 1).map(|(_, units)| units.len());
+    let unread = read_units(&given, length - 1, EXECUTABLE).map(|(_, units)| units.len());
     assert_eq!(unread, Err(named));
-    let read = read_units(&given, length).map(|(_, units)| units.len());
+    let read = read_units(&given, length, EXECUTABLE).map(|(_, units)| units.len());
     let digest = "cell-samples is not the file its record's samples_sha256 names";
     assert_eq!(read, Err(unit_named(&pair, 0, digest)));
 }
@@ -1277,7 +1284,7 @@ fn the_read_refuses_a_list_of_no_unit() {
         units: Vec::new(),
         bound_ppm: BOUND_PPM,
     };
-    let read = read_units(&given, FILE_LIMIT).map(|(_, units)| units.len());
+    let read = read_units(&given, FILE_LIMIT, EXECUTABLE).map(|(_, units)| units.len());
     assert_eq!(read, Err("KESTRIKE_CELL_UNITS names no unit".to_owned()));
 }
 
@@ -1319,6 +1326,7 @@ fn a_unit_whose_device_and_inode_are_unread_is_a_usage_refusal_that_names_the_un
     state::publish(run, RECORD, earlier_record().as_bytes()).unwrap();
     let units = [pair.units[0].path(), pair.units[1].path()];
     let effects = Effects {
+        built: &executable,
         placed: &failing(ErrorKind::PermissionDenied),
         lock: &mut OwnerLock::acquire,
         publish: &mut state::publish,
@@ -1344,6 +1352,7 @@ fn a_run_directory_claimed_between_its_check_and_its_lock_is_a_usage_refusal_and
         OwnerLock::acquire(dir)
     };
     let effects = Effects {
+        built: &executable,
         placed: &super::merge::identity,
         lock: &mut claiming,
         publish: &mut state::publish,
@@ -1468,6 +1477,7 @@ fn a_removal_that_fails_behind_a_failed_publication_is_named_in_the_refusal() {
             }
         };
         let effects = Effects {
+            built: &executable,
             placed: &super::merge::identity,
             lock: &mut OwnerLock::acquire,
             publish: &mut failing,
@@ -1528,6 +1538,72 @@ fn form_refused(key: &str, value: Value) -> String {
     let refusal = refused(&pair, None);
     assert!(refusal.starts_with("unit 1 "), "{key}: {refusal}");
     refusal
+}
+
+const ANOTHER: &str = "cell-record is of another executable than the one that runs the merge";
+
+#[test]
+fn a_unit_of_another_executable_than_the_merge_s_is_refused_ahead_of_the_build_s_bounds() {
+    let digest = "1".repeat(64);
+    let units_of = |pair: &mut Pair, digest: &str| {
+        for at in 0..2 {
+            set(pair, at, "executable_sha256", digest.into());
+        }
+    };
+    let mut pair = Pair::golden();
+    set(&mut pair, 1, "executable_sha256", digest.as_str().into());
+    let refusal = refused(&pair, None);
+    let second = refusal.starts_with("unit 2 ") && refusal.ends_with(ANOTHER);
+    assert!(second, "{refusal}");
+    drop(pair);
+
+    // The merge reports an executable_sha256 mismatch before it reports the defect introduced by each case.
+    let mut shape = shape("a", u64::from(MAX_READ_AHEAD) + 1);
+    shape["read_ops"] = 1_250_000.into();
+    let later: [(&str, Value); 3] = [("shape", shape), ("made", 1.into()), ("exit", 1.into())];
+    for (key, value) in later {
+        let mut pair = Pair::golden();
+        for at in 0..2 {
+            set(&mut pair, at, key, value.clone());
+        }
+        let refusal = refused(&pair, None);
+        assert!(!refusal.ends_with(ANOTHER), "{key}: {refusal}");
+        units_of(&mut pair, &digest);
+        let refusal = refused(&pair, None);
+        let first = refusal.starts_with("unit 1 ") && refusal.ends_with(ANOTHER);
+        assert!(first, "{key}: {refusal}");
+    }
+
+    let merging_as = |pair: &Pair, built: &dyn Fn() -> std::io::Result<String>| {
+        let effects = Effects {
+            built,
+            placed: &super::merge::identity,
+            lock: &mut OwnerLock::acquire,
+            publish: &mut state::publish,
+            remove: &mut state::remove,
+            told: &mut super::merge::told,
+        };
+        let units = [pair.units[0].path(), pair.units[1].path()];
+        merging_with(pair.run.path(), &units, None, effects)
+    };
+    let mut pair = Pair::golden();
+    units_of(&mut pair, &digest);
+    let (exit, record) = merging_as(&pair, &|| Ok(digest.clone()));
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["executable_sha256"], digest.as_str());
+    let denied = || Err(std::io::ErrorKind::PermissionDenied.into());
+    let (exit, record) = merging_as(&pair, &denied);
+    let unread = "the executable that runs the merge: PermissionDenied";
+    assert_eq!((exit, &record["refusal"]), (1, &json!(unread)), "{record}");
+    assert_eq!(record["units"], json!([]));
+    assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+}
+
+#[test]
+fn the_merge_s_digest_of_its_executable_is_the_sha_256_of_the_test_executable_s_bytes() {
+    let built = super::merge::built().unwrap();
+    let read = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    assert_eq!(built, sha256_of(&read));
 }
 
 #[test]
@@ -1607,7 +1683,7 @@ fn a_generator_whose_share_its_members_or_its_samples_do_not_state_is_refused() 
 #[test]
 fn a_record_or_identity_member_of_another_form_than_the_measure_command_writes_is_refused() {
     let other = "cell-record is not of the form the measure command writes";
-    let members: [(&str, Value); 12] = [
+    let members: [(&str, Value); 11] = [
         ("run", "made run".into()),
         ("run", "r".repeat(65).into()),
         ("kind", "Made".into()),
@@ -1616,7 +1692,6 @@ fn a_record_or_identity_member_of_another_form_than_the_measure_command_writes_i
         ("commit", "G".repeat(40).into()),
         ("workload_sha256", "A".repeat(64).into()),
         ("samples_sha256", "a".repeat(63).into()),
-        ("executable_sha256", "e".into()),
         ("tools_sha256", 7.into()),
         ("cycle", "0".into()),
         ("seed", Value::Null),
@@ -1998,14 +2073,13 @@ fn recast(pair: &mut Pair, at: usize, key: &str, value: Value) {
 
 #[test]
 fn units_that_differ_in_a_compared_key_are_refused_by_that_key_and_merge_where_both_hold_it() {
-    let cases: [(&str, Value); 9] = [
+    let cases: [(&str, Value); 8] = [
         ("run", "made-run-2".into()),
         ("cycle", 1.into()),
         ("kind", "made-2".into()),
         ("class", "noise".into()),
         ("seed", 7.into()),
         ("commit", "1".repeat(40).into()),
-        ("executable_sha256", "1".repeat(64).into()),
         ("tools_sha256", "1".repeat(64).into()),
         ("workload_sha256", "1".repeat(64).into()),
     ];
@@ -2174,6 +2248,7 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         });
         let named = match key {
             "form" => "cell-record is of another form",
+            "executable_sha256" => ANOTHER,
             _ => other,
         };
         unit_refused(&pair, 1, named);
@@ -2380,10 +2455,10 @@ fn a_record_of_exit_0_states_its_executable_and_tools_digests_and_a_manifest_dig
         "e".repeat(63).into(),
         "e".repeat(65).into(),
     ];
-    for key in ["executable_sha256", "tools_sha256"] {
+    for (key, stated) in [("executable_sha256", ANOTHER), ("tools_sha256", other)] {
         for value in &digests {
             let refusal = form_refused(key, value.clone());
-            assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
+            assert!(refusal.ends_with(stated), "{key} {value}: {refusal}");
         }
     }
     for value in ["C".repeat(64), "c".repeat(63), String::new()] {
@@ -2558,14 +2633,21 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
         ),
         (&[("read_ops", 5457), ("buffer_bytes", page)], &backed[2]),
     ];
+    let bytes = |bound: &str| {
+        format!("cell-record holds a shape above a byte bound of the merging build: {bound}")
+    };
     for (changes, variant) in outside {
         let shape = changed(changes);
         let named = format!("shape-record: {variant}");
         let checked = input_refusal(&shape);
         let agreed = checked.as_ref().is_some_and(|why| why.starts_with(&named));
         assert!(agreed, "{changes:?}: {checked:?}");
+        let stated = match backed.iter().any(|bound| bound == variant) {
+            true => bytes(variant),
+            false => other.to_owned(),
+        };
         let refusal = form_refused("shape", shape);
-        assert!(refusal.ends_with(other), "{changes:?}: {refusal}");
+        assert!(refusal.ends_with(&stated), "{changes:?}: {refusal}");
     }
     let commands: [(&str, u64); 2] = [("read_commands", 1), ("metadata_commands", 3)];
     let inside: [&[(&str, u64)]; 8] = [
@@ -2613,8 +2695,14 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
 fn a_shape_whose_read_arrays_alone_pass_the_attach_budget_is_refused_and_one_read_below_it_merges()
 {
     use crate::storage::warm_cycle::read_arrays;
-    let other = "cell-record is not of the form the measure command writes";
     let budget = super::owner::ENGINE_BUDGET;
+    let over_budget = |read_ops: u32| {
+        let taken = read_arrays(read_ops);
+        format!(
+            "cell-record holds a shape above a byte bound of the merging build: the read records, the ready \
+             set and the waiting set take {taken} bytes, above {budget}"
+        )
+    };
     let sized = |read_ops: u32| {
         let mut shape = shape("a", 0);
         shape["read_ops"] = read_ops.into();
@@ -2627,29 +2715,43 @@ fn a_shape_whose_read_arrays_alone_pass_the_attach_budget_is_refused_and_one_rea
         let stated = super::shape::Record::parse(members.to_string().as_bytes());
         super::shape::budgeted(&stated.unwrap().values().pools().unwrap().unwrap())
     };
+    // `summed` uses the record size inferred at 64 slots to check `read_arrays` at other counts. The ready set
+    // takes one 64-bit word per group of up to 64 slots; the waiting set takes two.
+    let words = |read_ops: u32| read_ops.div_ceil(64) as usize * size_of::<u64>();
+    let records = read_arrays(64) - 3 * words(64);
+    assert_eq!(records % 64, 0, "{records}");
+    let each = records / 64;
+    assert!(
+        each >= size_of::<u64>() + size_of::<u32>(),
+        "a read record's slot holds a generation and a free-list place: {each}"
+    );
+    let summed = |read_ops: u32| read_ops as usize * each + 3 * words(read_ops);
     let past = 1_250_000;
-    assert!(read_arrays(past) > budget, "{}", read_arrays(past));
+    assert!(summed(past) > budget, "{}", summed(past));
     assert_eq!(pooled(&sized(past)), Ok(()));
     let refusal = form_refused("shape", sized(past));
-    assert!(refusal.ends_with(other), "{refusal}");
+    assert!(refusal.ends_with(&over_budget(past)), "{refusal}");
     let (mut under, mut over) = (2, past);
     while over - under > 1 {
         let middle = under + (over - under) / 2;
-        match read_arrays(middle) <= budget {
+        match summed(middle) <= budget {
             true => under = middle,
             false => over = middle,
         }
     }
-    assert!(read_arrays(under) <= budget && read_arrays(over) > budget);
+    assert!(summed(under) <= budget && summed(over) > budget);
     assert!(
         under > 2,
         "premise: the budget holds the arrays of more than the least shape"
     );
+    for edge in [under, over, past] {
+        assert_eq!(read_arrays(edge), summed(edge), "{edge}");
+    }
     for edge in [under, over] {
         assert_eq!(pooled(&sized(edge)), Ok(()), "{edge}");
     }
     let refusal = form_refused("shape", sized(over));
-    assert!(refusal.ends_with(other), "{over}: {refusal}");
+    assert!(refusal.ends_with(&over_budget(over)), "{over}: {refusal}");
     let mut pair = Pair::golden();
     reshaped(&mut pair, &sized(under));
     shape_admitted(&pair, &sized(under));
@@ -3037,6 +3139,7 @@ fn a_unit_s_record_put_into_the_run_directory_between_its_check_and_its_lock_is_
         OwnerLock::acquire(dir)
     };
     let effects = Effects {
+        built: &executable,
         placed: &super::merge::identity,
         lock: &mut claiming,
         publish: &mut state::publish,
@@ -3183,6 +3286,7 @@ fn a_record_whose_print_fails_is_written_again_with_exit_1_and_its_samples_file_
         notes.push((note.to_owned(), exit, samples, free));
     };
     let effects = Effects {
+        built: &executable,
         placed: &super::merge::identity,
         lock: &mut OwnerLock::acquire,
         publish: &mut publish,
@@ -3305,6 +3409,7 @@ fn failing(pair: &Pair, mute: bool, puts: &[Option<Put>], removals: &[(&str, Rem
     let mut notes = Vec::new();
     let mut told = |note: &str| notes.push(note.to_owned());
     let effects = Effects {
+        built: &executable,
         placed: &super::merge::identity,
         lock: &mut OwnerLock::acquire,
         publish: &mut publish,
@@ -3765,6 +3870,7 @@ fn a_refusal_whose_causes_would_pass_the_reader_s_limit_states_the_limit_in_thei
             false => super::merge::identity(dir),
         };
         let effects = Effects {
+            built: &executable,
             placed: &placed,
             lock: &mut OwnerLock::acquire,
             publish: &mut state::publish,
@@ -3806,6 +3912,7 @@ fn a_refusal_that_states_the_limit_is_printed_as_it_is_stored_where_its_first_pu
         }
     };
     let effects = Effects {
+        built: &executable,
         placed: &placed,
         lock: &mut OwnerLock::acquire,
         publish: &mut publish,
@@ -4002,6 +4109,7 @@ fn the_earlier_files_are_removed_record_first_and_a_removal_that_fails_leaves_th
             }
         };
         let effects = Effects {
+            built: &executable,
             placed: &super::merge::identity,
             lock: &mut OwnerLock::acquire,
             publish: &mut state::publish,
