@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | The wave admits nothing once its authorization ends, its unreleased actions are abandoned, the zone's deploy dispatch stays stopped until each abandoned action is accounted for, and the decision on closing the zone and color's writable traffic is recorded; where step 3's recorded decision is to close, that traffic is closed, or the step that would close it stops at `TBD - BLOCKS EXECUTION`. |
 | Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty; and an installed wave that [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2 stops because a pre-send check of that step fails or cannot be completed, its format comparison record check, its current deployment check or its read of the two history lists with their stops, also where it reads `Halted`, `Held` or `Done` and no host is in flight, a stop that needs no alarm and no faulty release; and an installed wave that [RB-wave](RB-wave.md) step 3 or [RB-rollback](RB-rollback.md) step 3 stops because the deployment check ahead of a move of a host outside the gate finds an owner that the wave restarted on the build the wave replaces, also where it reads `Done`. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5), apart from an installed wave that one of those steps stops, whose halt stays latched. A halted wave whose `Resume` is withheld ([RB-wave](RB-wave.md) step 6, [RB-rollback](RB-rollback.md) step 3), because the read of the two history lists failed or met a stop or because an abandoned restart of it holds no proof of step 4, is stopped here with its halt left latched. A halted wave whose `Resume` is withheld there at a failed format comparison record check or current deployment check stays halted and is escalated there where neither of those two causes holds. A halted wave whose cause is repaired, with those two checks passed, both lists read clear and no such restart, is resumed there and not stopped here, and a halt with no wave installed has no release target and takes neither that read nor this stop. |
@@ -52,8 +52,8 @@ abandoned action is accounted for.
 - **Precondition:** the entry conditions; the qualifying page is recorded with its alarm id, or `{approver}`, not
   the requester, agrees.
 - **Target proof:** the controller's dispatch for `{zone_name}`, every color, with the installed wave, in flight,
-  or `Halted`, `Held` or at `Done` where [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2
-  stops it, and its authorization's `until_us`.
+  or `Halted`, `Held` or at `Done` where [RB-wave](RB-wave.md) step 2 or step 3 or [RB-rollback](RB-rollback.md) step 2
+  or step 3 stops it, and its authorization's `until_us`.
 - **Action:** stop the zone's deploy dispatch at the deployment controller, every color and not the wave's color
   alone, with `{controller_stop}`, the controller's command the operator file names: `TBD - BLOCKS EXECUTION`
   until the owner fixes the controller's contract (O-12). The controller is outside this repository, and the path

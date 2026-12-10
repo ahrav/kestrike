@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, a per-release entry of step 11 ends in one of two ways: the release holds its format comparison record and current deployment evidence, or the entry records the check that failed and why, and RB-wave or RB-rollback withholds the send, the `Resume` or the move at the step that asked for the entry. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
@@ -491,7 +491,8 @@ and approvals.
   covers the first send and each resend of the release it names, by a `Start`
   ([RB-wave](RB-wave.md) step 2) or a `Rollback` ([RB-rollback](RB-rollback.md) step 2), after the decision as
   before it, and no other release. The proof that the release id, target digest and format list each such send
-  carries, and the deployment revision, the listed hosts, their reported digests, their processes' builds and
+  carries, and the deployment revision, the listed hosts, their reported digests, their processes' builds, the
+  reconciler service's build and
   the build each supervisor would start at that send, are the ones this step read: `TBD - BLOCKS EXECUTION` (the
   authorization names the target digest alone,
   `Authorization` in `failover/rollout/gate.rs`, and a gate binds a release id to its whole descriptor only while
@@ -516,7 +517,9 @@ and approvals.
   replaces in another, so the equal-set rule of this Action does not hold there. The entry admits that first
   installation where the record holds a verified set for the build of every process of the host that reads
   or writes a format family, each of those builds and the rollback's target are compatible in both
-  directions (`rollout::compatible`), and each two of those builds are compatible with each other in both
+  directions (`rollout::compatible`), each of those builds and the reconciler service's build of the zone are
+  compatible in both directions, a build that no host reports and no supervisor would start among them, and
+  each two of those builds are compatible with each other in both
   directions. The host's reference build for the rollback is the build its report carries at that acceptance,
   and the record lists each other build a process of the host ran then. A send of the descriptor that the controller's
   evidence shows the gate installed, equal to it in every field, also where a reopened or rebuilt gate holds
@@ -529,10 +532,13 @@ and approvals.
   the build the record shows it ran at that acceptance, the reference build, a listed build with an equal
   set or, on a host that a first rollback installation met in mixed builds, a build the record lists for
   that host at that acceptance, and the
-  record shows that build and the target compatible in both directions. A supervisor bound to that earlier
+  record shows that build compatible in both directions with the target and with the reconciler service's
+  build. A supervisor bound to that earlier
   build passes only for a process the wave has not restarted; for an owner the wave restarted, the supervisor
   starts the target. A restarted owner found on the earlier build fails the check: the pending act is
-  withheld, and the installed wave is stopped as the step that asked for the entry states. A process or a supervisor binding
+  withheld. A send (RB-wave step 2, RB-rollback step 2) and a move of a host outside the gate (step 3 of
+  either) then stop the installed wave by [RB-emergency-stop](RB-emergency-stop.md), and a `Resume` leaves the
+  halt latched and escalates, each as the step that asked for the entry states. A process or a supervisor binding
   outside those builds fails the check. The controller's launch evidence that a restart of the wave starts
   the target, and the read of the executable a restarted owner runs at its new tenure, are
   `TBD - BLOCKS EXECUTION`. If a rollout relies on a planned rollback,
@@ -559,7 +565,8 @@ and approvals.
   the artifact with its digest in every family, every process of a host that reads or writes a format family
   runs a build as the action states, the build with each digest a zone host may still report and the
   release's target are compatible in both directions (`rollout::compatible`), and the reconciler service's
-  build is compatible in both directions with the target and with each of those builds.
+  build is compatible in both directions with the target, with each of those builds and with each build the
+  record lists for a host in mixed builds.
 - **Timeout:** none.
 - **Deviation:** the change names no release; a listed host's deployment record cannot be read, or a host on
   which a build that seals a host report has run shows no readable build digest; the change does not show that
@@ -572,7 +579,8 @@ and approvals.
   report, the build a host's deployment starts on that host to seal its first report among them, fails
   `rollout::compatible` with the release's target in either direction; or the reconciler service's build or
   its declared set cannot be read, or that build fails `rollout::compatible`, in either direction, with the
-  release's target or with a build that has a digest a zone host may still report: the gate stays closed. On
+  release's target, with a build that has a digest a zone host may still report or with a build the record
+  lists for a host in mixed builds: the gate stays closed. On
   an open gate, where the per-release entry meets one of these or its own checks fail or cannot be completed,
   the entry records the check that failed and why, and RB-wave or RB-rollback withholds the send, the
   `Resume` or the move at the step that asked for the entry.
@@ -589,7 +597,8 @@ and approvals.
   and its result; the reconciler service's build of each zone, its declared set and how it was read, and its
   comparison in both directions with the target's set and with the set of each digest a zone host may still
   report, with each result; for a first rollback installation on a host in mixed builds, each build a process
-  of the host ran at that acceptance and each comparison the entry made of them; and for a per-release entry
+  of the host ran at that acceptance and each comparison the entry made of them, with the reconciler service's
+  build among them; and for a per-release entry
   that failed, the check that failed and why.
 
 ### Step 12: A warm restart reads a trusted clock
