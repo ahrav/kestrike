@@ -1,22 +1,47 @@
 //! The rc11 lane cases use a stand-in `herd7`. The checker lanes' lock case and its control run the
 //! rc11 lane in a fixture tree.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::{
-    SCRIPT, checkout, commands, exists, lane_run, made, member, names, parsed, quoted, read_file,
-    written,
+    SCRIPT, checkout, commands, exists, lane_run, made, member, names, parsed, read_file, written,
 };
 use kestrike_tools::json::Value;
 
-use crate::pre_push_checks::push::{Run, top, which};
+use crate::pre_push_checks::push::{Run, top};
 use crate::restart::executable;
 use crate::rust_lane::cancel::cancel;
 use crate::rust_lane::lock::LOCK_REASON;
 use crate::rust_lane::{Lane, led_by};
+
+/// `BUILT_WITHIN` bounds the launcher's build of the binary under `target/tools`.
+const BUILT_WITHIN: Duration = Duration::from_secs(1800);
+
+/// `built` starts `bash scripts/tool.sh judge-rc11 options` once for the test process, under
+/// [`BUILT_WITHIN`], and panics in each case unless that start exited 0. The rc11 lane starts the
+/// same launcher for its judge, so the launcher's build of `target/tools` ends ahead of a lane and
+/// the lane's own limit times the lane alone.
+fn built(lane: &Lane) {
+    static BUILT: OnceLock<Result<(), String>> = OnceLock::new();
+    let built = BUILT.get_or_init(|| {
+        let launcher = checkout("scripts/tool.sh");
+        let step = lane.run_within(
+            lane.lane(top(), &launcher, &["judge-rc11", "options"]),
+            BUILT_WITHIN,
+        );
+        match step.code {
+            Some(0) => Ok(()),
+            code => Err(format!("the launcher ended with {code:?}: {}", step.stderr)),
+        }
+    });
+    if let Err(sentence) = built {
+        panic!("{sentence}");
+    }
+}
 
 /// `herd_library` makes the library directory a stand-in `herd7 -libdir` names.
 fn herd_library(lane: &Lane) -> PathBuf {
@@ -40,6 +65,7 @@ fn stems(directory: &Path, suffix: &str) -> Vec<String> {
 #[test]
 fn cancelled_rc11_step_leaves_no_process() {
     let lane = Lane::new();
+    built(&lane);
     let library = herd_library(&lane);
     executable(
         &lane.bin().join("herd7"),
@@ -67,6 +93,7 @@ fn cancelled_rc11_step_leaves_no_process() {
 #[test]
 fn each_recorded_rc11_command_is_the_command_herd7_received() {
     let lane = Lane::new();
+    built(&lane);
     let library = herd_library(&lane);
     let received = lane.path("received");
     made(&received);
@@ -109,28 +136,19 @@ fn each_recorded_rc11_command_is_the_command_herd7_received() {
     }
 }
 
+/// `checker_lane` runs the rc11 lane in a fixture tree with a stand-in `herd7` that runs `resolve`
+/// for each litmus test. The lane's judge is the tool `judge-rc11`.
 fn checker_lane(lane: &Lane, resolve: &str) -> (Run, PathBuf) {
+    built(lane);
+    let library = herd_library(lane);
     let stubs = lane.path("lock-bin");
     made(&stubs);
-    executable(
-        &stubs.join("python3"),
-        &format!(
-            concat!(
-                "#!/usr/bin/env bash\ncase \"$1 $2\" in\n",
-                "  *\"judge-rc11.py identity\" | *\"judge-rc11.py options\") exit 0 ;;\n",
-                "  *\"judge-rc11.py judge\") printf \"{{}}\\n\" > \"$STUB_EVIDENCE/receipt.json\"\n",
-                "    printf '{{\"reason\": \"stub\"}}\\n' > \"$STUB_EVIDENCE/report.json\"; exit 0 ;;\n",
-                "esac\nexec {} \"$@\"\n",
-            ),
-            quoted(&which("python3"))
-        ),
-    );
     executable(
         &stubs.join("herd7"),
         &format!(
             concat!(
                 "#!/usr/bin/env bash\n",
-                "case \"$1\" in -version) echo \"7.58, Rev: stub\"; exit 0 ;; -libdir) echo /nonexistent; exit 0 ;; esac\n",
+                "case \"$1\" in -version) echo \"7.58, Rev: stub\"; exit 0 ;; -libdir) echo \"$HERD_LIBDIR\"; exit 0 ;; esac\n",
                 "{}",
             ),
             resolve
@@ -146,17 +164,16 @@ fn checker_lane(lane: &Lane, resolve: &str) -> (Run, PathBuf) {
     let mut path = OsString::from(&stubs);
     path.push(":");
     path.push(led_by(&lane.bin()));
-    let evidence = lane.path("evidence");
     let mut command = lane.lane(&root, &checkout(SCRIPT), &["rc11"]);
     command
         .env("PATH", &path)
         .env("LOCK_FILE", &lock)
-        .env("STUB_EVIDENCE", OsStr::new(&evidence));
+        .env("HERD_LIBDIR", &library);
     (lane.run_within(command, Duration::from_secs(120)), lock)
 }
 
-/// The stand-in herd7 appends to the starting directory's `Cargo.lock`, and the stand-in judge
-/// writes `receipt.json` in the evidence directory to signal that judgment ran.
+/// The stand-in herd7 appends to the starting directory's `Cargo.lock`. The judge writes
+/// `receipt.json` in the evidence directory, so the file's absence shows the lane ended first.
 #[test]
 fn a_checker_lane_whose_lock_changed_ends_ahead_of_its_judgment() {
     let lane = Lane::new();
@@ -173,13 +190,27 @@ fn a_checker_lane_whose_lock_changed_ends_ahead_of_its_judgment() {
     assert!(!exists(&lane.path("evidence/receipt.json")));
 }
 
-/// The control isolates the lock change as the reason the checker lane stops before judgment.
+/// The control isolates the lock change as the reason the checker lane stops before judgment. With
+/// the lock as it stood, the judge runs, writes `receipt.json` and refuses the stand-in library's
+/// closure with code 2. The lane records that code in `exit.txt` and the refusal message in
+/// `failure.txt`.
 #[test]
 fn a_checker_lane_whose_lock_stays_reaches_its_judgment() {
     let lane = Lane::new();
     let (step, lock) = checker_lane(&lane, "");
     assert_eq!(read_file(&lock), "# tracked\n");
-    assert_eq!(step.code, Some(0), "{}{}", step.stdout, step.stderr);
+    assert_eq!(step.code, Some(1), "{}{}", step.stdout, step.stderr);
+    assert_eq!(
+        lane.read("evidence/exit.txt"),
+        "2\n",
+        "{}{}",
+        step.stdout,
+        step.stderr
+    );
     assert!(exists(&lane.path("evidence/receipt.json")));
-    assert!(!exists(&lane.path("evidence/failure.txt")));
+    let failure = lane.read("evidence/failure.txt");
+    assert!(
+        failure.starts_with("the RC11 judgment refused: "),
+        "{failure}"
+    );
 }

@@ -45,8 +45,8 @@ fn each_limit_gives_the_build_s_digest_or_a_refused_reservation() {
     let compiled = digest(judge).expect("the build's digest").to_owned();
     let hashed = files(judge).expect("the judge's files");
     assert!(
-        hashed.len() > 128,
-        "the list of hashed paths grows past 4096 bytes"
+        hashed.len() > 64,
+        "the list of hashed paths grows past 2048 bytes"
     );
     let first = top.join(super::below_top(hashed[0]));
     let read = |limit: usize, reserving: bool| {
@@ -58,7 +58,7 @@ fn each_limit_gives_the_build_s_digest_or_a_refused_reservation() {
     for reserving in [false, true] {
         let least = if reserving { (1 << 22) + 1 } else { 1 << 16 };
         assert_eq!(
-            refusal(read(4096, reserving)),
+            refusal(read(2048, reserving)),
             Ok(PathBuf::new()),
             "the list's growth"
         );

@@ -1404,37 +1404,16 @@ const ENVELOPE: [&str; 10] = [
 const ENVELOPED_ASAN: [&str; 2] = ["sanitizer", "runtime"];
 const ENVELOPED_QEMU: [&str; 5] = ["artifact", "host", "inputs", "executable", "initrd"];
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_verifier_credits_the_fields_the_writer_fills() {
-    let source = include_str!("../../../../scripts/verify-receipts.py");
-    let table = |name| {
-        let named = source
-            .lines()
-            .filter(|s| s.split(|c: char| !(c.is_alphanumeric() || c == '_')).next() == Some(name));
-        assert_eq!(named.count(), 1, "{name} must have one literal definition");
-        let prefix = format!("\n{name} = {{");
-        let (_, definition) = source.split_once(&prefix).expect(name);
-        let (body, _) = definition.split_once("\n}").expect(name);
-        let fields = format!("{{{body}\n}}")
-            .replace('(', "[")
-            .replace(')', "]")
-            .replace(": None", ": null");
-        let trailing = regex::Regex::new(r",\s*}").unwrap();
-        json::parse_unique(&trailing.replace_all(&fields, "}")).expect(name)
-    };
-    let keys = |record: &Value| -> Vec<String> {
-        object(record, "field table")
-            .iter()
-            .map(|(k, _)| utf8(k).to_owned())
-            .collect()
-    };
-    let mut common = keys(&table("ENVELOPE"));
+    let (common, domains, artifact) = crate::verify_receipts::enveloped_fields();
+    let mut common: Vec<&str> = common;
     common.sort_unstable();
     let mut expected = ENVELOPE;
     expected.sort_unstable();
     assert_eq!(common, expected);
-    let domains = table("ENVELOPED");
-    let mut names = keys(&domains);
+    let mut names: Vec<&str> = domains.iter().map(|(domain, _)| *domain).collect();
     names.sort_unstable();
     let mut expected = super::super::DEADLINES.map(|(domain, _)| domain.name());
     expected.sort_unstable();
@@ -1443,20 +1422,17 @@ fn the_verifier_credits_the_fields_the_writer_fills() {
         ("asan", ENVELOPED_ASAN.as_slice()),
         ("qemu", ENVELOPED_QEMU.as_slice()),
     ] {
-        let mut found = keys(member(&domains, &[domain]));
+        let (_, found) = domains
+            .iter()
+            .find(|(named, _)| *named == domain)
+            .expect(domain);
+        let mut found = found.clone();
         found.sort_unstable();
         let mut expected = fields.to_vec();
         expected.sort_unstable();
         assert_eq!(found, expected, "{domain}");
     }
-    let artifact = list(member(&domains, &["qemu", "artifact"]), "artifact fields");
-    assert_eq!(
-        artifact
-            .iter()
-            .map(|v| utf8(text(v, "field")))
-            .collect::<Vec<_>>(),
-        super::super::records::ARTIFACT_FIELDS
-    );
+    assert_eq!(artifact, super::super::records::ARTIFACT_FIELDS);
 }
 
 fn sorted(value: &Value) -> String {
@@ -1638,7 +1614,7 @@ fn the_qemu_envelope_binds_the_artifact_reference_to_the_committed_record_and_bi
         (at(&["header_digest"]), at(&["generator_digest"])),
         (string(COMMITTED_HEADER), string(COMMITTED_GENERATOR))
     );
-    let generator = "bindgen 0.73.2, clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4), rustfmt 1.10.0-stable (b940084d7e 2026-09-28).";
+    let generator = "bindgen 0.73.2, clang version 15.0.7 (<distribution-release-id>), rustfmt 1.10.0-stable (b940084d7e 2026-09-28).";
     assert_eq!(at(&["generator"]), string(generator));
     let bindings =
         planted("<top>/crates/spdk-sys/src/generated/outputs/649a72e0cb52d21e/bindings.rs");
@@ -1955,9 +1931,17 @@ fn each_accelerator_a_run_names_is_one_a_measurement_admits() {
 
 #[test]
 fn the_recorded_documents_first_member_names_its_recording() {
+    let recorded_text = include_str!("envelope_recorded.json");
+    for local in ["/home/", "/data/", "amzn2023"] {
+        assert_eq!(
+            recorded_text.find(local),
+            None,
+            "the byte offset of {local} in the recording"
+        );
+    }
     const COMMIT: &str = "at commit 1859e27627db57b342bc9350aa97f05c0f4ba745,";
     const INTERPRETER: &str = "under Python 3.9.25 (Unicode 13.0.0) started as python3 -I -B";
-    const RECORDER: &str = "df0ed25f56f0c3f30cad619bba40e20ae200407b4e21cc3dc41a26f1877ef80e";
+    const RECORDER: &str = "7a683b500e19cd2f1ed66a76a34f35d4228395797ed228fd08b74c7ab951ad7f";
     let (key, value) = document()
         .iter()
         .next()

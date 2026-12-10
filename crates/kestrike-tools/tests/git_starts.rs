@@ -38,8 +38,11 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/fixtures/quint.rs", "start"),
     ("src/fis_controller/aws.rs", "child"),
     ("src/guest_binder/check.rs", "version"),
+    ("src/plants_due.rs", "git"),
+    ("src/plants_due.rs", "named"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
     ("src/tools/suite_with_selection/mod.rs", "judged"),
+    ("src/verify_receipts/command.rs", "git_revision"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),
     ("src/chaos_harness/judging.rs", "started"),
@@ -80,6 +83,7 @@ const MAKERS: &[(&str, &str)] = &[
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
     ),
     ("src/tools/measure_judge.rs", "collected"),
+    ("src/verify_receipts/starts.rs", "run"),
 ];
 
 fn ident(token: Option<&Token>, name: &str) -> bool {

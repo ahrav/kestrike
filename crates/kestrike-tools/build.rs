@@ -96,10 +96,11 @@ fn write_lists() -> Result<(), String> {
 }
 
 /// The judges in ascending order of their names' bytes, which is the order of `OUT_DIR/judges.rs`.
-const JUDGES: [&str; 16] = [
+const JUDGES: [&str; 18] = [
     "acceptance",
     "chaos_harness",
     "chaos_judges",
+    "control_text",
     "hardware_lane",
     "hit_gate",
     "judge_quint",
@@ -113,6 +114,7 @@ const JUDGES: [&str; 16] = [
     "sizing_worksheet",
     "test_run",
     "tla_check",
+    "verify_receipts",
 ];
 
 /// Files that test code alone reads, named `*.rs` or `*.json`, for which `test_named` is false.
@@ -126,7 +128,11 @@ const TEST_ONLY: &[&str] = &[
 
 /// Production files that the name rule of `judges` leaves out: `test_named` holds for the name, or the
 /// name ends in neither `.rs` nor `.json`.
-const PRODUCTION: &[&str] = &["src/readiness/folds_recorded.json", "src/test_run/help.md"];
+const PRODUCTION: &[&str] = &[
+    "src/readiness/folds_recorded.json",
+    "src/test_run/help.md",
+    "src/verify_receipts/world_tests.rs",
+];
 
 /// The judges of the chaos tools. Each one's digest covers its own directory, the directories of
 /// `CHAOS_DIRECTORIES` with the same `.rs` and `.json` filter and the same `test_named`, `TEST_ONLY`
@@ -158,26 +164,6 @@ const CHAOS_FILES: &[&str] = &[
     "src/fixtures/mod.rs",
     "src/fixtures/quint.rs",
     "src/fixtures/write.rs",
-    "src/gameday/catalog.rs",
-    "src/gameday/constants.rs",
-    "src/gameday/evidence.rs",
-    "src/gameday/exact.rs",
-    "src/gameday/facts.rs",
-    "src/gameday/judge.rs",
-    "src/gameday/layout.rs",
-    "src/gameday/listing.rs",
-    "src/gameday/mod.rs",
-    "src/gameday/order.rs",
-    "src/gameday/package.rs",
-    "src/gameday/parse.rs",
-    "src/gameday/reach.rs",
-    "src/gameday/read.rs",
-    "src/gameday/record.rs",
-    "src/gameday/refusal.rs",
-    "src/gameday/schema.rs",
-    "src/gameday/seal.rs",
-    "src/gameday/version_rules.rs",
-    "src/gameday/window.rs",
     "src/git.rs",
     "src/hardware_lane/constants.rs",
     "src/hardware_lane/mod.rs",
@@ -188,16 +174,6 @@ const CHAOS_FILES: &[&str] = &[
     "src/hook/plan.rs",
     "src/hook/reads.rs",
     "src/hook/table.rs",
-    "src/host_stop/calendar.rs",
-    "src/host_stop/constants.rs",
-    "src/host_stop/files.rs",
-    "src/host_stop/launch.rs",
-    "src/host_stop/mark.rs",
-    "src/host_stop/mod.rs",
-    "src/host_stop/number.rs",
-    "src/host_stop/record.rs",
-    "src/host_stop/replies.rs",
-    "src/host_stop/words.rs",
     "src/host_stop_controller/fault.rs",
     "src/host_stop_controller/mod.rs",
     "src/json.rs",
@@ -208,8 +184,6 @@ const CHAOS_FILES: &[&str] = &[
     "src/main.rs",
     "src/ownership.rs",
     "src/paths.rs",
-    "src/plants/files.rs",
-    "src/plants/mod.rs",
     "src/process.rs",
     "src/python.rs",
     "src/python_errors.rs",

@@ -542,10 +542,12 @@ fn alone(
 #[cfg(target_os = "linux")]
 #[test]
 fn a_check_starts_with_the_file_size_signal_at_its_default_action() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     super::push::executable(&fx.bin.join("python3"), SIGNALS);
-    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
-    let checks = [("scripts/verify-receipts.py".to_owned(), false, false, false)];
+    super::push::executable(&fx.bin.join("cargo"), SIGNALS);
+    let head = fx.commit(&super::push::SELECTED);
+    let checks =
+        [super::push::VALIDATOR, "test"].map(|first| (first.to_owned(), false, false, false));
     for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
         let mut command = fx.tool();
         started(&mut command, disposition, None);
