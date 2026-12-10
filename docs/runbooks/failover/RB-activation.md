@@ -425,8 +425,7 @@ and approvals.
   record: the processes that read or write a format family with the build each runs, and the builds its
   supervisor would start there. The read of a launch record: `TBD - BLOCKS EXECUTION`
   (no production surface prints a host's processes with their builds or the builds its supervisor would
-  start). The reconciler service's running build: its digest and the executable with that digest, whose read
-  the Action marks `TBD - BLOCKS EXECUTION`.
+  start). The reconciler service's running build and each reconciler executable the service's deployment can start: the digest of each and the executable with that digest, whose read the Action marks `TBD - BLOCKS EXECUTION`.
 - **Action:** for every entry of the release's format list, the target's among them, confirm family by family,
   over all 21 families (`Family::COUNT` in `failover/rollout/formats.rs`) and any family either set names beyond
   them, that the listed set equals `FormatSet::current` of the artifact with that digest, in its read range and
@@ -473,20 +472,14 @@ and approvals.
   start among them: that each is compatible with the target is no comparison of the two. Each zone runs its
   own reconciler service, and every statement of this step on the reconciler service's build holds for the
   build of each zone's reconciler: read each, compare it with the target and with the builds of its own
-  zone's hosts, and ahead of a send, a `Resume` or a move read the reconciler of the act's own zone. For a change that wires or enables the reconciler service, each reconciler executable the change's deployment can start stands beside the running build: read each, make the same comparisons for it and make the read of the shard records below under its read range. A zone's reconciler decodes the shard records of the store under its own read range. So make RB-wave step
+  zone's hosts, and ahead of a send, a `Resume` or a move read the reconciler of the act's own zone. Each reconciler executable the service's deployment can start in a zone stands beside that zone's running build, for an activation change and for a per-release entry alike: read each, make the same comparisons for it and hold the one read of the shard records below against its read range as well. A zone's reconciler decodes the shard records of the store under its own read range. So make RB-wave step
   1's read of the stored shard records for it: where a retained shard record is stored in format 4 and shard
   format 4 lies outside the shard record read range a zone's reconciler build declares, also where the
-  release's target reads it, or a shard record or its format cannot be read, this step fails. Ahead of a
-  send, a `Resume` or a move, that read counts only where a hold on writes of a format-4 shard record is
-  shown to stand from before the read, wherever shard format 4 lies outside the read range of this zone's
-  reconciler build and whatever the target reads: the controller takes it as part of the hold that step 2
-  of the runbook that asked for the entry states (RB-wave step 2, or RB-rollback step 2 for a rollback),
-  which states it for that build's range and gives its end. The read of a stored shard record's format: `TBD - BLOCKS EXECUTION`. The GD-13 exception
+  release's target reads it, or a shard record or its format cannot be read, this step fails. Ahead of a send, a `Resume` or a move, that read is the acting step's own read of the stored shard records, which applies this stop for the reconciler read ranges beside its own and counts only under the hold on writes of a format-4 shard record that step 2 of the runbook that asked for the entry states (RB-wave step 2, or RB-rollback step 2 for a rollback): that step states the hold for each reader of the zone, this zone's reconciler build and each reconciler executable its deployment can start among them, whatever the target reads, with its condition on a write admitted before the hold and its end. The read of a stored shard record's format: `TBD - BLOCKS EXECUTION`. The GD-13 exception
   covers the reconciler's comparison with the drill's target alone, recorded as failing by design where it
   fails. The reconciler's comparisons with the builds the zone's hosts run and report, and its read of the
   shard records, stay required of the drill.
-  The read of the reconciler service's
-  running build and of its declared set: `TBD - BLOCKS EXECUTION`.
+  The read of the reconciler service's running build, of each reconciler executable the service's deployment can start and of their declared sets: `TBD - BLOCKS EXECUTION`.
   Confirm too that every process of the host that reads or writes a format family, the report-sealing process and
   each owner process its supervisor starts after a restart or after a replacement of the executable on disk among
   them, runs the reference build or a listed build whose declared set equals the reference build's in every
@@ -635,7 +628,7 @@ and approvals.
   were bound to their builds; for each digest, where its executable was obtained and the SHA-256 computed over
   it, the listed set and the declared set read from that executable, and how each was read; and for each digest
   a zone host may still report, the comparison of its build's declared set with the target's in both directions
-  and its result; the reconciler service's build with its declared set, and its comparison in both directions
+  and its result; the reconciler service's build and each reconciler executable the service's deployment can start, each with its declared set, and its comparison in both directions
   with the target's set, with the set of each digest a zone host may still report and with the set of each
   build a launch record binds or a supervisor would start, with each result, for each zone's reconciler; the
   format of each stored shard record as read for the reconciler's check; and for
@@ -999,19 +992,18 @@ and approvals.
   holding by the record of that reading, and for a change that enters at step 12 steps 1 to 11 holding by the
   signed record of their last take.
 - **Target proof:** the change's commit; the launch record of each host step 11 lists, read again at the
-  signature as step 11's Target proof reads it; the build each zone's reconciler service runs and each reconciler executable the change's deployment can start, read again then; and the inputs of step 12's reread, as step 12's sentence on that
+  signature as step 11's Target proof reads it; the build each zone's reconciler service runs and each reconciler executable the service's deployment can start, read again then; and the inputs of step 12's reread, as step 12's sentence on that
   reread names them.
 - **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes both halves of step 11's
   recheck from current launch evidence, that each recorded binding still holds and that no process that reads or
-  writes a format family runs on a listed host beyond those step 11's deployment evidence lists, and step 12's reread, and signs the
-  record only where the two halves and the reread hold. For a change that enters at step 12, `{approver}` makes
+  writes a format family runs on a listed host beyond those step 11's deployment evidence lists, and step 12's reread, and signs the record only where the two halves and the reread hold. The first half takes in the reconciler: the build each zone's reconciler service runs and the set of reconciler executables its deployment can start equal those step 11 recorded with their comparisons and their reads of the shard records; on a difference step 11 is taken again, and where that set cannot be read `{approver}` does not sign. For a change that enters at step 12, `{approver}` makes
   step 12's reread alone and signs where it holds: this step's clauses on step 11's recheck apply to every other
   change.
 - **Expected invariant:** the record names both persons and the commit, and both halves of step 11's recheck and
   step 12's reread hold; for a change that enters at step 12, the record names both persons and the commit, and
   step 12's reread holds.
 - **Timeout:** none.
-- **Deviation:** a changed binding, the build of a zone's reconciler service among the bindings, or a process beyond
+- **Deviation:** a changed binding, the build of a zone's reconciler service and each reconciler executable its deployment can start among the bindings, or a process beyond
   those step 11's deployment evidence lists: `{approver}` does not sign, and step 11 is taken again; a binding that cannot be shown: `{approver}` does not sign; a difference in step 12's reread, or
   an owner process on a listed host that step 12's record does not list: `{approver}` does not sign, and step 12
   is taken again; a value of that reread that cannot be read: `{approver}` does not sign. For a change that
@@ -1020,7 +1012,7 @@ and approvals.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a gate opened in production is closed by a later change; ownership writes made in
   between stay.
-- **Evidence:** the signed record; the current launch evidence of every host step 11 lists; the build each zone's reconciler service runs and each reconciler executable the change's deployment can start, as read at the signature; `{approver}`'s
+- **Evidence:** the signed record; the current launch evidence of every host step 11 lists; the build each zone's reconciler service runs and each reconciler executable the service's deployment can start, as read at the signature; `{approver}`'s
   recheck of each recorded binding against it; `{approver}`'s recorded finding that no process beyond those step 11's
   deployment evidence lists reads or writes a format family on a listed host; and step 12's reread; for a change that enters
   at step 12, the signed record, the current launch evidence that step 12's reread reads, and that reread.
