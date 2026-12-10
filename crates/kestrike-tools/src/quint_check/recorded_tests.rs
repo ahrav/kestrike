@@ -64,6 +64,14 @@ pub(super) fn rows(document: &str, member: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// The blob id of the runner script `quint/check.py` that the recording's head names.
+fn runner_blob(document: &str) -> Result<String, String> {
+    let Value::Object(doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
+        return Err("the recording must be an object".into());
+    };
+    checked_head(&doc, "recorded").map(|(_, blob)| blob.to_owned())
+}
+
 pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
     let Value::Object(doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
         return Err("the recording must be an object".into());
@@ -185,11 +193,38 @@ pub(super) fn texts_hold(
         return Err(format!("{name}: the input texts differ in name"));
     }
     for ((file, body), (_, digest)) in got.iter().zip(recorded) {
+        let hex = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+        if digest.len() != 64 || !digest.bytes().all(hex) {
+            return Err(format!(
+                "{name}: the recorded digest of {file} is no SHA-256"
+            ));
+        }
         if (same || file != model) && hexdigest(body.as_bytes()) != *digest {
             return Err(format!("{name}: {file} differs from its recorded digest"));
         }
     }
     Ok(())
+}
+
+/// Holds the input texts the dispatch reads for `case` under `source` to the `recorded` file names
+/// and digests. With `same` false the case is read without its mutations and the digest of the
+/// file `model` is passed over.
+pub(super) fn row_holds(
+    case: &Case,
+    recorded: &[(String, String)],
+    source: &Path,
+    model: &str,
+    same: bool,
+) -> Result<(), String> {
+    let probe = if same {
+        case.clone()
+    } else {
+        unmutated(case).map_err(|refusal| refusal.to_string())?
+    };
+    let got = DISPATCH
+        .inputs(&probe, source)
+        .map_err(|refusal| refusal.to_string())?;
+    texts_hold(&probe.fields().name, &got, recorded, model, same)
 }
 
 #[test]
@@ -212,6 +247,22 @@ fn a_row_with_another_file_name_or_another_count_of_files_does_not_hold() {
     longer.push(row[1].clone());
     assert_eq!(held(&longer), differs);
     assert_eq!(held(&row[..1]), differs);
+    for same in [true, false] {
+        for digest in [
+            "",
+            &row[0].1[1..],
+            &row[0].1.to_uppercase(),
+            &row[0].1.replace('0', "g"),
+        ] {
+            let mut malformed = row.clone();
+            malformed[0].1 = digest.into();
+            assert_eq!(
+                texts_hold("burst-safety", &texts, &malformed, "burst.qnt", same),
+                Err("burst-safety: the recorded digest of burst.qnt is no SHA-256".to_owned()),
+                "{digest:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -545,6 +596,13 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     let read = |path: &str| fs::read(top.join(path)).map_err(|e| format!("{path}: {e}"));
     let cases = rows(document, "cases")?;
     let inputs = rows(document, "inputs")?;
+    let runner = runner_blob(document)?;
+    let frozen = super::sweep_tests::frozen_blob("quint/check.py");
+    if runner != frozen {
+        return Err(format!(
+            "quint/check.py is blob {frozen}, recorded {runner}"
+        ));
+    }
     let same = model_matches(&blobs(document)?, name, top)?;
     let model = format!("{name}.qnt");
     let model_path = format!("quint/{model}");
@@ -882,14 +940,6 @@ pub(super) fn retired(document: &str, name: &str, count: usize) {
     );
 }
 
-fn changed_words(name: &str) -> (&'static str, &'static str) {
-    match name {
-        "saturation" => (r#""--init", "init""#, r#""--init", "initX""#),
-        "overlap" => (r#""--main", "overlapCase""#, r#""--main", "overlapCaseX""#),
-        _ => (r#""--step", "recipe""#, r#""--step", "recipeX""#),
-    }
-}
-
 fn reach_words(name: &str) -> (&'static str, &'static str) {
     match name {
         "mint" => (r#""after": 1"#, r#""after": 2"#),
@@ -905,12 +955,12 @@ fn controlled(
     tree_model: &str,
     compared: Result<Compared, String>,
 ) {
-    let reads = MODEL_WITNESSES.contains(&name);
+    let witnessed = MODEL_WITNESSES.contains(&name);
     let notice = |same: bool| {
         (!same).then(|| {
             format!(
                 "{name}: the model's blob differs; passed over the {name}.qnt digest, the mutations' application{}",
-                if reads { " and the reach declarations" } else { "" }
+                if witnessed { " and the reach declarations" } else { "" }
             )
         })
     };
@@ -935,7 +985,25 @@ fn controlled(
         "{name}"
     );
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
-    let changes: [(Change, String, Held); 9] = [
+    let runner = super::sweep_tests::frozen_blob("quint/check.py");
+    let other = if runner.starts_with('0') { "1" } else { "0" };
+    let changes: [(Change, String, Held); 11] = [
+        (
+            |d, name| {
+                let key = format!("[\"{name}.qnt\", \"");
+                d.replacen(&key, &format!("{key}g"), 1)
+            },
+            format!(": the recorded digest of {name}.qnt is no SHA-256"),
+            Held::Always,
+        ),
+        (
+            |d, _| flipped(d, r#""blob": ""#),
+            format!(
+                "quint/check.py is blob {runner}, recorded {other}{}",
+                &runner[1..]
+            ),
+            Held::Always,
+        ),
         (
             |d, _| d.replacen(r#""lasso": false"#, r#""lasso": true"#, 1),
             "the cases differ from the recorded rows".into(),
@@ -947,10 +1015,7 @@ fn controlled(
             Held::Always,
         ),
         (
-            |d, name| {
-                let (words, changed) = changed_words(name);
-                d.replacen(words, changed, 1)
-            },
+            |d, _| d.replacen(r#""argv": ["quint", ""#, r#""argv": ["quint", "X"#, 1),
             ": the argv differs from the recorded row".into(),
             Held::Always,
         ),
@@ -1001,7 +1066,7 @@ fn controlled(
             let refused = match held {
                 Held::Always => true,
                 Held::WhileSame => same,
-                Held::WhileSameOrStatic => same || !reads,
+                Held::WhileSameOrStatic => same || !witnessed,
             };
             let got = compare(&changed, name, &top);
             if refused {
