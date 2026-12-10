@@ -384,70 +384,144 @@ fn quint_refuses_auto_reaping_sigchld_before_spawn() {
     }
 }
 
+/// The rows of the launcher's `PATH` case: a row's name, the error number its start fails with
+/// or `None` where Quint starts, and whether an overlong entry stands ahead of the last.
+#[cfg(target_os = "linux")]
+const PATH_ROWS: [(&str, Option<i32>, bool); 7] = [
+    ("plain", None, false),
+    ("ahead", None, true),
+    ("behind", None, true),
+    ("longer", None, true),
+    ("short", Some(libc::ENAMETOOLONG), false),
+    ("all", Some(libc::ENAMETOOLONG), true),
+    ("text", Some(libc::ENOEXEC), true),
+];
+
+/// Each row runs the launcher for a bare name in a subprocess whose `PATH` the row gives. Quint
+/// starts from the first entry below `PATH_MAX` bytes that holds it, with an entry of `PATH_MAX`
+/// bytes behind it, ahead of it, or one a byte longer ahead of it and one at the end. An entry
+/// of `PATH_MAX - 1` bytes is tried and the kernel's `ENAMETOOLONG` ends the search, a `PATH` of
+/// overlong entries alone fails with `ENAMETOOLONG`, and an executable text file with no `#!`
+/// line behind an overlong entry fails with `ENOEXEC` while neither its text nor the Quint of
+/// the entry behind it runs. Under each `PATH` that holds an overlong entry ahead of its last,
+/// `git::spawned` refuses the same name with the shared start's fixed words and starts nothing,
+/// and under the plain `PATH` it starts the same program.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_bare_quint_name_refuses_a_nonfinal_path_max_entry() {
+fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuses() {
     use crate::restart::{rerun, started_again};
 
     const START: &str = "KESTRIKE_QUINT_PATH_START";
     const DIR: &str = "KESTRIKE_QUINT_PATH_DIR";
-    const LONG: &str = "KESTRIKE_QUINT_PATH_LONG";
+    const ROW: &str = "KESTRIKE_QUINT_PATH_ROW";
+    const NAME: &str = "quint-path-probe";
     if started_again(START).is_some() {
         let directory =
             PathBuf::from(std::env::var_os(DIR).expect("the parent gives the directory"));
+        let named = std::env::var(ROW).expect("the parent names the PATH row");
+        let (row, error, refused) = PATH_ROWS
+            .into_iter()
+            .find(|(row, _, _)| *row == named)
+            .expect("the parent names a listed row");
         let marker = directory.join("started");
+        let stands = |path: &Path| path.try_exists().expect("the marker can be checked");
         let outcome = run(
-            OsStr::new("quint-path-probe"),
+            OsStr::new(NAME),
             &[],
             &directory,
             Stdio::null,
             Some(Duration::from_secs(120)),
         );
-        match std::env::var(LONG).as_deref() {
-            Ok("yes") => {
+        match error {
+            None => {
+                outcome.unwrap_or_else(|failure| panic!("{row}: Quint starts: {failure}"));
+                assert_eq!(
+                    fs::read(&marker).expect("the stand-in started"),
+                    b"started\n",
+                    "{row}"
+                );
+                fs::remove_file(&marker).expect("the marker is removed");
+            }
+            Some(code) => {
                 let Err(Failure::Start(error)) = outcome else {
-                    panic!("the overlong PATH entry refuses the start: {outcome:?}");
+                    panic!("{row}: the start fails: {outcome:?}");
                 };
-                assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-                assert_eq!(
-                    error.to_string(),
-                    "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last"
-                );
-                assert!(!marker.try_exists().expect("the marker can be checked"));
-            }
-            Ok("no") => {
-                outcome.expect("the first entry's Quint starts and is reaped");
-                assert_eq!(
-                    fs::read(marker).expect("the stand-in started"),
-                    b"started\n"
+                assert_eq!(error.raw_os_error(), Some(code), "{row}: {error}");
+                assert!(!stands(&marker), "{row}: Quint started");
+                assert!(
+                    !stands(&directory.join("ran")),
+                    "{row}: a shell ran the text"
                 );
             }
-            _ => panic!("the parent specifies the PATH row"),
+        }
+        if row != "plain" && !refused {
+            return;
+        }
+        let environ: crate::environ::Environ = std::env::vars_os().collect();
+        let other = crate::git::spawned(&environ, NAME, |command| {
+            command.current_dir(&directory).stdout(Stdio::null());
+            Ok(())
+        });
+        if refused {
+            let error = match other {
+                Err(error) => error,
+                Ok(mut child) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("{row}: a start under the default rule ran the program");
+                }
+            };
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{row}");
+            assert_eq!(
+                error.to_string(),
+                "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last",
+                "{row}"
+            );
+            assert!(!stands(&marker), "{row}: the refused start ran the program");
+        } else {
+            let status = other
+                .expect("the default rule starts the program of a plain PATH")
+                .wait()
+                .expect("the child is reaped");
+            assert!(status.success(), "{row}: {status}");
+            assert!(stands(&marker), "{row}");
         }
         return;
     }
     let scratch = Scratch::new("quint-path-boundary");
+    let (home, text) = (scratch.0.join("home"), scratch.0.join("text"));
+    for directory in [&home, &text] {
+        fs::create_dir(directory).expect("the entry's directory is new");
+    }
     script(
-        &scratch.0.join("quint-path-probe"),
+        &home.join(NAME),
         "#!/bin/sh\nprintf '%s\\n' started > started\n",
     );
-    let oversized = PathBuf::from("x".repeat(libc::PATH_MAX as usize));
-    for long in [true, false] {
-        let path = std::env::join_paths(
-            std::iter::once(scratch.0.as_path())
-                .chain(long.then_some(oversized.as_path()))
-                .chain([Path::new("/bin")]),
-        )
-        .expect("the search entries join as PATH");
+    script(&text.join(NAME), "printf '%s\\n' ran > ran\n");
+    let bound = libc::PATH_MAX as usize;
+    let [short, long, longer] =
+        [bound - 1, bound, bound + 1].map(|length| OsString::from("x".repeat(length)));
+    let (home, text, bin) = (home.as_os_str(), text.as_os_str(), OsStr::new("/bin"));
+    for (row, _, _) in PATH_ROWS {
+        let entries: &[&OsStr] = match row {
+            "plain" => &[home, bin],
+            "ahead" => &[home, &long, bin],
+            "behind" => &[&long, home, bin],
+            "longer" => &[&longer, home, &long],
+            "short" => &[&short, home],
+            "all" => &[&long, &longer],
+            "text" => &[&long, text, home],
+            _ => unreachable!("each row of PATH_ROWS has its entries"),
+        };
         let mut command = Command::new(std::env::current_exe().expect("the test executable"));
         command
-            .env("PATH", path)
+            .env("PATH", entries.join(OsStr::new(":")))
             .env(DIR, &scratch.0)
-            .env(LONG, if long { "yes" } else { "no" });
+            .env(ROW, row);
         rerun(
             command,
             module_path!(),
-            "a_bare_quint_name_refuses_a_nonfinal_path_max_entry",
+            "a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuses",
             START,
         );
     }

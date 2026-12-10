@@ -19,7 +19,7 @@ use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
 use crate::judge_quint::{CI_RUN, HOST_RUN};
 use crate::paths;
-use crate::process::{self, Interrupt, Interrupted};
+use crate::process::{self, Interrupt, Interrupted, Overlong};
 use crate::python;
 use crate::stream::Unbuffered;
 use crate::temp_dir::{TempDirError, make_temp_dir};
@@ -512,7 +512,9 @@ fn probe(
     };
     let started = match streams {
         Streams::Git => crate::git::spawned(setting.environ, program, set),
-        Streams::Apart | Streams::Joined => process::spawned(program, setting.environ, set),
+        Streams::Apart | Streams::Joined => {
+            process::spawned(program, setting.environ, Overlong::Refused, set)
+        }
     };
     let mut child = started
         .map_err(|error| Stop::Failed(text!(described, " did not start: ", error.to_string())))?;

@@ -289,13 +289,18 @@ impl Java<'_> {
     ) -> Result<(ExitStatus, Instant), RunFailure> {
         check_interrupt(self.interrupt)?;
         process::refuse_ignored_sigchld().map_err(RunFailure::Sigchld)?;
-        let mut child = process::spawned(OsStr::new("java"), self.environ, &mut |command| {
-            command.args(self.args).stdout(stdout()?).stderr(stdout()?);
-            if let Some(directory) = self.directory {
-                command.current_dir(directory);
-            }
-            Ok(())
-        })
+        let mut child = process::spawned(
+            OsStr::new("java"),
+            self.environ,
+            process::Overlong::Refused,
+            &mut |command| {
+                command.args(self.args).stdout(stdout()?).stderr(stdout()?);
+                if let Some(directory) = self.directory {
+                    command.current_dir(directory);
+                }
+                Ok(())
+            },
+        )
         .map_err(at(Path::new("java")))?;
         drop(stdout);
         self.supervise(&mut child, capture)

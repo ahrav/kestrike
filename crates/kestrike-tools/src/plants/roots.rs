@@ -21,7 +21,7 @@ use super::judge::{member, string};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::environ::Environ;
 use crate::json::{self, Object, Value};
-use crate::process::{self, Interrupt};
+use crate::process::{self, Interrupt, Overlong};
 use crate::text::{Text, text};
 
 const TOOL: &str = "plant-runner roots";
@@ -145,7 +145,7 @@ pub(super) fn asked(
         "CARGO_HOME",
         place.tree.clone().into_os_string(),
     );
-    let started = process::spawned(cargo, &environ, &mut |command| {
+    let started = process::spawned(cargo, &environ, Overlong::Refused, &mut |command| {
         command
             .args(["metadata", "--no-deps", "--format-version", "1"])
             .args(["--offline", "--manifest-path"])

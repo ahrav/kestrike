@@ -349,16 +349,21 @@ fn an_interrupt_reaps_java_without_publishing_results() {
         } = placed(&scratch.0, &arguments);
         env.push((ROLE.into(), scratch.0.clone().into_os_string()));
         let exe = std::env::current_exe().unwrap();
-        let mut role = process::spawned(OsStr::new("/usr/bin/env"), &env, &mut |command| {
-            command
-                .args(["--default-signal=INT", "--"])
-                .arg(&exe)
-                .args(["--exact", TEST])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            Ok(())
-        })
+        let mut role = process::spawned(
+            OsStr::new("/usr/bin/env"),
+            &env,
+            process::Overlong::Refused,
+            &mut |command| {
+                command
+                    .args(["--default-signal=INT", "--"])
+                    .arg(&exe)
+                    .args(["--exact", TEST])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                Ok(())
+            },
+        )
         .unwrap();
         let pinned = Pinned::child(&role);
         let parent = libc::pid_t::try_from(role.id()).unwrap();
@@ -576,15 +581,20 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
             (ROLE.into(), stream.into()),
             (FIXTURE.into(), pipe.into_os_string()),
         ];
-        let mut role = process::spawned(OsStr::new("/usr/bin/env"), &env, &mut |cmd| {
-            cmd.args(["--default-signal=INT", "--"])
-                .arg(&exe)
-                .args(["--exact", TEST])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            Ok(())
-        })
+        let mut role = process::spawned(
+            OsStr::new("/usr/bin/env"),
+            &env,
+            process::Overlong::Refused,
+            &mut |cmd| {
+                cmd.args(["--default-signal=INT", "--"])
+                    .arg(&exe)
+                    .args(["--exact", TEST])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                Ok(())
+            },
+        )
         .unwrap();
         let pin = Pinned::child(&role);
         let identity =
@@ -667,7 +677,7 @@ fn file_size_limits_return_the_artifact_and_stream_exit_codes() {
         } else {
             exe.as_os_str()
         };
-        let mut role = process::spawned(program, &env, &mut |cmd| {
+        let mut role = process::spawned(program, &env, process::Overlong::Refused, &mut |cmd| {
             if capped {
                 cmd.args([
                     "--fsize=64:64",
