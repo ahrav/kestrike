@@ -2909,7 +2909,8 @@ fn receipted(kind: &std::path::Path) {
     let text = seed_receipt(&read("start-form.lock"), &read("closure.txt"));
     let mut name = kind.as_os_str().to_owned();
     name.push(".seed");
-    std::fs::write(name, text).unwrap();
+    std::fs::write(&name, text).unwrap();
+    std::fs::set_permissions(&name, PermissionsExt::from_mode(0o644)).unwrap();
 }
 
 fn verifies(kind: &std::path::Path) -> bool {
@@ -8247,11 +8248,15 @@ fn a_kind_s_lock_and_listing_replaced_together_pass_no_later_build_and_no_reader
         let _ = std::fs::remove_file(&seed);
         if let Some(text) = receipt {
             std::fs::write(&seed, text).unwrap();
+            std::fs::set_permissions(&seed, PermissionsExt::from_mode(0o644)).unwrap();
         }
         let planted = ran(dir, &["set -e\n", plant].concat(), &set);
         assert_eq!(planted.0, Some(0), "{plant}: {}", planted.1);
     };
     let own = receipt(lock, listing);
+    let linked = format!(
+        "printf '%s' '{own}' > \"$KIND.aside\"\nchmod 0644 \"$KIND.aside\"\nln -s \"$KIND.aside\" \"$KIND.seed\"\n"
+    );
     let whole = |text: &str| Some(text.to_owned());
     let longer = own.replacen(head, &format!("{head}{}", "0".repeat(24)), 1);
     let rows = [
@@ -8378,7 +8383,7 @@ fn a_kind_s_lock_and_listing_replaced_together_pass_no_later_build_and_no_reader
             listing,
             None,
             Some(no_file),
-            "cp \"$KIND/start-form.lock\" \"$KIND.aside\"\nln -s \"$KIND.aside\" \"$KIND.seed\"\n",
+            linked.as_str(),
         ),
         (
             "a receipt written again for the replaced files, as a writer of the parent directory can",
