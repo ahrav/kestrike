@@ -635,8 +635,8 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
     let line = unrunnable(Check::Admit, false).expect("the row is skipped off Linux");
     assert_eq!(
         line,
-        "the admission starts the Quint judge's tool, which runs on Linux alone, so this host does not \
-         run it; run python3 scripts/verify-receipts.py admit on a Linux host before the push"
+        "the admission runs on Linux alone, so this host does not run it; run bash scripts/tool.sh \
+         verify-receipts admit on a Linux host before the push"
     );
     let line = unrunnable(Check::HostStop, false).expect("the row is skipped off Linux");
     assert!(line.contains("run on Linux alone"), "{line}");
@@ -3304,20 +3304,8 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
                 | Check::LinksSelfTest
                 | Check::TlaCheck
         );
-        for admission_builds in [false, true] {
-            let admit = admission_builds && row.check == Check::Admit;
-            assert_eq!(
-                placed(row.check, true, admission_builds),
-                cargo || admit,
-                "{:?}",
-                row.check
-            );
-            assert!(
-                !placed(row.check, false, admission_builds),
-                "{:?}",
-                row.check
-            );
-        }
+        assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
+        assert!(!placed(row.check, false), "{:?}", row.check);
     }
 }
 

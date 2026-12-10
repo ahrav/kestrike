@@ -49,10 +49,6 @@ pub const TOOLS_TARGET: &str = "target/tools";
 
 pub const LAUNCHER: [&str; 2] = ["bash", "scripts/tool.sh"];
 
-/// The variable that names the hook's running image to the row of `Check::Admit`, whose verifier starts
-/// that image with the tip's tree in place of [`LAUNCHER`], as an image row does.
-pub const IMAGE: &str = "KESTRIKE_TOOLS_IMAGE";
-
 const CONTRACT: &str = "chaos/ledger.json";
 const JUDGES: &str = "chaos/tests/test_judges.py";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
@@ -62,6 +58,11 @@ const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs
 const SUITE: &str = "crates/kestrike-tools/tests/suite_with_selection/mod.rs";
 /// The committed test inventory, whose presence at a tip runs the test selection's check there.
 const INVENTORY: &str = "scripts/test-inventory.json";
+
+/// The root of the tool `verify-receipts`, whose presence at a tip runs the receipt admission there.
+/// The file arrives with the tool and with the workflow whose credit steps start it, so a tip cut
+/// ahead of them runs no admission of this image.
+pub(super) const ADMISSION: &str = "crates/kestrike-tools/src/tools/verify_receipts.rs";
 /// The root of the TLC runner's library module, whose presence at a tip says the tip holds the module's
 /// unit cases.
 const TLA_CHECK: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
@@ -82,10 +83,10 @@ pub const ORDER: [Row; 12] = [
     },
     Row {
         check: Check::Admit,
-        argv: &["python3", "scripts/verify-receipts.py", "admit"],
-        held: None,
+        argv: &["bash", "scripts/tool.sh", "verify-receipts", "admit"],
+        held: Some(ADMISSION),
         tools_target: false,
-        image: false,
+        image: true,
     },
     Row {
         check: Check::Reconcile,
@@ -253,16 +254,15 @@ impl Check {
 /// The links registry, which the links check reads at the tip.
 pub(super) use crate::links::REGISTRY as LINKS_REGISTRY;
 
-const SELECTION_INPUTS: [&str; 11] = [
+/// The paths whose change selects the test selection and the receipt admission, beside
+/// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`CENSUS_DIRS`], [`CENSUS_READS`],
+/// [`QUINT_CHECK_PREFIX`], [`VERIFIER_PREFIXES`] and [`ADMISSION_MODULES`].
+const SELECTION_INPUTS: [&str; 7] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
-    "scripts/select-tests.py",
     "verification/obligations.json",
     "verification/control-less.json",
     ".github/workflows/agent-checks.yml",
-    "scripts/verify-receipts.py",
-    "scripts/test-verify-receipts.py",
-    "scripts/run-receipt-selftests.py",
     "verification/atomics/census.json",
     "verification/verus/inventory.json",
 ];
@@ -276,15 +276,37 @@ const CENSUS_DIRS: [&str; 2] = [
     "crates/kestrike-tools/src/control_text/",
 ];
 
-const CENSUS_READS: [&str; 3] = [
+/// The files outside [`CENSUS_DIRS`] that the census reads or starts through: the classifier's tool
+/// root, the two readers of Rust source, and the supervisor `bounded-start` with its tool root,
+/// through which the admission starts the classifier.
+const CENSUS_READS: [&str; 5] = [
     "crates/kestrike-tools/src/tools/classify_atomics.rs",
     "crates/kestrike-tools/src/production_text.rs",
     "crates/kestrike-tools/src/rust_text.rs",
+    "crates/kestrike-tools/src/bounded_start.rs",
+    "crates/kestrike-tools/src/tools/bounded_start.rs",
 ];
 
 const QUINT_CHECK_PREFIX: &str = "crates/kestrike-tools/src/quint_check/";
 
-const JUDGE_QUINT_PREFIX: &str = "crates/kestrike-tools/src/judge_quint/";
+/// The receipt verifier's sources by the start of their paths: its two library directories and its
+/// two tool roots, `tools/verify_receipts.rs` and `tools/verify_receipts_child.rs`.
+const VERIFIER_PREFIXES: [&str; 3] = [
+    "crates/kestrike-tools/src/verify_receipts/",
+    "crates/kestrike-tools/src/control_text/",
+    "crates/kestrike-tools/src/tools/verify_receipts",
+];
+
+/// The directories of the crate's modules outside [`VERIFIER_PREFIXES`] whose rules the receipt
+/// admission takes from its own image: the Kani judge's library, whose `profiles` the admission
+/// reads from a start of `judge-kani`; the TLC runner's library, whose cases and model readers
+/// give the admission each TLC control text and the intake register's model rule; and the Quint
+/// judge's library, whose `blocked_cases` gives it the blocked Quint cases.
+const ADMISSION_MODULES: [&str; 3] = [
+    "crates/kestrike-tools/src/kani/",
+    "crates/kestrike-tools/src/tla_check/",
+    "crates/kestrike-tools/src/judge_quint/",
+];
 
 /// A judge script or a checker's `expected.json`. A name part is one or more word characters or `-`, and
 /// the match may end before one final line feed.
@@ -294,8 +316,8 @@ static SELECTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// A change to either script selects the links check.
-pub(super) const LINKS_SCRIPTS: [&str; 2] = ["scripts/judge-verus.py", "scripts/judge-rc11.py"];
+/// A change to the script selects the links check.
+pub(super) const LINKS_SCRIPTS: [&str; 1] = ["scripts/judge-rc11.py"];
 
 /// The directories of the links module, its tool root and their cases, a change at or under which runs
 /// the links cases at any tip, beside [`LINKS_UNIT_CASES`], [`RESTART`] and [`LINKS_SUPPORT`].
@@ -424,8 +446,9 @@ const TLA_CHECK_OWN: [&str; 9] = [
     "crates/kestrike-tools/tests/verify_tlc/",
 ];
 
-/// The TLC tests read these declarations, modules and configurations from the working tree.
-const TLA_CHECK_READS: [&str; 16] = [
+/// The TLC tests read these declarations, modules and configurations from the working tree. The
+/// verifier's cases also start the receipt verifier, whose sources [`VERIFIER_PREFIXES`] names.
+const TLA_CHECK_READS: [&str; 15] = [
     "tla/Device.cfg",
     "tla/Device.tla",
     "tla/DeviceMC.tla",
@@ -441,7 +464,6 @@ const TLA_CHECK_READS: [&str; 16] = [
     "verification/obligations.json",
     "verification/tlc/expected.json",
     "scripts/tool.sh",
-    "scripts/verify-receipts.py",
 ];
 
 /// `tla_check_own` holds for a path at or under a directory of [`TLA_CHECK_OWN`], a change to which
@@ -454,19 +476,25 @@ pub(super) fn tla_check_own(path: &str) -> bool {
 /// tip that holds them.
 pub(super) fn tla_check_input(path: &str) -> bool {
     TLA_CHECK_READS.contains(&path)
+        || VERIFIER_PREFIXES
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
 }
 
 /// `selection_input` holds for a path whose change selects the test selection and the receipt admission.
 pub(super) fn selection_input(path: &str) -> bool {
     SELECTION_INPUTS.contains(&path)
-        || path.starts_with("crates/kestrike-tools/src/kani/")
         || path.starts_with(TLA_RUNNER)
         || at_or_under(&CENSUS_DIRS, path)
         || CENSUS_READS.contains(&path)
         || SELECTION_PATTERN.is_match(path)
+        || at_or_under(&ADMISSION_MODULES, path)
         || path.starts_with(INTAKE_PREFIX)
         || path.starts_with(SELECTOR_PREFIX)
-        || at_or_under(&[QUINT_CHECK_PREFIX, JUDGE_QUINT_PREFIX], path)
+        || at_or_under(&[QUINT_CHECK_PREFIX], path)
+        || VERIFIER_PREFIXES
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
         || path
             .strip_prefix("quint/")
             .is_some_and(|name| name.ends_with(".qnt") && !name.contains('/'))
@@ -534,6 +562,7 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
     pub select_tests: bool,
+    pub admit: bool,
     pub judges: bool,
     pub replay: bool,
     pub gameday: bool,
@@ -546,6 +575,7 @@ impl Default for Held {
     fn default() -> Self {
         Self {
             select_tests: true,
+            admit: true,
             judges: true,
             replay: false,
             gameday: true,
@@ -584,7 +614,9 @@ pub fn checks_for<S: AsRef<str>>(
         if held.select_tests {
             checks.push(Check::SelectTests);
         }
-        checks.push(Check::Admit);
+        if held.admit {
+            checks.push(Check::Admit);
+        }
     }
     let named = |members: Option<&Members>, path: &str| members.is_some_and(|set| set.holds(path));
     if (!paths.is_empty() && sources.is_none())
