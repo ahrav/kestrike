@@ -612,3 +612,97 @@ fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_
         );
     }
 }
+
+/// Another entry takes the staging name behind the writer's match, as the rename is reached, and the rename
+/// installs it. The writer looks at the record's name behind the rename and refuses with the cause
+/// `Unconfirmed::Installed`: for a file of another inode that holds the written bytes, and for a link to the
+/// written file. The directory is synced all the same, and the installed entry stands at the record's name. A
+/// write whose staging name stays its own returns the handle of the installed entry.
+#[test]
+fn an_entry_that_takes_the_staging_name_behind_the_match_is_installed_and_the_write_refuses() {
+    use super::Unconfirmed;
+    use super::record_step::{RecordStep, SCRIPT, Script};
+    use std::os::unix::fs::MetadataExt;
+    type Plant = fn(&std::path::Path, &std::path::Path);
+    let rows: [(&str, Option<Plant>); 3] = [
+        ("the writer's own file", None),
+        (
+            "another file with the written bytes",
+            Some(|staging, _| {
+                fs::remove_file(staging).unwrap();
+                fs::write(staging, b"the written record").unwrap();
+            }),
+        ),
+        (
+            "a link to the written file",
+            Some(|staging, kept| {
+                fs::rename(staging, kept).unwrap();
+                std::os::unix::fs::symlink(kept, staging).unwrap();
+            }),
+        ),
+    ];
+    for (row, plant) in rows {
+        let dir = scratch("staging-installed");
+        let (path, staging, kept) = (dir.join("record"), dir.join("record.tmp"), dir.join("kept"));
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        let own = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (seen, replace) = (std::rc::Rc::clone(&own), (staging.clone(), kept.clone()));
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Rename {
+                    seen.set(fs::symlink_metadata(&replace.0).ok().map(|own| own.ino()));
+                    if let Some(plant) = plant {
+                        plant(&replace.0, &replace.1);
+                    }
+                }
+            }),
+        }));
+        let written = Mappings::write_kept(&path, b"the written record");
+        let reached: Vec<_> = SCRIPT
+            .take()
+            .unwrap()
+            .reached
+            .into_iter()
+            .map(|step| step.0)
+            .collect();
+        let installed = fs::symlink_metadata(&path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            reached[reached.len() - 3..],
+            [
+                RecordStep::Rename,
+                RecordStep::DirectoryOpen,
+                RecordStep::DirectorySync
+            ],
+            "{row}: the directory is synced behind the rename"
+        );
+        assert_eq!(bytes, b"the written record", "{row}");
+        let Some(written_inode) = own.get() else {
+            panic!("{row}: the staging name held the writer's file as the rename was reached");
+        };
+        if plant.is_none() {
+            let handle = written.unwrap().metadata().unwrap().ino();
+            assert_eq!((installed.ino(), handle), (written_inode, written_inode));
+            continue;
+        }
+        let error = written.unwrap_err();
+        assert_eq!(
+            (Unconfirmed::of(&error), error.kind()),
+            (Some(Unconfirmed::Installed), std::io::ErrorKind::Other),
+            "{row}"
+        );
+        assert_ne!(
+            installed.ino(),
+            written_inode,
+            "{row}: the entry at the record's name is the planted one"
+        );
+        assert_eq!(
+            installed.is_symlink(),
+            row == "a link to the written file",
+            "{row}"
+        );
+    }
+}

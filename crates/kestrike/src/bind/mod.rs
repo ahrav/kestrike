@@ -305,6 +305,8 @@ pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::DEVICE_LOCKS;
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
+#[cfg(test)]
+pub(crate) use mappings::Unconfirmed;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};

@@ -88,6 +88,47 @@ pub enum MappingsError {
     Boot,
 }
 
+/// The cause a record write carries when the entry it checked is another file than the one it wrote. The write
+/// reports it as the payload of its `io::Error`, so a caller tells these refusals from every other error of the
+/// same kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unconfirmed {
+    /// Ahead of the rename the staging name linked another file. The write made no rename: the record's name and
+    /// the entry at the staging name stand as they stood. The error's kind is `InvalidData`.
+    Staging,
+    /// Behind the rename the record's name linked another file, so the rename installed an entry that took the
+    /// staging name behind the staging match. That entry stands at the record's name and the record it replaced
+    /// is gone. The error's kind is `Other`.
+    Installed,
+}
+
+impl Unconfirmed {
+    /// The cause `error` carries, if a record write built it.
+    #[cfg(test)]
+    pub(crate) fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+
+    fn error(self) -> io::Error {
+        let kind = match self {
+            Self::Staging => io::ErrorKind::InvalidData,
+            Self::Installed => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, self)
+    }
+}
+
+impl std::fmt::Display for Unconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Staging => "the staging name links another file than the one written",
+            Self::Installed => "the record's name links another file than the one written",
+        })
+    }
+}
+
+impl std::error::Error for Unconfirmed {}
+
 /// The format version of the file this reader and writer understand.
 const FORMAT: &str = "4";
 
@@ -399,30 +440,41 @@ impl Mappings {
     /// Replaces the file at `path` with `bytes` as [`write_bytes`](Self::write_bytes) does and returns the written
     /// file, open for writing. The handle names the file this call wrote even after another writer renames a file
     /// over `path`, which a later open of `path` would follow.
+    ///
+    /// # Errors
+    ///
+    /// Beside the errors of its steps, the write refuses with an error that carries [`Unconfirmed::Staging`]
+    /// where the staging name links another file ahead of the rename, and one that carries
+    /// [`Unconfirmed::Installed`] where the record's name links another file behind it. The second refusal follows
+    /// a rename and a directory sync that took effect: the entry the rename installed stands at `path` and the
+    /// earlier record is gone. An entry that takes the record's name behind that check is not seen.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
         let (directory, name) = HeldDirectory::containing(path)?;
         let file = Self::installed_in(&directory, name, bytes)?;
-        Self::synced(step(RecordStep::DirectoryOpen, move || {
+        let installed = directory.links(name, &file);
+        let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
-        }))?;
+        }));
+        Self::confirmed(installed, synced)?;
         Ok(file)
     }
 
     /// Replaces the entry `name` of `directory` with `bytes` through the steps of
-    /// [`write_bytes`](Self::write_bytes): the staging file, the rename and the sync all act in the held
-    /// directory, whatever directory its path names by then.
+    /// [`write_bytes`](Self::write_bytes), with the refusals of [`write_kept`](Self::write_kept): the staging
+    /// file, the rename and the sync all act in the held directory, whatever directory its path names by then.
     pub(crate) fn write_bytes_in(
         directory: &HeldDirectory,
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        Self::installed_in(directory, name, bytes)?;
-        Self::sync_in(directory)
+        let file = Self::installed_in(directory, name, bytes)?;
+        let installed = directory.links(name, &file);
+        Self::confirmed(installed, Self::sync_in(directory))
     }
 
-    /// The rename follows [`HeldDirectory::links`]'s match of the staging name to the file this call wrote and
-    /// synced. If the staging name refers to a different file between that match and the rename, the rename
-    /// installs that file at `name`, and the returned handle then differs from the entry at `name`.
+    /// Writes and syncs the staging file, matches the staging name to it through [`HeldDirectory::links`] and
+    /// renames it onto `name`. The match and the rename are two calls: an entry that takes the staging name
+    /// between them is installed by the rename, and the caller's look at `name` behind the rename refuses it.
     fn installed_in(directory: &HeldDirectory, name: &OsStr, bytes: &[u8]) -> io::Result<File> {
         let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
@@ -435,13 +487,20 @@ impl Mappings {
         StepWriter(&file).write_all(bytes)?;
         step(RecordStep::FileSync, || file.sync_all())?;
         if !directory.links(&staging, &file)? {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the staging name links another file than the one written",
-            ));
+            return Err(Unconfirmed::Staging.error());
         }
         step(RecordStep::Rename, || directory.rename(&staging, name))?;
         Ok(file)
+    }
+
+    /// The answer of a write whose rename ran: `installed` is the look at the record's name behind the rename,
+    /// read as the link itself, and `synced` the directory sync that followed it. A record's name that links
+    /// another file than the one written refuses ahead of the sync's own result.
+    fn confirmed(installed: io::Result<bool>, synced: io::Result<()>) -> io::Result<()> {
+        if !installed? {
+            return Err(Unconfirmed::Installed.error());
+        }
+        synced
     }
 
     /// Removes the file at `path` durably.

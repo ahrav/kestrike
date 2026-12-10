@@ -7,6 +7,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use super::binding::Files;
+use crate::bind::Unconfirmed;
 
 pub(crate) const OWNER: &str = "cell-owner";
 pub(crate) const OWNER_LIMIT: usize = 1 << 20;
@@ -20,8 +21,12 @@ pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
 
 /// `publish` replaces a regular file in full and returns an error if `dir/name` is a directory or a symbolic link.
 /// It reports success only where the entry at `dir/name` after the rename has the device and inode of the file
-/// it wrote. On a device or inode mismatch, `publish` returns an error and leaves the target entry in place.
-/// Callers use `replaced` to distinguish that mismatch from other `publish` errors.
+/// it wrote. On a device or inode mismatch, seen by the writer behind its rename or by `publish` behind the
+/// writer's return, `publish` returns an error and leaves the target entry in place. Callers use `replaced` to
+/// distinguish that mismatch from other `publish` errors.
+///
+/// A failed write leaves no staging file of this call. Where the writer refuses because the staging name links
+/// another file than the one it wrote, that file stays; `foreign_staging` names this refusal.
 pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let target = dir.join(name);
     if let Ok(meta) = fs::symlink_metadata(&target)
@@ -32,12 +37,29 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
             format!("{} is no regular file", target.display()),
         ));
     }
-    let written = Files::write_kept(&target, bytes).inspect_err(|_| {
-        let mut staged = target.clone().into_os_string();
-        staged.push(".tmp");
-        let _ = fs::remove_file(staged);
-    })?;
+    let written = match Files::write_kept(&target, bytes) {
+        Ok(written) => written,
+        Err(error) => {
+            return Err(match Unconfirmed::of(&error) {
+                Some(Unconfirmed::Installed) => io::Error::other(Replaced(target)),
+                Some(Unconfirmed::Staging) => error,
+                None => {
+                    let mut staged = target.clone().into_os_string();
+                    staged.push(".tmp");
+                    let _ = fs::remove_file(staged);
+                    error
+                }
+            });
+        }
+    };
     installed(&target, &written)
+}
+
+/// `foreign_staging` returns true for the refusal of a publish whose staging name linked another file than the
+/// one it wrote. That file stands at the staging name, and a further publish under the same name would begin by
+/// unlinking it.
+pub(crate) fn foreign_staging(error: &io::Error) -> bool {
+    Unconfirmed::of(error) == Some(Unconfirmed::Staging)
 }
 
 /// `installed` returns `Ok` where the entry at `path` has the device and inode of `written`, and an error of kind

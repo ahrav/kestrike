@@ -1061,6 +1061,9 @@ fn confirmed(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Held::Confirmed;
     };
+    // Each write under `name` begins by unlinking its staging name, so none follows a publish that left another
+    // file there.
+    let over = over.filter(|_| !state::foreign_staging(&error));
     let read = held(dir, name, (pending, line));
     let cleared = match (&read, over) {
         (Held::Other, Some(text)) => {
@@ -1096,9 +1099,10 @@ pub(crate) fn published(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Ok(());
     };
-    if publish(dir, name, spare.as_bytes()).is_err()
-        && let Err(kept) = state::remove(dir, name)
-    {
+    // The spare's publish would begin by unlinking the staging name, so it is left out behind a publish that left
+    // another file there.
+    let spared = !state::foreign_staging(&error) && publish(dir, name, spare.as_bytes()).is_ok();
+    if !spared && let Err(kept) = state::remove(dir, name) {
         told(format_args!("{name}'s cleanup: {:?}", kept.kind()));
     }
     Err(error)
