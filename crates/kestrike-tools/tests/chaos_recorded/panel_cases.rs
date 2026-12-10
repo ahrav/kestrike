@@ -24,6 +24,9 @@ use super::support::{array, document, object, text_of};
 /// The recorded file whose row `TEMPLATE` gives each case's tool, base, splice and arguments.
 const NAME: &str = "judges_limit_command_recorded.json";
 
+#[path = "stage_forms.rs"]
+mod stage_forms;
+
 const TEMPLATE: &str =
     "cluster-stale-read.ks-cluster-link-faults.0001-sound.lc_all-c.address-space-32000";
 
@@ -85,41 +88,6 @@ const CASES: [(&str, Option<Planting>); 23] = [
     ("judge-3/case-limit-258000.json", None),
     ("judge-3/case-limit-284000.json", None),
     ("judge-3/case-limit-38000.json", None),
-];
-
-const NAMED: [(&str, &str); 8] = [
-    (
-        "judge-1/case-large-list-480000-c.json",
-        "the tool exhausts where the script completes",
-    ),
-    (
-        "judge-2/case-large-list-480000.json",
-        "the tool exhausts where the script completes",
-    ),
-    (
-        "judge-3/case-large-list-480000.json",
-        "the tool exhausts where the script completes",
-    ),
-    (
-        "judge-2/case-large-list-292000.json",
-        "the tool faults at the decision where the script exhausts in its read",
-    ),
-    (
-        "judge-2/case-large-list-380000.json",
-        "the tool faults at the decision where the script exhausts in its read",
-    ),
-    (
-        "judge-1/case-limit-258000-archive.json",
-        "the script faults behind the ledger's row where the tool faults ahead of it",
-    ),
-    (
-        "judge-2/case-limit-258000.json",
-        "the script faults behind the ledger's row where the tool faults ahead of it",
-    ),
-    (
-        "judge-3/case-limit-258000.json",
-        "the script faults behind the ledger's row where the tool faults ahead of it",
-    ),
 ];
 
 fn directory() -> &'static Path {
@@ -271,13 +239,10 @@ fn each_judge_s_recorded_case_gives_the_script_s_result_through_the_built_tool()
     for (file, planting) in CASES {
         let row = row(template, file, planting);
         let found = differences(&document, &row, &since);
-        let named = NAMED.iter().find(|(named, _)| *named == file);
-        match (found.is_empty(), named) {
-            (true, _) => println!("{file}: equal"),
-            (false, Some((_, class))) => {
-                println!("divergence, {class}: {file}: {}", found.join("; "));
-            }
-            (false, None) => faults.push(format!("{file}: {}", found.join("; "))),
+        if found.is_empty() {
+            println!("{file}: equal");
+        } else {
+            faults.push(format!("{file}: {}", found.join("; ")));
         }
     }
     assert!(

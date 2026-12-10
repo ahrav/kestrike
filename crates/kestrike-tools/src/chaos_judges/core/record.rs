@@ -56,7 +56,7 @@ fn walked(value: &Value, depth: usize) -> Option<&'static str> {
 /// `INVALID` for every other value, including integer 2 (refused input) and any value that is no JSON
 /// integer.
 pub fn recorded_exit(evidence: &Evidence) -> Result<u8, Verdict> {
-    let code = held(evidence.run(), "sweep_exit");
+    let code = evidence.field("sweep_exit")?;
     let exit = whole(code).map(Integer::to_string);
     match exit.as_deref() {
         Some("0") => Ok(0),
@@ -81,7 +81,7 @@ pub fn recorded_exit(evidence: &Evidence) -> Result<u8, Verdict> {
 
 impl Evidence {
     pub fn profiles(&self) -> Vec<String> {
-        let listed = match held(&self.run, "profiles") {
+        let listed = match self.header("profiles") {
             Value::Array(listed) => listed.as_slice(),
             _ => &[],
         };
@@ -90,13 +90,11 @@ impl Evidence {
     }
 
     pub fn live(&self) -> bool {
-        is_text(held(&self.run, "mode"), "live")
+        is_text(self.header("mode"), "live")
     }
 
     pub fn defect(&self) -> Text {
-        string(held(&self.run, "defect"))
-            .cloned()
-            .unwrap_or_default()
+        string(self.header("defect")).cloned().unwrap_or_default()
     }
 
     /// `check` holds the run record to its form, to a run that ended by itself, to the scenario row as
@@ -113,11 +111,10 @@ impl Evidence {
         if let Some(problem) = &self.problem {
             return Err(problem.clone());
         }
-        let run = &self.run;
-        let get = |key: &str| held(run, key);
+        let get = |key: &str| self.field(key);
         let named_run = |value: &Value| string(value).is_some_and(|text| text == self.name());
-        if !named_run(get("run_id")) {
-            let (id, name) = (shown(get("run_id")), quoted(self.name()));
+        if !named_run(self.header("run_id")) {
+            let (id, name) = (shown(self.header("run_id")), quoted(self.name()));
             return Err(invalid(text!(
                 "run.json names run ",
                 id,
@@ -125,8 +122,8 @@ impl Evidence {
                 name
             )));
         }
-        let filled = |key: &str| string(get(key)).is_some_and(|text| !text.is_empty());
-        let (mode, defect) = (get("mode"), string(get("defect")));
+        let filled = |v: &Value| string(v).is_some_and(|text| !text.is_empty());
+        let (mode, defect) = (self.header("mode"), string(self.header("defect")));
         let listed = |value: &Value| match value {
             Value::Array(items) => {
                 let name = |item| string(item).and_then(Text::to_str).is_some_and(is_name);
@@ -135,13 +132,13 @@ impl Evidence {
             _ => false,
         };
         let fields = [
-            ("schema 1", equals(get("schema"), 1)),
-            ("scenario", filled("scenario")),
+            ("schema 1", equals(get("schema")?, 1)),
+            ("scenario", filled(self.header("scenario"))),
             (
                 "system_build",
-                string(get("system_build")).is_some_and(is_digest),
+                string(self.header("system_build")).is_some_and(is_digest),
             ),
-            ("campaign, which is the run id", named_run(get("campaign"))),
+            ("campaign, which is the run id", named_run(get("campaign")?)),
             (
                 "mode, live or control",
                 is_text(mode, "live") || is_text(mode, "control"),
@@ -152,11 +149,11 @@ impl Evidence {
             ),
             (
                 "harness",
-                object(get("harness")).is_some_and(|map| !map.is_empty()),
+                object(self.header("harness")).is_some_and(|map| !map.is_empty()),
             ),
-            ("started", stamp(get("started"))),
-            ("counts", object(get("counts")).is_some()),
-            ("profiles", listed(get("profiles"))),
+            ("started", stamp(self.header("started"))),
+            ("counts", object(get("counts")?).is_some()),
+            ("profiles", listed(self.header("profiles"))),
         ];
         if let Some((missing, _)) = fields.iter().find(|(_, present)| !present) {
             return Err(invalid(text!("run.json lacks its ", *missing)));
@@ -174,12 +171,12 @@ impl Evidence {
             );
             return Err(invalid(detail));
         }
-        if *get("complete") != Value::Bool(true) {
+        if *get("complete")? != Value::Bool(true) {
             let detail = "run.json does not mark the run complete: campaign sweep did not return by \
                           itself or the evidence was not written";
             return Err(Verdict::new(INCOMPLETE, detail));
         }
-        let (fired, signal) = (get("deadline_fired"), get("signal"));
+        let (fired, signal) = (get("deadline_fired")?, get("signal")?);
         if *fired != Value::Bool(false) || *signal != Value::Null {
             let (fired, signal) = (shown(fired), shown(signal));
             let detail = text!(
@@ -191,7 +188,7 @@ impl Evidence {
             return Err(Verdict::new(INCOMPLETE, detail));
         }
         recorded_exit(self)?;
-        if !is_text(get("scenario_row"), &row_digest(scenario)) {
+        if !is_text(get("scenario_row")?, &row_digest(scenario)) {
             let detail = "the scenario row differs from the row the run started with";
             return Err(Verdict::new(INVALID, detail));
         }
@@ -203,20 +200,22 @@ impl Evidence {
         ];
         let failed = "run.json marks the run complete and ";
         for (name, key) in commands {
-            if !equals(get(key), 0) {
-                let exit = shown(get(key));
+            let code = get(key)?;
+            if !equals(code, 0) {
+                let exit = shown(code);
                 return Err(invalid(text!(failed, "campaign ", name, " exited ", exit)));
             }
         }
-        if !is_text(get("confirm_dispatch"), "queue_empty") {
-            let dispatch = shown(get("confirm_dispatch"));
+        let dispatch = get("confirm_dispatch")?;
+        if !is_text(dispatch, "queue_empty") {
+            let dispatch = shown(dispatch);
             return Err(invalid(text!(
                 failed,
                 "campaign confirm reported dispatch ",
                 dispatch
             )));
         }
-        let binary = get("campaign_binary");
+        let binary = get("campaign_binary")?;
         let first = string(member(binary, "sha256")).filter(|text| is_digest(text));
         let after = |key| string(member(binary, key));
         if first.is_none()
@@ -240,8 +239,8 @@ impl Evidence {
         if let Some(status) = &self.status {
             return Ok(status.clone());
         }
-        let exit = shown(held(&self.run, "status_exit"));
-        let refusal = cut(&named(held(&self.run, "status_refusal")), 200);
+        let exit = shown(self.field("status_exit")?);
+        let refusal = cut(&named(self.field("status_refusal")?), 200);
         let rule = "the run has no sweep-status.json; campaign sweep-status exited ";
         let reason = text!(rule, exit, ": ", refusal);
         let read = self.json("sweep-status.json", INVALID, &reason)?;
@@ -259,7 +258,7 @@ impl Evidence {
             }
         }
         let (campaign, counts) = (held(&status, "campaign"), held(&status, "counts"));
-        let (swept, set) = (held(&self.run, "campaign"), held(&self.run, "counts"));
+        let (swept, set) = (self.field("campaign")?, self.field("counts")?);
         if campaign != swept || !same(counts, set) {
             let detail = text!(
                 "the status names campaign ",
@@ -312,8 +311,8 @@ impl Evidence {
     /// holds a row without a string id, in neither form, or with the form and id of an earlier row.
     pub fn findings(&mut self) -> Result<Vec<Value>, Verdict> {
         let exits = (
-            shown(held(&self.run, "confirm_exit")),
-            shown(held(&self.run, "findings_exit")),
+            shown(self.field("confirm_exit")?),
+            shown(self.field("findings_exit")?),
         );
         let reason = text!(
             "the run has no findings.json; campaign confirm exited ",

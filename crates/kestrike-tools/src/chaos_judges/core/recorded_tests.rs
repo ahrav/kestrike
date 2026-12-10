@@ -815,7 +815,7 @@ fn the_run_ranges_and_the_history_agree_with_the_status() {
     assert_eq!(refused_record(renamed), names);
     let (_run, row, mut evidence) = opened(&Planted::default());
     assert!(evidence.check(&row).is_ok());
-    let mut view = evidence.run().clone();
+    let mut view = evidence.full_run().unwrap().into_owned();
     view.insert("runs", value(r#"{"alpha": {"first": 0, "next": 7}}"#));
     let installed = evidence.judged_as(view, None, |evidence| recorded(&row, evidence));
     let installed = installed.expect_err("the installed record's range");

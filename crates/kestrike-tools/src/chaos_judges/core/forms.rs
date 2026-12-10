@@ -313,10 +313,7 @@ pub fn parse(data: &[u8]) -> Result<Value, ParseError> {
 /// pass and the nesting check run inside [`fallible`], and `decode::fault` reports a failed
 /// reservation as `Fault::Memory`.
 pub fn parse_within(data: &[u8], levels: usize) -> Result<Value, ParseError> {
-    let Ok(text) = std::str::from_utf8(data) else {
-        let words = unicode_decode_text(data).unwrap_or_default();
-        return Err(ParseError::Raised("UnicodeDecodeError", words));
-    };
+    let text = utf8(data)?;
     let read = fallible(|| json::try_parse_unique(text)).map_err(ParseError::Memory)?;
     // The scanner's own recursion follows `levels`, so the budget stays within the reader's depth.
     let levels = levels.min(json::MAX_DEPTH);
@@ -327,17 +324,7 @@ pub fn parse_within(data: &[u8], levels: usize) -> Result<Value, ParseError> {
         return read.map_err(|_| ParseError::Deep);
     }
     match decode::fault(text, levels) {
-        Some(Fault::Memory) => Err(ParseError::Raised(MEMORY, String::new())),
-        Some(Fault::Deep) => Err(ParseError::Deep),
-        Some(Fault::Repeated(name)) => Err(ParseError::Repeated(name)),
-        Some(fault @ Fault::Decode(..)) => Err(ParseError::Raised(
-            "JSONDecodeError",
-            decode::words(text, &fault),
-        )),
-        Some(fault @ Fault::Digits(_)) => Err(ParseError::Raised(
-            "ValueError",
-            decode::words(text, &fault),
-        )),
+        Some(fault) => Err(scanned(text, fault)),
         None => read.map_err(|error| match error {
             UniqueError::Syntax(error) if error.reason() == json::DEPTH_REASON => ParseError::Deep,
             UniqueError::Syntax(error) if error.reason() == json::DIGITS_REASON => {
@@ -346,6 +333,25 @@ pub fn parse_within(data: &[u8], levels: usize) -> Result<Value, ParseError> {
             UniqueError::Syntax(error) => ParseError::Syntax(error),
             UniqueError::Repeated(name, _) => ParseError::Repeated(name),
         }),
+    }
+}
+
+pub(super) fn utf8(data: &[u8]) -> Result<&str, ParseError> {
+    std::str::from_utf8(data).map_err(|_| {
+        ParseError::Raised(
+            "UnicodeDecodeError",
+            unicode_decode_text(data).unwrap_or_default(),
+        )
+    })
+}
+
+pub(super) fn scanned(text: &str, fault: Fault) -> ParseError {
+    match fault {
+        Fault::Memory => ParseError::Raised(MEMORY, String::new()),
+        Fault::Deep => ParseError::Deep,
+        Fault::Repeated(name) => ParseError::Repeated(name),
+        Fault::Decode(..) => ParseError::Raised("JSONDecodeError", decode::words(text, &fault)),
+        Fault::Digits(_) => ParseError::Raised("ValueError", decode::words(text, &fault)),
     }
 }
 

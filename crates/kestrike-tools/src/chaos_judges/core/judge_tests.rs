@@ -1456,6 +1456,123 @@ fn the_usage_wraps_at_the_columns_the_script_s_reader_takes() {
     }
 }
 
+#[test]
+fn a_second_fallible_refusal_finishes_the_digest_pass_and_files_the_fault() {
+    use crate::tools::chaos_validate_contract::{Refusing, fallible};
+    use std::alloc::{GlobalAlloc, Layout};
+    use std::cell::Cell;
+
+    // The allocator's reserve belongs to the process. Run this allocation on its own.
+    let thread = std::thread::current();
+    let name = thread.name().expect("the name of the case");
+    if !std::env::args().any(|arg| arg == "--exact") || !std::env::args().any(|arg| arg == name) {
+        let child = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", name])
+            .output()
+            .expect("the isolated case starts");
+        assert!(child.status.success(), "{child:?}");
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+        return;
+    }
+
+    struct Counted(Cell<usize>);
+    // SAFETY: each operation forwards its arguments to the registered allocator. The count
+    // saturates and allocates nothing.
+    unsafe impl GlobalAlloc for Counted {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            self.0.set(self.0.get().saturating_add(1));
+            unsafe { std::alloc::alloc(layout) }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { std::alloc::dealloc(ptr, layout) }
+        }
+    }
+    impl Family for Refusing<Counted> {
+        fn section(&self) -> Section {
+            Section::Invariants
+        }
+        fn decide(
+            &mut self,
+            _: &Object,
+            _: &Object,
+            _: &mut Evidence,
+        ) -> Result<(Code, Text), Verdict> {
+            // SAFETY: the layout is nonempty. The registered test allocator returns null for
+            // each nonempty request under a limit of zero bytes.
+            let block = crate::heap::limited(0, || {
+                fallible(|| unsafe { self.alloc(Layout::new::<u64>()) })
+            });
+            assert!(block.is_null());
+            Err(super::fault("MemoryError: "))
+        }
+    }
+    let arming = |stage: super::Stage<'_>| {
+        if let super::Stage::Fault {
+            descriptor,
+            line,
+            exit,
+            ..
+        } = stage
+        {
+            crate::tools::chaos_validate_contract::arm_on(
+                descriptor,
+                Box::leak(line.into_boxed_str()),
+                exit,
+            );
+        }
+    };
+    let mut family = Refusing(Counted(Cell::new(0)));
+    let tree = Tree::sound();
+    tree.run.write("unread.bin", b"evidence");
+    let receipt = tree.receipt("fault.json");
+    let args = [
+        "i-one".into(),
+        "--evidence".into(),
+        tree.run.directory().into(),
+        "--receipt".into(),
+        receipt.clone().into(),
+    ];
+    let calls = Cell::new(0);
+    let hashed = || {
+        calls.set(calls.get() + 1);
+        Ok(crate::judges::digest("chaos_judges")
+            .expect("the build digest")
+            .to_owned())
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = super::judged(
+        &tree.start(),
+        &args,
+        &mut family,
+        &mut out,
+        &mut err,
+        &hashed,
+        78,
+        Some(&arming),
+    );
+    crate::tools::chaos_validate_contract::disarm();
+    assert_eq!((family.0.0.get(), calls.get(), exit), (2, 2, 2));
+    assert_eq!(out, b"i-one: invalid: judge fault: MemoryError: \n");
+    assert!(err.is_empty());
+    let record = object(&fs::read_to_string(receipt).expect("the fault receipt"));
+    let Some(Value::Object(key)) = record.get("key") else {
+        panic!("receipt key")
+    };
+    assert_eq!(key.get("outcome"), Some(&Value::String("invalid".into())));
+    assert_eq!(
+        key.get("detail"),
+        Some(&Value::String("judge fault: MemoryError: ".into()))
+    );
+    let Some(Value::Object(digests)) = key.get("evidence") else {
+        panic!("evidence map")
+    };
+    let digest = crate::python::hexdigest(b"evidence");
+    assert_eq!(
+        digests.get("unread.bin"),
+        Some(&Value::String(Text::from(digest.as_str())))
+    );
+}
+
 /// Under Python 3.9.25 with an address space limit below the 2^28 + 1 bytes that `read_regular`
 /// asks for, `chaos/judges/core/validity.py` printed `judge fault: MemoryError: ` behind the row,
 /// wrote the receipt and exited 2. With a limit that refused the read of an evidence file for the

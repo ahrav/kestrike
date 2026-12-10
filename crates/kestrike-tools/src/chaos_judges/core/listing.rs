@@ -55,7 +55,7 @@ pub struct Kinds {
 /// `listing_line` returns `INVALID` unless the run record's listing holds for `profile` an object with a
 /// string `class`, a boolean `cluster` and a `fails` that is absent, `null` or a string.
 pub fn listing_line<'a>(evidence: &'a Evidence, profile: &str) -> Result<Line<'a>, Verdict> {
-    let line = member(held(evidence.run(), "listing"), profile);
+    let line = member(evidence.field("listing")?, profile);
     let fails = match object(line).and_then(|line| line.get("fails")) {
         None => Some(Fails::Absent),
         Some(Value::Null) => Some(Fails::Null),

@@ -338,7 +338,7 @@ fn measured(
 /// `scope` gives the scope of the measured `lines`, one for each control of the sweep list in its
 /// order, and the scope's sentence. The run counts are those of the lines, each at most [`MOST_RUNS`].
 fn scope(evidence: &Evidence, lines: &[&Line], confidence: f64) -> Result<(Object, Text), Verdict> {
-    let run = evidence.run();
+    let field = |name: &str| evidence.field(name);
     let mut runs = Object::new();
     let mut each = Vec::new();
     for line in lines {
@@ -346,7 +346,7 @@ fn scope(evidence: &Evidence, lines: &[&Line], confidence: f64) -> Result<(Objec
         each.push(line.runs.to_string());
     }
     let mut counts: Vec<&(Text, Value)> =
-        object(held(run, "counts")).map_or_else(Vec::new, |set| set.iter().collect());
+        object(field("counts")?).map_or_else(Vec::new, |set| set.iter().collect());
     counts.sort_by(|left, right| left.0.cmp(&right.0));
     let pairs: Vec<Text> = counts
         .iter()
@@ -363,10 +363,7 @@ fn scope(evidence: &Evidence, lines: &[&Line], confidence: f64) -> Result<(Objec
         true => last,
         false => format!("{} and {last}", each.join(", ")),
     };
-    let (build, campaign) = (
-        named(held(run, "system_build")),
-        named(held(run, "campaign")),
-    );
+    let (build, campaign) = (named(field("system_build")?), named(field("campaign")?));
     let (each, percent) = (Text::from(each), Text::from(percent(confidence)));
     let values = [
         ("build", &build),
@@ -377,10 +374,10 @@ fn scope(evidence: &Evidence, lines: &[&Line], confidence: f64) -> Result<(Objec
     ];
     let sentence = filled(SCOPE, &values);
     let mut scope = Object::new();
-    scope.insert("build", held(run, "system_build").clone());
-    scope.insert("campaign", held(run, "campaign").clone());
-    scope.insert("counts", held(run, "counts").clone());
-    scope.insert("profiles", held(run, "profiles").clone());
+    scope.insert("build", field("system_build")?.clone());
+    scope.insert("campaign", field("campaign")?.clone());
+    scope.insert("counts", field("counts")?.clone());
+    scope.insert("profiles", field("profiles")?.clone());
     scope.insert("runs", Value::Object(runs));
     scope.insert("sentence", Value::String(sentence.clone()));
     Ok((scope, sentence))

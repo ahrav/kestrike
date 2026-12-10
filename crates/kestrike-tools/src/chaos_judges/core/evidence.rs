@@ -30,6 +30,10 @@ use super::{
     Code, EVIDENCE_BYTES, INCOMPLETE, INVALID, ParseError, ReadError, Verdict, parse_within,
 };
 
+#[path = "run_record.rs"]
+mod run_record;
+use run_record::Record;
+
 const NO_RECORD: &str = "the run wrote no run.json, so it stopped before campaign started";
 
 /// `RECORD_LEVELS` limits array and object nesting in `run.json`, which the interpreter reads two
@@ -97,7 +101,7 @@ pub(super) enum Unread {
 pub struct Evidence {
     directory: File,
     name: Text,
-    pub(super) run: Rc<Object>,
+    run: Record,
     pub(super) problem: Option<Verdict>,
     regular: Vec<Text>,
     links: Vec<Text>,
@@ -196,7 +200,7 @@ impl Evidence {
     /// receipt's directory is open too.
     pub(super) fn open_under(directory: &Path, file_descriptor: usize) -> Result<Self, Verdict> {
         let mut evidence = Self::listed_as(directory, file_descriptor)?;
-        evidence.run = evidence.json("run.json", INCOMPLETE, &Text::from(NO_RECORD))?;
+        evidence.run = evidence.load_record()?;
         Ok(evidence)
     }
 
@@ -254,7 +258,7 @@ impl Evidence {
         Ok(Self {
             directory,
             name,
-            run: Rc::default(),
+            run: Record::View(Object::new()),
             problem,
             regular: names(Kind::Regular),
             links: names(Kind::Link),
@@ -281,8 +285,25 @@ impl Evidence {
         &self.name
     }
 
-    pub fn run(&self) -> &Object {
-        &self.run
+    /// `full_run` decodes the complete record in document order or borrows the current override.
+    /// A reservation refused during decoding gives an invalid judge-fault verdict.
+    pub fn full_run(&self) -> Result<std::borrow::Cow<'_, Object>, Verdict> {
+        self.run.whole()
+    }
+
+    /// `run_member` decodes and caches the named field on first use. An absent field gives
+    /// `Ok(None)`; a refused reservation gives a judge fault. The file's fields read from the
+    /// bytes already hashed. During `judged_as`, the supplied object provides every field.
+    pub fn run_member(&self, key: &Text) -> Result<Option<&Value>, Verdict> {
+        self.run.get(key)
+    }
+
+    pub(in crate::chaos_judges) fn field(&self, key: &str) -> Result<&Value, Verdict> {
+        self.run.field(key)
+    }
+
+    pub(super) fn header(&self, key: &str) -> &Value {
+        self.run.header(key)
     }
 
     /// `problem` is the kept verdict of a listed entry that is no regular file.
@@ -336,15 +357,8 @@ impl Evidence {
         if let Some(kept) = self.objects.get(name) {
             return Ok(Rc::clone(kept));
         }
-        let data = match self.read(&Text::from(name)) {
-            Ok(data) => data,
-            Err(Unread::Refused(error)) if !absent(&error) => {
-                return Err(refused(name, &error, self.descriptor()));
-            }
-            Err(_) => return Err(Verdict::new(missing, reason.clone())),
-        };
+        let data = self.document_bytes(name, missing, reason)?;
         let levels = match name {
-            "run.json" => RECORD_LEVELS,
             "sweep-status.json" => 994usize.saturating_sub(self.frames.status),
             "findings.json" => 993usize.saturating_sub(self.frames.recorded),
             _ => DOCUMENT_LEVELS,
@@ -356,6 +370,25 @@ impl Evidence {
         let kept = Rc::new(value);
         self.objects.insert(name.to_owned(), Rc::clone(&kept));
         Ok(kept)
+    }
+
+    fn document_bytes(
+        &mut self,
+        name: &str,
+        missing: Code,
+        reason: &Text,
+    ) -> Result<Vec<u8>, Verdict> {
+        match self.read(&Text::from(name)) {
+            Ok(data) => Ok(data),
+            Err(Unread::Refused(error)) if !absent(&error) => {
+                Err(refused(name, &error, self.descriptor()))
+            }
+            Err(_) => Err(Verdict::new(missing, reason.clone())),
+        }
+    }
+
+    fn load_record(&mut self) -> Result<Record, Verdict> {
+        Record::read(self.document_bytes("run.json", INCOMPLETE, &Text::from(NO_RECORD))?)
     }
 
     /// `lines` reads a file of one JSON value a line. A frame that holds only spaces, tabs, carriage
@@ -464,7 +497,7 @@ impl Evidence {
         status: Option<Object>,
         body: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        struct Outer<'a>(&'a mut Evidence, Rc<Object>, Option<Option<Object>>);
+        struct Outer<'a>(&'a mut Evidence, Record, Option<Option<Object>>);
         impl Drop for Outer<'_> {
             fn drop(&mut self) {
                 std::mem::swap(&mut self.0.run, &mut self.1);
@@ -473,7 +506,7 @@ impl Evidence {
                 }
             }
         }
-        let run = std::mem::replace(&mut self.run, Rc::new(run));
+        let run = std::mem::replace(&mut self.run, Record::View(run));
         let status = status.map(|given| self.status.replace(given));
         let outer = Outer(self, run, status);
         body(&mut *outer.0)

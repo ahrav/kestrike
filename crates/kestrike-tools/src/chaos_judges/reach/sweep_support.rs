@@ -123,10 +123,10 @@ pub(crate) fn judged_on(
     [record, status, suspects]: [&str; 3],
 ) -> (Code, String) {
     let (_run, mut evidence) = sweep_of(scenario, record, status, suspects);
-    let read = evidence.run().clone();
+    let read = evidence.full_run().unwrap().into_owned();
     evidence.read_as(family.frames());
     let decided = family.decide(row, scenario, &mut evidence);
-    assert_eq!(*evidence.run(), read);
+    assert_eq!(*evidence.full_run().unwrap(), read);
     match decided {
         Ok((code, detail)) => (code, detail.to_string()),
         Err(verdict) => told(&verdict),

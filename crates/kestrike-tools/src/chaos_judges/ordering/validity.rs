@@ -31,7 +31,7 @@ impl Family for Validity {
         scenario: &Object,
         evidence: &mut Evidence,
     ) -> Result<(Code, Text), Verdict> {
-        let mut live = evidence.run().clone();
+        let mut live = evidence.full_run()?.into_owned();
         live.insert("mode", Value::String(Text::from("live")));
         live.insert("defect", Value::String(Text::new()));
         let status = evidence.judged_as(live, None, |evidence| trusted(scenario, evidence))?;
@@ -96,7 +96,7 @@ impl Family for Validity {
         records::alarmed(&status)?;
         let mut detail = Text::from(format!("valid: {}", parts.join("; ")));
         if !evidence.live() {
-            let build = named(held(evidence.run(), "system_build"));
+            let build = named(evidence.field("system_build")?);
             detail = text!(detail, "; control ", evidence.defect(), " on build ", build);
         }
         Ok((HELD, detail))

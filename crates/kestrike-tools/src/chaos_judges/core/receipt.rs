@@ -96,8 +96,7 @@ pub struct Judged<'a> {
 /// that directory for every build.
 pub fn receipt_for(start: &Start<'_>, judged: &Judged<'_>, at: &str) -> Object {
     let digest = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
-    let empty = Object::new();
-    let run = judged.evidence.map_or(&empty, Evidence::run);
+    let field = |key: &str| judged.evidence.map_or(&Value::Null, |e| e.header(key));
     let string_of = |text: &str| Value::String(Text::from(text));
     let mut rows = Object::new();
     if let Some(row) = judged.row.filter(|row| !row.is_empty()) {
@@ -114,22 +113,22 @@ pub fn receipt_for(start: &Start<'_>, judged: &Judged<'_>, at: &str) -> Object {
     let mut key = Object::new();
     key.insert("row", row_id.clone());
     for member in ["scenario", "mode", "defect"] {
-        key.insert(member, held(run, member).clone());
+        key.insert(member, field(member).clone());
     }
     key.insert("command", Value::Array(vec![string_of(start.tool), row_id]));
     let read = judged
         .evidence
         .map_or_else(Object::new, Evidence::read_digests);
     key.insert("evidence", Value::Object(read));
-    key.insert("system_build", held(run, "system_build").clone());
-    key.insert("harness", held(run, "harness").clone());
+    key.insert("system_build", field("system_build").clone());
+    key.insert("harness", field("harness").clone());
     key.insert("judge", Value::Object(judge));
     key.insert("rows", Value::Object(rows));
     key.insert("outcome", string_of(judged.code.word()));
     key.insert("detail", Value::String(judged.detail.clone()));
     let mut times = Object::new();
-    times.insert("run_id", held(run, "run_id").clone());
-    times.insert("started", held(run, "started").clone());
+    times.insert("run_id", field("run_id").clone());
+    times.insert("started", field("started").clone());
     times.insert("judged", string_of(at));
     let version = env!("CARGO_PKG_VERSION");
     times.insert(
