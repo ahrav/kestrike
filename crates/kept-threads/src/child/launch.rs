@@ -613,10 +613,32 @@ fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<Written> {
     Ok(Written {
         signal: state.si_signo,
         code: state.si_code,
-        // SAFETY: `si_status` reads a member of the record's union, whose
-        // bytes must be initialized before the read.
-        status: unsafe { state.si_status() },
+        // SAFETY: the zeroed `state` and the kernel's writes initialize
+        // every byte of the status word.
+        status: unsafe { status(&state) },
     })
+}
+
+/// `STATUS` locates the `c_int` word where the kernel writes a `SIGCHLD`
+/// record's status: byte 24 on 64-bit targets and byte 20 on 32-bit
+/// targets, x32 included.
+const STATUS: usize = if cfg!(target_pointer_width = "64") {
+    6
+} else {
+    5
+};
+
+const _: () = assert!(size_of::<libc::siginfo_t>() >= (STATUS + 1) * size_of::<libc::c_int>());
+
+/// # Safety
+///
+/// The `c_int` at index [`STATUS`] of `state` holds initialized bytes.
+pub(super) const unsafe fn status(state: &libc::siginfo_t) -> libc::c_int {
+    // SAFETY: `siginfo_t` spans at least `STATUS + 1` `c_int` words, as
+    // the assertion above checks, and holds `c_int` fields, so it is
+    // aligned for one. The caller guarantees that the bytes of the
+    // `STATUS` word of `state` are initialized.
+    unsafe { (&raw const *state).cast::<libc::c_int>().add(STATUS).read() }
 }
 
 #[derive(Clone, Copy)]

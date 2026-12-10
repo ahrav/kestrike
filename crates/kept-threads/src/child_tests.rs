@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
-use super::launch::{UNWRITTEN, Word, Written, piped, raw, send, waits};
+use super::launch::{UNWRITTEN, Word, Written, piped, raw, send, status, waits};
 use super::{
     CUT, DRAINS, ExactChild, GRACE, KEPT_BYTES, Launch, Launched, Outcome, UNREAPED, credited,
     entered, enters, is_child, reap_unreaped, report, run, signals_sent,
@@ -559,7 +559,7 @@ fn installed(filter: &mut [libc::sock_filter], flags: libc::c_ulong) -> libc::c_
         filter: filter.as_mut_ptr(),
     };
     let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
-    let mode: libc::c_long = libc::SECCOMP_SET_MODE_FILTER.into();
+    let mode = libc::c_long::try_from(libc::SECCOMP_SET_MODE_FILTER).unwrap();
     let flags = libc::c_long::try_from(flags).unwrap();
     // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
     let unprivileged =
@@ -1633,7 +1633,12 @@ fn a_kept_child_stopped_under_the_callers_trace_stays_in_the_list() {
             // as an empty option mask. `PTRACE_INTERRUPT` ignores both
             // words. `PTRACE_DETACH` ignores the address and takes zero to
             // suppress signal injection.
-            let done = unsafe { raw(libc::SYS_ptrace, [Word::from(request), traced, 0, 0, 0, 0]) };
+            let done = unsafe {
+                raw(
+                    libc::SYS_ptrace,
+                    [Word::try_from(request).unwrap(), traced, 0, 0, 0, 0],
+                )
+            };
             (done, io::Error::last_os_error())
         };
         let later_start = || {
@@ -1754,6 +1759,50 @@ fn only_an_exit_record_takes_a_kept_child_out_of_the_list() {
             !ended(libc::SIGCHLD, code),
             "a `SIGCHLD` record with the code {code} takes a kept child out"
         );
+    }
+}
+
+/// The kernel writes a `SIGCHLD` record's status at byte offset `0x18` of
+/// `siginfo_t` on 64-bit ABIs and at `0x14` on 32-bit ABIs, x32 included.
+const KERNELS_STATUS: usize = if cfg!(target_pointer_width = "64") {
+    0x18
+} else {
+    0x14
+};
+
+const _: () = {
+    // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
+    // bytes are a value of it.
+    let mut state: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let word = (&raw mut state).cast::<u8>();
+    // SAFETY: each Linux ABI's `siginfo_t` spans 128 bytes or more, and
+    // `KERNELS_STATUS` is a multiple of `c_int`'s alignment.
+    unsafe { word.add(KERNELS_STATUS).cast::<libc::c_int>().write(7) };
+    // SAFETY: zeroing `state` initializes every byte of the status word
+    // that `status` reads.
+    let read = unsafe { status(&state) };
+    assert!(
+        read == 7,
+        "the status is read from another word than the kernel writes"
+    );
+};
+
+#[test]
+fn a_wait_and_a_poll_give_a_childs_exit_code_and_signal() {
+    for (script, code, signal) in [
+        ("exit 7", Some(7), None),
+        ("kill -KILL $$", None, Some(libc::SIGKILL)),
+    ] {
+        let mut launch = Launch::of("sh");
+        launch.args(["-c", script]);
+        let mut waited = launch.spawn().expect("premise: `sh` starts");
+        let status = waited.wait().expect("premise: the case waits for `sh`");
+        assert_eq!((status.code(), status.signal()), (code, signal), "{script}");
+        let mut polled = launch.spawn().expect("premise: `sh` starts");
+        exits(polled.id());
+        let status = polled.try_wait().expect("premise: the case polls `sh`");
+        let status = status.expect("an ended child polls as ended");
+        assert_eq!((status.code(), status.signal()), (code, signal), "{script}");
     }
 }
 
