@@ -186,7 +186,8 @@ pub(crate) fn settle(decode: &mut SlotDecode, job: Option<Work>) {
     }
 }
 
-/// A decode of capture 5 over four destinations whose units each land as a one-unit window, recording the units fed.
+/// [`Fed::land`] lands a single-unit window; [`Fed::land_window`] groups the supplied units into one window.
+/// [`Fed::finish`] lands each remaining unit as a separate unread window.
 pub(crate) struct Fed {
     pub(crate) decode: SlotDecode,
     fed: Vec<bool>,
@@ -2883,6 +2884,9 @@ fn a_unit_with_a_malformed_row_ahead_of_a_full_unit_in_one_window_adds_no_row() 
     assert_eq!(load, super::GuardedLoad::Warm(outside(&entries, 1)));
 }
 
+/// Resealing unit 2 after setting the reserved byte preserves valid sector stamps, record identity, and CRC, isolating the content check.
+/// Each unit 2 row shares a slot with a unit 1 row, so routing even one would trigger `LoadRefusal::Slot`.
+/// The warm load therefore confirms that only unit 1 contributed rows.
 #[test]
 fn a_sealed_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
     use super::super::record::{ExtentPosition, RecordIdentity, encode_header};

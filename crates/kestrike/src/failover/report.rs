@@ -398,6 +398,7 @@ labels! {
         Regression,
         /// The log failed to record a raised watermark.
         Log,
+        /// The store client withdrew with `Alarm::Checkpoint` because `Watermark::check_checkpoint` or `Watermark::check_presence` returned `Regression::Checkpoint`.
         Checkpoint,
         /// A record named another store instance than the store's.
         Namespace,
