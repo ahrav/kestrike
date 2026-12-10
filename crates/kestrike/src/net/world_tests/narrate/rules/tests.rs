@@ -1549,6 +1549,8 @@ fn a_raw_string_is_one_literal() {
             vec![(1, 6), (9, 11), (13, 16), (18, 20), (23, 25)],
             26,
         ),
+        (r##"(br#"a"#r"\"")"##, vec![(1, 7), (9, 12)], 13),
+        (r##"('r#r"\" '"')"##, vec![(4, 7), (9, 11)], 12),
     ] {
         assert_eq!(passed(text), literals, "{text}");
         let open = text.find(['(', '[', '{']).unwrap();
@@ -1566,6 +1568,11 @@ fn a_raw_string_is_one_literal() {
         (r#"cr"a\""#, vec![(0, 5)]),
     ] {
         assert_eq!(passed(text), literals, "{text}");
+    }
+    for marks in 1..=8 {
+        let (full, short) = ("#".repeat(marks), "#".repeat(marks - 1));
+        let text = format!("r{full}\"a \"{short} \"b\"{full}");
+        assert_eq!(passed(&text), [(0, text.len() - 1)], "{text}");
     }
     assert_eq!(skip(b"f(\"#bigint\")", 4), 4);
     assert_eq!(close(r###"r#"{ "a"#r"x" }"#"###, 3), 14);
