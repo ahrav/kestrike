@@ -1,6 +1,6 @@
 //! The five phases of a measured run (load, steady, saturation, restart, refill) through the one timed loop. A run is four stretches over a bench's rig with a session draw directly behind each zeroing, so every open takes a session that the store has recorded since the device was last zeroed.
 
-use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::num::NonZeroUsize;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,6 @@ use super::samples::{Samples, unwritten};
 use super::tape::Tape;
 use super::timed::{Bounds, Ends, Mode, Row, forward, run};
 use super::tools::{POLL, readable, threaded};
-use crate::storage::os::{LinuxPlatform, OsCode, Platform};
 
 const SECOND_US: u64 = 1_000_000;
 
@@ -135,7 +134,7 @@ fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) ->
     }
 }
 
-/// The unit announces each phase by writing a [`WORDS`] entry and a line feed to `ready`. The starter writes the same line to `go` to release the unit. The `Step` worker owns both pipe ends and handles all pipe I/O: a peer stalled during a copy can hold the kernel pipe lock and block even `O_NONBLOCK` reads and writes. The read buffer holds [`packet_bytes`] bytes, the largest `go` packet in packet mode.
+/// The unit announces each phase by writing a [`WORDS`] entry and a line feed to `ready`. The starter writes the same line to `go` to release the unit. The `Step` worker owns both pipe ends and handles all pipe I/O: a peer stalled during a copy can hold the kernel pipe lock and block even `O_NONBLOCK` reads and writes. Each read of `go` asks for the bytes the kernel counts in the pipe, so a packet of a packet-mode pipe arrives whole, behind stream bytes too.
 ///
 /// The worker processes one request at a time from a two-slot queue. `Say` writes the phase line, `Look` sends one read result, and `End` stops the worker. Before each request, the worker checks `ended` and discards queued work if drop has begun. On exit, the worker closes both pipe ends before closing the reply channel.
 ///
@@ -161,10 +160,31 @@ const WATCH: Duration = Duration::from_secs(1);
 /// When less than `FLOOR` remains before the limit, [`released`] caps the reply timeout at `FLOOR`. That timeout can extend past the limit and covers the `POLL` interval of an empty-pipe look.
 const FLOOR: Duration = Duration::from_millis(20);
 
-/// A packet-mode pipe discards the remainder of a packet on a short read, and a packet holds at most one page of the kernel. `packet_bytes` sizes the read buffer to hold a whole packet.
-pub(crate) fn packet_bytes(page: Result<usize, OsCode>) -> io::Result<usize> {
-    let page = page.map_err(|code| io::Error::from_raw_os_error(code.0))?;
-    Ok(page.max(libc::PIPE_BUF))
+/// The most bytes one read of `go` takes. A `go` that holds more ends the wait with `step`: the starter writes one word of at most 11 bytes for each phase.
+pub(crate) const GO_BYTES: usize = 1 << 16;
+
+/// `pending` returns the kernel's count of the bytes `go` holds.
+fn pending(go: &PipeReader) -> io::Result<usize> {
+    let mut held: libc::c_int = 0;
+    // SAFETY: `FIONREAD` writes one `c_int` through its pointer, `held` is one, and `go` holds its descriptor open across the call.
+    if unsafe { libc::ioctl(go.as_raw_fd(), libc::FIONREAD, &raw mut held) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    usize::try_from(held).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+/// `hung_up` reports a `go` whose every writer has closed and that holds no byte.
+fn hung_up(go: &PipeReader) -> io::Result<bool> {
+    let mut polled = libc::pollfd {
+        fd: go.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `polled` is one valid, writable `pollfd` for the call, and `go` holds its descriptor open across it.
+    if unsafe { libc::poll(&mut polled, 1, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(polled.revents & libc::POLLHUP != 0 && polled.revents & libc::POLLIN == 0)
 }
 
 pub(crate) const WORDS: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
@@ -173,12 +193,14 @@ pub(crate) const WORDS: [&str; 5] = ["load", "steady", "saturation", "restart", 
 pub(crate) trait Peer: Send + 'static {
     fn say(&mut self, line: Vec<u8>);
 
-    /// `look` compares buffered bytes from `go` with the saved line starting at `heard`. `Some(n)` reports matching bytes consumed. If the buffer is empty and the pipe is not ready, or if a read returns `Interrupted` or `WouldBlock`, `look` returns `Some(0)`. A mismatch, EOF, failed `say` write, offset past the line, readiness error, or other read error yields `None`.
+    /// `look` compares the bytes held from `go` with the saved line starting at `heard`, and reads `go` first where it holds none. `Some(n)` reports matching bytes consumed. If no byte is held and the pipe is not ready or holds none beside an open writer, or if a read returns `Interrupted` or `WouldBlock`, `look` returns `Some(0)`. A mismatch, EOF, failed `say` write, offset past the line, a `go` that holds more than [`GO_BYTES`], or a readiness, count or other read error yields `None`.
     fn look(&mut self, heard: usize) -> Option<usize>;
 }
 
 struct Pipes {
-    go: BufReader<PipeReader>,
+    go: PipeReader,
+    /// The bytes read from `go` that no wait has matched yet.
+    held: Vec<u8>,
     ready: PipeWriter,
     line: Vec<u8>,
     said: bool,
@@ -194,22 +216,41 @@ impl Peer for Pipes {
     }
 
     fn look(&mut self, heard: usize) -> Option<usize> {
-        let left = self.line.get(heard..).filter(|_| self.said)?;
-        if self.go.buffer().is_empty() && !(self.readable)(self.go.get_ref()).ok()? {
+        self.line.get(heard..).filter(|_| self.said)?;
+        if self.held.is_empty() && !self.taken()? {
             return Some(0);
         }
-        let got = match self.go.fill_buf() {
-            Ok([]) => return None,
-            Ok(held) => {
-                let got = held.len().min(left.len());
-                (held[..got] == left[..got]).then_some(got)?
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => 0,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
-            Err(_) => return None,
-        };
-        self.go.consume(got);
+        let left = self.line.get(heard..)?;
+        let got = self.held.len().min(left.len());
+        (self.held[..got] == left[..got]).then_some(())?;
+        self.held.drain(..got);
         Some(got)
+    }
+}
+
+impl Pipes {
+    /// `taken` moves the bytes that `go` holds into `held` with one read of the kernel's count of them, which no packet's end can pass. It returns `Some(false)` where the pipe is not ready, holds no byte beside an open writer, or a read returns `Interrupted` or `WouldBlock`, and `None` at the end of `go`, at a count above [`GO_BYTES`], and at a readiness, count, reservation or read error.
+    fn taken(&mut self) -> Option<bool> {
+        if !(self.readable)(&self.go).ok()? {
+            return Some(false);
+        }
+        let count = pending(&self.go).ok()?;
+        if count == 0 {
+            return (!hung_up(&self.go).ok()?).then_some(false);
+        }
+        if count > GO_BYTES || self.held.try_reserve_exact(count).is_err() {
+            return None;
+        }
+        self.held.resize(count, 0);
+        let read = self.go.read(&mut self.held);
+        self.held.truncate(*read.as_ref().unwrap_or(&0));
+        match read {
+            Ok(0) => None,
+            Ok(_) => Some(true),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => Some(false),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Some(false),
+            Err(_) => None,
+        }
     }
 }
 
@@ -240,7 +281,6 @@ impl Step {
             let one = "go and ready are ends of one pipe";
             return Err(io::Error::new(io::ErrorKind::InvalidInput, one));
         }
-        let packet = packet_bytes(LinuxPlatform.page_size())?;
         for fd in [go.as_raw_fd(), ready.as_raw_fd()] {
             // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
             let set = unsafe {
@@ -253,9 +293,9 @@ impl Step {
                 return Err(io::Error::last_os_error());
             }
         }
-        let go = BufReader::with_capacity(packet, go);
         Self::apart(Pipes {
             go,
+            held: Vec::new(),
             ready,
             line: Vec::new(),
             said: false,

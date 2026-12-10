@@ -16,8 +16,7 @@ use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::owner_tests::{Exchange, Scratch};
 use super::phases::{
-    Bench, Peer, Plan, Ran, Runner, Step, Stretch, WORDS, five_phases, gated, packet_bytes,
-    released,
+    Bench, GO_BYTES, Peer, Plan, Ran, Runner, Step, Stretch, WORDS, five_phases, gated, released,
 };
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
@@ -2379,17 +2378,6 @@ fn a_step_of_one_pipe_s_two_ends_is_refused_with_both_ends_status_flags_unchange
     assert_eq!(flags(&looks), before.map(|flags| flags | libc::O_NONBLOCK));
 }
 
-#[test]
-fn the_go_read_buffer_holds_one_page_and_no_less_than_pipe_buf_and_an_unread_page_size_is_refused()
-{
-    let sized = |page| packet_bytes(page).map_err(|error| error.raw_os_error());
-    assert_eq!(libc::PIPE_BUF, 4096);
-    assert_eq!(sized(Ok(4096)), Ok(4096));
-    assert_eq!(sized(Ok(65_536)), Ok(65_536));
-    assert_eq!(sized(Ok(1024)), Ok(4096));
-    assert_eq!(sized(Err(OsCode(libc::EINVAL))), Err(Some(libc::EINVAL)));
-}
-
 fn packet_gate() -> (PipeWriter, PipeReader, Step) {
     let mut ends = [0; 2];
     // SAFETY: `ends` is writable for the two descriptors that `pipe2` returns.
@@ -2431,6 +2419,53 @@ fn a_wait_on_a_packet_mode_go_keeps_the_bytes_behind_its_word_for_the_next_wait(
     for word in ["load", long.as_str()] {
         let waited = released(&mut step, word, (&mut clock, secs(16)), &mut || {});
         assert_eq!(waited.map_err(|cut| cut.what), Ok(()), "{}", word.len());
+    }
+}
+
+/// A read of `go` takes the bytes the pipe holds, so a packet behind stream bytes arrives whole. The writer here sends `load` and its line feed as stream bytes and then one packet of a whole page, and the two waits read both words to their last byte.
+#[test]
+fn a_packet_of_a_whole_page_behind_stream_bytes_in_go_is_read_whole() {
+    let page = LinuxPlatform.page_size().unwrap();
+    let long = "x".repeat(page - 1);
+    let (mut release, _word, mut step) = packet_gate();
+    let writer = release.as_raw_fd();
+    let packets = |on: bool| {
+        // SAFETY: `F_GETFL` and `F_SETFL` take only the descriptor, command and flag arguments, and `release` holds the descriptor open.
+        let set = unsafe {
+            let flags = libc::fcntl(writer, libc::F_GETFL);
+            let flags = match on {
+                true => flags | libc::O_DIRECT,
+                false => flags & !libc::O_DIRECT,
+            };
+            libc::fcntl(writer, libc::F_SETFL, flags)
+        };
+        assert_eq!(set, 0);
+    };
+    packets(false);
+    release.write_all(b"load\n").unwrap();
+    packets(true);
+    let packet = format!("{long}\n");
+    assert_eq!(release.write(packet.as_bytes()).ok(), Some(page));
+    let mut clock = ticks(1);
+    for word in ["load", long.as_str()] {
+        let waited = released(&mut step, word, (&mut clock, secs(16)), &mut || {});
+        assert_eq!(waited.map_err(|cut| cut.what), Ok(()), "{}", word.len());
+    }
+    release.write_all(b"steady\n").unwrap();
+    let waited = released(&mut step, "steady", (&mut clock, secs(16)), &mut || {});
+    assert_eq!(waited.map_err(|cut| cut.what), Ok(()));
+
+    // A `go` that holds `GO_BYTES` is read whole, and one byte more ends the wait with `step`.
+    for (over, ended) in [(0, Ok(())), (1, Err("step".to_owned()))] {
+        let ((mut release, _word), mut step) = gate();
+        // SAFETY: `F_SETPIPE_SZ` takes only the descriptor, command and size arguments, and `release` holds the descriptor open.
+        let sized = unsafe { libc::fcntl(release.as_raw_fd(), libc::F_SETPIPE_SZ, 2 * GO_BYTES) };
+        assert!(sized >= 2 * GO_BYTES as libc::c_int, "{sized}");
+        let mut held = b"load\n".to_vec();
+        held.resize(GO_BYTES + over, b'x');
+        release.write_all(&held).unwrap();
+        let waited = released(&mut step, "load", (&mut ticks(1), secs(16)), &mut || {});
+        assert_eq!(waited.map_err(|cut| cut.what), ended, "{over}");
     }
 }
 

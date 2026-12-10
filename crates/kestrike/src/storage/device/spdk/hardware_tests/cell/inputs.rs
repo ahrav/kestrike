@@ -153,12 +153,12 @@ turn asking to wait up to 5 ms for that same answer, to its limit. These bounds 
 wait for an answer; they bound neither the thread's scheduling nor the rig's step in a turn, so a wait can
 return later than its limit by more than them. Behind the answer that ends a wait the command reads the clock
 once more,
-and a failed reading or one at the limit ends the wait with clock or limit. The command reads go one page of
-the kernel at a time, 4096 bytes or more, and is refused at the input check where it cannot read the page's
-size,
+and a failed reading or one at the limit ends the wait with clock or limit. A look that reads go takes, in one
+read, the bytes the kernel counts in the pipe, at most 65536,
 and keeps the bytes behind a word for the next wait, which compares them ahead of its look,
-so a packet of a packet-mode pipe is taken whole. A wait ends with the cut
-step at other bytes, at the end of go, or at a refused write or read, a ready with no room for the word among
+so a packet of a packet-mode pipe is taken whole, behind stream bytes too. A wait ends with the cut
+step at other bytes, at the end of go, at a go that holds more than 65536 bytes, or at a refused write or
+read, a ready with no room for the word among
 them; with clock at a failed reading; and with limit at the command's limit. A cut with the tenure open stops
 the tenure. The starter keeps one pipe pair a unit: it holds the write end of each unit's go and the read end
 of its ready, and no other process holds a copy of a unit's go reader or ready writer, so that a closed go and
