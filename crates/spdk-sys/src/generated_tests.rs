@@ -126,6 +126,7 @@ fn every_output_exposes_register_report_acquire_and_their_types() {
             surface("spdk_sys_"),
             [
                 "layout_table",
+                "log_disable_syslog",
                 "nvme_cc_en_mask",
                 "nvme_csts_rdy_mask",
                 "registry_query",

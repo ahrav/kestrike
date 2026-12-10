@@ -226,7 +226,7 @@ boot over a controller on its kernel driver. Each later command of the boot refu
 the bound volume` where the node has another name), until the cell's pass that empties the state directory,
 or a reboot, ends it.";
 
-const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
+pub(crate) const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
 pub(crate) const MAX_RECORD: u64 = 1024 * 1024 * 1024;
 
@@ -318,9 +318,8 @@ impl Reader<'_> {
 
     pub(crate) fn device(&self) -> Result<PathBuf, String> {
         let node = self.text("DEVICE")?;
-        let plain =
-            |node: &str| !node.is_empty() && node.bytes().all(|b| b.is_ascii_alphanumeric());
-        Self::held("DEVICE", node.strip_prefix("/dev/").is_some_and(plain))?;
+        let named = node.strip_prefix("/dev/").is_some_and(node_name);
+        Self::held("DEVICE", named)?;
         Ok(PathBuf::from(node))
     }
 
@@ -408,6 +407,10 @@ impl Inputs {
     }
 }
 
+pub(crate) fn node_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 fn pages(count: &str) -> Option<u64> {
     let plain = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
     let pages = plain.then(|| count.parse::<u64>().ok()).flatten();
@@ -432,7 +435,7 @@ const POPULATION_MAX: u64 = 1 << 32;
 const CONCURRENCY_MAX: u32 = 1024;
 const RATE_MAX: u64 = 1_000_000;
 const DURATION_MAX_S: u64 = 86_400;
-const SEED_LIMIT: u64 = 1 << 24;
+pub(crate) const SEED_LIMIT: u64 = 1 << 24;
 const SHARE_DIGITS_MAX: usize = 9;
 const KIND_MAX_BYTES: usize = 32;
 const WEIGHT_SUM_MAX: u64 = 1 << 32;

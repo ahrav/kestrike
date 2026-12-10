@@ -1038,8 +1038,19 @@ enum Held {
     Unread(std::io::ErrorKind),
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
 fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
-    match state::read(dir, name) {
+    let read = state::read(dir, name);
+    #[cfg(test)]
+    let read = match UNREAD.take() {
+        Some(errno) => Err(std::io::Error::from_raw_os_error(errno)),
+        None => read,
+    };
+    match read {
         Ok(Some(text)) if text == line => Held::Confirmed,
         Ok(Some(text)) if text == pending => Held::Pending,
         Ok(Some(_)) => Held::Other,
@@ -2047,8 +2058,8 @@ pub(crate) fn announced(
     let line = ready_record(base, ordinal, workload_sha256);
     let read = confirmed(&within, &name, (&pending, &line, None), &mut state::publish);
     match read {
-        Held::Confirmed | Held::Unread(_) => Ok(()),
-        Held::Pending | Held::Other | Held::Absent => Err(None),
+        Held::Confirmed => Ok(()),
+        Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => Err(None),
     }
 }
 

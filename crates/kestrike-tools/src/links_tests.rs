@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::time::{Duration, Instant};
 
 use crate::host_stop::{Disk, Files};
@@ -52,8 +52,168 @@ fn the_places_of_a_quote_overlap_reach_the_last_code_point_and_stop_at_a_longer_
     assert_eq!(super::anchor::places(&code, &masked, &points("\"ok")), [4]);
 }
 
+#[test]
+fn a_model_resolution_outside_the_root_is_refused() {
+    let scratch = Scratch::new("model-resolution");
+    let root = scratch.0.join("tree");
+    let path = Text::from("tla/Model.tla");
+    for (candidate, admitted) in [
+        (scratch.0.join("outside.tla"), false),
+        (root.join("real.tla"), true),
+    ] {
+        let found = super::check::inside_with(&root, &path, |_, _| Ok(Some(candidate)));
+        assert_eq!(found.ok().map(|value| value.is_some()), Some(admitted));
+    }
+}
+
+#[test]
+fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long() {
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("model-deep-alias");
+    let root = scratch.0.canonicalize().unwrap();
+    let tla = root.join("tla");
+    fs::create_dir(&tla).unwrap();
+    let mut dir = fs::File::open(&tla).unwrap();
+    let component = "d".repeat(220);
+    let named =
+        |dir: &fs::File| std::path::PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    let mut expanded = tla.clone();
+    for length in [3, 3, 3, 3, 3, 3, 2] {
+        let mut target: std::path::PathBuf = std::iter::repeat_n(&component, length).collect();
+        target.push(if length == 2 { "Real.tla" } else { "part" });
+        symlink(target, named(&dir).join("part")).unwrap();
+        for _ in 0..length {
+            expanded.push(&component);
+            let child = named(&dir).join(&component);
+            fs::create_dir(&child).unwrap();
+            dir = fs::File::open(child).unwrap();
+        }
+    }
+    fs::File::create_new(named(&dir).join("Real.tla"))
+        .unwrap()
+        .write_all(b"Next == TRUE\n")
+        .unwrap();
+    assert!(expanded.join("Real.tla").as_os_str().as_bytes().len() > libc::PATH_MAX as usize);
+    symlink("part", tla.join("Relative.tla")).unwrap();
+    symlink(tla.join("part"), tla.join("Absolute.tla")).unwrap();
+    for (leaf, path) in [
+        ("Relative.tla", "tla/Relative.tla"),
+        ("Absolute.tla", "tla/Absolute.tla"),
+    ] {
+        let (enrolled, cited) =
+            super::check::inside_with(&root, &Text::from(path), super::anchor::resolved_under)
+                .ok()
+                .flatten()
+                .expect("the alias is enrolled");
+        assert_eq!(enrolled, leaf);
+        let file = super::registry::open_model(&root, std::path::Path::new(&cited))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            super::registry::model_bytes(file).unwrap(),
+            b"Next == TRUE\n",
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn an_absolute_model_alias_preserves_its_directory_marker() {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    let scratch = Scratch::new("model-directory-marker");
+    let root = scratch.0.canonicalize().unwrap();
+    let regular = root.join("Regular.tla");
+    fs::File::create_new(&regular).unwrap();
+    symlink(&regular, root.join("plain.tla")).unwrap();
+    assert!(
+        super::registry::open_model(&root, Path::new("plain.tla"))
+            .unwrap()
+            .is_some()
+    );
+    for (alias, marker) in [("slash.tla", "/"), ("dot.tla", "/.")] {
+        let mut target = regular.clone().into_os_string();
+        target.push(marker);
+        symlink(target, root.join(alias)).unwrap();
+        let found = super::registry::open_model(&root, Path::new(alias)).unwrap_err();
+        assert_eq!(found.kind(), std::io::ErrorKind::NotADirectory, "{marker}");
+    }
+}
+
+#[test]
+fn reading_a_regular_model_keeps_its_descriptor_nonblocking() {
+    use std::io::Write;
+    use std::path::Path;
+
+    let scratch = Scratch::new("model-read-flags");
+    let name = Path::new("Regular.tla");
+    fs::File::create_new(scratch.0.join(name))
+        .unwrap()
+        .write_all(b"Next == TRUE\n")
+        .unwrap();
+    let file = super::registry::open_model(&scratch.0, name)
+        .unwrap()
+        .unwrap();
+    let witness = file.try_clone().unwrap();
+    let flags = || {
+        // SAFETY: The witness keeps the descriptor open, and F_GETFL takes only its number.
+        let found = unsafe { libc::fcntl(witness.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(found, -1, "{}", std::io::Error::last_os_error());
+        found
+    };
+    assert_ne!(flags() & libc::O_NONBLOCK, 0, "opened nonblocking");
+    assert_eq!(
+        super::registry::model_bytes(file).unwrap(),
+        b"Next == TRUE\n"
+    );
+    assert_ne!(flags() & libc::O_NONBLOCK, 0, "read nonblocking");
+}
+
+#[test]
+fn a_nonregular_model_descriptor_supplies_no_bytes() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(writer);
+    let result = super::registry::model_bytes(fs::File::from(OwnedFd::from(reader)));
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+}
+
 #[path = "../tests/links/deadline.rs"]
 mod deadline;
+
+#[test]
+fn a_status_lookup_failure_preserves_the_os_error() {
+    use super::anchor::{Opened, opened};
+
+    let scratch = Scratch::new("links-unsearchable-parent");
+    let dir = scratch.0.join("locked");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("cited.txt");
+    std::io::Write::write_all(&mut fs::File::create_new(&path).unwrap(), b"one\n").unwrap();
+    let original = fs::metadata(&dir).unwrap().permissions();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o600)).unwrap();
+    let lookup = fs::symlink_metadata(&path);
+    let mut reached_open = false;
+    let result = opened(&path, &mut || false, &mut |_, _| reached_open = true);
+    fs::set_permissions(&dir, original).unwrap();
+    let Err(error) = lookup else {
+        eprintln!("search permission is not enforced for this process");
+        return;
+    };
+    assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+    assert_eq!(result, Opened::Failed(error.to_string()));
+    assert!(!reached_open);
+    assert_eq!(
+        opened(
+            &dir.join("missing.txt"),
+            &mut || false,
+            &mut |_, _| unreachable!()
+        ),
+        Opened::NoFile
+    );
+}
 
 fn cited_text(label: &str) -> (Scratch, std::path::PathBuf) {
     let scratch = Scratch::new(label);
@@ -88,7 +248,7 @@ fn the_anchor_resolve_refuses_a_walk_that_stops_at_a_looping_link() {
     for (cited, whole, resolved) in rows {
         let walked = crate::paths::walks_whole(root.join(cited).as_os_str().as_bytes());
         assert_eq!(walked.expect("the path is walked"), whole, "{cited}");
-        let found = super::anchor::resolved_under(&root, &Text::from(cited));
+        let found = super::anchor::resolved_under(&root, &Text::from(cited)).unwrap();
         assert_eq!(found, resolved, "{cited}");
     }
 }
@@ -456,6 +616,83 @@ fn a_probe_that_says_stop_under_a_write_lease_ends_the_wait() {
     let read = opened(&path, &mut || true, &mut |_, _| {});
     assert!(lease.breaking(), "the open breaks the lease");
     assert_eq!(read, Opened::Stopped);
+}
+
+const ABSTRACTED: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "abstraction": "a"}]}"#;
+
+/// The registry's open fails with `EWOULDBLOCK` under a write lease, and the check asks its probe
+/// before each retry for up to one second. If the probe releases the lease on its first call, the
+/// check returns `Outcome::Refused(Vec::new())`. If the probe returns `true`, the check returns
+/// `Outcome::Stopped`. If the lease stands, the check returns `Outcome::Ended` with the open's
+/// error after one second.
+#[test]
+fn a_registry_under_a_write_lease_is_opened_again_for_one_second() {
+    for arm in ["given up", "stopped", "held"] {
+        let scratch = Scratch::new("links-lease-registry");
+        let root = scratch.0.join("root");
+        fs::create_dir(&root).expect("the root is made");
+        let root = fs::canonicalize(root).expect("the root resolves");
+        for dir in ["verification/models", "tla"] {
+            fs::create_dir_all(root.join(dir)).expect("a directory of the tree is made");
+        }
+        fs::write(
+            root.join("tla/Lifecycle.tla"),
+            "---- MODULE Lifecycle ----\nA == TRUE\nNext == A\n====\n",
+        )
+        .expect("written");
+        let registry = root.join("verification/models/links.json");
+        let Some(lease) = Lease::take(&registry, ABSTRACTED) else {
+            eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+            return;
+        };
+        let mut asks = 0_usize;
+        let mut stop = || {
+            if asks == 0 {
+                assert!(
+                    lease.breaking(),
+                    "{arm}: the registry's open breaks the lease"
+                );
+            }
+            asks += 1;
+            if arm == "given up" && asks == 1 {
+                lease.give_up();
+            }
+            arm == "stopped"
+        };
+        let case = crate::tla_check::Case::new("lease", "M.cfg", "M.tla", "Lifecycle.tla", &["A"]);
+        let begun = Instant::now();
+        let outcome = super::check(&root, &[case], &mut stop);
+        let waited = begun.elapsed();
+        match arm {
+            "given up" => {
+                assert_eq!(outcome, super::Outcome::Refused(Vec::new()), "{arm}");
+                assert_eq!(
+                    asks, 5,
+                    "one ask under the lease, one after the registry's read and three ahead of \
+                     the model's steps"
+                );
+            }
+            "stopped" => {
+                assert_eq!(outcome, super::Outcome::Stopped, "{arm}");
+                assert_eq!(asks, 1, "{arm}");
+            }
+            _ => {
+                assert_eq!(
+                    outcome,
+                    super::Outcome::Ended(Text::from(
+                        "unreadable verification/models/links.json: Resource temporarily \
+                         unavailable (os error 11)"
+                    )),
+                    "{arm}"
+                );
+                assert!(asks > 1, "{arm}: {asks} asks");
+                assert!(
+                    (Duration::from_secs(1)..LEASE_RESCUE).contains(&waited),
+                    "{arm}: the check ended after {waited:?}"
+                );
+            }
+        }
+    }
 }
 
 /// A registry whose one row cites the text file `docs/cited.txt`, which the check reads itself.

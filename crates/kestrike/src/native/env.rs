@@ -208,7 +208,10 @@ impl EnvSteps for Native {
 
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
         // SAFETY: the caller's contract.
-        let (rc, probe_log) = capture(|| unsafe { sys::spdk_env_init(opts) });
+        let (rc, probe_log) = capture(|| unsafe {
+            sys::spdk_sys_log_disable_syslog();
+            sys::spdk_env_init(opts)
+        });
         echo(&probe_log);
         (rc, probe_log)
     }

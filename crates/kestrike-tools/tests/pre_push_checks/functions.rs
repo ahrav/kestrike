@@ -459,6 +459,8 @@ fn fleet_bound_paths() -> Vec<String> {
     paths
 }
 
+/// `owning_paths` returns, for each judge of `OWNING.judges`, its script's path, its module's
+/// directory and every entry below that directory.
 #[cfg(target_os = "linux")]
 fn owning_paths() -> Vec<String> {
     let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

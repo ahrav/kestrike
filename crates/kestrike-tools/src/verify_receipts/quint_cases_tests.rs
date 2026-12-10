@@ -1,16 +1,60 @@
 //! Each test reads the runner's listing through a script that `/bin/sh` runs in the supervisor's
-//! place: it appends one line to `supervisor.starts` and prints `supervisor.cases`.
+//! place. The script appends one line to `supervisor.starts`. For a start that names no case it
+//! prints `supervisor.cases`. For a start with `--case` pairs it prints an array of the cases of
+//! that listing that a pair names, in the listing's order.
 
 use std::fs;
 
-use super::quint_cases::{LISTING, Runner};
+use super::quint_cases::{LISTING, Listed, Runner};
 use super::starts_tests::stand_in;
+use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 
+/// The stand-in reads the case at each position from `supervisor.case.<position>` and the names,
+/// one a line in the listing's order, from `supervisor.names`.
+const STAND_IN: &str = r#"echo "$*" >> "$0.starts"
+while [ "$1" != cases ]; do shift; done
+shift
+if [ "$1" != --case ]; then cat "$0.cases"; exit; fi
+at=0 between=
+printf '['
+while read -r name; do
+  at=$((at + 1))
+  for word in "$@"; do
+    if [ "$word" = "$name" ]; then
+      printf '%s' "$between"
+      cat "$0.case.$at"
+      between=', '
+      break
+    fi
+  done
+done < "$0.names"
+echo ']'
+"#;
+
+/// `listing` gives a runner whose stand-in lists `cases`. Where `cases` is a JSON array of
+/// objects that each hold a text `name`, the stand-in also answers a start with `--case` pairs.
 pub(super) fn listing(scratch: &Scratch, cases: &str) -> Runner {
-    fs::write(scratch.0.join("supervisor.cases"), cases).expect("the listing is written");
-    let body = "echo \"$*\" >> \"$0.starts\"\ncat \"$0.cases\"\n";
-    Runner::new(stand_in(scratch, body))
+    let file = |name: &str| scratch.0.join(format!("supervisor.{name}"));
+    fs::write(file("cases"), cases).expect("the listing is written");
+    if let Ok(Value::Array(listed)) = json::parse_unique(cases) {
+        let name = |case: &Value| match case {
+            Value::Object(members) => match members.get("name") {
+                Some(Value::String(name)) => name.to_str().map(str::to_owned),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(names) = listed.iter().map(name).collect::<Option<Vec<_>>>() {
+            let lines: String = names.iter().map(|name| format!("{name}\n")).collect();
+            fs::write(file("names"), lines).expect("the names are written");
+            for (at, case) in listed.iter().enumerate() {
+                fs::write(file(&format!("case.{}", at + 1)), json::line(case))
+                    .expect("the case is written");
+            }
+        }
+    }
+    Runner::new(stand_in(scratch, STAND_IN))
 }
 
 /// `case` supplies defaults for fields whose quoted names followed by `:` are absent from
@@ -39,13 +83,22 @@ pub(super) fn case(name: &str, family: &str, members: &str) -> String {
     case + "}"
 }
 
-fn starts(scratch: &Scratch) -> Vec<String> {
+pub(super) fn starts(scratch: &Scratch) -> Vec<String> {
     let started = fs::read_to_string(scratch.0.join("supervisor.starts")).unwrap_or_default();
     started.lines().map(str::to_owned).collect()
 }
 
-/// On the first read, the runner starts `quint-check cases` with limits of 300 seconds and
-/// 536870912 bytes and caches the listing. Each case's outcome is its expected result and its
+/// The line the stand-in records for a start of `quint-check cases` with `words` behind it.
+pub(super) fn start(words: &str) -> String {
+    format!(
+        "bounded-start --seconds {} --bytes {} -- quint-check cases {words}",
+        LISTING.seconds(),
+        LISTING.bytes()
+    )
+}
+
+/// On the first read, the runner starts `quint-check cases --fields` with limits of 300 seconds
+/// and 536870912 bytes and caches the listing. Each case's outcome is its expected result and its
 /// invariant, its temporal property when the invariant is null or empty, or `None`. For a
 /// repeated name, `outcomes()` uses the last case's outcome; `cases()` retains both entries.
 #[test]
@@ -75,47 +128,49 @@ fn the_runner_lists_its_cases_once_and_gives_each_its_outcome() {
     let expected = expected.map(|(name, outcome)| (name.to_owned(), outcome.to_owned()));
     assert_eq!(outcomes, expected);
     assert_eq!(runner.cases().unwrap().len(), 5);
-    let words = format!(
-        "bounded-start --seconds {} --bytes {} -- quint-check cases",
-        LISTING.seconds(),
-        LISTING.bytes()
-    );
-    assert_eq!(starts(&scratch), [words]);
+    assert_eq!(starts(&scratch), [start("--fields")]);
     assert_eq!((LISTING.seconds(), LISTING.bytes()), (300, 1 << 29));
 }
 
-/// A passing case keeps the texts it checks: a `tlc` or `simulate` case that expects `ok` and
-/// applies no mutation. A case that expects a violation, applies a mutation or runs another
-/// command keeps none.
-#[test]
-fn a_case_keeps_its_texts_where_it_passes_on_the_committed_model() {
-    let scratch = Scratch::new("quint-cases");
-    let texts = r#""extra": "  val x = y\n", "inputs": {"a.qnt": "module a {}\n"}, "module": "m""#;
+const TEXTS: &str =
+    r#""extra": "  val x = y\n", "inputs": {"a.qnt": "module a {}\n"}, "module": "m""#;
+
+/// The five cases of one family: two that pass, then one that expects a violation, one that
+/// applies a mutation and one that runs another command.
+fn family() -> String {
     let cases = [
-        case("kept", "a", texts),
+        case("kept", "a", TEXTS),
         case(
             "simulated",
             "a",
-            &format!(r#""command": "simulate", {texts}"#),
+            &format!(r#""command": "simulate", {TEXTS}"#),
         ),
         case(
             "violated",
             "a",
-            &format!(r#""expected": "violation", {texts}"#),
+            &format!(r#""expected": "violation", {TEXTS}"#),
         ),
         case(
             "mutated",
             "a",
-            &format!(r#""mutations": [["a", "b"]], {texts}"#),
+            &format!(r#""mutations": [["a", "b"]], {TEXTS}"#),
         ),
-        case("typed", "a", &format!(r#""command": "typecheck", {texts}"#)),
+        case("typed", "a", &format!(r#""command": "typecheck", {TEXTS}"#)),
     ];
-    let runner = listing(&scratch, &format!("[{}]", cases.join(", ")));
-    let kept: Vec<_> = runner
-        .cases()
-        .unwrap()
+    format!("[{}]", cases.join(", "))
+}
+
+/// A case passes where it is a `tlc` or `simulate` case that expects `ok` and applies no
+/// mutation. The runner reads the texts of the passing cases it is given from one start that
+/// names each of them, in their order, and an empty selection starts nothing.
+#[test]
+fn the_runner_reads_the_texts_of_the_passing_cases_it_names_in_one_start() {
+    let scratch = Scratch::new("quint-cases");
+    let runner = listing(&scratch, &family());
+    let cases = runner.cases().unwrap();
+    let passes: Vec<_> = cases
         .iter()
-        .map(|case| (case.name.as_str(), case.passing.is_some()))
+        .map(|case| (case.name.as_str(), case.passes))
         .collect();
     let expected = [
         ("kept", true),
@@ -124,19 +179,126 @@ fn a_case_keeps_its_texts_where_it_passes_on_the_committed_model() {
         ("mutated", false),
         ("typed", false),
     ];
-    assert_eq!(kept, expected);
-    let passing = runner.cases().unwrap()[0].passing.as_ref().unwrap();
-    assert_eq!(passing.extra, "  val x = y\n");
+    assert_eq!(passes, expected);
+    assert!(runner.passing(&[]).unwrap().is_empty());
+    assert_eq!(starts(&scratch), [start("--fields")], "no case, no start");
+    let chosen: Vec<&Listed> = cases.iter().filter(|case| case.passes).collect();
+    let texts = runner.passing(&chosen).unwrap();
+    assert_eq!(texts.len(), 2);
+    for passing in &texts {
+        assert_eq!(passing.extra, "  val x = y\n");
+        assert_eq!(
+            passing.inputs,
+            [("a.qnt".to_owned(), "module a {}\n".to_owned())]
+        );
+        assert_eq!(passing.module.as_deref(), Some("m"));
+    }
+    let last = runner.passing(&chosen[1..]).unwrap();
+    assert_eq!(last.len(), 1);
     assert_eq!(
-        passing.inputs,
-        [("a.qnt".to_owned(), "module a {}\n".to_owned())]
+        starts(&scratch),
+        [
+            start("--fields"),
+            start("--case kept --case simulated"),
+            start("--case simulated")
+        ]
     );
-    assert_eq!(passing.module.as_deref(), Some("m"));
+}
+
+/// Two cases under one name are named once, and the texts are those of the one that passes.
+#[test]
+fn a_name_the_runner_lists_twice_is_named_once() {
+    let scratch = Scratch::new("quint-cases");
+    let cases = [
+        case(
+            "twice",
+            "a",
+            &format!(r#""mutations": [["a", "b"]], {TEXTS}"#),
+        ),
+        case("twice", "a", TEXTS),
+        case("twice", "a", TEXTS),
+    ];
+    let runner = listing(&scratch, &format!("[{}]", cases.join(", ")));
+    let chosen: Vec<&Listed> = runner.cases().unwrap().iter().skip(1).collect();
+    assert_eq!(runner.passing(&chosen).unwrap().len(), 2);
+    assert_eq!(starts(&scratch), [start("--fields"), start("--case twice")]);
+}
+
+/// `answering` gives a runner whose stand-in prints `fields` for the start that names no case
+/// and `named` for a start with `--case` pairs.
+fn answering(scratch: &Scratch, fields: &str, named: &str) -> Runner {
+    fs::write(scratch.0.join("supervisor.cases"), fields).expect("the listing is written");
+    fs::write(scratch.0.join("supervisor.named"), named).expect("the listing is written");
+    let body = "case \"$*\" in *--case*) cat \"$0.named\" ;; *) cat \"$0.cases\" ;; esac\n";
+    Runner::new(stand_in(scratch, body))
+}
+
+/// A listing of named cases that holds a case no pair names, that lacks a named case, or whose
+/// case differs in a field from the case of that name in the list of every case, ends the read
+/// as a crash.
+#[test]
+fn a_listing_of_other_cases_than_the_ones_named_is_a_crash() {
+    let head = "Crash: quint-check cases printed no list of cases: ";
+    let other = "its passing cases differ from the cases named";
+    let fields = format!(
+        "[{}, {}]",
+        case("kept", "a", TEXTS),
+        case("next", "a", TEXTS)
+    );
+    let rows = [
+        (
+            format!(
+                "[{}, {}, {}]",
+                case("kept", "a", TEXTS),
+                case("next", "a", TEXTS),
+                case("unnamed", "a", TEXTS)
+            ),
+            "it lists the case unnamed, which no --case names",
+        ),
+        (format!("[{}]", case("kept", "a", TEXTS)), other),
+        (
+            format!(
+                "[{}, {}]",
+                case("next", "a", TEXTS),
+                case("kept", "a", TEXTS)
+            ),
+            other,
+        ),
+        (
+            format!(
+                "[{}, {}]",
+                case("kept", "a", TEXTS),
+                case("next", "b", TEXTS)
+            ),
+            other,
+        ),
+        (
+            format!(
+                "[{}, {}]",
+                case("kept", "a", TEXTS),
+                case(
+                    "next",
+                    "a",
+                    &format!(r#""mutations": [["a", "b"]], {TEXTS}"#)
+                )
+            ),
+            other,
+        ),
+        ("[]".to_owned(), other),
+        ("{}".to_owned(), "it holds no JSON array"),
+    ];
+    for (named, reason) in rows {
+        let scratch = Scratch::new("quint-cases");
+        let runner = answering(&scratch, &fields, &named);
+        let chosen: Vec<&Listed> = runner.cases().unwrap().iter().collect();
+        let fault = runner.passing(&chosen).err().expect(reason);
+        assert_eq!(fault.to_string(), format!("{head}{reason}"), "{named}");
+    }
 }
 
 /// An output that is no array of cases, and a case that lacks a member or holds it as another
 /// kind, ends the listing as a crash that names the command and the reason. A start that fails
-/// is the start's own crash.
+/// is the start's own crash, which names the start's words.
 #[test]
 fn an_output_that_lists_no_cases_is_a_crash() {
     let head = "Crash: quint-check cases printed no list of cases: ";
@@ -160,13 +322,22 @@ fn an_output_that_lists_no_cases_is_a_crash() {
         } else {
             cases.to_owned()
         };
-        let fault = listing(&scratch, &cases).cases().err().expect(reason);
+        let fault = listing(&scratch, &cases).cases().expect_err(reason);
         assert_eq!(fault.to_string(), format!("{head}{reason}"), "{cases}");
     }
     let scratch = Scratch::new("quint-cases");
     let failing = Runner::new(stand_in(&scratch, "echo refused >&2; exit 2\n"));
     assert_eq!(
-        failing.cases().err().expect("a crash").to_string(),
-        "Crash: quint-check cases ended with exit 2 and standard error 'refused\\n'"
+        failing.cases().expect_err("a crash").to_string(),
+        "Crash: quint-check cases --fields ended with exit 2 and standard error 'refused\\n'"
+    );
+    let scratch = Scratch::new("quint-cases");
+    let body = "case \"$*\" in *--case*) echo refused >&2; exit 2 ;; *) cat \"$0.cases\" ;; esac\n";
+    fs::write(scratch.0.join("supervisor.cases"), family()).expect("the listing is written");
+    let failing = Runner::new(stand_in(&scratch, body));
+    let chosen: Vec<&Listed> = failing.cases().unwrap().iter().take(1).collect();
+    assert_eq!(
+        failing.passing(&chosen).err().expect("a crash").to_string(),
+        "Crash: quint-check cases --case kept ended with exit 2 and standard error 'refused\\n'"
     );
 }

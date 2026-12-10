@@ -1,3 +1,6 @@
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
@@ -151,6 +154,61 @@ pub(super) fn raised(error: &Error) -> Raised {
         class: class.to_owned(),
         sentence,
     }
+}
+
+pub(super) fn write_fixture(path: &Path, bytes: &[u8]) {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    file.write_all(bytes).unwrap();
+}
+
+#[track_caller]
+pub(super) fn assert_refused<T: std::fmt::Debug>(
+    label: impl std::fmt::Display,
+    result: Result<T, Error>,
+    expected: impl AsRef<str>,
+) {
+    let Err(Error::Refused(reason)) = result else {
+        panic!("{label}: expected Error::Refused, got {result:?}");
+    };
+    assert_eq!(reason.to_string(), expected.as_ref(), "{label}");
+}
+
+#[test]
+#[should_panic(expected = "wrong refusal kind: expected Error::Refused, got Err(Type")]
+fn a_refusal_requires_the_right_kind_even_with_matching_text() {
+    assert_refused(
+        "wrong refusal kind",
+        Err::<(), _>(Error::Type(Text::from("same sentence"))),
+        "same sentence",
+    );
+}
+
+#[test]
+fn a_fixture_write_preserves_an_occupied_file_and_link() {
+    use crate::paths::tests::Scratch;
+    use std::fs;
+    let scratch = Scratch::new("tlc-fixture-write");
+    let file = scratch.0.join("input");
+    let link = scratch.0.join("link");
+    write_fixture(&file, b"first bytes");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    for leaf in [&file, &link] {
+        assert!(
+            panic::catch_unwind(|| write_fixture(leaf, b"second bytes")).is_err(),
+            "occupied fixture {leaf:?}"
+        );
+        assert_eq!(
+            fs::read(&file).unwrap(),
+            b"first bytes",
+            "occupied fixture {leaf:?}"
+        );
+    }
+    assert_eq!(fs::read_link(link).unwrap(), file);
 }
 
 /// `replay` asserts that `call` gives each row of `function` its recorded value or raised class and
