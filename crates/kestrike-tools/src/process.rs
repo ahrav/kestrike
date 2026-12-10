@@ -59,11 +59,11 @@
 //! musl target, so every sentence about musl is by the code and the C library's source, by no
 //! run.
 //!
-//! These starts go through the standard library's own start with the inherited environment, so the
-//! standard library searches this process's `PATH` for a bare program name: the first word of the
-//! FIS controller's AWS command, the program `--qemu` names for the guest binder, the `git` and
-//! `bash` of `plants_due`, the `uname` and `cargo` of `suite-with-selection` and the `git` of the
-//! receipt verifier.
+//! The starts of the following programs go through the standard library's own start with the
+//! inherited environment, so the standard library searches this process's `PATH` for a bare program
+//! name: the first word of the FIS controller's AWS command, the program `--qemu` names for the
+//! guest binder, the `git` and `bash` of `plants_due`, the `uname` and `cargo` of
+//! `suite-with-selection` and the `git` of the receipt verifier.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
