@@ -119,7 +119,13 @@ fn a_tip_without_a_base_asks_git_once_whether_it_holds_the_registry() {
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let printed = format!("-c core.precomposeUnicode=false cat-file blob {head}:{REGISTRY}");
-    assert_eq!(asked(), [printed], "with a base");
+    let checks = asked();
+    assert_eq!(checks.len(), 2, "{checks:?}");
+    assert_eq!(checks[0], printed);
+    assert!(
+        checks[1].contains("ls-tree") && checks[1].contains("tla/Lifecycle.tla"),
+        "{checks:?}"
+    );
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     tracks_an_unrelated_root(|args| fx.git(args));
     fx.clear();
@@ -485,6 +491,35 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
         run.stderr
     );
     assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_backing_file_change_for_an_enrolled_alias_runs_the_links_check() {
+    let fx = Fixture::new();
+    links(&fx);
+    let model = "tla/Lifecycle.tla";
+    let backing = "models/Body.tla";
+    let source = fs::read_to_string(fx.repo.join(model)).unwrap();
+    fx.commit(&[(backing, &source)]);
+    let base = fx.link(model, "../models/Body.tla");
+    let control = fx.commit(&[(backing, &format!("{source}\n"))]);
+    let run = fx.push(&[(&control, &base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("maps every action of its enrolled models")
+    );
+    fx.clear();
+    let changed = source.replacen("Next == ", "PanelOnly == TRUE\nNext == PanelOnly \\/ ", 1);
+    let tip = fx.commit(&[(backing, &changed)]);
+    fx.git(&["checkout", "-q", "--detach", &control]);
+    let run = fx.push(&[(&tip, &control)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.linked(&tip));
+    assert!(run.stderr.contains(
+        "tla/Lifecycle.tla: action PanelOnly of Next is in no completing case's coverage"
+    ));
 }
 
 /// Among the TLA fixtures, only enrolled models select a links row: the links check.

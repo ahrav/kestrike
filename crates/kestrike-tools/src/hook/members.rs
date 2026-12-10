@@ -18,6 +18,21 @@ impl Members {
         self.texts.contains(&Text::from(path))
     }
 
+    pub(super) fn paths(&self) -> Option<Vec<&str>> {
+        let mut paths = self
+            .texts
+            .iter()
+            .map(Text::to_str)
+            .collect::<Option<Vec<_>>>()?;
+        if paths.iter().any(|path| {
+            path.contains('\0') || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        }) {
+            return None;
+        }
+        paths.sort_unstable();
+        Some(paths)
+    }
+
     /// `insert` adds `value` and returns `None` for an array or an object, which no set holds.
     fn insert(&mut self, value: &Value) -> Option<()> {
         match value {

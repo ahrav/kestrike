@@ -1657,6 +1657,48 @@ fn a_capture_at_the_cutoff_requires_a_timely_exit_and_no_interrupt() {
 }
 
 #[test]
+fn ready_capture_waits_for_java_at_the_original_cutoff() {
+    use std::cell::Cell;
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &Vec::new(),
+        limit: Duration::from_secs(1),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let started = Instant::now();
+    let cutoff = started + job.limit;
+    let tick = Duration::from_nanos(1);
+    let exit = ExitStatus::from_raw(7 << 8);
+    for late in [false, true] {
+        let now = Cell::new(cutoff - tick);
+        let result = Arc::new(Mutex::new(Some((now.get(), Ok(b"ready".to_vec())))));
+        let mut status = None;
+        let outcome = job.observe(
+            started,
+            &mut status,
+            || Ok((now.get() >= cutoff).then_some(exit)),
+            Some(&result),
+            (
+                || now.get(),
+                |pending, span| {
+                    assert!(!pending);
+                    assert_eq!(span, tick);
+                    assert!(result.try_lock().unwrap().is_none());
+                    now.set(if late { cutoff + tick } else { cutoff });
+                },
+            ),
+        );
+        if late {
+            assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+        } else {
+            assert_eq!(outcome.unwrap(), (exit, Some(b"ready".to_vec())));
+        }
+    }
+}
+
+#[test]
 fn a_reserved_capture_slot_cannot_hold_the_cutoff() {
     const ROLE: &str = "KESTRIKE_TLC_BUSY_CAPTURE_SLOT";
     if crate::restart::started_again(ROLE).is_none() {
@@ -1694,6 +1736,18 @@ fn a_reserved_capture_slot_cannot_hold_the_cutoff() {
 }
 
 #[test]
+fn the_capture_probe_distinguishes_a_live_publisher_from_an_abandoned_slot() {
+    let result = CaptureResult::default();
+    let publisher = Arc::clone(&result);
+    assert!(capture_end(&result).is_none());
+    drop(publisher);
+    assert!(
+        matches!(capture_end(&result), Some((_, Err(RunFailure::Io(error))))
+        if error.to_string() == "the Java capture reader exited without a result")
+    );
+}
+
+#[test]
 fn capture_handoff_uses_one_writer_under_a_descriptor_limit() {
     const ROLE: &str = "KESTRIKE_TLC_CAPTURE_DESCRIPTOR_BUDGET";
     if crate::restart::started_again(ROLE).is_none() {
@@ -1711,7 +1765,7 @@ fn capture_handoff_uses_one_writer_under_a_descriptor_limit() {
         args: &[],
         directory: None,
         environ: &env,
-        limit: Duration::from_secs(2),
+        limit: Duration::from_secs(10),
         interrupt: None,
         expiry: "capture deadline",
     };

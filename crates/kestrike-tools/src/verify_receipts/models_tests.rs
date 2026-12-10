@@ -148,10 +148,12 @@ fn an_in_tree_model_alias_uses_the_resolved_model_s_properties() {
     let alias = "tla/Alias.tla";
     std::os::unix::fs::symlink("Lifecycle.tla", tree.0.join(alias)).unwrap();
     assert_eq!(gap(&tree.0, alias, "ClosedIsFinal"), None);
-    assert_eq!(
-        gap(&tree.0, alias, "Missing"),
-        Some("'Missing' is no invariant of the model 'tla/Alias.tla'".to_owned())
-    );
+    for name in ["Missing", "CAbandon"] {
+        assert_eq!(
+            gap(&tree.0, alias, name),
+            Some(format!("'{name}' is no invariant of the model '{alias}'"))
+        );
+    }
 }
 
 #[test]
