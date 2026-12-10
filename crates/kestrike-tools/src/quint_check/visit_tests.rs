@@ -1,3 +1,5 @@
+//! `visit_recorded.json` records the expected cases, texts, commands and refusals from the visit family's Python module.
+
 use super::super::extent::tests::{cases_follow, refusals_follow, source};
 use super::super::{DISPATCH, forms};
 use super::*;

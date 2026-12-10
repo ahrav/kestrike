@@ -4,10 +4,8 @@
 
 pub const NAME: &str = "readiness";
 
-/// `STACK` is the stack size, in bytes, of the thread that runs [`crate::readiness::run`], which
-/// resolves a path's links by recursion, one level a link up to [`crate::paths::DEPTH`]. It holds
-/// that depth several times over in an unoptimized build and is twice the 8 MiB of a common main
-/// stack.
+/// `STACK` is the stack size, in bytes, of the thread that runs [`crate::readiness::run`]: twice the
+/// 8 MiB of a common main stack.
 #[cfg(target_os = "linux")]
 const STACK: usize = 16 << 20;
 

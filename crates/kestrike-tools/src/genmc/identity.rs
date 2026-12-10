@@ -31,7 +31,7 @@ use crate::hit_gate::write_receipt;
 use crate::json::{self, Object, Value};
 use crate::ownership::{PathError, is_dir};
 use crate::paths::{join, pure_os, resolve_spelled_text, root};
-use crate::process::{Interrupt, captured, refuse_ignored_sigchld, spawned};
+use crate::process::{Interrupt, Overlong, captured, refuse_ignored_sigchld, spawned};
 use crate::python::{equal, iterated, repr, returncode, same, str_of, truthy};
 use crate::text::{Text, text};
 
@@ -597,7 +597,7 @@ fn patches(directory: &Path) -> Result<Value, Error> {
 /// exit.
 fn ran(program: &OsStr, arg: &OsStr, environ: &Environ) -> Result<Result<String, String>, Error> {
     refuse_ignored_sigchld().map_err(tool_failure)?;
-    let started = spawned(program, environ, &mut |command| {
+    let started = spawned(program, environ, Overlong::Refused, &mut |command| {
         command
             .arg(arg)
             .stdin(Stdio::inherit())

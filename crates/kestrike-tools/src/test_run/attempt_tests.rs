@@ -76,6 +76,24 @@ fn the_summary_patterns_match_as_the_python_patterns_match() {
     }
 }
 
+/// A summary is a line that opens with `test result:` behind a line break of
+/// [`Text::line_ranges`] or at the start. An output that holds a surrogate gives no summary,
+/// whatever its lines hold.
+#[test]
+fn summaries_are_the_lines_that_open_with_the_words_and_none_of_a_text_with_a_surrogate() {
+    const SUMMARY: &str = "test result: ok. 1 passed;";
+    let output = format!("{SUMMARY}\n test result: x\r\n| {SUMMARY}\u{b}{SUMMARY} more\n");
+    assert_eq!(
+        summaries(&Text::from(output.as_str())),
+        [Text::from(SUMMARY), Text::from(format!("{SUMMARY} more"))]
+    );
+    let mut surrogate = Text::from(output);
+    surrogate
+        .push_code_point(0xdc80)
+        .expect("a surrogate is a code point of a text");
+    assert_eq!(summaries(&surrogate), Vec::<Text>::new());
+}
+
 /// The values are those of Python's `round(ended - started, 3)` on the same floats.
 #[test]
 fn seconds_are_the_difference_rounded_to_three_places() {

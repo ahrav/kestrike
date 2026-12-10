@@ -12,6 +12,7 @@ use std::process::Stdio;
 use std::time::Instant;
 
 use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RAN, JUDGES_TEST, contract, contract_command};
+use super::push::last_announced;
 use super::push::{
     Fixture, LIMIT, alive, executable, finished, group_ended, process_id, signal, signal_tool,
     spawn_with_input, top, waited, which,
@@ -57,7 +58,8 @@ fn swept(sent: &[&str]) -> String {
 fn hold_removal(fx: &Fixture) {
     fx.wrap_git_around(
         "if [ \"$1 $2\" = 'worktree remove' ]; then\n\
-         \x20 if kill -0 \"$(cat \"$STUB_LOG.leader\")\" 2>/dev/null; then echo leader-alive >> \"$STUB_LOG.git\"; fi\n\
+         \x20 leader=\"$(cat \"$STUB_LOG.leader\")\"\n\
+         \x20 if kill -0 \"$leader\" 2>/dev/null && [ \"$(cut -d' ' -f3 \"/proc/$leader/stat\" 2>/dev/null)\" != Z ]; then echo leader-alive >> \"$STUB_LOG.git\"; fi\n\
          \x20 printf 'remove\\n' >> \"$STUB_LOG.git\"\n\
          \x20 n=0\n\
          \x20 while [ ! -e \"$STUB_LOG.release\" ] && [ \"$n\" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done\n\
@@ -230,7 +232,11 @@ fn each_signal_while_a_check_and_its_child_run_ends_the_group_and_removes_the_wo
         let run = finished(tool);
         assert_eq!(run.code, Some(128 + sent), "{sent}: {}", run.stderr);
         let announced = announced(&head, &first());
-        assert!(run.stderr.ends_with(&announced), "{sent}: {}", run.stderr);
+        assert!(
+            last_announced(&run.stderr, &announced),
+            "{sent}: {}",
+            run.stderr
+        );
         assert!(group_ended(leader), "{sent}: the check's group ends");
         assert!(
             !alive(child) || zombie(child),
@@ -258,7 +264,7 @@ fn two_signals_in_a_row_remove_the_worktree_once() {
     let run = finished(tool);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &first());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -297,7 +303,7 @@ fn a_leader_that_ended_before_the_signal_gets_none() {
     };
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &second());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -336,7 +342,7 @@ fn an_ignored_signal_is_still_recorded() {
     let run = finished(tool);
     assert_eq!(run.code, Some(128 + libc::SIGHUP), "{}", run.stderr);
     let announced = announced(&head, &first());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -458,7 +464,7 @@ fn a_signal_recorded_before_the_leader_s_reap_ends_what_the_leader_left() {
     let run = finished(tool);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &first());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -496,7 +502,7 @@ fn a_signal_blocked_at_the_tool_s_start_is_still_recorded() {
     let run = finished(tool);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &first());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -519,7 +525,7 @@ fn a_check_that_ignores_the_recorded_signals_still_ends() {
     let ended = group_ended(leader);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &first());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -548,7 +554,7 @@ fn a_signal_to_the_tool_s_group_during_the_removal_leaves_no_worktree_registered
     let run = finished(tool);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &first());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -661,7 +667,7 @@ fn a_signal_during_the_removal_after_passing_checks_exits_with_the_signal() {
     let run = fx.push_signalled(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &second());
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,

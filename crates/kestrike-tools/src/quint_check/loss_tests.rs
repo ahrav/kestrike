@@ -13,6 +13,7 @@ use super::super::recorded_tests;
 use super::*;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
+use crate::text::newlines;
 use crate::{classes, python};
 
 const RECORDING: &str = include_str!("loss_recorded.json");
@@ -572,6 +573,13 @@ fn the_loss_model_read_requires_a_bounded_regular_file() {
             .starts_with(&format!("{}: ", model.display()))
     );
     std::fs::remove_file(&model).unwrap();
+    std::fs::create_dir(&model).unwrap();
+    let refusal = inputs(&case, &scratch.0).unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        format!("{} is no regular file", model.display())
+    );
+    std::fs::remove_dir(&model).unwrap();
     std::fs::File::create_new(&model)
         .unwrap()
         .set_len((64 << 20) + 1)
@@ -582,6 +590,41 @@ fn the_loss_model_read_requires_a_bounded_regular_file() {
         format!("{} holds more than 67108864 bytes", model.display())
     );
     std::fs::write(&model, "module loss {}\r\n").unwrap();
+    assert_eq!(inputs(&case, &scratch.0).unwrap()[0].1, "module loss {}\n");
+}
+
+/// The size is read from the opened file and the read takes exactly that many bytes, so a model
+/// that another writer shortens or lengthens between the two is refused by its path.
+#[test]
+fn a_loss_model_resized_behind_the_read_of_its_size_is_refused() {
+    let scratch = Scratch::new("loss-model-resized");
+    let model = scratch.0.join("loss.qnt");
+    let text = "module loss {}\r\n";
+    let resized = |to: fn(u64) -> u64| {
+        std::fs::write(&model, text).unwrap();
+        model_text(&model, |file, path| {
+            let size = super::super::traces::bounded(file, path)?;
+            let writer = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            writer.set_len(to(size)).unwrap();
+            Ok(size)
+        })
+    };
+    assert_eq!(resized(|size| size).unwrap(), "module loss {}\n");
+    for to in [|size| size - 1, |_| 0] {
+        assert_eq!(
+            resized(to).unwrap_err().to_string(),
+            format!("{}: the file ended short of its size", model.display())
+        );
+    }
+    assert_eq!(
+        resized(|size| size + 1).unwrap_err().to_string(),
+        format!(
+            "{}: the file holds more bytes than its bound",
+            model.display()
+        )
+    );
+    std::fs::write(&model, text).unwrap();
+    let case = forms::typecheck("loss").unwrap();
     assert_eq!(inputs(&case, &scratch.0).unwrap()[0].1, "module loss {}\n");
 }
 

@@ -60,15 +60,25 @@ impl fmt::Display for Failure {
     }
 }
 
-/// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
-/// disposition or a handler and keeps `SA_NOCLDWAIT` clear. With no `limit`, the wait ends only at
-/// the child's exit.
+/// `run` starts the clock of `limit` after the child is spawned. Before `limit` passes, a failed
+/// read of the child's status returns [`Failure::Wait`] at once and sends the child no signal. At
+/// `limit`, `run` sends SIGKILL: behind a sent signal a failed read of the status also returns
+/// [`Failure::Wait`], and behind a refused signal the read's result, an error included, is the
+/// `status` of [`Failure::Signal`].
 ///
+/// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
+/// disposition or a handler and keeps `SA_NOCLDWAIT` clear.
+///
+/// On Linux, a nonempty bare Quint name of at most `NAME_MAX` bytes fails with `InvalidInput` before Quint starts where a
+/// nonfinal `PATH` entry is at least `PATH_MAX` bytes long, even if an earlier entry contains the program.
+/// On Linux, an empty Quint name fails with `ENOENT`, whatever `PATH` holds.
+/// On Linux, a bare Quint name of more than `NAME_MAX` bytes fails with `ENAMETOOLONG` for every `PATH`.
 /// The Linux launcher skips a final `PATH` entry of at least `PATH_MAX` bytes.
 /// It uses a program name containing `/` as the executable path.
 /// The Linux launcher snapshots the process environment.
 /// The launcher calls `stdout_factory` during command configuration.
-/// With `limit` as `None`, `run` waits until the child exits.
+/// With `limit` as `None`, `run` waits until the child exits or the wait fails, and a failed wait
+/// returns [`Failure::Wait`].
 ///
 /// An ignored SIGCHLD is a Linux startup error.
 /// On Linux, `run` also fails at startup if the SIGCHLD disposition has `SA_NOCLDWAIT` set.
@@ -133,10 +143,15 @@ fn start(
                 crate::process::exec_last(&mut command, crate::process::Environment::Cleared)?;
                 command.spawn()
             } else {
-                crate::process::spawned(program, &environ, &mut |command| {
-                    configure(command);
-                    Ok(())
-                })
+                crate::process::spawned(
+                    program,
+                    &environ,
+                    crate::process::Overlong::Skipped,
+                    &mut |command| {
+                        configure(command);
+                        Ok(())
+                    },
+                )
             }
         });
     #[cfg(not(target_os = "linux"))]
