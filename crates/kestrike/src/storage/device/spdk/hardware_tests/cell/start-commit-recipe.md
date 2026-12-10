@@ -371,9 +371,9 @@ adapted() {
   tracked="$(git -C "$root" cat-file blob "$head:Cargo.lock" | packages)" || return 1
   own="$(packages < Cargo.lock)" || return 1
   change="$(diff /dev/fd/3 /dev/fd/4 3<<<"$tracked" 4<<<"$own")" || test "$?" = 1 || return 1
-  rows="$(grep '^[<>]' <<<"$change")" || test "$?" = 1 || return 1
+  rows="$(LC_ALL=C grep '^[<>]' <<<"$change")" || test "$?" = 1 || return 1
   printf 'adapted: packages left out (<) and packages added or moved (>):\n%s\n' "$rows" >&2
-  added="$(grep -c '^>' <<<"$rows")" || test "$?" = 1 || return 1
+  added="$(LC_ALL=C grep -c '^>' <<<"$rows")" || test "$?" = 1 || return 1
   test -n "$own" && test "$added" = 0
 }
 listing() {
@@ -737,9 +737,9 @@ printf '%s  the whole listing of %s\n' "${whole%% *}" "$head"
 depends unit-test-attribute ''
 depends kept-threads 'libc v0.2.191,loom v0.7.2'
 regular "$kind/closure.txt"
-grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
-  | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
-  | grep -v -x -F 'litrs v1.1.0' \
+LC_ALL=C grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
+  | LC_ALL=C grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
+  | LC_ALL=C grep -v -x -F 'litrs v1.1.0' \
   | cmp - "$kind/closure.txt"
 
 lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
@@ -1046,7 +1046,10 @@ as no pair.
   `key = "value"`, `dependencies = [`, a quoted row with its comma, `]`, the file's `version = N`, a comment
   line and an empty line. `adapted` takes `diff`'s own
   status and ends the block above 1, and each `grep` that filters the rows stands in a step of its own that
-  ends the block above 1, so a comparison that failed does not read as no package added. Ahead of any read
+  ends the block above 1, so a comparison that failed does not read as no package added. Each of those two
+  `grep` commands runs under `LC_ALL=C` and so reads a row by its bytes: under another locale GNU grep prints
+  no line whose bytes are no text of that locale's encoding and still exits 0, and a package added under such
+  a name would be counted as none. Ahead of any read
   or write under `$kind` the block ends where that name is a link, and behind the `mkdir` of a first build
   where it is no directory. The block takes a
   lock on the kind's directory ahead of its first write there, `flock` on `$kind/.publish.lock` without
@@ -1076,7 +1079,7 @@ as no pair.
   mark `(*)` of a package printed before, with the spaces at a line's end. The listing is sorted and its
   repeated lines dropped by their bytes (`LC_ALL=C`), so it reads alike under every locale.
 - A later build prints the SHA-256 of its whole listing and then takes three lines out of it ahead of the
-  `cmp`, each by a whole-line, fixed-text filter of its own:
+  `cmp`, each by a whole-line, fixed-text filter of its own, run under `LC_ALL=C`:
   `unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)`,
   `kept-threads v0.1.0 (crates/kept-threads) child` and `litrs v1.1.0`. They are the three lines a later tree
   may hold beyond the first build's listing. The first crate is the `#[test]` attribute of the library's
@@ -1087,7 +1090,9 @@ as no pair.
   cell's directory uses it. All three are dev-dependencies of the library's test targets, which the start
   commit's manifest does not name.
   The three lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
-  compares every other line of the listing. Another version, path or feature of one of the three crates
+  compares every other line of the listing. Under `LC_ALL=C` each filter compares a line by its bytes: under
+  another locale GNU grep prints no line whose bytes are no text of that locale's encoding and still exits 0,
+  so such a line would leave the listing ahead of the `cmp`. Another version, path or feature of one of the three crates
   leaves a line that no filter takes, and so does a fourth crate's line, so the `cmp` ends the build there. A
   dependency one of the crates gains is held by the lock file: the listing holds each package once, so a
   dependency on a package it already names with the features it lists, such as `quote`, leaves every line as
@@ -1106,7 +1111,8 @@ as no pair.
   resolved them when the set was reviewed. It reads no expected value from the tree's own lock file. The
   block ends where either crate resolves with another row, a package of an allowed name at another version
   or from another source included, and it prints the crate and the rows it read. A crate that the
-  listing does not name is skipped. `depends` has no row for `litrs`: Cargo 1.99.0 refuses the function's
+  listing does not name is skipped. The block makes no call of `depends` for `litrs`, so nothing reads that
+  crate's dependencies as Cargo resolves them: Cargo 1.99.0 refuses the function's
   read, a `cargo tree -p litrs` over every feature, for a package outside the workspace
   (`cannot specify features for packages outside of workspace`). The tracked `Cargo.lock` holds that crate:
   its entry there names the version 1.1.0, crates.io as the source, a checksum and no dependency, the
