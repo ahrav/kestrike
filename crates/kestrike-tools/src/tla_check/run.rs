@@ -5,10 +5,11 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -399,42 +400,86 @@ fn poll_timeout(pause: Duration) -> io::Result<libc::timespec> {
     Ok(time)
 }
 
+struct LaunchedJava {
+    descriptor: OwnedFd,
+    started: Instant,
+}
+
+fn reap_java(descriptor: &OwnedFd) -> io::Result<Option<ExitStatus>> {
+    let id = libc::id_t::try_from(descriptor.as_raw_fd()).map_err(io::Error::other)?;
+    // SAFETY: `descriptor` stays open for the call, and `info` is live writable `siginfo_t` storage.
+    let (found, code, status) = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let found = libc::waitid(libc::P_PIDFD, id, &mut info, libc::WEXITED | libc::WNOHANG);
+        (found, info.si_code, info.si_status())
+    };
+    if found == -1 {
+        let error = io::Error::last_os_error();
+        return match error.kind() {
+            io::ErrorKind::Interrupted => Ok(None),
+            _ => Err(error),
+        };
+    }
+    let raw = match code {
+        libc::CLD_EXITED => status << 8,
+        libc::CLD_KILLED => status,
+        libc::CLD_DUMPED => status | 0x80,
+        _ => return Ok(None),
+    };
+    Ok(Some(ExitStatus::from_raw(raw)))
+}
+
+fn java_ended(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ESRCH | libc::ECHILD))
+}
+
 impl Java<'_> {
-    fn spawn(&self, stdout: impl Fn() -> io::Result<Stdio>) -> Result<Child, RunFailure> {
+    fn spawn(&self, stdout: impl Fn() -> io::Result<Stdio>) -> Result<LaunchedJava, RunFailure> {
+        self.spawn_with(stdout, process::pidfd)
+    }
+
+    fn spawn_with(
+        &self,
+        stdout: impl Fn() -> io::Result<Stdio>,
+        pin: impl FnOnce(u32) -> io::Result<OwnedFd>,
+    ) -> Result<LaunchedJava, RunFailure> {
         check_interrupt(self.interrupt)?;
         process::refuse_ignored_sigchld().map_err(RunFailure::Sigchld)?;
-        process::spawned(OsStr::new("java"), self.environ, &mut |command| {
+        let child = process::spawned(OsStr::new("java"), self.environ, &mut |command| {
             command.args(self.args).stdout(stdout()?).stderr(stdout()?);
             if let Some(directory) = self.directory {
                 command.current_dir(directory);
             }
             Ok(())
         })
-        .map_err(at(Path::new("java")))
+        .map_err(at(Path::new("java")))?;
+        let started = Instant::now();
+        let descriptor = pin(child.id()).map_err(at(Path::new("java")))?;
+        Ok(LaunchedJava {
+            descriptor,
+            started,
+        })
     }
 
     fn execute(&self, stdout: impl Fn() -> io::Result<Stdio>) -> Result<ExitStatus, RunFailure> {
-        let mut child = self.spawn(stdout)?;
-        self.supervise(&mut child, None, Instant::now())
+        self.supervise(self.spawn(stdout)?, None)
     }
 
     fn supervise(
         &self,
-        child: &mut Child,
+        launched: LaunchedJava,
         capture: Option<&mut Capture>,
-        started: Instant,
     ) -> Result<ExitStatus, RunFailure> {
-        let poll = |child: &mut Child| match process::held(child.id())? {
-            process::Held::Running => Ok(None),
-            process::Held::Ended(_) => child.try_wait(),
-            process::Held::Gone => Err(io::Error::from_raw_os_error(libc::ECHILD)),
-        };
+        let LaunchedJava {
+            descriptor,
+            started,
+        } = launched;
         let mut status = None;
         let mut owned = true;
         let outcome = self.observe(
             started,
             &mut status,
-            || poll(child).inspect_err(|_| owned = false),
+            || reap_java(&descriptor).inspect_err(|_| owned = false),
             capture,
             (Instant::now, |pending: Option<&mut Capture>, pause| {
                 if let Some(pending) = pending {
@@ -446,13 +491,25 @@ impl Java<'_> {
         );
         if outcome.is_err() && owned {
             if status.is_none() {
-                child.kill()?;
-                process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
-                    poll(child)
-                })?
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::TimedOut, "Java did not end after SIGKILL")
-                })?;
+                match process::killed_through(&descriptor) {
+                    Err(error) if java_ended(&error) => {}
+                    result => {
+                        result?;
+                        process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
+                            match reap_java(&descriptor) {
+                                Ok(status) => Ok(status.map(|_| ())),
+                                Err(error) if java_ended(&error) => Ok(Some(())),
+                                Err(error) => Err(error),
+                            }
+                        })?
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "Java did not end after SIGKILL",
+                            )
+                        })?;
+                    }
+                }
             }
             check_interrupt(self.interrupt)?;
         }
@@ -550,12 +607,10 @@ impl Java<'_> {
             release(held_writer);
         })?;
         let launched = self.spawn(|| writer.try_clone().map(Stdio::from));
-        let started = Instant::now();
         // The worker holds the writer until the supervisor releases all of its copies.
         drop(writer);
         drop(launching);
-        match launched.and_then(|mut child| self.supervise(&mut child, Some(&mut capture), started))
-        {
+        match launched.and_then(|child| self.supervise(child, Some(&mut capture))) {
             Ok(status) => Ok((
                 status,
                 capture.bytes.expect("a completed capture has bytes"),

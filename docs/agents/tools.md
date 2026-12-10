@@ -820,8 +820,9 @@ also prints the directory's native bytes; the JSON record escapes undecodable
 bytes. The runner gives `java -version` and its capture one 60-second deadline after
 spawn. The capture worker closes the parent's writer, drains the reader, and reports its
 completion time after closing the reader. The supervisor checks that time and the time it
-observes Java's exit against the same deadline. On error, a direct-child reap and a bounded
-worker join can follow the deadline.
+observes Java's exit against the same deadline. It opens a process descriptor after launch
+and uses that descriptor to poll, signal and reap the direct child. On error, a direct-child
+reap and a bounded worker join can follow the deadline.
 
 The runner searches the child's `PATH` for `java`. A candidate that fails with `ENOENT`, `ENOTDIR`,
 `EACCES`, `ESTALE`, `ENODEV` or `ETIMEDOUT` lets the search try the next candidate. Other errors end
