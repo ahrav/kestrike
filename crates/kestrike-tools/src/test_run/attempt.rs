@@ -101,6 +101,21 @@ pub fn attempt(
     judged(entry, &step, number, &test, status, &out)
 }
 
+/// # Panics
+///
+/// `summaries` panics if `output` contains a surrogate. [`decoded`] returns valid UTF-8 text.
+pub(crate) fn summaries(output: &Text) -> Vec<Text> {
+    let whole = output
+        .to_str()
+        .expect("a lossy UTF-8 decoding holds no surrogate");
+    output
+        .line_ranges()
+        .map(|range| &whole[range])
+        .filter(|line| line.starts_with("test result:"))
+        .map(Text::from)
+        .collect()
+}
+
 fn judged(
     entry: &mut Object,
     step: &str,
@@ -110,15 +125,7 @@ fn judged(
     out: &Path,
 ) -> Result<(), Stop> {
     let output = decoded(&read(step, out)?);
-    let whole = output
-        .to_str()
-        .expect("a lossy UTF-8 decoding holds no surrogate");
-    let summary: Vec<Text> = output
-        .line_ranges()
-        .map(|range| &whole[range])
-        .filter(|line| line.starts_with("test result:"))
-        .map(Text::from)
-        .collect();
+    let summary = summaries(&output);
     let listed = texts(&summary);
     entry.insert("summary", listed.clone());
     if status < 0 {

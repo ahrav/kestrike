@@ -1,8 +1,8 @@
 //! The expected text of a red base, searched in a leg's attempt output outside the lines libtest and the
 //! panic hook print around a failure.
 //!
-//! Lines split at LF alone. A line, less one final CR, is framing when it matches one of [`FRAMING`] as a
-//! whole, with `TEST` standing for the test ID as literal text, `.` for any byte and `\s` for
+//! Lines split at LF alone, and a line is the text behind one leading [`QUOTE`] where it has one.
+//! A line, less one final CR, is framing when it matches one of [`FRAMING`] as a whole, with `TEST` standing for the test ID as literal text, `.` for any byte and `\s` for
 //! [`classes::SPACE`]. A backtrace runs from a line that opens with `stack backtrace:` through each next
 //! line that opens with a space. Each framing and backtrace line becomes one NUL, which no argument holds,
 //! so a match of the expected text lies within one run of adjacent kept lines.
@@ -39,6 +39,8 @@ pub const FRAMING: [&str; 13] = [
     r"\s*found non-string value: .*",
 ];
 
+pub const QUOTE: &str = "| ";
+
 fn literal(text: &[u8]) -> String {
     text.iter().map(|byte| format!(r"\x{byte:02x}")).collect()
 }
@@ -69,6 +71,7 @@ fn unframed_by(framing: &Regex, output: &[u8]) -> Text {
     let mut kept = Vec::new();
     let mut backtrace = false;
     for line in output.split(|&byte| byte == b'\n') {
+        let line = line.strip_prefix(QUOTE.as_bytes()).unwrap_or(line);
         let line = Text::from_os(OsStr::from_bytes(line));
         let bytes = line.as_bytes();
         let body = bytes.strip_suffix(b"\r").unwrap_or(bytes);

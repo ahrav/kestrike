@@ -80,7 +80,12 @@ leg's `attempt-1.stdout` or `attempt-1.stderr` holds the `--expect` text within
 one run of adjacent LF-separated lines that framing and backtraces leave.
 Framing covers the lines libtest and the panic hook print around a failure,
 the test ID's own lines and should_panic's echo of its expected text among
-them. libtest's note that a should_panic test did not panic stays searchable as
+them. A line that opens with `| ` is read as the text behind that prefix: a
+test of the tools' library that starts its own executable again prints each
+line of that child's report behind it, so the child's libtest lines are
+framing, the child's own lines are searched as the child printed them, and an
+`--expect` text matches at the start of such a line only without the prefix.
+libtest's note that a should_panic test did not panic stays searchable as
 that failure's own diagnostic. Every other line counts, the test's own prints
 and other threads' panic messages included, so the text identifies the failing
 assertion only as narrowly as the author chooses it. The head is green only on

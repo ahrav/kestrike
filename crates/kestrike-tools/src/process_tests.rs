@@ -6966,23 +6966,27 @@ fn an_earlier_hook_takes_effect_in_the_program_the_last_hook_starts() {
 /// `searched` starts `program` through `started_by` along `path` under `overlong`, in `directory`
 /// where the caller gives one: by the library's start of each candidate where `spawns` holds, and
 /// behind the hook of `exec_last` where it does not. It returns the output of a child that exits
-/// within a minute, or the start's error, with the count of the settings' calls.
+/// within a minute, or the start's error. The second result lists each command's program in the
+/// order the settings ran.
 fn searched(
     program: &str,
     path: &std::ffi::OsStr,
     overlong: super::Overlong,
     spawns: bool,
     directory: Option<&Path>,
-) -> (std::io::Result<std::process::Output>, usize) {
+) -> (
+    std::io::Result<std::process::Output>,
+    Vec<std::ffi::OsString>,
+) {
     use std::process::Stdio;
     let environ = vec![(std::ffi::OsString::from("PATH"), path.to_owned())];
-    let mut calls = 0;
+    let mut seen = Vec::new();
     let child = super::started_by(
         std::ffi::OsStr::new(program),
         &environ,
         overlong,
         &mut |command| {
-            calls += 1;
+            seen.push(command.get_program().to_owned());
             command
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -6999,28 +7003,18 @@ fn searched(
             .expect("the case records no signal")?
             .ok_or_else(|| std::io::Error::other("the child outlived its minute"))
     });
-    (done, calls)
+    (done, seen)
 }
 
 /// `host_spawns` holds where this host's C library and linkage start a command named by a path
 /// through `posix_spawn`, with a working directory where `directed` holds: the answer of the
 /// detection `spawned` uses. A static link that linker arguments alone select reads as dynamic.
 fn host_spawns(directed: bool) -> bool {
-    #[cfg(target_env = "gnu")]
-    {
-        // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text of static lifetime.
-        let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
-        let mut command = Command::new("/bin/true");
-        if directed {
-            command.current_dir("/");
-        }
-        super::spawnable(version, super::CRT_STATIC, &command)
+    let mut command = Command::new("/bin/true");
+    if directed {
+        command.current_dir("/");
     }
-    #[cfg(not(target_env = "gnu"))]
-    {
-        let _ = directed;
-        cfg!(target_env = "musl")
-    }
+    super::host_spawns(&command)
 }
 
 /// `backends` lists the answers a case hands `started_by` as its detection: `false`, the hook
@@ -7045,9 +7039,7 @@ const ON_PATH: &str = "#!/bin/sh\nprintf '%s\\n%s' \"$0\" \"$PATH\"\n";
 
 /// The stand-in of each entry prints the path the kernel started it by, so a row's output names
 /// the entry whose program ran, and then its `PATH`, which is the one the row gave, overlong
-/// entries included. The settings run once for each candidate the start by one candidate each
-/// tries, the missing one ahead of the hit included, and once on the hook path, so their count
-/// tells which of the two made the start. Under the skip each row starts the program of the first entry
+/// entries included. Under the skip each row starts the program of the first entry
 /// below `PATH_MAX` bytes that holds one, with an overlong entry ahead of it, behind it, on both
 /// sides and at the end of the path. Under the refusal the same rows return the fixed words
 /// ahead of the settings wherever an overlong entry stands ahead of the last, and the row whose
@@ -7069,12 +7061,12 @@ fn the_skip_starts_the_first_program_around_overlong_entries_the_refusal_turns_a
         missing.as_os_str(),
         OsStr::new(&long),
     );
-    let rows: [(&[&OsStr], &OsStr, usize, bool); 5] = [
-        (&[one, long, two], one, 1, true),
-        (&[long, two, one], two, 1, true),
-        (&[missing, long, one, long], one, 2, true),
-        (&[long, long, two], two, 1, true),
-        (&[missing, two, long], two, 2, false),
+    let rows: [(&[&OsStr], &OsStr, &[&OsStr], bool); 5] = [
+        (&[one, long, two], one, &[one], true),
+        (&[long, two, one], two, &[two], true),
+        (&[missing, long, one, long], one, &[missing, one], true),
+        (&[long, long, two], two, &[two], true),
+        (&[missing, two, long], two, &[missing, two], false),
     ];
     for (entries, held, tried, refused) in rows {
         let path = joined(entries);
@@ -7087,23 +7079,35 @@ fn the_skip_starts_the_first_program_around_overlong_entries_the_refusal_turns_a
         .concat();
         for spawns in backends(false) {
             let row = format!("{entries:?} {spawns}").replace(&*long.to_string_lossy(), "LONG");
-            let (done, calls) = searched("tool", &path, super::Overlong::Skipped, spawns, None);
+            let given: Vec<std::ffi::OsString> = if spawns {
+                tried
+                    .iter()
+                    .map(|entry| Path::new(entry).join("tool").into_os_string())
+                    .collect()
+            } else {
+                vec!["tool".into()]
+            };
+            let (done, seen) = searched("tool", &path, super::Overlong::Skipped, spawns, None);
             let done = done.unwrap_or_else(|error| panic!("{row}: the skip starts: {error}"));
             assert!(done.status.success(), "{row}: {:?}", done.status);
             assert!(
                 done.stdout == printed,
                 "{row}: another program ran, or the child's PATH is another than the one given"
             );
-            assert_eq!(calls, if spawns { tried } else { 1 }, "{row}");
-            let (kept, calls) = searched("tool", &path, super::Overlong::Refused, spawns, None);
+            assert_eq!(seen, given, "{row}: the other backend made the start");
+            let (kept, seen) = searched("tool", &path, super::Overlong::Refused, spawns, None);
             if refused {
                 let error = kept.expect_err("the refusal turns the path away");
                 assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{row}");
                 assert_eq!(error.to_string(), super::OVERLONG, "{row}");
-                assert_eq!(calls, 0, "{row}: the settings ran for a refused path");
+                assert!(
+                    seen.is_empty(),
+                    "{row}: the settings ran for a refused path"
+                );
             } else {
                 let kept = kept.unwrap_or_else(|error| panic!("{row}: {error}"));
                 assert!(kept.stdout == printed, "{row}");
+                assert_eq!(seen, given, "{row}: the other backend made the kept start");
             }
         }
     }
@@ -7136,7 +7140,7 @@ fn the_skip_takes_an_entry_of_path_max_bytes_and_tries_one_a_byte_shorter() {
             } else {
                 let error = done.expect_err("the kernel refuses the candidate's length");
                 assert_eq!(error.raw_os_error(), Some(libc::ENAMETOOLONG), "{row}");
-                assert_eq!(calls, 1, "{row}: the candidate was tried");
+                assert_eq!(calls.len(), 1, "{row}: the candidate was tried");
             }
         }
     }
@@ -7185,16 +7189,16 @@ fn a_search_path_of_overlong_entries_alone_fails_with_enametoolong_under_the_ski
             let (done, calls) = searched("tool-of-the-skip", &path, skip, spawns, directory);
             let error = done.expect_err("no entry is left to search");
             assert_eq!(error.raw_os_error(), Some(libc::ENAMETOOLONG), "{row}");
-            assert_eq!(calls, 0, "{row}: the settings ran");
+            assert!(calls.is_empty(), "{row}: the settings ran");
             let kept = super::Overlong::Refused;
             let (done, calls) = searched("tool-of-the-skip", &path, kept, spawns, directory);
             let error = done.expect_err("the refusal starts nothing either");
             if entries.len() == 1 {
                 assert_eq!(error.raw_os_error(), Some(libc::ENOENT), "{row}");
-                assert_eq!(calls, 1, "{row}");
+                assert_eq!(calls.len(), 1, "{row}");
             } else {
                 assert_eq!(error.to_string(), super::OVERLONG, "{row}");
-                assert_eq!(calls, 0, "{row}");
+                assert!(calls.is_empty(), "{row}");
             }
             assert!(!stands(&scratch.0.join("later")), "{row}: a program ran");
         }

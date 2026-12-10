@@ -33,6 +33,10 @@ pub(crate) use token::started_again;
 pub(crate) use traced::{trace_me, try_trace_me};
 
 use crate::paths::tests::Scratch;
+#[cfg(target_os = "linux")]
+use crate::red_green::expected::QUOTE;
+#[cfg(target_os = "linux")]
+use crate::text::Text;
 
 /// `Start` owns the scratch directory containing a single-use child token.
 /// Dropping a `Start` removes the directory, so the caller holds it until the child has ended.
@@ -192,5 +196,68 @@ pub(crate) fn rerun(mut launcher: Command, module: &str, name: &str, start: &str
 /// diagnostics.
 #[cfg(target_os = "linux")]
 fn quoted(output: &str) -> String {
-    output.lines().map(|line| format!("| {line}\n")).collect()
+    Text::from(output)
+        .line_ranges()
+        .map(|line| format!("{QUOTE}{}\n", &output[line]))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_quoted_report_gives_the_reproducer_no_summary_line_behind_any_line_break() {
+    use crate::test_run::summaries;
+
+    const SUMMARY: &str = "test result: FAILED. 0 passed; 1 failed";
+    let mut breaks: Vec<String> = (0..=0x10_ffff)
+        .filter(|&code| crate::text::is_line_break(code))
+        .map(|code| {
+            char::from_u32(code)
+                .expect("a line break is a character")
+                .into()
+        })
+        .collect();
+    assert_eq!(breaks.len(), 10, "{breaks:?}");
+    breaks.push("\r\n".to_owned());
+    for ended in breaks {
+        let report = format!("a child line{ended}{SUMMARY}{ended}a last line");
+        assert_eq!(
+            summaries(&Text::from(report.as_str())),
+            [Text::from(SUMMARY)],
+            "{ended:?}: the reproducer reads the child's own summary"
+        );
+        let quoted = quoted(&report);
+        assert_eq!(
+            quoted,
+            format!("| a child line\n| {SUMMARY}\n| a last line\n"),
+            "{ended:?}"
+        );
+        assert_eq!(
+            summaries(&Text::from(quoted.as_str())),
+            Vec::<Text>::new(),
+            "{ended:?}: a quoted line reads as a summary"
+        );
+    }
+    assert_eq!(quoted(""), "");
+    assert_eq!(quoted("\n\u{b}a\r\n\r"), "| \n| \n| a\n| \n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn red_green_reads_a_quoted_report_as_the_child_printed_it() {
+    use crate::red_green::expected::unframed;
+
+    let test = Text::from("a::parent_case");
+    let report = "running 1 test\nfirst payload line\nsecond payload line\n\
+                  stack backtrace:\n   0: f\nfailures:\n\
+                  test result: FAILED. 0 passed; 1 failed\n";
+    let kept = unframed(report.as_bytes(), &test);
+    assert_eq!(
+        kept,
+        Text::from("\0\nfirst payload line\nsecond payload line\n\0\n\0\n\0\n\0\n")
+    );
+    assert_eq!(unframed(quoted(report).as_bytes(), &test), kept);
+    let message = format!("the child's case passes:\n{}", quoted(report));
+    let searched = unframed(message.as_bytes(), &test);
+    assert!(!searched.contains(&Text::from("test result:")));
+    assert!(searched.contains(&Text::from("first payload line\nsecond payload line")));
 }

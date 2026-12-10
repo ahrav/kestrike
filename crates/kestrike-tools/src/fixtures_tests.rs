@@ -405,7 +405,7 @@ const PATH_ROWS: [(&str, Option<i32>, bool); 7] = [
 /// line behind an overlong entry fails with `ENOEXEC` while neither its text nor the Quint of
 /// the entry behind it runs. Under each `PATH` that holds an overlong entry ahead of its last,
 /// `git::spawned` refuses the same name with the shared start's fixed words and starts nothing,
-/// and under the plain `PATH` it starts the same program. Each row's two starts run in the
+/// and under the plain `PATH` it starts the same program. The row `short` makes the launcher's start alone. Each start of a row runs in the
 /// directory its own start token names, which no other row writes, so a marker a row reads is
 /// one its own start wrote. The stand-in writes the `PATH` it received as its marker, and a row
 /// compares those bytes with the `PATH` it was given, overlong entries included.

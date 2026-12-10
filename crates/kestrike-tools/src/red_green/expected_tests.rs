@@ -117,6 +117,26 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
             "first payload line\nfailures:\nsecond payload line\n".to_owned(),
             "first payload line\n\0\nsecond payload line\n".to_owned(),
         ),
+        (
+            format!("| running 1 test\n| {EXPECT}\n| test result: FAILED. 0 passed; 1 failed\n"),
+            format!("\0\n{EXPECT}\n\0\n"),
+        ),
+        (
+            format!("| ---- {TEST} stdout ----\r\n| {EXPECT}\r\n"),
+            format!("\0\n{EXPECT}\r\n"),
+        ),
+        (
+            "| stack backtrace:\n|    0: f\n| after\n|    1: g\n".to_owned(),
+            "\0\n\0\nafter\n   1: g\n".to_owned(),
+        ),
+        (
+            "x\n| first payload line\n| second payload line\n| \n|\ny\n".to_owned(),
+            format!("x\n{TWO_LINES}\n\n|\ny\n"),
+        ),
+        (
+            "| | failures:\n |failures:\n|failures:\n | failures:\n".to_owned(),
+            "| failures:\n |failures:\n|failures:\n | failures:\n".to_owned(),
+        ),
     ]);
     for (output, expected) in rows {
         let found = unframed(output.as_bytes(), &Text::from(TEST));
@@ -214,6 +234,30 @@ fn expect_streams_lists_the_streams_whose_kept_lines_hold_the_text() {
             "two lines across a framing line",
             stdout("first payload line\nFAILED\nsecond payload line\n"),
             TWO_LINES.as_bytes(),
+            &[],
+        ),
+        (
+            "a quoted summary line",
+            stdout("| test result: FAILED. 0 passed; 1 failed; 0 ignored\n"),
+            b"test result: FAILED",
+            &[],
+        ),
+        (
+            "two lines across quoted lines",
+            stdout("| first payload line\n| second payload line\n"),
+            TWO_LINES.as_bytes(),
+            &["stdout"],
+        ),
+        (
+            "two lines across a quoted framing line",
+            stdout("| first payload line\n| failures:\n| second payload line\n"),
+            TWO_LINES.as_bytes(),
+            &[],
+        ),
+        (
+            "a quoted line with its prefix",
+            stdout("| first payload line\n"),
+            b"| first payload line",
             &[],
         ),
         (

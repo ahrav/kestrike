@@ -844,14 +844,21 @@ pub(crate) fn spawned(
     overlong: Overlong,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
 ) -> io::Result<Child> {
+    started_by(program, environ, overlong, set, &host_spawns)
+}
+
+fn host_spawns(command: &Command) -> bool {
     #[cfg(target_env = "gnu")]
-    // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text of static lifetime.
-    let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
-    #[cfg(target_env = "gnu")]
-    let spawns = |command: &Command| spawnable(version, CRT_STATIC, command);
+    {
+        // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text of static lifetime.
+        let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+        spawnable(version, CRT_STATIC, command)
+    }
     #[cfg(not(target_env = "gnu"))]
-    let spawns = |_: &Command| cfg!(target_env = "musl");
-    started_by(program, environ, overlong, set, &spawns)
+    {
+        let _ = command;
+        cfg!(target_env = "musl")
+    }
 }
 
 /// `started_by` is [`spawned`] with its detection handed in: `spawns` holds for a command that
