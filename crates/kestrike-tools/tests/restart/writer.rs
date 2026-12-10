@@ -1,107 +1,18 @@
-//! [`executable`] confines a stand-in's descriptor for writing to a writer child, so a child that
-//! another test thread forks from the test process cannot inherit it.
-//!
-//! `execve` refuses a file that some process holds open for writing (`ETXTBSY`). A child forked by
-//! another test thread inherits the test process's descriptors and keeps a close-on-exec descriptor
-//! until its own `execve`. A file the test process opened for writing can therefore be busy at its
-//! start after the test process has closed it.
-
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
-
-use super::sigchld::waitable;
-
-/// The longest run of the writer's child.
-const LIMIT: Duration = Duration::from_secs(120);
-
-/// `UNWRITTEN` is the writer child's exit status for a `printf` or redirection failure.
-const UNWRITTEN: i32 = 3;
-
-/// `executable` puts `text` at `path` with mode 0755: the file is written, closed and made
-/// executable so that no descriptor open for writing on it stands in the test process when a child
-/// is forked. The write descriptor created by this call belongs exclusively to the writer child.
-/// The test process changes the mode by path, preserving the writer child's exclusive ownership
-/// of the write descriptor. A child that another test thread forks between the writer's open and
-/// its close inherits the test process's descriptors alone. A later start of the file is
-/// therefore safe from an `ETXTBSY` caused by this call.
-///
-/// Passing `text` as one argument subjects it to the kernel's per-argument size limit, 128 KiB on
-/// Linux with 4 KiB pages, and lets the writer finish independently of the test process's
-/// descriptors. The writer inherits the test process's process group, so group signals reach the
-/// writer. Its empty environment keeps the caller's shell options out of it.
-///
-/// # Panics
-///
-/// `executable` panics before it starts the child where [`waitable`] fails.
-/// `executable` panics at child startup if `text` exceeds the argument size limit or contains a
-/// NUL byte. The call also panics on an unsuccessful exit of the child and on a failed change of
-/// mode. If `try_wait` reports the writer still running and elapsed time exceeds [`LIMIT`],
-/// `finished` calls `kill` and then `wait` before panicking.
-pub fn executable(path: &Path, text: &str) {
-    let writer = started(path, text);
-    finished(path, writer, LIMIT);
-}
-
-/// The caller assumes responsibility for reaping the returned child.
-fn started(path: &Path, text: &str) -> Child {
-    let shown = path.display();
-    if let Err(reason) = waitable() {
-        panic!("{shown} is not written: {reason}");
-    }
-    let script = format!("printf %s \"$2\" > \"$1\" || exit {UNWRITTEN}");
-    Command::new("/bin/sh")
-        .args(["-c", &script, "sh"])
-        .arg(path)
-        .arg(text)
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap_or_else(|error| panic!("{shown} is not written: the writer starts: {error}"))
-}
-
-/// `finished` is the sole waiter for `writer`.
-fn finished(path: &Path, mut writer: Child, limit: Duration) {
-    let shown = path.display();
-    let begun = Instant::now();
-    let status = loop {
-        if let Some(status) = writer.try_wait().expect("the writer is waited for") {
-            break status;
-        }
-        if begun.elapsed() > limit {
-            let killed = writer.kill();
-            let reaped = writer.wait();
-            panic!(
-                "{shown} is not written: the writer ran past {limit:?}; kill {killed:?}, wait {reaped:?}"
-            );
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    };
-    assert!(
-        status.success(),
-        "{shown} is not written: the write failed: {status}"
-    );
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-        .unwrap_or_else(|error| panic!("{shown} is not made executable: {error}"));
-}
+//! The forked holder retains the descriptors it inherits until the release pipe closes.
 
 #[cfg(target_os = "linux")]
 mod cases {
     use std::fs::{self, File};
     use std::io::{self, Write};
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::Path;
     use std::process::{Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
 
     use super::super::{Start, bounded, started_again};
-    use super::{LIMIT, executable, finished, started, waitable};
+    use crate::stand_in::{LIMIT, executable, install, install_with, waitable};
 
     /// The cases identify a run of the stand-in by its exit code 7.
     const TEXT: &str = "#!/bin/sh\nexit 7\n";
@@ -235,7 +146,12 @@ mod cases {
             .arg(std::env::current_exe().expect("the test executable"))
             .args(["--exact", case, "--nocapture", "--test-threads", "1"]);
         let start = Start::named(&mut command, variable, arm);
-        let output = bounded(command, RESTART);
+        let limit = if case == DIAGNOSTIC {
+            Duration::from_secs(30)
+        } else {
+            RESTART
+        };
+        let output = bounded(command, limit);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let shown = format!(
             "{arm}: {}\n{stdout}{}",
@@ -277,22 +193,19 @@ mod cases {
         );
 
         let by_child = place.join("written-by-the-child");
-        let writer = started(&by_child, TEXT);
-        let holder = Holder::forked();
-        finished(&by_child, writer, LIMIT);
+        let mut holder = None;
+        install(&by_child, TEXT.as_bytes(), 0o755, |_| {
+            holder = Some(Holder::forked())
+        })
+        .expect("the writer installs the fixture");
         let free = shown(start(&by_child));
-        holder.released();
+        holder.expect("the holder is forked").released();
         assert_eq!(free, Ok(Some(7)));
     }
 
     const WINDOW: &str = "restart::writer::cases::a_fork_during_the_write_busies_a_file_this_process_wrote_and_not_one_the_writer_wrote";
     const WINDOW_AT: &str = "KESTRIKE_TOOLS_WRITER_WINDOW";
 
-    /// The forked child inherits the parent's writable descriptor, so `start` fails with `ETXTBSY`
-    /// after the parent closes its copy and succeeds after the child exits. With the writer, only
-    /// the writer child holds the file's writable descriptor: the case's one fork falls between
-    /// [`started`] and [`finished`], and `start` succeeds while the forked child remains alive. A
-    /// dedicated test process isolates descriptor inheritance from the other cases.
     #[test]
     fn a_fork_during_the_write_busies_a_file_this_process_wrote_and_not_one_the_writer_wrote() {
         match started_again(WINDOW_AT) {
@@ -363,29 +276,27 @@ mod cases {
 
     fn refused(place: &Path) {
         let below = place.join("missing/stand-in");
-        let message = refusal(std::panic::catch_unwind(|| executable(&below, TEXT)));
-        assert_eq!(
-            message,
-            format!(
-                "{} is not written: the write failed: exit status: 3",
-                below.display()
-            )
-        );
-        assert!(absent(&place.join("missing")), "the writer made no entry");
+        let error = install(&below, TEXT.as_bytes(), 0o755, |_| {
+            panic!("unexpected child")
+        })
+        .expect_err("the parent directory is missing");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(absent(&place.join("missing")));
         let file = place.join("stand-in");
-        let message = refusal(std::panic::catch_unwind(|| executable(&file, "a\0b")));
-        let prefix = format!("{} is not written: the writer starts: ", file.display());
-        assert!(message.starts_with(&prefix), "{message}");
-        assert!(childless(), "the writer that could not start left no child");
-        assert!(absent(&file), "no child wrote");
+        let error = install_with(&file, b"", 0o755, "a\0b", LIMIT, |_, _| {
+            panic!("unexpected child")
+        })
+        .expect_err("the writer command contains NUL");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(childless());
+        assert!(absent(&file));
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
     }
 
     const REFUSED: &str =
         "restart::writer::cases::a_write_that_fails_and_a_writer_that_cannot_start_are_named";
     const REFUSED_AT: &str = "KESTRIKE_TOOLS_WRITER_REFUSED";
 
-    /// A path below a missing directory fails the child's write; a text with a NUL byte fails the
-    /// child's start.
     #[test]
     fn a_write_that_fails_and_a_writer_that_cannot_start_are_named() {
         match started_again(REFUSED_AT) {
@@ -404,91 +315,35 @@ mod cases {
         fifo
     }
 
-    /// `environment` reads `/proc/<id>/environ` once `/proc/<id>/stat` shows the process under the
-    /// command name `sh`, in state `S`, with a nonzero end of its environment area (field 51).
-    /// `execve` sets the command name once the process runs on its own memory, and the shell
-    /// sleeps in state `S` in a call of its own, here its open of the FIFO. After any other
-    /// reading, `environment` returns an error if elapsed time exceeds [`LIMIT`]; otherwise it
-    /// sleeps for one millisecond before retrying.
-    fn environment(id: u32) -> Result<Vec<u8>, String> {
-        let begun = Instant::now();
-        loop {
-            let stat = fs::read(format!("/proc/{id}/stat")).map_err(|error| error.to_string())?;
-            let stat = String::from_utf8_lossy(&stat);
-            let (name, fields) = stat
-                .split_once('(')
-                .and_then(|(_, named)| named.rsplit_once(')'))
-                .ok_or("the record holds no command name")?;
-            let mut fields = fields.split_ascii_whitespace();
-            let state = fields.next().ok_or("the record holds no state")?;
-            let end: u64 = fields
-                .nth(47)
-                .and_then(|end| end.parse().ok())
-                .ok_or("the record holds no end of the environment")?;
-            if name == "sh" && state == "S" && end != 0 {
-                break;
-            }
-            if begun.elapsed() > LIMIT {
-                return Err(format!(
-                    "the writer {id} stood as {name} in state {state} after {LIMIT:?}"
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        fs::read(format!("/proc/{id}/environ")).map_err(|error| error.to_string())
-    }
-
     fn limited(place: &Path) {
         super::super::own_proc();
-        let fifo = fifo(place);
-        let mode = |path: &Path| {
-            let found = fs::symlink_metadata(path).expect("the FIFO stands");
-            (found.file_type().is_fifo(), found.permissions().mode())
-        };
-        let before = mode(&fifo);
+        let file = place.join("stand-in");
+        fs::write(&file, b"kept").unwrap();
+        assert!(std::env::var_os(LIMITED_AT).is_some());
         let limit = Duration::from_millis(300);
-        let writer = started(&fifo, TEXT);
-        let environment = environment(writer.id());
-        let begun = Instant::now();
-        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            finished(&fifo, writer, limit);
-        }));
-        let lasted = begun.elapsed();
-        let inherited = fs::read("/proc/self/environ").expect("this process's environment reads");
-        assert!(
-            inherited
-                .windows(LIMITED_AT.len())
-                .any(|name| name == LIMITED_AT.as_bytes()),
-            "this process started with a variable that a child inherits"
-        );
-        let environment = environment.expect("the held writer's environment reads");
-        assert_eq!(
-            environment.len(),
-            0,
-            "the writer started with an empty environment"
-        );
-        assert_eq!(
-            refusal(ended),
-            format!(
-                "{} is not written: the writer ran past 300ms; kill Ok(()), wait \
-                 Ok(ExitStatus(unix_wait_status(9)))",
-                fifo.display()
-            )
-        );
-        assert!(
-            lasted >= limit && lasted < Duration::from_secs(60),
-            "{lasted:?}"
-        );
+        let error = install_with(
+            &file,
+            TEXT.as_bytes(),
+            0o755,
+            "kill -STOP $$",
+            limit,
+            |writer, _| {
+                let env = fs::read(format!("/proc/{}/environ", writer.id())).unwrap();
+                assert_eq!(env, b"");
+            },
+        )
+        .expect_err("the stopped writer needs to be killed");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("unix_wait_status(9)"), "{error}");
         assert!(childless(), "the killed writer is reaped");
-        assert_eq!((mode(&fifo), before.0), (before, true));
+        assert_eq!(fs::read(&file).unwrap(), b"kept");
+        assert_eq!(fs::read_dir(place).unwrap().count(), 1);
     }
 
     const LIMITED: &str =
         "restart::writer::cases::a_writer_past_its_limit_is_killed_reaped_and_named";
     const LIMITED_AT: &str = "KESTRIKE_TOOLS_WRITER_LIMITED";
 
-    /// A FIFO with no reader blocks the child's open of the file, so the child runs until the
-    /// limit.
     #[test]
     fn a_writer_past_its_limit_is_killed_reaped_and_named() {
         match started_again(LIMITED_AT) {
@@ -497,11 +352,48 @@ mod cases {
         }
     }
 
+    const DIAGNOSTIC: &str = "restart::writer::cases::a_failed_writer_reports_bounded_stderr_while_an_inheriting_fork_lives";
+    const DIAGNOSTIC_AT: &str = "KESTRIKE_TOOLS_WRITER_DIAGNOSTIC";
+
+    #[test]
+    fn a_failed_writer_reports_bounded_stderr_while_an_inheriting_fork_lives() {
+        let Some(place) = started_again(DIAGNOSTIC_AT) else {
+            return restarted(DIAGNOSTIC, DIAGNOSTIC_AT, "diagnostic", &[]);
+        };
+        let leaf = place.join("stand-in");
+        let mut holder = None;
+        let script = "{ printf 'writer message:'; printf '%16384s' .; printf 'over the limit'; } >&2; exit 7";
+        let error = install_with(&leaf, b"", 0o755, script, LIMIT, |_, _| {
+            holder = Some(Holder::forked());
+        })
+        .expect_err("the writer exits with status 7");
+        holder.expect("the inheriting fork ran").released();
+        assert!(childless());
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        let text = error.to_string();
+        let prefix = "writer ended with exit status: 7: ";
+        let diagnostic = text
+            .strip_prefix(prefix)
+            .expect("the exit status is reported");
+        assert_eq!(diagnostic.len(), 16 * 1024);
+        assert!(diagnostic.starts_with("writer message:"));
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+    }
+
     fn held(place: &Path) {
         let fifo = fifo(place);
-        let writer = started(&fifo, TEXT);
-        File::create_new(place.join("started")).expect("the marker is made");
-        finished(&fifo, writer, LIMIT);
+        let script = format!("exec 3< {}", super::super::shell_word(&fifo));
+        install_with(
+            &place.join("stand-in"),
+            TEXT.as_bytes(),
+            0o755,
+            &script,
+            LIMIT,
+            |_, _| {
+                File::create_new(place.join("started")).expect("the marker is made");
+            },
+        )
+        .expect("the writer returns");
     }
 
     fn runs(needle: &[u8]) -> bool {
@@ -537,7 +429,8 @@ mod cases {
         let start = Start::named(&mut command, HELD_AT, "held");
         let marker = start.place().join("started");
         let fifo = start.place().join("fifo");
-        let needle = [b"\0", fifo.as_os_str().as_encoded_bytes(), b"\0"].concat();
+        let script = format!("exec 3< {}", super::super::shell_word(&fifo));
+        let needle = [script.as_bytes(), b"\0"].concat();
         let mut caller = command.spawn().expect("the test executable starts");
         let begun = Instant::now();
         while !marker.exists() {

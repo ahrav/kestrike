@@ -1,0 +1,123 @@
+//! Replacing `leaf` preserves the bytes and mode of the symlink target or previously open file.
+//! A timeout preserves `leaf`'s inode, bytes, and mode.
+
+use std::fs::{self, DirBuilder, File, Permissions};
+use std::io::{self, Read};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use super::{executable, executable_private, install, install_with};
+
+const SCRIPT: &str = "#!/bin/sh\nexit 7\n";
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        for _ in 0..128 {
+            let index = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "kestrike-stand-in-case-{}-{index}",
+                std::process::id()
+            ));
+            match DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("the case directory could not be made: {error}"),
+            }
+        }
+        panic!("the case names are occupied");
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn replacing_a_leaf_link_keeps_the_target_and_installs_a_regular_executable() {
+    let scratch = Scratch::new();
+    let target = scratch.0.join("target");
+    let leaf = scratch.0.join("executable");
+    fs::write(&target, b"held bytes").unwrap();
+    fs::set_permissions(&target, Permissions::from_mode(0o640)).unwrap();
+    for (install, mode) in [(executable as fn(_, _), 0o755), (executable_private, 0o700)] {
+        symlink(&target, &leaf).unwrap();
+        install(&leaf, SCRIPT);
+        assert_eq!(fs::read(&target).unwrap(), b"held bytes");
+        assert_eq!(fs::metadata(&target).unwrap().mode() & 0o7777, 0o640);
+        let published = fs::symlink_metadata(&leaf).unwrap();
+        assert!(published.is_file());
+        assert_eq!(published.mode() & 0o7777, mode);
+        assert_eq!(fs::read(&leaf).unwrap(), SCRIPT.as_bytes());
+        fs::remove_file(&leaf).unwrap();
+    }
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+}
+
+#[test]
+fn an_open_file_keeps_its_bytes_and_mode_when_the_same_name_is_written_again() {
+    let scratch = Scratch::new();
+    let leaf = scratch.0.join("executable");
+    executable(&leaf, SCRIPT);
+    let mut first = File::open(&leaf).unwrap();
+    let second = b"#!/bin/sh\nexit 8\n\0";
+    install(&leaf, second, 0o711, |_| {}).unwrap();
+    let published = fs::metadata(&leaf).unwrap();
+    let old = first.metadata().unwrap();
+    assert_ne!(published.ino(), old.ino());
+    assert_eq!(published.mode() & 0o7777, 0o711);
+    assert_eq!(old.mode() & 0o7777, 0o755);
+    let mut old_bytes = Vec::new();
+    first.read_to_end(&mut old_bytes).unwrap();
+    assert_eq!(old_bytes, SCRIPT.as_bytes());
+    assert_eq!(fs::read(&leaf).unwrap(), second);
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+}
+
+#[test]
+fn a_moved_stage_keeps_its_output_and_cleanup_keeps_the_directory_at_its_old_name() {
+    let scratch = Scratch::new();
+    let leaf = scratch.0.join("published");
+    let moved = scratch.0.join("moved");
+    let mut old_name = None;
+    install(&leaf, SCRIPT.as_bytes(), 0o755, |_| {
+        let mut entries = fs::read_dir(&scratch.0).unwrap();
+        let stage = entries.next().unwrap().unwrap().path();
+        assert!(entries.next().is_none());
+        fs::rename(&stage, &moved).unwrap();
+        DirBuilder::new().mode(0o700).create(&stage).unwrap();
+        old_name = Some(stage);
+    })
+    .unwrap();
+    assert_eq!(fs::read(&leaf).unwrap(), SCRIPT.as_bytes());
+    assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
+    assert!(fs::symlink_metadata(old_name.unwrap()).unwrap().is_dir());
+}
+
+#[test]
+fn a_stopped_writer_times_out_without_replacing_the_leaf() {
+    let scratch = Scratch::new();
+    let leaf = scratch.0.join("executable");
+    executable(&leaf, SCRIPT);
+    let before = fs::metadata(&leaf).unwrap();
+    let error = install_with(
+        &leaf,
+        b"",
+        0o711,
+        "kill -STOP $$",
+        Duration::from_millis(100),
+        |_, _| {},
+    )
+    .expect_err("the stopped writer needs to be killed");
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+    let after = fs::metadata(&leaf).unwrap();
+    assert_eq!((after.ino(), after.mode()), (before.ino(), before.mode()));
+    assert_eq!(fs::read(&leaf).unwrap(), SCRIPT.as_bytes());
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+}

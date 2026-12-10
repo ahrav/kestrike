@@ -20,10 +20,10 @@
 //! starts no row.
 
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Component, Path};
 use std::process::Command;
@@ -34,7 +34,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
 use crate::genmc_declaration::Scratch;
-use crate::restart::{bounded, executable};
+use crate::restart::bounded;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 /// `WITHIN` bounds one start of the launcher.
@@ -266,29 +266,9 @@ fn inside(path: &str) -> bool {
             .all(|component| matches!(component, Component::Normal(_)))
 }
 
-/// `program` creates the file at `path` exclusively and puts `text` in it with the permission bits
-/// `mode`, for a file that a start runs. The test process creates the file by an open for reading
-/// alone, and the writer child of [`executable`] is the one process that opens it for writing.
-/// After the writer exits and releases its descriptor, `program` sets `mode` using `path`.
-///
-/// # Panics
-///
-/// `program` propagates the panic of [`executable`] for a writer that fails to start, runs past its
-/// limit or fails its write, and for a test process whose ended children the kernel reaps.
 fn program(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CREAT | libc::O_EXCL)
-        .open(path)?;
-    executable(path, text);
-    fs::set_permissions(path, Permissions::from_mode(mode))
+    crate::stand_in::install(path, text.as_bytes(), mode, |_| {})
 }
-
-/// `place` creates the entry `spec` at `path` exclusively, with `{top}` in a text standing for `top`:
-/// a text is a file of mode 0644 and `{"mode": n, "text": ...}` a file of mode `n`, which
-/// [`program`] writes where `n` holds an execute bit, since `execve` takes such a file alone.
-/// `{"directory": true}` creates a directory. `place` requests mode 0700 for that directory and any
-/// missing parents, subject to the process umask.
 fn place(path: &Path, spec: &Value, top: &str) -> Result<(), String> {
     let parent = path.parent().expect("a placed entry has a parent");
     DirBuilder::new()

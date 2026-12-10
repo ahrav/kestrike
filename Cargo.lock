@@ -1047,6 +1047,7 @@ dependencies = [
  "regex",
  "regex-automata",
  "regex-syntax",
+ "rustix",
  "serde_spanned",
  "sha1",
  "sha2 0.11.3",

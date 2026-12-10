@@ -12,7 +12,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::ops::{Deref, DerefMut};
 use std::os::fd::AsFd;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -75,8 +74,8 @@ fn timed(script: &str) -> String {
 }
 
 fn stand_in(scratch: &Scratch) -> PathBuf {
-    let path = scratch.file("lane", timed(STAND_IN).as_bytes());
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("the stand-in runs");
+    let path = scratch.path().join("lane");
+    crate::stand_in::executable_private(&path, &timed(STAND_IN));
     path
 }
 
