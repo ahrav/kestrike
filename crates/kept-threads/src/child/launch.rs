@@ -254,9 +254,12 @@ const SIGNALS_SIZE: Word = size_of::<Signals>() as Word;
 /// The highest signal number of the kernel on x86-64 and AArch64.
 const SIGNALS_COUNT: libc::c_int = 64;
 
-/// The kernel's lowest real-time signal. The C library reserves the
-/// signal numbers in `RESERVED..libc::SIGRTMIN()`.
-const RESERVED: libc::c_int = 32;
+/// The C library reserves these signals for internal use.
+const RESERVED: std::ops::RangeInclusive<libc::c_int> = if cfg!(target_env = "musl") {
+    32..=34
+} else {
+    32..=33
+};
 
 /// The kernel clears the bits of `SIGKILL` and `SIGSTOP` in every former
 /// mask it writes. A former mask that still equals `UNREAD_SIGNALS` after
@@ -386,8 +389,8 @@ unsafe fn acted(signal: libc::c_int, action: Option<&Action>) -> Result<Action, 
 }
 
 /// `defaults` gives `SIGPIPE` and each signal whose action is a handler of
-/// the parent the default action. Each signal the C library reserves,
-/// `RESERVED..libc::SIGRTMIN()`, gets the action `SIG_IGN`, as glibc's
+/// the parent the default action. Each signal in [`RESERVED`] gets the
+/// action `SIG_IGN`, as glibc's
 /// `posix_spawn` gives them. The scan covers `1..=SIGNALS_COUNT`,
 /// skipping `SIGKILL` and `SIGSTOP`. `defaults` returns 0, or the error
 /// number of the first call that failed, [`UNREAD`] included.
@@ -402,7 +405,7 @@ unsafe fn defaults() -> libc::c_int {
         if signal == libc::SIGKILL || signal == libc::SIGSTOP {
             continue;
         }
-        let set = if (RESERVED..libc::SIGRTMIN()).contains(&signal) {
+        let set = if RESERVED.contains(&signal) {
             Some(&ignore)
         } else {
             // SAFETY: the caller is the single thread of its process, and
@@ -591,10 +594,17 @@ impl Launch {
     /// creation, which leave no child; `InvalidData` or `TimedOut` where
     /// the creation's child reported no thread ID, which leaves the
     /// creation's descriptor open and unowned; the error number of the
-    /// child's failed setup, behind which the launch reaps the child; and
+    /// child's failed setup; and
     /// `TimedOut` where the child executed nothing inside the bound,
     /// behind which it kills and reaps the child, or keeps it in the
     /// module's list where the kernel refuses the kill.
+    ///
+    /// Where the kernel or a seccomp policy refuses `PIDFD_GET_INFO`, the
+    /// launch rests on the child's thread ID report alone.
+    ///
+    /// When the kernel refuses to restore the caller's signal mask after
+    /// `clone3`, the launch fails with that error and the calling thread
+    /// keeps all blockable signals blocked.
     pub fn spawn(&mut self) -> io::Result<Launched> {
         self.spawn_within(SETUP)
     }
@@ -630,7 +640,8 @@ impl Launch {
             Err(errno) => io::Error::new(
                 error.kind(),
                 format!(
-                    "{error}; the restore of the launcher's signal mask failed as well: {}",
+                    "{error}; the restore of the launcher's signal mask failed as well, and the \
+                     calling thread keeps all blockable signals blocked: {}",
                     signal_error(errno)
                 ),
             ),
@@ -652,7 +663,8 @@ impl Launch {
                 error.kind(),
                 format!(
                     "the restore of the launcher's signal mask behind the creation of child \
-                     {pid} failed: {error}"
+                     {pid} failed, and the calling thread keeps all blockable signals blocked: \
+                     {error}"
                 ),
             )));
         }
@@ -699,7 +711,7 @@ impl Launched {
 
     fn kept(mut self) {
         drop(self.pipes());
-        super::reap_unreaped(Some(self));
+        super::keep(self);
     }
 }
 
@@ -909,21 +921,15 @@ fn confirmed(
             ));
         }
     }
-    match named(descriptor) {
-        Ok(None) => {}
-        Ok(Some(names)) if names == (pid, pid) => {}
-        Ok(Some((process, group))) => {
-            return Err(refused(
-                io::ErrorKind::InvalidData,
-                format!("which names process {process} of thread group {group}"),
-            ));
-        }
-        Err(error) => {
-            return Err(refused(
-                error.kind(),
-                format!("and the kernel names no process for it: {error}"),
-            ));
-        }
+    // Where the kernel or a seccomp policy refuses the request, `named`
+    // returns `None` and the launch rests on the thread ID report alone.
+    if let Some((process, group)) = named(descriptor)
+        && (process, group) != (pid, pid)
+    {
+        return Err(refused(
+            io::ErrorKind::InvalidData,
+            format!("which names process {process} of thread group {group}"),
+        ));
     }
     // SAFETY: `OwnedFd::from_raw_fd` requires exclusive ownership of the
     // open descriptor. `create` read `descriptor` from the word that
@@ -965,11 +971,7 @@ const _: () = assert!(size_of::<Named>() == 64);
 /// `descriptor` names. `named` returns `None` for `ENOTTY` or `EINVAL`.
 /// For `PIDFD_GET_INFO`, Linux returns `ENOTTY` before 6.11 and `EINVAL`
 /// in 6.11 and 6.12.
-///
-/// # Errors
-///
-/// `named` propagates every other `ioctl` error.
-fn named(descriptor: RawFd) -> io::Result<Option<(u32, u32)>> {
+fn named(descriptor: RawFd) -> Option<(u32, u32)> {
     let mut named = Named {
         mask: 1,
         cgroup: 0,
@@ -984,7 +986,7 @@ fn named(descriptor: RawFd) -> io::Result<Option<(u32, u32)>> {
             libc::SYS_ioctl,
             [
                 Word::from(descriptor),
-                Word::from(NAMES.cast_signed()),
+                NAMES as Word,
                 (&raw mut named) as usize as Word,
                 0,
                 0,
@@ -993,17 +995,13 @@ fn named(descriptor: RawFd) -> io::Result<Option<(u32, u32)>> {
         )
     };
     if done < 0 {
-        let error = io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::ENOTTY | libc::EINVAL) => Ok(None),
-            _ => Err(error),
-        };
+        return None;
     }
     // SAFETY: `named` is a live, initialized record of this frame. The
     // volatile read checks for a kernel write through the address the
     // call took as an integer.
     let named = unsafe { ptr::read_volatile(&raw const named) };
-    Ok(Some((named.process, named.group)))
+    Some((named.process, named.group))
 }
 
 /// A child that [`Launch::spawn`] created, with its process descriptor and

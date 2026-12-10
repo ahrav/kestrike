@@ -127,6 +127,13 @@ fn reap_unreaped(kept: Option<Launched>) -> bool {
     keeps
 }
 
+/// `keep` transfers ownership of `launched` to [`UNREAPED`] for deferred
+/// reaping.
+fn keep(launched: Launched) {
+    let mut unreaped = UNREAPED.lock().unwrap_or_else(PoisonError::into_inner);
+    unreaped.push(launched);
+}
+
 /// Runs `body` as test `id` in a fresh child and panics unless that child
 /// completes exactly one passing test, after entering `body`, before
 /// `deadline` passes. The deadline starts once the child has spawned.

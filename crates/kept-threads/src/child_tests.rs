@@ -2634,15 +2634,20 @@ fn attending(
     Attended { stop, thread }
 }
 
-enum Low {
-    Equals { index: u32, word: u32 },
-    Differs { index: u32, word: u32 },
+enum Arg {
+    Low { index: u32, word: u32 },
+    LowDiffers { index: u32, word: u32 },
+    High { index: u32, word: u32 },
 }
 
-type Reported<'w> = (libc::c_long, &'w [Low]);
+type Reported<'w> = (libc::c_long, &'w [Arg]);
 
 fn reporting(kinds: &[Reported<'_>]) -> Vec<libc::sock_filter> {
-    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+    let (low, high) = if cfg!(target_endian = "big") {
+        (4, 0)
+    } else {
+        (0, 4)
+    };
     let loaded = |offset: u32| statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, offset);
     let equal = |k: u32, jt: u8, jf: u8| libc::sock_filter {
         jt,
@@ -2656,11 +2661,12 @@ fn reporting(kinds: &[Reported<'_>]) -> Vec<libc::sock_filter> {
         filter.push(equal(u32::try_from(*call).unwrap(), 0, left));
         for test in *words {
             left -= 2;
-            let (index, word, jt, jf) = match *test {
-                Low::Equals { index, word } => (index, word, 0, left),
-                Low::Differs { index, word } => (index, word, left, 0),
+            let (index, half, word, jt, jf) = match *test {
+                Arg::Low { index, word } => (index, low, word, 0, left),
+                Arg::LowDiffers { index, word } => (index, low, word, left, 0),
+                Arg::High { index, word } => (index, high, word, 0, left),
             };
-            filter.push(loaded(16 + 8 * index + low));
+            filter.push(loaded(16 + 8 * index + half));
             filter.push(equal(word, jt, jf));
         }
         filter.push(statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF));
@@ -2669,12 +2675,12 @@ fn reporting(kinds: &[Reported<'_>]) -> Vec<libc::sock_filter> {
     filter
 }
 
-const MASK_WITH_A_FORMER_SET: [Low; 2] = [
-    Low::Equals {
+const MASK_WITH_A_FORMER_SET: [Arg; 2] = [
+    Arg::Low {
         index: 0,
         word: libc::SIG_SETMASK.cast_unsigned(),
     },
-    Low::Differs { index: 2, word: 0 },
+    Arg::LowDiffers { index: 2, word: 0 },
 ];
 
 fn status_word(name: &str) -> u64 {
@@ -3338,9 +3344,22 @@ fn a_launch_whose_mask_restore_is_refused_kills_and_reaps_its_child() {
     run(id, DEADLINE, || {
         let before = (open_descriptors(), signals_sent());
         let this = caller().cast_unsigned();
-        let mut filter = reporting(&[(libc::SYS_rt_sigprocmask, &MASK_WITH_A_FORMER_SET)]);
+        let blocking = u32::try_from(libc::WEXITED).unwrap();
+        let mut filter = reporting(&[
+            (libc::SYS_rt_sigprocmask, &MASK_WITH_A_FORMER_SET),
+            (
+                libc::SYS_waitid,
+                &[Arg::Low {
+                    index: 3,
+                    word: blocking,
+                }],
+            ),
+        ]);
         let mut calls = 0;
         let attended = attending(listener(&mut filter), move |notice| {
+            if libc::c_long::from(notice.data.nr) == libc::SYS_waitid {
+                return Ok(failure(libc::EPERM));
+            }
             if notice.pid != this {
                 return Ok(continued());
             }
@@ -3351,8 +3370,10 @@ fn a_launch_whose_mask_restore_is_refused_kills_and_reaps_its_child() {
                 continued()
             })
         });
-        let launched = Launch::of("true").spawn();
-        assert_eq!(attended.ended(), Ok(()));
+        let (input, open) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
+        let launched = launch.spawn();
         let Err(error) = launched else {
             panic!("a launch returns a child behind a refused restore of its mask");
         };
@@ -3361,9 +3382,29 @@ fn a_launch_whose_mask_restore_is_refused_kills_and_reaps_its_child() {
             error.kind() == io::ErrorKind::PermissionDenied
                 && told.starts_with(
                     "the restore of the launcher's signal mask behind the creation of child "
-                ),
+                )
+                && told.contains("the calling thread keeps all blockable signals blocked"),
             "{told}"
         );
+        let kept = UNREAPED.lock().unwrap().pop();
+        let mut kept = kept.expect("the launch dropped the child whose wait the filter refused");
+        let until = Instant::now() + REAP;
+        let status = loop {
+            match kept.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                waited => panic!("the launch left its child running: {waited:?}"),
+            }
+        };
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGKILL),
+            "the launch's `cat`, whose input the case holds open, ended by another cause: {status}"
+        );
+        drop((kept, open));
+        assert_eq!(attended.ended(), Ok(()));
         assert_eq!(
             (open_descriptors(), signals_sent(), unreaped()),
             (before.0, before.1 + 1, 0),
@@ -3441,7 +3482,7 @@ fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() 
         let mut filter = reporting(&[
             (
                 libc::SYS_clone3,
-                &[Low::Equals {
+                &[Arg::Low {
                     index: 1,
                     word: block,
                 }],
@@ -3449,22 +3490,27 @@ fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() 
             (libc::SYS_rt_sigprocmask, &MASK_WITH_A_FORMER_SET),
             (
                 libc::SYS_ioctl,
-                &[Low::Equals {
-                    index: 1,
-                    word: NAMES,
-                }],
+                &[
+                    Arg::Low {
+                        index: 1,
+                        word: NAMES,
+                    },
+                    Arg::High { index: 1, word: 0 },
+                ],
             ),
         ]);
-        let (mut creation, mut masks) = (0_usize, 0);
+        let rewrites = Arc::new(AtomicBool::new(false));
+        let rewriting = Arc::clone(&rewrites);
+        let named_by = u64::try_from(held).unwrap();
+        let (mut creation, mut created) = (0_usize, false);
         let attended = attending(listener(&mut filter), move |notice| {
             if notice.pid != this {
                 return Ok(continued());
             }
             match libc::c_long::from(notice.data.nr) {
-                libc::SYS_clone3 => creation = notice.data.args[0] as usize,
+                libc::SYS_clone3 => (creation, created) = (notice.data.args[0] as usize, true),
                 libc::SYS_rt_sigprocmask => {
-                    masks += 1;
-                    if masks == 2 {
+                    if std::mem::take(&mut created) && rewriting.load(Ordering::SeqCst) {
                         let block = creation as *const u64;
                         // SAFETY: the case's thread made a `clone3` with
                         // the block at `creation`, which the kernel ran,
@@ -3475,7 +3521,7 @@ fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() 
                         unsafe { (block.add(1).read() as usize as *mut libc::c_int).write(held) };
                     }
                 }
-                libc::SYS_ioctl => {
+                libc::SYS_ioctl if notice.data.args[0] == named_by => {
                     let named = notice.data.args[2] as usize as *mut u32;
                     // SAFETY: the case's thread stays in its `ioctl`
                     // until the answer, and the call's third argument
@@ -3488,10 +3534,19 @@ fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() 
                     }
                     return Ok(value(0));
                 }
+                libc::SYS_ioctl => {}
                 call => return Err(format!("the listener reports call {call}")),
             }
             Ok(continued())
         });
+        let unwritten = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")])
+            .unwrap_or_else(|error| panic!("a start whose descriptor word stands fails: {error}"))
+            .finish(Instant::now() + DEADLINE);
+        assert!(
+            credited(CONTROL, &unwritten),
+            "a start whose descriptor word stands is not credited: {unwritten:?}"
+        );
+        rewrites.store(true, Ordering::SeqCst);
         let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
         assert_eq!(attended.ended(), Ok(()));
         let Err(error) = started else {
@@ -3557,5 +3612,136 @@ fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() 
             reaped.is_ok(),
             "premise: the case reaps the created child: {reaped:?}"
         );
+    });
+}
+
+#[cfg(target_env = "gnu")]
+unsafe extern "C" {
+    fn __libc_allocate_rtsig(high: libc::c_int) -> libc::c_int;
+}
+
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_launchs_program_starts_with_an_allocated_real_time_signal_at_its_default() {
+    let id =
+        "child::tests::a_launchs_program_starts_with_an_allocated_real_time_signal_at_its_default";
+    run(id, DEADLINE, || {
+        let lowest = libc::SIGRTMIN();
+        // SAFETY: glibc accepts a nonzero argument to request the lowest
+        // available real-time signal.
+        let allocated = unsafe { __libc_allocate_rtsig(1) };
+        assert_eq!(
+            (allocated, libc::SIGRTMIN()),
+            (lowest, lowest + 1),
+            "premise: glibc gives its lowest real-time signal and moves `SIGRTMIN` up"
+        );
+        let mut launch = Launch::of("sh");
+        launch.args(["-c", "grep -E '^SigIgn:' /proc/self/status"]);
+        let output = output_of(&mut launch);
+        let ignored = output
+            .strip_prefix("SigIgn:\t")
+            .and_then(|word| u64::from_str_radix(word.trim_end(), 16).ok())
+            .unwrap_or_else(|| panic!("premise: the program prints its ignored signals: {output}"));
+        let bit = |signal: libc::c_int| 1_u64 << (signal - 1);
+        assert_eq!(
+            ignored & (bit(32) | bit(33) | bit(allocated)),
+            bit(32) | bit(33),
+            "the program ignores other signals than glibc's reserved two: {output}"
+        );
+    });
+}
+
+#[test]
+fn a_launch_whose_identity_request_is_refused_owns_the_child_that_reported() {
+    let id =
+        "child::tests::a_launch_whose_identity_request_is_refused_owns_the_child_that_reported";
+    run(id, DEADLINE, || {
+        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered_where(libc::SYS_ioctl, 1, NAMES, refused);
+        // SAFETY: The seccomp filter returns `EPERM` before `ioctl` can
+        // access the null argument for `NAMES`.
+        let answer = unsafe { raw(libc::SYS_ioctl, [0, NAMES as Word, 0, 0, 0, 0]) };
+        assert_eq!(
+            (answer, io::Error::last_os_error().raw_os_error()),
+            (-1, Some(libc::EPERM)),
+            "premise: the filter refuses the identity request"
+        );
+        let mut launched = Launch::of("true")
+            .spawn()
+            .unwrap_or_else(|error| panic!("a launch refuses the child that reported: {error}"));
+        let status = launched
+            .wait()
+            .expect("the launch owns no descriptor of its child");
+        assert!(status.success(), "{status}");
+        assert!(childless(), "the launch left its child unreaped");
+    });
+}
+
+#[test]
+fn a_launch_that_hands_its_child_over_waits_for_no_listed_child() {
+    let id = "child::tests::a_launch_that_hands_its_child_over_waits_for_no_listed_child";
+    run(id, DEADLINE, || {
+        let (input, hold) = io::pipe().expect("premise: the case makes a pipe");
+        let mut older = Launch::of("cat");
+        older.stdin(input);
+        let older = older.spawn().expect("premise: the case launches `cat`");
+        let (pid, number) = (older.id(), older.descriptor().as_raw_fd());
+        assert!(
+            reap_unreaped(Some(older)),
+            "premise: the list keeps a running child"
+        );
+        let listed = u64::try_from(number).unwrap();
+        let blocking = u32::try_from(libc::WEXITED).unwrap();
+        let mut filter = reporting(&[
+            (
+                libc::SYS_waitid,
+                &[Arg::Low {
+                    index: 1,
+                    word: u32::try_from(number).unwrap(),
+                }],
+            ),
+            (
+                libc::SYS_waitid,
+                &[Arg::Low {
+                    index: 3,
+                    word: blocking,
+                }],
+            ),
+        ]);
+        let stall = Duration::from_secs(2);
+        let launching = Arc::new(AtomicBool::new(true));
+        let stalls = Arc::clone(&launching);
+        let attended = attending(listener(&mut filter), move |notice| {
+            if notice.data.args[1] != listed {
+                return Ok(failure(libc::EPERM));
+            }
+            if stalls.load(Ordering::SeqCst) {
+                std::thread::sleep(stall);
+            }
+            Ok(continued())
+        });
+        let began = Instant::now();
+        let refused = refusal(&mut Launch::of("/kept-threads/no/such/program"));
+        let took = began.elapsed();
+        launching.store(false, Ordering::SeqCst);
+        assert_eq!(refused, os(libc::ENOENT));
+        assert!(
+            took < stall / 2,
+            "a launch waited {took:?} behind the wait for a child of an earlier start"
+        );
+        assert_eq!(unreaped(), 2, "the launch's handoff polled a child");
+        drop(hold);
+        exits(pid);
+        let until = Instant::now() + REAP;
+        while unreaped() > 0 {
+            assert!(
+                Instant::now() < until,
+                "premise: both listed children exit inside {REAP:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            reap_unreaped(None);
+        }
+        assert_eq!(attended.ended(), Ok(()));
+        assert!(childless(), "a later sweep leaves a listed child unreaped");
     });
 }
