@@ -2,6 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
+use std::fs::File;
 use std::io;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
@@ -1471,15 +1472,7 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         source.as_os_str().as_bytes(),
         b"loss.qnt",
     ))));
-    let failed = |e: io::Error| Refusal(format!("{}: {e}", path.display()));
-    let file = super::traces::open_for_read(&path).map_err(failed)?;
-    let text = match super::traces::bounded(&file, &path) {
-        Ok(size) => read_sized(file, size, crate::fixtures::close).map_err(failed)?,
-        Err(refusal) => {
-            crate::fixtures::close(file).map_err(failed)?;
-            return Err(refusal);
-        }
-    };
+    let text = model_text(&path, super::traces::bounded)?;
     let model = forms::mutate(case, text)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
@@ -1494,6 +1487,21 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         ("loss.qnt".into(), model),
         ("case.qnt".into(), instance),
     ])
+}
+
+fn model_text(
+    path: &Path,
+    sized: impl FnOnce(&File, &Path) -> Result<u64, Refusal>,
+) -> Result<String, Refusal> {
+    let failed = |e: io::Error| Refusal(format!("{}: {e}", path.display()));
+    let file = super::traces::open_for_read(path).map_err(failed)?;
+    match sized(&file, path) {
+        Ok(size) => read_sized(file, size, crate::fixtures::close).map_err(failed),
+        Err(refusal) => {
+            crate::fixtures::close(file).map_err(failed)?;
+            Err(refusal)
+        }
+    }
 }
 
 fn argv(
