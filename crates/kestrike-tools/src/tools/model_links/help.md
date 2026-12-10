@@ -85,11 +85,13 @@ each cited Rust file. `--root` selects the registry, the models and the cited fi
 with the parser and completing cases compiled into the binary, and the rules a cited Rust file is
 read by are those of the binary as well. The pre-push hook uses the pushing checkout's binary to
 check the pushed tip's tree. The tool starts no other program.
-The check reads no network or evidence directory. The model open gives retries a one-second
-budget. An anchor open retries a write lease until the lease breaks or the check stops.
+The check reads no network or evidence directory. The registry open and each model open give
+write-lease retries a one-second budget. An anchor open retries a write lease until the lease
+breaks or the check stops.
 
 A pass prints one line on standard output and exits 0. Each refusal and each line that ends the
-check goes to standard error behind `model-links: `. A write to either stream that fails ends the
+check goes to standard error as one line behind `model-links: `, with a carriage return or a line
+feed inside it written as `\r` or `\n`. A write to either stream that fails ends the
 tool with exit 120, the usage, the help and a refusal of the arguments included. At SIGINT, SIGTERM
 or SIGHUP the tool stops the check before its next model step, before its next read of a cited Rust
 file or at its next look at a leased file, prints no further line and

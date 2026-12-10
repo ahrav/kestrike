@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::Value;
 
 use super::{BINARY, PASS, REFUSED, check, command, os, refusing, run, text};
-use crate::links::support::{REGISTRY, Tree, object};
+use crate::links::support::{REGISTRY, Tree, abstraction_row, object, rows};
 use crate::pre_push_checks::file_size::started;
 
 type Args = fn(&OsStr) -> Vec<OsString>;
@@ -50,6 +50,41 @@ fn an_unreadable_registry_ends_the_check_with_one_line_and_exit_2() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(text(&output.stdout), "");
     assert_eq!(text(&output.stderr), UNREADABLE);
+}
+
+#[test]
+fn a_line_break_in_a_registry_name_stays_inside_its_prefixed_line() {
+    let (name, shown) = ("Planted\nsecond\rthird", "Planted\\nsecond\\rthird");
+    let tree = Tree::declared("tool-framed-refusal");
+    let mut registry = tree.registry();
+    rows(&mut registry).push(abstraction_row("tla/NotEnrolled.fixture", name));
+    tree.write_registry(&registry);
+    let output = check(&tree);
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stderr),
+        format!(
+            "model-links: tla/NotEnrolled.fixture action {shown}: the row's model is not enrolled\n"
+        )
+    );
+
+    let tree = Tree::declared("tool-framed-ending");
+    let mut registry = tree.registry();
+    let at = rows(&mut registry).len();
+    let mut row = abstraction_row("tla/NotEnrolled.fixture", name);
+    object(&mut row).remove("abstraction");
+    object(&mut row).insert("anchors", Value::Array(Vec::new()));
+    rows(&mut registry).push(row);
+    tree.write_registry(&registry);
+    let output = check(&tree);
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stderr),
+        format!(
+            "model-links: {REGISTRY}: row {at} (tla/NotEnrolled.fixture action {shown}) anchors \
+             are not a non-empty list\n"
+        )
+    );
 }
 
 #[test]

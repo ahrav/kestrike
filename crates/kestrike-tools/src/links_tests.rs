@@ -636,6 +636,83 @@ fn a_probe_that_says_stop_under_a_write_lease_ends_the_wait() {
     assert_eq!(read, Opened::Stopped);
 }
 
+const ABSTRACTED: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "abstraction": "a"}]}"#;
+
+/// The registry's open fails with `EWOULDBLOCK` under a write lease, and the check asks its probe
+/// before each retry for up to one second. If the probe releases the lease on its first call, the
+/// check returns `Outcome::Refused(Vec::new())`. If the probe returns `true`, the check returns
+/// `Outcome::Stopped`. If the lease stands, the check returns `Outcome::Ended` with the open's
+/// error after one second.
+#[test]
+fn a_registry_under_a_write_lease_is_opened_again_for_one_second() {
+    for arm in ["given up", "stopped", "held"] {
+        let scratch = Scratch::new("links-lease-registry");
+        let root = scratch.0.join("root");
+        fs::create_dir(&root).expect("the root is made");
+        let root = fs::canonicalize(root).expect("the root resolves");
+        for dir in ["verification/models", "tla"] {
+            fs::create_dir_all(root.join(dir)).expect("a directory of the tree is made");
+        }
+        fs::write(
+            root.join("tla/Lifecycle.tla"),
+            "---- MODULE Lifecycle ----\nA == TRUE\nNext == A\n====\n",
+        )
+        .expect("written");
+        let registry = root.join("verification/models/links.json");
+        let Some(lease) = Lease::take(&registry, ABSTRACTED) else {
+            eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+            return;
+        };
+        let mut asks = 0_usize;
+        let mut stop = || {
+            if asks == 0 {
+                assert!(
+                    lease.breaking(),
+                    "{arm}: the registry's open breaks the lease"
+                );
+            }
+            asks += 1;
+            if arm == "given up" && asks == 1 {
+                lease.give_up();
+            }
+            arm == "stopped"
+        };
+        let case = crate::tla_check::Case::new("lease", "M.cfg", "M.tla", "Lifecycle.tla", &["A"]);
+        let begun = Instant::now();
+        let outcome = super::check(&root, &[case], &mut stop);
+        let waited = begun.elapsed();
+        match arm {
+            "given up" => {
+                assert_eq!(outcome, super::Outcome::Refused(Vec::new()), "{arm}");
+                assert_eq!(
+                    asks, 5,
+                    "one ask under the lease, one after the registry's read and three ahead of \
+                     the model's steps"
+                );
+            }
+            "stopped" => {
+                assert_eq!(outcome, super::Outcome::Stopped, "{arm}");
+                assert_eq!(asks, 1, "{arm}");
+            }
+            _ => {
+                assert_eq!(
+                    outcome,
+                    super::Outcome::Ended(Text::from(
+                        "unreadable verification/models/links.json: Resource temporarily \
+                         unavailable (os error 11)"
+                    )),
+                    "{arm}"
+                );
+                assert!(asks > 1, "{arm}: {asks} asks");
+                assert!(
+                    (Duration::from_secs(1)..LEASE_RESCUE).contains(&waited),
+                    "{arm}: the check ended after {waited:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A registry whose one row cites the text file `docs/cited.txt`, which the check reads itself.
 const CITING: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "docs/cited.txt", "quote": "one"}]}]}"#;
 

@@ -11,6 +11,8 @@ use std::{
     path::Path,
 };
 
+#[cfg(target_os = "linux")]
+use super::check::{End, settled};
 use crate::json::{Object, UniqueError, Value};
 use crate::text::{Text, is_space, newlines, text};
 
@@ -44,14 +46,19 @@ pub(super) struct Registry {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn read(root: &Path) -> Result<Registry, Text> {
-    let bytes = OpenOptions::new()
-        .read(true)
-        .custom_flags(READ_FLAGS)
-        .open(root.join(REGISTRY))
-        .and_then(model_bytes)
-        .map_err(|error| text!("unreadable ", REGISTRY, ": ", error.to_string()))?;
-    from_bytes(&bytes)
+pub(super) fn read(root: &Path, stop: &mut dyn FnMut() -> bool) -> Result<Registry, End> {
+    let unreadable =
+        |error: io::Error| End::Line(text!("unreadable ", REGISTRY, ": ", error.to_string()));
+    let path = root.join(REGISTRY);
+    let open = || {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(READ_FLAGS)
+            .open(&path)
+    };
+    let file = settled(stop, open)?.map_err(unreadable)?;
+    let bytes = model_bytes(file).map_err(unreadable)?;
+    from_bytes(&bytes).map_err(End::Line)
 }
 
 pub(super) fn from_bytes(bytes: &[u8]) -> Result<Registry, Text> {

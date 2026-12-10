@@ -14,8 +14,8 @@ pub enum Outcome {
     Refused(Vec<Text>),
     /// The one line that ends the check, in place of every refusal gathered before it.
     Ended(Text),
-    /// `stop` returned `true` after the registry's read, before a library step, before the read of a
-    /// cited Rust file, or during a cited file's write-lease wait.
+    /// `stop` returned `true` after the registry's read, before a library step, before reading a
+    /// cited Rust file, or during a write-lease wait on the registry, a model or a cited file.
     Stopped,
 }
 
@@ -41,14 +41,15 @@ pub(super) enum End {
 ///
 /// `check` combines coverage from unmodified cases whose expected exit status is zero.
 ///
-/// `check` asks `stop` once after the registry's read, once ahead of each of a model's three
-/// library steps, once ahead of the read of each cited Rust file, and at each retry of a cited
-/// file's write-lease wait. `check` runs in the caller's process.
+/// `check` asks `stop` once after reading the registry, once before each of a model's three
+/// library steps, once before reading each cited Rust file, and at each retry of a write-lease
+/// wait on the registry, a model or a cited file. `check` runs in the caller's process.
 #[must_use]
 pub fn check(root: &Path, cases: &[Case], stop: &mut dyn FnMut() -> bool) -> Outcome {
-    let registry = match registry::read(root) {
+    let registry = match registry::read(root, stop) {
         Ok(registry) => registry,
-        Err(line) => return Outcome::Ended(line),
+        Err(End::Stopped) => return Outcome::Stopped,
+        Err(End::Line(line)) => return Outcome::Ended(line),
     };
     match judge(root, &registry, cases, stop) {
         Err(End::Stopped) => Outcome::Stopped,
@@ -200,27 +201,36 @@ fn unread_model(path: &Text, reason: &str) -> End {
     End::Line(text!(line_path(path), " cannot be read: ", reason))
 }
 
+pub(super) fn settled<T>(
+    stop: &mut dyn FnMut() -> bool,
+    mut open: impl FnMut() -> std::io::Result<T>,
+) -> Result<std::io::Result<T>, End> {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        match open() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                live(stop)?;
+                let left = limit.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return Ok(Err(error));
+                }
+                std::thread::sleep(left.min(crate::process::POLL));
+            }
+            result => return Ok(result),
+        }
+    }
+}
+
 fn model_text(
     root: &Path,
     file: &std::ffi::OsStr,
     cited: &Text,
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<Option<String>, End> {
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    let file = loop {
-        match registry::open_model(root, Path::new(file)) {
-            Ok(Some(file)) => break file,
-            Ok(None) => return Ok(None),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                live(stop)?;
-                let left = limit.saturating_duration_since(std::time::Instant::now());
-                if left.is_zero() {
-                    return Err(unread_model(cited, &error.to_string()));
-                }
-                std::thread::sleep(left.min(crate::process::POLL));
-            }
-            Err(error) => return Err(unread_model(cited, &error.to_string())),
-        }
+    let file = match settled(stop, || registry::open_model(root, Path::new(file)))? {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(None),
+        Err(error) => return Err(unread_model(cited, &error.to_string())),
     };
     let bytes =
         registry::model_bytes(file).map_err(|error| unread_model(cited, &error.to_string()))?;
