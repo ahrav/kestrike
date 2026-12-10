@@ -114,13 +114,16 @@ pub const GRACE: Duration = Duration::from_secs(5);
 /// [`UNREAPED`].
 static UNREAPED: Mutex<Vec<Launched>> = Mutex::new(Vec::new());
 
-/// `reap_unreaped` returns `true` when `kept` stays in [`UNREAPED`].
+/// `reap_unreaped` returns `true` when `kept` stays in [`UNREAPED`]. It
+/// calls `Launched::released` outside the [`UNREAPED`] lock.
 fn reap_unreaped(kept: Option<Launched>) -> bool {
-    let mut unreaped = UNREAPED.lock().unwrap_or_else(PoisonError::into_inner);
-    unreaped.retain_mut(|launched| !launched.released());
+    let mut held = std::mem::take(&mut *UNREAPED.lock().unwrap_or_else(PoisonError::into_inner));
+    held.retain_mut(|launched| !launched.released());
     let kept = kept.and_then(|mut launched| (!launched.released()).then_some(launched));
     let keeps = kept.is_some();
-    unreaped.extend(kept);
+    held.extend(kept);
+    let mut unreaped = UNREAPED.lock().unwrap_or_else(PoisonError::into_inner);
+    unreaped.extend(held);
     keeps
 }
 

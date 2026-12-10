@@ -2521,35 +2521,13 @@ fn answering(
 ) -> std::thread::JoinHandle<Result<(), String>> {
     std::thread::spawn(move || {
         for _ in 0..times {
-            let failed = |step: &str| format!("{step}: {}", io::Error::last_os_error());
-            let mut reported = libc::pollfd {
-                fd: listener.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
+            let notice = match noticed(&listener, REAP) {
+                Ok(Some(notice)) => notice,
+                Ok(None) => {
+                    return Err("the listener reports no call inside its bound".to_owned());
+                }
+                Err(error) => return Err(format!("the listener gives no call: {error}")),
             };
-            let wait = libc::c_int::try_from(REAP.as_millis()).unwrap();
-            // SAFETY: `reported` provides storage for one `pollfd`
-            // throughout the `poll` call.
-            let polled = unsafe { libc::poll(&raw mut reported, 1, wait) };
-            if polled != 1 {
-                return Err(failed("the listener reports no call inside its bound"));
-            }
-            // SAFETY: the record holds integers alone, so all-zero bytes
-            // are a value of it, and the kernel takes a zeroed
-            // `seccomp_notif`.
-            let mut notice: libc::seccomp_notif = unsafe { std::mem::zeroed() };
-            // SAFETY: the `ioctl` writes `notice`, storage for one
-            // `seccomp_notif`, and `listener` stays open across it.
-            let received = unsafe {
-                libc::ioctl(
-                    listener.as_raw_fd(),
-                    libc::SECCOMP_IOCTL_NOTIF_RECV,
-                    &raw mut notice,
-                )
-            };
-            if received != 0 {
-                return Err(failed("the listener gives no call"));
-            }
             if libc::c_long::from(notice.data.nr) != call {
                 return Err(format!(
                     "the listener reports call {}, not {call}",
@@ -2560,21 +2538,153 @@ fn answering(
                 continue;
             };
             response.id = notice.id;
-            // SAFETY: the `ioctl` reads `response`, which lives through
-            // the call, and `listener` stays open across it.
-            let sent = unsafe {
-                libc::ioctl(
-                    listener.as_raw_fd(),
-                    libc::SECCOMP_IOCTL_NOTIF_SEND,
-                    &raw mut response,
-                )
-            };
-            if sent != 0 {
-                return Err(failed("the listener takes no answer"));
-            }
+            responded(&listener, &mut response)
+                .map_err(|error| format!("the listener takes no answer: {error}"))?;
         }
         Ok(())
     })
+}
+
+fn noticed(listener: &OwnedFd, wait: Duration) -> io::Result<Option<libc::seccomp_notif>> {
+    let mut reported = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let wait = libc::c_int::try_from(wait.as_millis()).unwrap();
+    // SAFETY: `reported` provides storage for one `pollfd` throughout the
+    // `poll` call.
+    match unsafe { libc::poll(&raw mut reported, 1, wait) } {
+        0 => return Ok(None),
+        1 => {}
+        _ => return Err(io::Error::last_os_error()),
+    }
+    // SAFETY: the record holds integers alone, so all-zero bytes are a
+    // value of it, and the kernel takes a zeroed `seccomp_notif`.
+    let mut notice: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+    // SAFETY: the `ioctl` writes `notice`, storage for one
+    // `seccomp_notif`, and `listener` stays open across it.
+    let received = unsafe {
+        libc::ioctl(
+            listener.as_raw_fd(),
+            libc::SECCOMP_IOCTL_NOTIF_RECV,
+            &raw mut notice,
+        )
+    };
+    if received != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some(notice))
+}
+
+fn responded(listener: &OwnedFd, response: &mut libc::seccomp_notif_resp) -> io::Result<()> {
+    // SAFETY: the `ioctl` reads `response`, which lives through the call,
+    // and `listener` stays open across it.
+    let sent = unsafe {
+        libc::ioctl(
+            listener.as_raw_fd(),
+            libc::SECCOMP_IOCTL_NOTIF_SEND,
+            &raw mut *response,
+        )
+    };
+    if sent != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+struct Attended {
+    stop: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<Result<(), String>>,
+}
+
+impl Attended {
+    fn ended(self) -> Result<(), String> {
+        drop(self.stop);
+        self.thread.join().unwrap()
+    }
+}
+
+fn attending(
+    listener: OwnedFd,
+    mut answer: impl FnMut(&libc::seccomp_notif) -> Result<libc::seccomp_notif_resp, String>
+    + Send
+    + 'static,
+) -> Attended {
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let gone = |error: &io::Error| error.raw_os_error() == Some(libc::ENOENT);
+    let thread = std::thread::spawn(move || {
+        while stopped.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+            let notice = match noticed(&listener, Duration::from_millis(20)) {
+                Ok(Some(notice)) => notice,
+                Ok(None) => continue,
+                Err(error) if gone(&error) => continue,
+                Err(error) => return Err(format!("the listener gives no call: {error}")),
+            };
+            let mut response = answer(&notice)?;
+            response.id = notice.id;
+            match responded(&listener, &mut response) {
+                Ok(()) => {}
+                Err(error) if gone(&error) => {}
+                Err(error) => return Err(format!("the listener takes no answer: {error}")),
+            }
+        }
+        Ok(())
+    });
+    Attended { stop, thread }
+}
+
+enum Low {
+    Equals { index: u32, word: u32 },
+    Differs { index: u32, word: u32 },
+}
+
+type Reported<'w> = (libc::c_long, &'w [Low]);
+
+fn reporting(kinds: &[Reported<'_>]) -> Vec<libc::sock_filter> {
+    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+    let loaded = |offset: u32| statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, offset);
+    let equal = |k: u32, jt: u8, jf: u8| libc::sock_filter {
+        jt,
+        jf,
+        ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k)
+    };
+    let mut filter = Vec::new();
+    for (call, words) in kinds {
+        let mut left = u8::try_from(2 * words.len() + 1).unwrap();
+        filter.push(loaded(0));
+        filter.push(equal(u32::try_from(*call).unwrap(), 0, left));
+        for test in *words {
+            left -= 2;
+            let (index, word, jt, jf) = match *test {
+                Low::Equals { index, word } => (index, word, 0, left),
+                Low::Differs { index, word } => (index, word, left, 0),
+            };
+            filter.push(loaded(16 + 8 * index + low));
+            filter.push(equal(word, jt, jf));
+        }
+        filter.push(statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF));
+    }
+    filter.push(statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW));
+    filter
+}
+
+const MASK_WITH_A_FORMER_SET: [Low; 2] = [
+    Low::Equals {
+        index: 0,
+        word: libc::SIG_SETMASK.cast_unsigned(),
+    },
+    Low::Differs { index: 2, word: 0 },
+];
+
+fn status_word(name: &str) -> u64 {
+    let status = fs::read_to_string("/proc/thread-self/status")
+        .expect("premise: `/proc` shows the thread's status");
+    let word = status
+        .lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(":\t"))
+        .and_then(|word| u64::from_str_radix(word, 16).ok());
+    word.unwrap_or_else(|| panic!("premise: the thread's status holds the word {name}: {status}"))
 }
 
 /// `forging` answers a `clone3` of the thread `caller` of this process
@@ -3058,5 +3168,394 @@ fn a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts() {
         assert!(took >= bound && took < bound + slack, "{took:?}");
         assert!(childless(), "the launch left the child it killed unreaped");
         drop(listener);
+    });
+}
+
+const UNREAD_SIGNAL_CALL: &str = "a signal call returned 0 and wrote no former mask or action";
+
+#[test]
+fn a_launch_behind_an_answered_signal_block_creates_nothing_and_keeps_its_mask() {
+    let id =
+        "child::tests::a_launch_behind_an_answered_signal_block_creates_nothing_and_keeps_its_mask";
+    run(id, DEADLINE, || {
+        // SAFETY: all-zero bytes are a value of `sigset_t`.
+        let mut usr2: libc::sigset_t = unsafe { std::mem::zeroed() };
+        // SAFETY: each call writes or reads `usr2`, which lives through it.
+        unsafe {
+            libc::sigemptyset(&raw mut usr2);
+            libc::sigaddset(&raw mut usr2, libc::SIGUSR2);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &raw const usr2, std::ptr::null_mut());
+        }
+        let before = (status_word("SigBlk"), open_descriptors(), signals_sent());
+        assert_eq!(
+            before.0,
+            1_u64 << (libc::SIGUSR2 - 1),
+            "premise: the case blocks `SIGUSR2` alone"
+        );
+        answered_unless(libc::SYS_rt_sigprocmask, 2, 0, libc::SECCOMP_RET_ERRNO);
+        let (set, mut former) = (0_u64, 7_u64);
+        // SAFETY: `rt_sigprocmask` reads `set` and writes `former`, each
+        // storage for one kernel signal set of 8 bytes, and both live
+        // through the call.
+        let answer = unsafe {
+            raw(
+                libc::SYS_rt_sigprocmask,
+                [
+                    Word::from(libc::SIG_SETMASK),
+                    (&raw const set) as usize as Word,
+                    (&raw mut former) as usize as Word,
+                    8,
+                    0,
+                    0,
+                ],
+            )
+        };
+        assert_eq!(
+            (answer, former, status_word("SigBlk")),
+            (0, 7, before.0),
+            "premise: the filter answers a mask call that gives a former set with 0"
+        );
+        let Err(error) = Launch::of("true").spawn() else {
+            panic!("a launch creates a child behind a block the kernel never made");
+        };
+        assert_eq!(
+            (error.kind(), error.to_string().as_str()),
+            (io::ErrorKind::InvalidData, UNREAD_SIGNAL_CALL)
+        );
+        assert_eq!(
+            (status_word("SigBlk"), open_descriptors(), signals_sent()),
+            before,
+            "{error}"
+        );
+        assert!(childless(), "the refused launch left a child");
+    });
+}
+
+fn answered_action(id: &'static str, sets: bool) {
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        if sets {
+            answered_unless(libc::SYS_rt_sigaction, 1, 0, libc::SECCOMP_RET_ERRNO);
+        } else {
+            answered_where(libc::SYS_rt_sigaction, 1, 0, libc::SECCOMP_RET_ERRNO);
+        }
+        let ignore = [libc::SIG_IGN, 0, 0, 0, 0];
+        let mut former = [usize::MAX; 5];
+        let new = if sets {
+            ignore.as_ptr()
+        } else {
+            std::ptr::null()
+        };
+        // SAFETY: `rt_sigaction` reads one kernel `sigaction` record
+        // through a given `new` and writes one to `former`. Each array
+        // holds the 32 bytes of that record or more and lives through the
+        // call.
+        let answer = unsafe {
+            raw(
+                libc::SYS_rt_sigaction,
+                [
+                    Word::from(libc::SIGUSR1),
+                    new as usize as Word,
+                    former.as_mut_ptr() as usize as Word,
+                    8,
+                    0,
+                    0,
+                ],
+            )
+        };
+        assert_eq!(
+            (answer, former),
+            (0, [usize::MAX; 5]),
+            "premise: the filter answers the call with 0 and the kernel writes nothing"
+        );
+        let Err(error) = Launch::of("true").spawn() else {
+            panic!("a launch returns a child whose signal actions no call of the kernel gave");
+        };
+        assert_eq!(
+            (error.kind(), error.to_string().as_str()),
+            (io::ErrorKind::InvalidData, UNREAD_SIGNAL_CALL)
+        );
+        assert_eq!((open_descriptors(), signals_sent()), before, "{error}");
+        assert!(childless(), "a launch left the child whose setup failed");
+    });
+}
+
+#[test]
+fn a_child_whose_signal_action_an_answer_set_executes_nothing() {
+    answered_action(
+        "child::tests::a_child_whose_signal_action_an_answer_set_executes_nothing",
+        true,
+    );
+}
+
+#[test]
+fn a_child_whose_signal_action_an_answer_read_executes_nothing() {
+    answered_action(
+        "child::tests::a_child_whose_signal_action_an_answer_read_executes_nothing",
+        false,
+    );
+}
+
+#[test]
+fn a_child_whose_signal_query_is_refused_executes_nothing() {
+    let id = "child::tests::a_child_whose_signal_query_is_refused_executes_nothing";
+    run(id, DEADLINE, || {
+        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINVAL).unwrap();
+        answered_where(libc::SYS_rt_sigaction, 1, 0, refused);
+        assert_eq!(refusal(&mut Launch::of("true")), os(libc::EINVAL));
+        assert!(childless(), "a launch left the child whose setup failed");
+    });
+}
+
+#[test]
+fn a_launch_keeps_the_child_whose_reap_behind_a_setup_error_fails() {
+    let id = "child::tests::a_launch_keeps_the_child_whose_reap_behind_a_setup_error_fails";
+    run(id, DEADLINE, || {
+        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        let blocking = u32::try_from(libc::WEXITED).unwrap();
+        answered_where(libc::SYS_waitid, 3, blocking, refused);
+        let mut missing = Launch::of("/kept-threads/no/such/program");
+        assert_eq!(refusal(&mut missing), os(libc::ENOENT));
+        let until = Instant::now() + REAP;
+        while unreaped() > 0 {
+            assert!(
+                Instant::now() < until,
+                "premise: the child whose setup failed exits inside {REAP:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            reap_unreaped(None);
+        }
+        assert!(
+            childless(),
+            "a launch whose reap failed left its child to no later wait"
+        );
+    });
+}
+
+#[test]
+fn a_launch_whose_mask_restore_is_refused_kills_and_reaps_its_child() {
+    let id = "child::tests::a_launch_whose_mask_restore_is_refused_kills_and_reaps_its_child";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        let this = caller().cast_unsigned();
+        let mut filter = reporting(&[(libc::SYS_rt_sigprocmask, &MASK_WITH_A_FORMER_SET)]);
+        let mut calls = 0;
+        let attended = attending(listener(&mut filter), move |notice| {
+            if notice.pid != this {
+                return Ok(continued());
+            }
+            calls += 1;
+            Ok(if calls == 2 {
+                failure(libc::EPERM)
+            } else {
+                continued()
+            })
+        });
+        let launched = Launch::of("true").spawn();
+        assert_eq!(attended.ended(), Ok(()));
+        let Err(error) = launched else {
+            panic!("a launch returns a child behind a refused restore of its mask");
+        };
+        let told = error.to_string();
+        assert!(
+            error.kind() == io::ErrorKind::PermissionDenied
+                && told.starts_with(
+                    "the restore of the launcher's signal mask behind the creation of child "
+                ),
+            "{told}"
+        );
+        assert_eq!(
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "{told}"
+        );
+        assert!(childless(), "the launch left its child unreaped: {told}");
+        let kill_and_stop = (1_u64 << (libc::SIGKILL - 1)) | (1_u64 << (libc::SIGSTOP - 1));
+        assert_eq!(
+            status_word("SigBlk"),
+            !kill_and_stop,
+            "premise: the kernel refused the restore"
+        );
+    });
+}
+
+#[test]
+fn a_handoff_whose_wait_stalls_leaves_the_list_to_other_threads() {
+    let id = "child::tests::a_handoff_whose_wait_stalls_leaves_the_list_to_other_threads";
+    run(id, DEADLINE, || {
+        let (input, hold) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
+        let launched = launch.spawn().expect("premise: the case launches `cat`");
+        let pid = launched.id();
+        let (stalled, stalls) = std::sync::mpsc::channel::<()>();
+        let prober = std::thread::spawn(move || {
+            let stalls = stalls.recv_timeout(REAP);
+            let began = Instant::now();
+            let listed = unreaped();
+            (stalls, began.elapsed(), listed)
+        });
+        let stall = Duration::from_secs(2);
+        let mut first = true;
+        let attended = attending(listened(libc::SYS_waitid), move |_| {
+            if std::mem::take(&mut first) {
+                let _ = stalled.send(());
+                std::thread::sleep(stall);
+            }
+            Ok(continued())
+        });
+        let began = Instant::now();
+        let kept = reap_unreaped(Some(launched));
+        let took = began.elapsed();
+        let (stalls, waited, listed) = prober.join().unwrap();
+        assert!(
+            stalls.is_ok() && took >= stall,
+            "premise: the listener holds the handoff's wait: {took:?}"
+        );
+        assert!(
+            waited < stall / 2,
+            "another thread waited {waited:?} for the list behind a handoff's stalled wait"
+        );
+        assert_eq!((kept, listed, unreaped()), (true, 0, 1));
+        drop(hold);
+        exits(pid);
+        reap_unreaped(None);
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(unreaped(), 0);
+        assert!(childless(), "a later sweep leaves child {pid} unreaped");
+    });
+}
+
+const NAMES: u32 = 0xC040_FF0B;
+
+#[test]
+fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() {
+    let id =
+        "child::tests::a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        let (other, held) = (stalled.id(), descriptor(&stalled).as_raw_fd());
+        let before = (open_descriptors(), signals_sent());
+        let this = caller().cast_unsigned();
+        let block = u32::try_from(CREATION_BLOCK).unwrap();
+        let mut filter = reporting(&[
+            (
+                libc::SYS_clone3,
+                &[Low::Equals {
+                    index: 1,
+                    word: block,
+                }],
+            ),
+            (libc::SYS_rt_sigprocmask, &MASK_WITH_A_FORMER_SET),
+            (
+                libc::SYS_ioctl,
+                &[Low::Equals {
+                    index: 1,
+                    word: NAMES,
+                }],
+            ),
+        ]);
+        let (mut creation, mut masks) = (0_usize, 0);
+        let attended = attending(listener(&mut filter), move |notice| {
+            if notice.pid != this {
+                return Ok(continued());
+            }
+            match libc::c_long::from(notice.data.nr) {
+                libc::SYS_clone3 => creation = notice.data.args[0] as usize,
+                libc::SYS_rt_sigprocmask => {
+                    masks += 1;
+                    if masks == 2 {
+                        let block = creation as *const u64;
+                        // SAFETY: the case's thread made a `clone3` with
+                        // the block at `creation`, which the kernel ran,
+                        // and stays in this `rt_sigprocmask` until the
+                        // answer. The block and the descriptor word it
+                        // addresses live in that thread's frame through
+                        // the call.
+                        unsafe { (block.add(1).read() as usize as *mut libc::c_int).write(held) };
+                    }
+                }
+                libc::SYS_ioctl => {
+                    let named = notice.data.args[2] as usize as *mut u32;
+                    // SAFETY: the case's thread stays in its `ioctl`
+                    // until the answer, and the call's third argument
+                    // addresses the 64 bytes of a `pidfd_info` in its
+                    // frame, whose process ID and thread-group ID are
+                    // the `u32` words 4 and 5.
+                    unsafe {
+                        named.add(4).write(other);
+                        named.add(5).write(other);
+                    }
+                    return Ok(value(0));
+                }
+                call => return Err(format!("the listener reports call {call}")),
+            }
+            Ok(continued())
+        });
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        assert_eq!(attended.ended(), Ok(()));
+        let Err(error) = started else {
+            panic!("a start owns descriptor {held}, which another supervisor owns");
+        };
+        let told = error.to_string();
+        let created = told
+            .strip_prefix("the creation of child ")
+            .and_then(|told| told.split(' ').next())
+            .and_then(|pid| pid.parse::<libc::pid_t>().ok())
+            .unwrap_or_else(|| panic!("the error names no created child: {told}"));
+        assert_eq!(
+            (error.kind(), told),
+            (
+                io::ErrorKind::InvalidData,
+                format!(
+                    "the creation of child {created} wrote the descriptor {held}, which names \
+                     process {other} of thread group {other}"
+                )
+            )
+        );
+        assert_eq!(signals_sent(), before.1);
+        let after = open_descriptors();
+        let left: Vec<RawFd> = after.difference(&before.0).copied().collect();
+        let [written] = left[..] else {
+            panic!("the refused start left the descriptors {left:?} open");
+        };
+        assert!(
+            after.is_superset(&before.0),
+            "the refused start closed a descriptor"
+        );
+        let names = fs::read_link(format!("/proc/thread-self/fd/{written}"));
+        assert!(
+            names
+                .as_ref()
+                .is_ok_and(|names| names.as_os_str() == "anon_inode:[pidfd]"),
+            "{names:?}"
+        );
+        let outcome = stalled.kill();
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Crashed {
+                    signal: libc::SIGKILL,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        // SAFETY: `written` names the process descriptor that the kernel
+        // wrote for the creation and that the refused start left unowned,
+        // and this value alone owns it.
+        let written = unsafe { OwnedFd::from_raw_fd(written) };
+        send(written.as_raw_fd(), libc::SIGKILL)
+            .expect("premise: the case kills the created child");
+        let mut left = Unreaped {
+            case: "a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one",
+            pid: created,
+            status: None,
+        };
+        let reaped = left.reap();
+        assert!(
+            reaped.is_ok(),
+            "premise: the case reaps the created child: {reaped:?}"
+        );
     });
 }
