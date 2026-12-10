@@ -1,8 +1,18 @@
 //! The definitions the chaos judges and the contract validator share.
 
+use std::borrow::Cow;
+use std::collections::TryReserveError;
+use std::io::Write as _;
+use std::sync::LazyLock;
+
+use sha2::{Digest, Sha256};
+use std::os::fd::AsFd as _;
+
 use crate::json::{self, Object, Text, UniqueError, Value};
-use crate::python::hexdigest;
+use crate::python;
 use crate::python_errors::unicode_decode_text;
+use crate::stream::Unbuffered;
+use crate::text::{no_memory, try_format, try_text};
 use crate::tools::chaos_validate_contract::fallible;
 
 use super::decode::{self, Fault};
@@ -39,8 +49,88 @@ impl Code {
 /// Judges skip these status document members because their values depend on the wall clock.
 pub const WALL_CLOCK_KEYS: [&str; 4] = ["elapsed_s", "runs_per_s", "operations_per_s", "busy_us"];
 
+/// The most bytes one evidence file may hold.
+pub const EVIDENCE_BYTES: u64 = 1 << 28;
 /// The most bytes the ledger may hold.
 pub const LEDGER_BYTES: u64 = 1 << 24;
+/// The most bytes one judge source file may hold.
+pub const SOURCE_BYTES: u64 = 1 << 22;
+
+/// The nesting of arrays and objects the contract validator's reads take; [`nesting`] measures it.
+pub const NESTING: usize = 256;
+
+/// A decided exit and its detail line, by which a judge's function leaves before its own end.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Verdict {
+    code: Code,
+    detail: Cow<'static, Text>,
+}
+
+static MEMORY_DETAIL: LazyLock<Text> = LazyLock::new(|| Text::from("judge fault: MemoryError: "));
+
+/// Initializes the shared error detail and the representation's Unicode class before the decision.
+pub(crate) fn prepare_decision() {
+    LazyLock::force(&MEMORY_DETAIL);
+    python::prepare_repr();
+}
+
+impl From<TryReserveError> for Verdict {
+    fn from(_: TryReserveError) -> Self {
+        Self::memory()
+    }
+}
+
+impl From<json::Unfit> for Verdict {
+    fn from(_: json::Unfit) -> Self {
+        Self::memory()
+    }
+}
+
+impl Clone for Verdict {
+    fn clone(&self) -> Self {
+        self.try_clone().unwrap_or_else(no_memory)
+    }
+}
+
+impl Verdict {
+    pub(crate) fn try_clone(&self) -> Result<Self, Self> {
+        let detail = match &self.detail {
+            Cow::Borrowed(detail) => Cow::Borrowed(*detail),
+            Cow::Owned(detail) => Cow::Owned(detail.try_clone()?),
+        };
+        Ok(Self {
+            code: self.code,
+            detail,
+        })
+    }
+
+    pub(crate) fn into_parts(self) -> (Code, Text) {
+        (self.code, self.detail.into_owned())
+    }
+
+    pub fn new(code: Code, detail: impl Into<Text>) -> Self {
+        Self {
+            code,
+            detail: Cow::Owned(detail.into()),
+        }
+    }
+
+    pub(crate) fn memory() -> Self {
+        Self {
+            code: INVALID,
+            detail: Cow::Borrowed(&MEMORY_DETAIL),
+        }
+    }
+
+    pub fn code(&self) -> Code {
+        self.code
+    }
+
+    pub fn detail(&self) -> &Text {
+        &self.detail
+    }
+}
+
 /// `nesting` counts the arrays and objects on the deepest path of `value`: 0 for a scalar, 1 for a flat
 /// array or object. It walks with a stack on the heap, so a value of any depth is measured.
 pub fn nesting(value: &Value) -> usize {
@@ -91,7 +181,27 @@ fn nesting_reserved(value: &Value) -> Result<usize, std::collections::TryReserve
 /// recursion depth follows the nesting depth of `row`; [`parse`] limits the values it returns to
 /// [`LEVELS`] levels.
 pub fn row_digest(row: &Object) -> String {
-    hexdigest(json::text_sorted(&Value::Object(row.without("status"))).as_bytes())
+    try_row_digest(row).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_row_digest(row: &Object) -> Result<String, Verdict> {
+    let value = Value::Object(row.try_without("status")?);
+    Ok(python::try_hex(&Sha256::digest(
+        json::try_text_sorted(&value)?.as_bytes(),
+    ))?)
+}
+
+/// `rule_digest` is the SHA-256 of the UTF-8 bytes of `text`, or `None` where `text` holds a lone
+/// surrogate, which has no UTF-8 form.
+pub fn rule_digest(text: &Text) -> Option<String> {
+    try_rule_digest(text).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_rule_digest(text: &Text) -> Result<Option<String>, Verdict> {
+    Ok(text
+        .to_str()
+        .map(|s| python::try_hex(&Sha256::digest(s.as_bytes())))
+        .transpose()?)
 }
 
 /// `stamp` holds for a string of the form `2026-11-20T22:58:00Z`: twenty ASCII characters, a day of the
@@ -135,6 +245,86 @@ pub fn stamp(value: &Value) -> bool {
         && field(17, 2) <= 59
 }
 
+/// `same` compares the two values' texts with sorted names, so `1`, `1.0` and `true` differ, `0.0`
+/// differs from `-0.0`, and `NaN` equals `NaN`. The writer's recursion depth follows the nesting depth
+/// of each value; [`parse`] limits the values it returns to [`LEVELS`] levels.
+pub fn same(left: &Value, right: &Value) -> bool {
+    try_same(left, right).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_same(left: &Value, right: &Value) -> Result<bool, Verdict> {
+    Ok(json::try_line_sorted(left)? == json::try_line_sorted(right)?)
+}
+
+/// `unencoded` walks `value` as Python 3.9's sorted JSON encoder visits it: an array's items in
+/// order and an object's members in the order of their names. Entering an array or an object
+/// takes one of `levels`, and sorting an object of two or more members takes one more while the
+/// object is open. `unencoded` gives the words of the `RecursionError` at the first place that
+/// needs more than `levels`.
+fn unencoded(value: &Value, levels: usize) -> Result<Option<&'static str>, Verdict> {
+    let mut open = Vec::new();
+    open.try_reserve(1)?;
+    open.push((value, 0usize));
+    while let Some((value, above)) = open.pop() {
+        let depth = above + 1;
+        match value {
+            Value::Array(_) | Value::Object(_) if depth > levels => {
+                return Ok(Some(
+                    "maximum recursion depth exceeded while encoding a JSON object",
+                ));
+            }
+            Value::Array(items) => {
+                open.try_reserve(items.len())?;
+                open.extend(items.iter().rev().map(|item| (item, depth)));
+            }
+            Value::Object(object) => {
+                if object.len() > 1 && depth == levels {
+                    return Ok(Some("maximum recursion depth exceeded in comparison"));
+                }
+                let members = json::in_key_order(object)?;
+                open.try_reserve(members.len())?;
+                open.extend(members.into_iter().rev().map(|(_, member)| (member, depth)));
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// `same_within` is [`same`] where the script's encoder has `levels` of the interpreter's call
+/// stack left for nested arrays and objects.
+///
+/// # Errors
+///
+/// `same_within` returns the words of the `RecursionError` that the encoder raises for `left`, or
+/// else for `right`.
+pub fn same_within(left: &Value, right: &Value, levels: usize) -> Result<bool, &'static str> {
+    compared(left, right, levels).unwrap_or_else(no_memory)
+}
+
+fn compared(
+    left: &Value,
+    right: &Value,
+    levels: usize,
+) -> Result<Result<bool, &'static str>, Verdict> {
+    for value in [left, right] {
+        if let Some(words) = unencoded(value, levels)? {
+            return Ok(Err(words));
+        }
+    }
+    Ok(Ok(try_same(left, right)?))
+}
+
+pub(crate) fn try_same_within(left: &Value, right: &Value, levels: usize) -> Result<bool, Verdict> {
+    match compared(left, right, levels)? {
+        Ok(same) => Ok(same),
+        Err(words) => Err(Verdict::new(
+            INVALID,
+            try_text!("judge fault: RecursionError: ", words)?,
+        )),
+    }
+}
+
 /// A detail line writes [`ParseError::class`] before the words that `Display` gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseError {
@@ -165,6 +355,20 @@ impl ParseError {
         }
     }
 
+    /// `try_words` formats the diagnostic. For `Repeated`, it quotes a prefix of the parsed name.
+    pub(crate) fn try_words(&self) -> Result<String, TryReserveError> {
+        match self {
+            Self::Unicode(at) => {
+                try_format(format_args!("the bytes are no UTF-8 from offset {at}"))
+            }
+            Self::Syntax(error) | Self::Digits(error) => try_format(format_args!("{error}")),
+            Self::Repeated(name) => decode::repeated_words(name),
+            Self::Deep => decode::words("", &Fault::Deep),
+            Self::Memory(_) => Ok(String::new()),
+            Self::Raised(_, words) => try_format(format_args!("{words}")),
+        }
+    }
+
     /// `memory` holds for a failed memory reservation: the reader's, or one of the nesting check or
     /// of the scan for the interpreter's first error. Both the nesting check and the scan report
     /// reservation failures as `Raised` with the class `MemoryError` and empty words.
@@ -177,14 +381,7 @@ const MEMORY: &str = "MemoryError";
 
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unicode(at) => write!(f, "the bytes are no UTF-8 from offset {at}"),
-            Self::Syntax(error) | Self::Digits(error) => error.fmt(f),
-            Self::Repeated(name) => f.write_str(&decode::words("", &Fault::Repeated(name.clone()))),
-            Self::Deep => f.write_str(&decode::words("", &Fault::Deep)),
-            Self::Memory(_) => Ok(()),
-            Self::Raised(_, words) => f.write_str(words),
-        }
+        f.write_str(&self.try_words().unwrap_or_else(no_memory))
     }
 }
 
@@ -248,13 +445,68 @@ pub(super) fn utf8(data: &[u8]) -> Result<&str, ParseError> {
 }
 
 pub(super) fn scanned(text: &str, fault: Fault) -> ParseError {
-    match fault {
-        Fault::Memory => ParseError::Raised(MEMORY, String::new()),
-        Fault::Deep => ParseError::Deep,
-        Fault::Repeated(name) => ParseError::Repeated(name),
-        Fault::Decode(..) => ParseError::Raised("JSONDecodeError", decode::words(text, &fault)),
-        Fault::Digits(_) => ParseError::Raised("ValueError", decode::words(text, &fault)),
+    let class = match fault {
+        Fault::Memory => return ParseError::Raised(MEMORY, String::new()),
+        Fault::Deep => return ParseError::Deep,
+        Fault::Repeated(name) => return ParseError::Repeated(name),
+        Fault::Decode(..) => "JSONDecodeError",
+        Fault::Digits(_) => "ValueError",
+    };
+    match fallible(|| decode::words(text, &fault)) {
+        Ok(words) => ParseError::Raised(class, words),
+        Err(_) => ParseError::Raised(MEMORY, String::new()),
     }
+}
+
+/// `identity` reads a suspect key as its class, the text ahead of its first `: ` or the whole key, with
+/// an obligation code and a rule digest. A `violation` key whose rest is 88 lowercase hexadecimal digits
+/// opening `02` gives, for variant `01` or `02` in digits 3 and 4, the obligation in digits 5 and 6 and
+/// the digest in digits 15 to 78, and for variant `04` obligation 0 and no digest. Every other key gives
+/// neither.
+pub fn identity(key: &Text) -> (Text, Option<u32>, Option<String>) {
+    try_identity(key).unwrap_or_else(no_memory)
+}
+
+fn class_bytes(key: &Text) -> usize {
+    key.as_bytes()
+        .windows(2)
+        .position(|two| two == b": ")
+        .unwrap_or(key.as_bytes().len())
+}
+
+pub(crate) fn identity_class_is(key: &Text, class: &str) -> bool {
+    !class.contains(": ")
+        && key
+            .as_bytes()
+            .strip_prefix(class.as_bytes())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b": "))
+}
+
+pub(crate) fn try_identity(key: &Text) -> Result<(Text, Option<u32>, Option<String>), Verdict> {
+    let end = class_bytes(key);
+    let class = key.try_byte_prefix(end)?;
+    let rest = key.as_bytes()[end..]
+        .strip_prefix(b": ")
+        .unwrap_or_default();
+    if !identity_class_is(key, "violation")
+        || rest.len() != 88
+        || !rest.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Ok((class, None, None));
+    }
+    let digits = std::str::from_utf8(rest).expect("ASCII digits");
+    Ok(match (&digits[..2], &digits[2..4]) {
+        ("02", "01" | "02") => {
+            let obligation =
+                u32::from_str_radix(&digits[4..6], 16).expect("two hexadecimal digits");
+            let mut digest = String::new();
+            digest.try_reserve_exact(64)?;
+            digest.push_str(&digits[14..78]);
+            (class, Some(obligation), Some(digest))
+        }
+        ("02", "04") => (class, Some(0), None),
+        _ => (class, None, None),
+    })
 }
 
 pub fn finite(value: &Value) -> bool {
@@ -269,17 +521,27 @@ pub fn finite(value: &Value) -> bool {
 /// each object's other members in their order. Its recursion depth follows the nesting depth of
 /// `value`; [`parse`] limits the values it returns to [`LEVELS`] levels.
 pub fn without_wall_clock(value: &Value) -> Value {
-    match value {
-        Value::Object(object) => {
-            let mut kept = Object::new();
-            for (name, member) in object.iter() {
-                if !WALL_CLOCK_KEYS.iter().any(|key| *name == *key) {
-                    kept.insert(name.clone(), without_wall_clock(member));
-                }
-            }
-            Value::Object(kept)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(without_wall_clock).collect()),
-        other => other.clone(),
-    }
+    try_without_wall_clock(value).unwrap_or_else(no_memory)
 }
+
+pub(crate) fn try_without_wall_clock(value: &Value) -> Result<Value, Verdict> {
+    Ok(value.try_clone_kept(|name| !WALL_CLOCK_KEYS.iter().any(|key| *name == *key))?)
+}
+
+/// `warn` writes `text` and a line feed to standard error in one `write(2)`, a lone surrogate as
+/// `\udXXX`. A failed or short write loses the rest of the line, and the caller goes on. A write past
+/// the soft file size limit raises `SIGXFSZ`, so a caller that goes on there first catches the signal
+/// with [`crate::stream::catch_file_size_signal`], ignores it, or blocks it with
+/// [`crate::stream::block_file_size_signal`].
+pub fn warn(text: &Text) {
+    let line = format!("{text}\n");
+    let _lost = Unbuffered(std::io::stderr().as_fd()).write(line.as_bytes());
+}
+
+#[cfg(test)]
+#[path = "forms_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "parse_rows_tests.rs"]
+mod rows_tests;

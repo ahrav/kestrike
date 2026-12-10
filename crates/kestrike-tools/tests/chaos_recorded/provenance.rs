@@ -9,7 +9,7 @@ use std::path::Path;
 use kestrike_tools::json::{self, Object, Value};
 
 use super::support::{
-    DOCUMENTS, Document, Tree, array, document, from_checkout, object, string, text_of,
+    DOCUMENTS, Document, SCRIPTS, Tree, array, document, from_checkout, object, string, text_of,
 };
 use crate::pre_push_checks::push::fresh;
 use crate::scratch_support::scratch_root;
@@ -223,13 +223,48 @@ fn an_embedded_text_of_another_blob_is_refused() {
     assert!(refused.is_err_and(|why| why.contains("is not the blob of chaos/ledger.json")));
 }
 
+#[test]
+fn the_recorded_judge_ledger_must_name_its_source_path_and_blob() {
+    let name = "judges_limit_command_recorded.json";
+    let (_, text, rows) = DOCUMENTS.iter().find(|(file, _, _)| *file == name).unwrap();
+    assert!(Document::read(name, text, *rows).is_ok());
+    for (field, wrong, reason) in [
+        (
+            "from",
+            "chaos/tests/ledger.json",
+            "must come from chaos/ledger.json",
+        ),
+        (
+            "blob",
+            "0000000000000000000000000000000000000000",
+            "does not supply",
+        ),
+    ] {
+        let Value::Object(mut doc) = json::parse(text).unwrap() else {
+            panic!("document")
+        };
+        let Some(Value::Object(texts)) = doc.get_mut("texts") else {
+            panic!("texts")
+        };
+        let Some(Value::Object(ledger)) = texts.get_mut("ledger") else {
+            panic!("ledger")
+        };
+        ledger.insert(field, Value::String(wrong.into()));
+        let altered = json::dump(&Value::Object(doc));
+        assert!(
+            Document::read(name, &altered, *rows).is_err_and(|error| error.contains(reason)),
+            "{field}"
+        );
+    }
+}
+
 /// Across all command files, each named script has a row it passes with exit 0 and a row it
 /// refuses, each with the command line and the directory the script started in.
 #[test]
 fn each_command_file_holds_a_passing_and_a_refusing_row_of_each_script() {
     let mut scripts = BTreeMap::new();
     for (name, _, _) in DOCUMENTS {
-        if name != "contract_command_recorded.json" {
+        if !name.ends_with("_command_recorded.json") {
             continue;
         }
         let (document, _) = document(name);
@@ -251,7 +286,15 @@ fn each_command_file_holds_a_passing_and_a_refusing_row_of_each_script() {
         }
     }
     let named: Vec<&str> = scripts.keys().map(String::as_str).collect();
-    assert_eq!(named, ["chaos/tools/validate_contract.py"]);
+    let owed: Vec<&str> = SCRIPTS
+        .iter()
+        .map(|(path, _)| *path)
+        .filter(|path| !path.ends_with("common.py") && !path.ends_with("records.py"))
+        .filter(|path| !path.ends_with("shared.py"))
+        .collect();
+    let mut owed = owed;
+    owed.sort_unstable();
+    assert_eq!(named, owed);
     for (script, (passing, refusing)) in scripts {
         assert!(
             passing > 0 && refusing > 0,

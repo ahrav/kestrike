@@ -1,10 +1,15 @@
-//! Source digest reads under a per-thread allocation limit.
+//! These tests exercise the source hasher's fallible reservations under the per-thread request limit of
+//! `crate::heap`. Under Python 3.9.25, when `chaos/judges/core/validity.py`
+//! encounters a memory refusal while listing paths, reading a file, or storing a judge-map name and digest,
+//! the script prints a traceback ending in `MemoryError` and exits with status 1
+//! (`tests/chaos_recorded/judges_hasher_rows.json`); the judge tool gives that result for a
+//! [`TreeError::Io`] of kind `OutOfMemory` without a system error number.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{NAMES, TreeError, digest, files, tree_digest};
+use super::{NAMES, TreeError, digest, files, tree_digest, tree_digest_reserving};
 use crate::heap::{asked, limited};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -36,7 +41,7 @@ fn the_digest_s_text_is_reserved_first_and_its_refusal_names_no_file() {
 #[test]
 fn each_limit_gives_the_build_s_digest_or_a_refused_reservation() {
     let top = top();
-    let judge = "chaos_harness";
+    let judge = "chaos_judges";
     let compiled = digest(judge).expect("the build's digest").to_owned();
     let hashed = files(judge).expect("the judge's files");
     assert!(
@@ -44,22 +49,37 @@ fn each_limit_gives_the_build_s_digest_or_a_refused_reservation() {
         "the list of hashed paths grows past 2048 bytes"
     );
     let first = top.join(super::below_top(hashed[0]));
-    let read = |limit| limited(limit, || tree_digest(judge, &top));
-    let least = 65536;
-    assert_eq!(refusal(read(2048)), Ok(PathBuf::new()), "the list's growth");
-    for limit in [8192, 1 << 15, least - 1] {
+    let read = |limit: usize, reserving: bool| {
+        limited(limit, || match reserving {
+            true => tree_digest_reserving(judge, &top),
+            false => tree_digest(judge, &top),
+        })
+    };
+    for reserving in [false, true] {
+        let least = if reserving { (1 << 22) + 1 } else { 1 << 16 };
         assert_eq!(
-            refusal(read(limit)),
-            Ok(first.clone()),
-            "{limit}: a read buffer"
+            refusal(read(2048, reserving)),
+            Ok(PathBuf::new()),
+            "the list's growth"
         );
-    }
-    for limit in [least, 1 << 23, usize::MAX] {
-        assert_eq!(read(limit).ok(), Some(compiled.clone()), "{limit}");
+        for limit in [8192, 1 << 15, least - 1] {
+            assert_eq!(
+                refusal(read(limit, reserving)),
+                Ok(first.clone()),
+                "{limit}: a read buffer"
+            );
+        }
+        for limit in [least, 1 << 23, usize::MAX] {
+            assert_eq!(
+                read(limit, reserving).ok(),
+                Some(compiled.clone()),
+                "{limit}"
+            );
+        }
     }
     for judge in NAMES {
         let compiled = digest(judge).map(str::to_owned);
-        assert_eq!(tree_digest(judge, &top).ok(), compiled, "{judge}");
+        assert_eq!(tree_digest_reserving(judge, &top).ok(), compiled, "{judge}");
     }
 }
 
