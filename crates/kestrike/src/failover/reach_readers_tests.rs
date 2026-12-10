@@ -100,3 +100,31 @@ fn the_source_scan_reads_a_file_at_its_limit_and_refuses_one_byte_more() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A FIFO or a symbolic link named like a source ends the scan with the entry's name, and the scan opens neither:
+/// an open of the FIFO for reading would wait for a writer.
+#[test]
+fn the_source_scan_ends_at_a_fifo_or_a_link_named_like_a_source_and_opens_neither() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "source-kinds", 0o700);
+    std::fs::write(dir.join("kept.rs"), "fn a(){}").unwrap();
+    let refused = |name: &str, why: &str| {
+        let scanned = std::panic::catch_unwind(|| sources_within(&dir, &dir, 64, &mut Vec::new()));
+        let message = scanned.unwrap_err();
+        let message = message.downcast_ref::<String>().unwrap();
+        assert_eq!(message, &format!("{name}: {why}"));
+        std::fs::remove_file(dir.join(name)).unwrap();
+    };
+    let fifo = std::ffi::CString::new(dir.join("pipe.rs").as_os_str().as_bytes()).unwrap();
+    // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    refused("pipe.rs", "no regular file");
+    std::os::unix::fs::symlink("kept.rs", dir.join("link.rs")).unwrap();
+    refused("link.rs", "a symbolic link");
+    std::os::unix::fs::symlink(".", dir.join("loop")).unwrap();
+    refused("loop", "a symbolic link");
+    let mut found = Vec::new();
+    sources_within(&dir, &dir, 64, &mut found);
+    assert_eq!(found, [("kept.rs".to_owned(), "fn a(){}".to_owned())]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -460,6 +460,8 @@ const SOURCE_MAX: u64 = 4 << 20;
 /// - If a directory or file under `dir` cannot be read.
 /// - If a file path lies outside `root`.
 /// - If a `.rs` file under `dir` is longer than `SOURCE_MAX` bytes.
+/// - If `sources` encounters a symbolic link under `dir` or a `.rs` entry there whose type is special (such as a
+///   FIFO, socket, or device).
 pub(crate) fn sources(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
     sources_within(root, dir, SOURCE_MAX, found);
 }
@@ -470,19 +472,30 @@ pub(crate) fn sources_within(
     limit: u64,
     found: &mut Vec<(String, String)>,
 ) {
+    use std::io::Read;
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.is_dir() {
+        let name = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let kind = fs::symlink_metadata(&path).unwrap().file_type();
+        assert!(!kind.is_symlink(), "{name}: a symbolic link");
+        if kind.is_dir() {
             sources_within(root, &path, limit, found);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
-            let name = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            let len = fs::metadata(&path).unwrap().len();
+            assert!(kind.is_file(), "{name}: no regular file");
+            let file = fs::File::open(&path).unwrap();
+            let meta = file.metadata().unwrap();
+            assert!(meta.is_file(), "{name}: no regular file");
+            let len = meta.len();
             assert!(len <= limit, "{name}: {len} bytes, above {limit}");
-            found.push((name, fs::read_to_string(&path).unwrap()));
+            let mut text = String::new();
+            let read = file.take(limit.saturating_add(1)).read_to_string(&mut text);
+            let len = read.unwrap() as u64;
+            assert!(len <= limit, "{name}: {len} bytes, above {limit}");
+            found.push((name, text));
         }
     }
 }
