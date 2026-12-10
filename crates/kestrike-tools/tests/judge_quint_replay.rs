@@ -89,16 +89,9 @@ const RUN_VARIABLES: [&str; 4] = [
     "QUINT_HOST_RUN",
 ];
 
-/// The replay copies these variables from the test process to the CLI when set.
-const KEPT: [&str; 7] = [
-    "PATH",
-    "HOME",
-    "RUSTUP_HOME",
-    "CARGO_HOME",
-    "RUSTUP_TOOLCHAIN",
-    "CARGO_BUILD_JOBS",
-    "TMPDIR",
-];
+/// The replay copies the variables of `KEPT` from the test process to the CLI when set. The CLI
+/// finds the `git` executable on `PATH`, and Git reads its user configuration under `HOME`.
+const KEPT: [&str; 2] = ["PATH", "HOME"];
 
 /// Time allowed to run one row or list the cases, including capture of both streams.
 const WITHIN: Duration = Duration::from_secs(1800);
