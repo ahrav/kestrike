@@ -408,6 +408,18 @@ impl Mappings {
         Ok(file)
     }
 
+    /// Replaces the entry `name` of `directory` with `bytes` through the steps of
+    /// [`write_bytes`](Self::write_bytes): the staging file, the rename and the sync all act in the held
+    /// directory, whatever directory its path names by then.
+    pub(crate) fn write_bytes_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        Self::installed_in(directory, name, bytes)?;
+        Self::sync_in(directory)
+    }
+
     /// The rename follows [`HeldDirectory::links`]'s match of the staging name to the file this call wrote and
     /// synced. If the staging name refers to a different file between that match and the rename, the rename
     /// installs that file at `name`, and the returned handle then differs from the entry at `name`.
@@ -445,8 +457,23 @@ impl Mappings {
         }))
     }
 
-    pub(crate) fn discard_in(directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
-        step(RecordStep::Unlink, || directory.unlink(name))?;
+    /// Removes the entry `name` of `directory` durably. An absent entry counts as removed once the directory
+    /// syncs, so an earlier unlink that no sync followed is made durable by this call.
+    ///
+    /// # Errors
+    ///
+    /// `remove_in` returns the unlink's error, other than `NotFound`, with the entry in place. It returns the
+    /// error of the directory's open or sync, `NotFound` included, with the entry already unlinked.
+    pub(crate) fn remove_in(directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
+        match step(RecordStep::Unlink, || directory.unlink(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        Self::sync_in(directory)
+    }
+
+    /// Syncs `directory` through a readable descriptor of it, opened through the held one.
+    pub(crate) fn sync_in(directory: &HeldDirectory) -> io::Result<()> {
         Self::synced(step(RecordStep::DirectoryOpen, || directory.readable()))
     }
 
@@ -497,12 +524,21 @@ impl Mappings {
     /// `read_in` resolves `name` relative to the held directory even if its path now names a different
     /// directory.
     pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Self, MappingsError> {
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        let bytes = directory
-            .entry(name, flags, 0)
-            .and_then(|file| Self::read_opened(file, MAPPINGS_BYTES, |_| true))
+        let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, |_| true)
             .map_err(MappingsError::Io)?;
         Self::decoded(bytes)
+    }
+
+    /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,
+    /// bound and errors.
+    pub(crate) fn read_bytes_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bound: u64,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> io::Result<Vec<u8>> {
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        Self::read_opened(directory.entry(name, flags, 0)?, bound, accept)
     }
 
     fn decoded(bytes: Vec<u8>) -> Result<Self, MappingsError> {

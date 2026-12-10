@@ -4192,3 +4192,255 @@ fn the_directory_check_judges_the_mode_of_the_directory_the_lock_holds() {
     fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(checked, Err(AdmissionError::StateDirectory));
 }
+
+/// A stand-in directory for a setup's state path. `re_point` moves the locked directory aside and puts the
+/// stand-in at the path, as a link to it or as the directory itself; `restore` removes the stand-in and moves the
+/// locked directory back.
+#[derive(Clone)]
+struct StandIn {
+    state: PathBuf,
+    aside: PathBuf,
+    stand_in: PathBuf,
+    link: bool,
+}
+
+impl StandIn {
+    const ROWS: [(&str, bool); 2] = [
+        ("a link to a stand-in", true),
+        ("a stand-in directory", false),
+    ];
+
+    fn new(setup: &Setup, link: bool) -> Self {
+        use std::os::unix::fs::DirBuilderExt;
+        let stand_in = setup.state.with_extension("stand-in");
+        fs::DirBuilder::new().mode(0o700).create(&stand_in).unwrap();
+        Self {
+            state: setup.state.clone(),
+            aside: setup.state.with_extension("aside"),
+            stand_in,
+            link,
+        }
+    }
+
+    fn re_point(&self) {
+        fs::rename(&self.state, &self.aside).unwrap();
+        if self.link {
+            std::os::unix::fs::symlink(&self.stand_in, &self.state).unwrap();
+        } else {
+            fs::rename(&self.stand_in, &self.state).unwrap();
+        }
+    }
+
+    /// Registers the re-point for the moment the lock's directory check has passed.
+    fn behind_the_check(&self) -> super::replay_control::Ahead {
+        let stand_in = self.clone();
+        super::replay_control::ahead_of("directoryChecked", move || stand_in.re_point())
+    }
+
+    /// The names the stand-in holds, sorted.
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&self.state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn restore(&self) {
+        if self.link {
+            fs::remove_file(&self.state).unwrap();
+            fs::remove_dir_all(&self.stand_in).unwrap();
+        } else {
+            fs::remove_dir_all(&self.state).unwrap();
+        }
+        fs::rename(&self.aside, &self.state).unwrap();
+    }
+}
+
+/// The lock's record reads, writes and removals act in the directory the lock holds. Each row re-points the state
+/// path at a stand-in once the directory check has passed and ahead of the act. A retention writes its marker in
+/// the locked directory and leaves the stand-in empty, so a restart on the restored path reads the attachment as
+/// retained. A release removes the locked directory's marker and leaves the stand-in's entry, a marker of the same
+/// name or none. A read of the local record returns the locked directory's record, not the stand-in's.
+#[test]
+fn a_state_path_re_pointed_behind_the_directory_check_leaves_each_record_act_in_the_locked_directory()
+ {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::restart::LocalSource;
+    let marker =
+        super::authority::refusal_name(record().binding(), record().pair().key.incarnation());
+    for (row, link) in StandIn::ROWS {
+        let setup = Setup::new();
+        let stand_in = StandIn::new(&setup, link);
+        let ahead = stand_in.behind_the_check();
+        let retained = fresh_records(&setup).retain_refusal(&record());
+        drop(ahead);
+        let (planted, kept) = (stand_in.names(), fs::read(stand_in.aside.join(&marker)));
+        stand_in.restore();
+        assert_eq!(retained, Ok(()), "{row}");
+        assert_eq!(
+            kept.ok().map(|bytes| LocalRecord::decode(&bytes)),
+            Some(Ok(record())),
+            "{row}: the locked directory holds the marker"
+        );
+        assert_eq!(planted, [""; 0], "{row}: the stand-in stays empty");
+        assert_eq!(
+            setup.lock.local(),
+            Err(Local::Retained),
+            "{row}: a restart on the restored path reads the retention"
+        );
+
+        for matching in [true, false] {
+            let setup = Setup::new();
+            fresh_records(&setup).retain_refusal(&record()).unwrap();
+            let stand_in = StandIn::new(&setup, link);
+            if matching {
+                private(
+                    &stand_in.stand_in.join(&marker),
+                    &fs::read(setup.state.join(&marker)).unwrap(),
+                );
+            }
+            let ahead = stand_in.behind_the_check();
+            let released = fresh_records(&setup).release_refusal(&record());
+            drop(ahead);
+            let planted = stand_in.names();
+            let locked = fs::symlink_metadata(stand_in.aside.join(&marker))
+                .err()
+                .map(|error| error.kind());
+            stand_in.restore();
+            assert_eq!(released, Ok(()), "{row}, {matching}");
+            assert_eq!(
+                locked,
+                Some(io::ErrorKind::NotFound),
+                "{row}, {matching}: the locked directory's marker is removed"
+            );
+            assert_eq!(
+                planted,
+                if matching {
+                    vec![marker.clone()]
+                } else {
+                    vec![]
+                },
+                "{row}, {matching}: the stand-in keeps its entries"
+            );
+            assert_eq!(setup.lock.local(), Ok(record()), "{row}, {matching}");
+        }
+
+        let setup = Setup::new();
+        let stand_in = StandIn::new(&setup, link);
+        private(
+            &stand_in.stand_in.join("authority"),
+            &other_record().encode().unwrap(),
+        );
+        let ahead = stand_in.behind_the_check();
+        let read = setup.lock.local();
+        drop(ahead);
+        stand_in.restore();
+        assert_eq!(
+            read,
+            Ok(record()),
+            "{row}: the read returns the locked directory's record"
+        );
+    }
+}
+
+/// A removal counts an absent record as removed only behind a sync of the locked directory, and an open or sync
+/// of that directory that fails refuses with `DurableWrite` whatever its errno. The retention rows fail the
+/// directory check through the directory's mode, so the retention's own error is `StateDirectory` and the cleanup's
+/// is `DurableWrite`. A release whose marker is absent and whose sync fails records the marker again, as a release
+/// that fails behind its unlink does.
+#[test]
+fn a_removal_counts_an_absent_record_as_removed_only_behind_a_sync_of_the_locked_directory() {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::restart::LocalSource;
+    const REMOVAL: [RecordStep; 3] = [
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    fn scripted<T>(
+        outcomes: Vec<(RecordStep, Scripted)>,
+        run: impl FnOnce() -> T,
+    ) -> (T, Vec<RecordStep>) {
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: vec![],
+            observe: Box::new(|_| {}),
+        }));
+        let result = run();
+        let script = SCRIPT.take().unwrap();
+        assert!(
+            script.outcomes.is_empty(),
+            "every scripted outcome is taken"
+        );
+        (result, script.reached.into_iter().map(|x| x.0).collect())
+    }
+    let refused_check = |setup: &Setup, outcomes| {
+        fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o750)).unwrap();
+        let retained = scripted(outcomes, || fresh_records(setup).retain_refusal(&record()));
+        fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
+        retained
+    };
+
+    let setup = Setup::new();
+    fs::remove_file(setup.state.join("authority")).unwrap();
+    assert_eq!(
+        refused_check(&setup, vec![]),
+        (Err(AdmissionError::StateDirectory), REMOVAL.to_vec()),
+        "an absent record: the cleanup syncs the directory and the retention's error stands"
+    );
+    assert_eq!(
+        refused_check(
+            &setup,
+            vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))]
+        ),
+        (Err(AdmissionError::DurableWrite), REMOVAL.to_vec()),
+        "an absent record whose directory sync fails"
+    );
+    for (step, reached) in [
+        (RecordStep::DirectoryOpen, &REMOVAL[..2]),
+        (RecordStep::DirectorySync, &REMOVAL[..]),
+    ] {
+        let setup = Setup::new();
+        assert_eq!(
+            refused_check(&setup, vec![(step, Scripted::Errno(libc::ENOENT))]),
+            (Err(AdmissionError::DurableWrite), reached.to_vec()),
+            "{step:?}: ENOENT behind the unlink is no absent record"
+        );
+        assert!(!setup.state.join("authority").exists(), "{step:?}");
+        assert_eq!(
+            refused_check(&setup, vec![]),
+            (Err(AdmissionError::StateDirectory), REMOVAL.to_vec()),
+            "{step:?}: the retry, with the record absent, reaches the sync"
+        );
+    }
+
+    let setup = Setup::new();
+    let mut local = fresh_records(&setup);
+    assert_eq!(
+        scripted(vec![], || local.release_refusal(&record())),
+        (Ok(()), REMOVAL.to_vec()),
+        "an absent marker counts as released behind the sync"
+    );
+    let (released, _) = scripted(
+        vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+        || local.release_refusal(&record()),
+    );
+    assert_eq!(
+        (released, local.local()),
+        (Err(AdmissionError::DurableWrite), Err(Local::Retained)),
+        "an absent marker whose directory sync fails"
+    );
+    let (released, _) = scripted(
+        vec![(RecordStep::DirectoryOpen, Scripted::Errno(libc::ENOENT))],
+        || local.release_refusal(&record()),
+    );
+    assert_eq!(
+        (released, local.local()),
+        (Err(AdmissionError::DurableWrite), Err(Local::Retained)),
+        "ENOENT at the directory open behind the marker's unlink"
+    );
+    assert_eq!(local.release_refusal(&record()), Ok(()));
+    assert_eq!(local.local(), Ok(record()));
+}
