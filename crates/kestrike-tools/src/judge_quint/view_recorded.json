@@ -540,13 +540,14 @@
     "joins.qnt": {
       "properties": [
         "AcksAgree",
+        "DropCovered",
         "ExclusionCovered",
         "FloorBelowReachable",
         "InvalidationNotReinstated",
         "ReachableHistoryIntact",
         "safety"
       ],
-      "sha256": "acc43d901c0f7398444a9f118e6f00e76ff8ebdd63e849a5445c5d1ba4fb53c9"
+      "sha256": "669ea739baaacf4d5c0bfcce9e443fe59a9a3a076530163f6ed085987a5d4f57"
     },
     "keyops.qnt": {
       "properties": [
@@ -701,6 +702,7 @@
       "properties": [
         "AttemptsAgree",
         "CutsOwned",
+        "DroppedStaysOut",
         "FreeUnexposed",
         "LossIsFaultLocal",
         "NamedIsPossible",
@@ -715,7 +717,7 @@
         "TenureUnique",
         "safety"
       ],
-      "sha256": "07c2d3d788d75ac899c35ef2689af0717e969c4c81c7d409c72f0e89f88cd233"
+      "sha256": "01fc8d8233855f1f2c017abb78f961c34fa1af788452bcc9717784da6f52a659"
     },
     "put.qnt": {
       "properties": [
@@ -816,6 +818,8 @@
     },
     "suffix.qnt": {
       "properties": [
+        "ColdOpenIsEmpty",
+        "DroppedNeverReturns",
         "HandoffCutIsExact",
         "HistoryNotReused",
         "InTenureCapacity",
@@ -829,9 +833,10 @@
         "TransferAtCertifiedHead",
         "TransferFollowsPublish",
         "UncertifiedBounded",
+        "UnnamedHoldsNothing",
         "safety"
       ],
-      "sha256": "4d4e2a5d07be73fa1f874e00543643ae5328bc6f3dfc01bd31a003fa196e51c4"
+      "sha256": "99e2580f04efa59e3e517ed862092f67f521436cccc9731f4d41d4a658630d6b"
     },
     "tenure.qnt": {
       "properties": [],
@@ -860,13 +865,18 @@
     },
     "watermark.qnt": {
       "properties": [
+        "ClearFollowsPresence",
+        "ClearIsAdmitted",
+        "DropKeepsValue",
         "MarkIsDurable",
+        "NameFollowsUnnamed",
+        "NoAdoptionBelowFloor",
         "NoAdoptionBelowMark",
         "RefusalWithdraws",
         "WithdrawnIsSilent",
         "safety"
       ],
-      "sha256": "6ae80cbea4a2d6fbcdd1c702348d39e765deb85ece57ee27e73e550b5f4d764d"
+      "sha256": "1fc75a7f6840077b322f1f3246769e3870a58115bd2d0d1bb98eb0c6efbf889f"
     },
     "window.qnt": {
       "properties": [
@@ -882,6 +892,26 @@
   },
   "recorded": {
     "commit": "89124748728a9a149164b043544583082d89f2f3",
+    "over": {
+      "command": "LC_ALL=C.UTF-8 python3 -I -B record_view.py <overlay tree> joins.qnt preserve.qnt suffix.qnt watermark.qnt",
+      "commit": "0bfaba22bc25f1423b80b7ae1a0d2228402707c0",
+      "paths": [
+        "quint/join_check.py",
+        "quint/joins.qnt",
+        "quint/preserve.qnt",
+        "quint/preserve_check.py",
+        "quint/suffix.qnt",
+        "quint/suffix_check.py",
+        "quint/watermark.qnt",
+        "quint/watermark_check.py"
+      ],
+      "properties": [
+        "joins.qnt",
+        "preserve.qnt",
+        "suffix.qnt",
+        "watermark.qnt"
+      ]
+    },
     "runner": "8747df080ea10438b2836b802fe1524cc37038d0",
     "view_commit": "867c8bccc34964364258aaed343d2fd87c462c80"
   }

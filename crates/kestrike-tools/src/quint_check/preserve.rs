@@ -4,8 +4,10 @@ use std::path::Path;
 
 use super::coverage::{declared, framed_argv, steps};
 use super::dispatch::{Family, Module};
-use super::{Case, CaseFields, Expected, InputTexts, Refusal, Settings, Traces, forms};
+use super::tenure::prefixed;
+use super::{Case, CaseFields, Depth, Expected, InputTexts, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::grouped;
+use crate::json::Integer;
 
 #[cfg(test)]
 #[path = "preserve_tests.rs"]
@@ -28,8 +30,17 @@ const WITNESSES: &[&str] = &[
     "witnessReopen",
     "witnessDeposedWrite",
     "witnessFencedCrash",
+    "witnessFallback",
+    "witnessColdTakeover",
 ];
 const DAMAGE_WITNESSES: &[&str] = &["witnessDamagedLoss"];
+const FALLBACK_TURNS: usize = 7;
+const FALLBACK_WITNESSES: &[&str] = &["witnessColdRecovered", "witnessColdTenurePublished"];
+const UNNAMES: &str = "named: -1, ver: st.ver + 1, known: st.ver + 1,";
+const KEEPS_NAMED: Changes = &[(
+    UNNAMES,
+    "named: st.named, ver: st.ver + 1, known: st.ver + 1,",
+)];
 const NO_END_RUNS: &[(&str, &str)] = &[
     (
         "warmTakeover",
@@ -69,6 +80,20 @@ fn published() -> Vec<String> {
 
 fn takeover() -> Vec<String> {
     steps(&["lose", "takeover", "fence", "recover"])
+}
+
+fn fallback() -> Vec<String> {
+    steps(&[
+        "lose", "takeover", "fence", "fallback", "takeover", "fence", "recover",
+    ])
+}
+
+fn fallback_root() -> Vec<String> {
+    [published(), steps(&["lose", "takeover", "fence"])].concat()
+}
+
+fn journal_fallback() -> Vec<String> {
+    [evicted(), steps(&["tombDone(6)"]), fallback()].concat()
 }
 
 fn warm() -> Vec<String> {
@@ -512,6 +537,59 @@ fn runs() -> Vec<Run> {
             [(19, "st.restored and st.named == 0 and st.img.get(0) == 9")],
         ),
         row(
+            "coldFallback",
+            [published(), fallback()].concat(),
+            concat!(
+                "st.recovered == Set() and st.named == -1 and st.ten == 3 and st.dropped == Set(1, 2) ",
+                "and st.free == UNITS and KEYS.forall(k => st.live.get(k) == 0)"
+            ),
+            [(
+                9,
+                "ev == \"fallback\" and st.named == -1 and st.ver == 3 and st.ten == 2 and st.poss == Set()",
+            )],
+        ),
+        row(
+            "coldThenWarm",
+            [
+                published(),
+                fallback(),
+                steps(&["fill(0)", "capture", "applyId(9)", "ackId(9)"]),
+                takeover(),
+            ]
+            .concat(),
+            "st.recovered == Set(6) and st.named == 0 and st.ten == 4 and st.dropped == Set(1, 2)",
+            [],
+        ),
+        row(
+            "fallbackEndsStalePublish",
+            [
+                published(),
+                steps(&[
+                    "capture",
+                    "lose",
+                    "takeover",
+                    "fence",
+                    "fallback",
+                    "applyId(8)",
+                ]),
+            ]
+            .concat(),
+            "ev == \"apply\" and st.named == -1 and not(st.committed.contains(8)) and st.ver == 3",
+            [],
+        ),
+        row(
+            "fallbackKeepsAcked",
+            [published(), steps(&["drop(0, \"invalidate\")"]), fallback()].concat(),
+            "st.recovered == Set() and st.acked == Set(1) and st.named == -1",
+            [],
+        ),
+        row(
+            "coldFallbackFreesJournal",
+            journal_fallback(),
+            "st.recovered == Set() and st.free == UNITS and st.tombs == Set(6) and st.named == -1",
+            [],
+        ),
+        row(
             "damageRepairedByCapture",
             [
                 fault_local(&["corrupt(4)"]),
@@ -768,7 +846,64 @@ fn mutants() -> Vec<(&'static str, &'static str, Vec<String>, Changes)> {
                 "nextW: t + 1, lsn: st.lsn,",
             )],
         ),
+        (
+            "cold-keeps-named",
+            "DroppedStaysOut",
+            [published(), fallback().into_iter().take(4).collect()].concat(),
+            KEEPS_NAMED,
+        ),
+        (
+            "cold-keeps-named-loads-warm",
+            "coldLoadsNothing",
+            [published(), fallback()].concat(),
+            KEEPS_NAMED,
+        ),
+        (
+            "fallback-keeps-cold-cut",
+            "coldFreesEveryUnit",
+            journal_fallback(),
+            &[("cuts: st.cuts.set(-1, { lsn: st.lsn, ws: Set() }), ", "")],
+        ),
     ]
+}
+
+fn mutant_extra(name: &str) -> &'static str {
+    match name {
+        "cold-keeps-named-loads-warm" => {
+            "  val coldLoadsNothing = ev == \"recover\" implies st.recovered == Set()\n"
+        }
+        "fallback-keeps-cold-cut" => {
+            "  val coldFreesEveryUnit = ev == \"recover\" implies st.free == UNITS\n"
+        }
+        _ => "",
+    }
+}
+
+fn fallback_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
+    let root = fallback_root();
+    let bound = root.len() + FALLBACK_TURNS;
+    let common = CaseFields {
+        step: Some("prefixed".into()),
+        settings: bounded(bound),
+        extra: prefixed(&root, Some("step")),
+        ..named("preserve-fallback-safety".into())
+    };
+    cases.push(Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        depth: Some(Depth::after(&Integer::from(bound))),
+        ..common.clone()
+    })?);
+    for witness in FALLBACK_WITNESSES {
+        cases.push(Case::try_from(CaseFields {
+            name: format!("preserve-fallback-reach-{witness}"),
+            invariant: Some("unreached".into()),
+            expected: Expected::Violation,
+            after: Some(Integer::from(root.len() + 1)),
+            extra: format!("{}  val unreached = not({witness})\n", common.extra),
+            ..common.clone()
+        })?);
+    }
+    Ok(())
 }
 
 fn named(name: String) -> CaseFields {
@@ -905,6 +1040,7 @@ fn cases_with(runs: &[Run]) -> Result<Vec<Case>, Refusal> {
         extra: "  val noEndedLanding = ev != \"landEnded\"\n".into(),
         ..named("preserve-mutant-land-unissued-id".into())
     })?);
+    fallback_cases(&mut cases)?;
     for (name, property, recipe, mutations) in mutants() {
         cases.push(Case::try_from(CaseFields {
             invariant: Some(property.into()),
@@ -913,6 +1049,7 @@ fn cases_with(runs: &[Run]) -> Result<Vec<Case>, Refusal> {
             trace: Some((recipe.len() + 1).into()),
             recipe,
             mutations: changes(mutations),
+            extra: mutant_extra(name).into(),
             ..named(format!("preserve-mutant-{name}"))
         })?);
     }

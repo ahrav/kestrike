@@ -8,8 +8,8 @@ use regex::Regex;
 
 use super::state::{Run, State};
 use super::{
-    FAMILIES, Family, MEMBERS, PYTHON, RECORDED, RUNNER, array, checked, member, object, parsed,
-    probes, replay, string, text,
+    FAMILIES, Family, MEMBERS, PYTHON, RUNNER, array, checked, member, object, parsed, probes,
+    replay, string, text,
 };
 
 /// `changed` is `document` with `change` applied to its head and its rows.
@@ -196,10 +196,11 @@ fn the_runner_refuses_a_missing_row_a_missing_output_wrong_provenance_and_no_row
             )
         );
         assert_eq!(
-            head("commit", &flipped(RECORDED)),
+            head("commit", &flipped(family.recorded)),
             format!(
-                "the rows were recorded at {}, where {RECORDED} stands",
-                flipped(RECORDED)
+                "the rows were recorded at {}, where {} stands",
+                flipped(family.recorded),
+                family.recorded
             )
         );
         assert_eq!(

@@ -24,17 +24,30 @@ use crate::scratch_support::scratch_root;
 
 const DOCUMENT: &str = include_str!("../src/quint_check/suffix_run_recorded.json");
 const PROVENANCE: &str = r#"{
-    "commit":"55d814257f45cc3fc5cd8444d9f1dc23cfb3da57",
+    "commit":"89124748728a9a149164b043544583082d89f2f3",
+    "over":{
+        "commit":"0bfaba22bc25f1423b80b7ae1a0d2228402707c0",
+        "paths":[
+            "quint/join_check.py",
+            "quint/joins.qnt",
+            "quint/preserve.qnt",
+            "quint/preserve_check.py",
+            "quint/suffix.qnt",
+            "quint/suffix_check.py",
+            "quint/watermark.qnt",
+            "quint/watermark_check.py"
+        ]
+    },
     "python":"3.9.25",
-    "command":"python3 -I -B quint/check.py",
+    "command":"LC_ALL=C.UTF-8 python3 -I -B record_suffix_runs.py <overlay tree> <the document it replaces> --roster",
     "blobs":{
         "quint/check.py":"8747df080ea10438b2836b802fe1524cc37038d0",
-        "quint/suffix_check.py":"affdea84804d1b9c08f43dbb7fddf5cd15fc9aa9",
+        "quint/suffix_check.py":"470c4c1ec6b82bcc86154e779538364ed708b53b",
         "quint/tenure_check.py":"58142041de519358e8daf0b15e22077888bfc561",
-        "quint/suffix.qnt":"54c961184b31c8818fe891fbcf13a110dd3d4df9"
+        "quint/suffix.qnt":"54790127e25dac81b54c3fdfbb7812527b3c68bd"
     }
 }"#;
-const ROSTER_LEN: usize = 98;
+const ROSTER_LEN: usize = 120;
 const MAX_FILE: u64 = 1 << 20;
 const SHORT_REACH_PROBE: &str = "3d5af1fefb770ca0f200258f4b47a053f237363bc7401c3df4078a35c8891be0";
 const REFUSAL_PROBES: &str = "584b7766a823b389e6c080ebe1d4c74c31e9c801d114003f1d33ef0af2f11e7e";
@@ -731,7 +744,7 @@ fn rejects_wrong_provenance_missing_row_and_zero_executions() {
     );
     assert_eq!(
         replay(original, |_| Ok(None)),
-        Err("executed 0 suffix cases, expected 130".into())
+        Err("executed 0 suffix cases, expected 152".into())
     );
 }
 

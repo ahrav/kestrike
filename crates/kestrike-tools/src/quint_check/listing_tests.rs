@@ -97,8 +97,8 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     }
     let projections = recorded_tests::rows(RECORD, "joins").unwrap();
     let digests = recorded_tests::rows(RECORD, "rows").unwrap();
-    assert_eq!(projections.len(), 23);
-    assert_eq!(digests.len(), 2607);
+    assert_eq!(projections.len(), 25);
+    assert_eq!(digests.len(), 2702);
 
     let listing = listed(top(), RUN_TABLE).unwrap();
     let names: Vec<_> = listing

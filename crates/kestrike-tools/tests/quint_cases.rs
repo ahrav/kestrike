@@ -100,7 +100,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         panic!("the listing is an array");
     };
     let recorded = rows("rows");
-    assert_eq!(recorded.len(), 2607);
+    assert_eq!(recorded.len(), 2702);
     assert_eq!(listed.len(), recorded.len());
     for (case, row) in listed.iter().zip(&recorded) {
         let (name, digest) = pair(row);

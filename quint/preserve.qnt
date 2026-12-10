@@ -21,6 +21,13 @@
 /// write is on the volume, and host loss reverts none.
 /// EXPIRY-CLOCK is a clock premise: the successor's clock bound at recovery reaches every deadline the predecessor
 /// recorded as expired, so `expired` is one set that every tenure reads.
+/// A successor whose warm load refuses the named checkpoint falls back (`fallback`): after its fence, one
+/// exact-version write of its own record clears the named slot with its cut and settles the version, its tenure
+/// ends, and the next incarnation's recovery reads a record that names no checkpoint and opens cold. The refusal's
+/// cause lies outside the model, which offers the fallback at every fenced successor of a named record. The drop
+/// keeps the tenure and the acknowledged invalidations. `fallback` stands for the bring-up's verdict of drop and the
+/// drop together: the bring-up takes that verdict before the held load's final status and hands over none behind it
+/// (DECIDE-BEFORE-HAND-OVER in `host/serve.rs`), so the model holds no status step beside the drop.
 ///
 /// Write ids come from one counter, `nextW`: a fill or a tombstone takes one id, and a capture takes rows `r` and
 /// `r + 1` and Publish id `r + 2`.
@@ -52,13 +59,15 @@ module preserve {
   /// `img` is the media, `own` the write each held unit must keep; every unit is free, quarantined or owned. `srv` is
   /// the tenure that issues commands, 0 from a fence to the next recovery. `lost` holds entries a recovery accounted
   /// to damaged units. `snap` is the record as it stood before the first takeover, the one rollback target; `latest`
-  /// is the record a rollback discarded, and `restored` holds from a rollback to its reopen.
+  /// is the record a rollback discarded, and `restored` holds from a rollback to its reopen. `dropped` is the ghost
+  /// set of the entries of every cut a fallback dropped.
   type State = {
     img: int -> int, own: int -> int, free: Set[int], quar: Set[int], att: Set[W], meta: int -> M, nextW: int,
     live: int -> int, cuts: int -> Cut, poss: Set[int], pend: Set[Pub], inflight: Set[Pub], committed: Set[int],
     named: int, ver: int, known: int, ten: int, srv: int, phase: str, lsn: int, tombs: Set[int], pendTomb: Set[int],
     acked: Set[int], expired: Set[int], lost: Set[int], corrupted: Set[int], lossEligible: Set[(int, int)],
-    recovered: Set[int], issued: Set[int], reissued: bool, restored: bool, snap: Snap, latest: Snap
+    recovered: Set[int], issued: Set[int], reissued: bool, restored: bool, snap: Snap, latest: Snap,
+    dropped: Set[int]
   }
   var st: State
   var prior: State
@@ -74,7 +83,7 @@ module preserve {
     cuts: Set(-1).union(0.to(SLOTS - 1)).mapBy(s => { lsn: 0, ws: Set() }), poss: Set(), pend: Set(), inflight: Set(),
     committed: Set(), named: -1, ver: 0, known: 0, ten: 1, srv: 1, phase: "serving", lsn: 0, tombs: Set(),
     pendTomb: Set(), acked: Set(), expired: Set(), lost: Set(), corrupted: Set(), lossEligible: Set(), recovered: Set(),
-    issued: Set(1), reissued: false, restored: false, snap: NOSNAP, latest: NOSNAP,
+    issued: Set(1), reissued: false, restored: false, snap: NOSNAP, latest: NOSNAP, dropped: Set(),
   }
   action init = all { st' = INIT, prior' = INIT, ev' = "init", turn' = 0 }
   /// The refusal labels; `RefusalChangesNothing` compares each refused step with `prior`.
@@ -221,6 +230,14 @@ module preserve {
         tombs: st.tombs.union(required.map(b => st.img.get(b))), lost: st.lost.union(elig.exclude(kept)), recovered: kept,
         lossEligible: cut.ws.filter(r => elig.contains(m(r).ref)).map(r => (m(r).ref, m(r).unit)), phase: "serving" } }
   }
+  /// The fenced successor's warm load refuses the named checkpoint, and its tenure drops it by one exact-version
+  /// write: the record names no slot one version on, the cold cut stands at the journal head, no slot is possibly
+  /// named and no Publish is pending. The tenure, which installed no entry, ends; the next incarnation takes over
+  /// and recovers cold.
+  action fallback: bool = all { st.phase == "fenced", st.named >= 0, not(st.restored), tick("fallback"),
+    st' = { ...st, named: -1, ver: st.ver + 1, known: st.ver + 1, poss: Set(), pend: Set(),
+      cuts: st.cuts.set(-1, { lsn: st.lsn, ws: Set() }), dropped: st.dropped.union(refs(st.named).exclude(Set(0))),
+      live: KEYS.mapBy(k => 0), phase: "lost" } }
   /// Damages payload or row unit `u`; at most two units are damaged at once.
   action corrupt(u: int): bool = all { st.corrupted.size() < 2, not(st.corrupted.contains(u)), u < PU + 2 * SLOTS,
     tick("corrupt"), st' = { ...st, img: st.img.set(u, -1), corrupted: st.corrupted.union(Set(u)) } }
@@ -260,7 +277,7 @@ module preserve {
     nondet a = st.att.union(Set({ id: 0, unit: 0, t: 0 })).oneOf()
     all { st.img.get(a.unit) != a.id, land(a) },
     all { st.quar != Set() or (END and st.att.exists(a => a.t == st.srv)), barrier },
-    lose, takeover, fence, recover, rollback, reopen,
+    lose, takeover, fence, recover, rollback, reopen, fallback,
   }
   /// The free scheduler with unit damage: `step`, or `corrupt` of any payload or row unit.
   action damageStep = any {
@@ -327,8 +344,13 @@ module preserve {
   val RecoveredInstalled = ev == "recover" implies KEYS.map(k => st.live.get(k)).exclude(Set(0)) == st.recovered
   val RefusalChangesNothing = REFUSALS.contains(ev) implies st == prior
   val TenureUnique = not(st.reissued)
+  /// No entry of a dropped cut is live again or loaded by a recovery, and outside a store restoration the record
+  /// names no cut that holds one.
+  val DroppedStaysOut = KEYS.forall(k => not(st.dropped.contains(st.live.get(k))))
+    and (ev == "recover" implies st.recovered.intersect(st.dropped) == Set())
+    and (st.named < 0 or st.restored or refs(st.named).intersect(st.dropped) == Set())
   val safety = Preserved and Retained and LossIsFaultLocal and NoResurrection and RecoveredInstalled and RefusalChangesNothing
-    and TenureUnique
+    and TenureUnique and DroppedStaysOut
 
   val witnessWarm = ev == "recover" and st.recovered.size() >= 1
   /// Reachability only: under END a landing on a quarantined unit writes the bytes of that unit's last owner.
@@ -345,4 +367,11 @@ module preserve {
   val witnessDeposedWrite = st.phase == "bumped" and Set("fill", "capture", "tomb").contains(ev)
   val witnessFencedCrash = ev == "lose" and prior.phase == "fenced"
   val witnessDamagedLoss = ev == "recover" and st.lost != Set()
+  val witnessFallback = ev == "fallback" and st.dropped != Set()
+  /// A takeover behind a fallback: the next incarnation's tenure over a record that names no checkpoint.
+  val witnessColdTakeover = ev == "takeover" and st.named < 0 and st.dropped != Set()
+  /// A recovery behind a fallback, and a tenure behind one that holds a live entry and a named cut of its own.
+  val witnessColdRecovered = ev == "recover" and st.dropped != Set() and st.recovered == Set()
+  val witnessColdTenurePublished = st.dropped != Set() and st.named >= 0 and not(st.restored)
+    and KEYS.exists(k => st.live.get(k) != 0)
 }

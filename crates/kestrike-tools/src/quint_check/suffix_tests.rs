@@ -86,7 +86,7 @@ fn paired() -> Vec<(Case, &'static Object)> {
 fn the_cases_are_the_recorded_cases_in_order() {
     assert_eq!(
         CASES.len(),
-        98,
+        120,
         "recorded case count differs from the reviewed count"
     );
     let pairs = paired();

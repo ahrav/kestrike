@@ -12,7 +12,15 @@
 /// its payload at issue. A planned exit (`drainStep`) stops fills, publishes the drain's checkpoint at the head,
 /// keeps appending REMOVEs, stops all mutations with the open block sealed, and transfers once the certified end
 /// reaches the head; the recovery after the transfer replays that checkpoint and suffix, and before the transfer the
-/// exit may resume in place.
+/// exit may resume in place. A successor whose warm load refuses a damaged suffix history falls back (`fallBack`):
+/// one write of its record drops the checkpoint with its cut and its chain, its tenure ends, and the next
+/// incarnation's recovery reads that record, which names no checkpoint and no earlier suffix, and opens cold.
+/// The record keeps its checkpoint's presence (`named`) apart from the checkpoint's entries: the initial record
+/// names the empty checkpoint, a cold tenure's first `publish` names its checkpoint at the tenure's head, and a cold
+/// tenure lost before that publish leaves the record unnamed, so the next incarnation opens cold again.
+/// `fallBack` stands for the bring-up's verdict of drop and the drop together: the bring-up takes that verdict
+/// before the held load's final status and hands over none behind it (DECIDE-BEFORE-HAND-OVER in `host/serve.rs`),
+/// so the model holds no status step beside the drop.
 module suffix {
   const BOUND: int
   /// The most blocks the head runs past the certified end: an append whose last block reaches the certified end plus
@@ -52,6 +60,9 @@ module suffix {
   var chain: List[Suffix]
   var cut: int
   var base: Set[Mutation]
+  /// Whether the store's record names a checkpoint. The initial record names the empty checkpoint `base`; a
+  /// fallback clears the name, and a publish sets it. A record that names none holds no entry and no suffix.
+  var named: bool
   /// An in-flight capture pass: the cut sealed at its start, -1 for none, and its snapshot, the live set then.
   var passCut: int
   var passBase: Set[Mutation]
@@ -74,6 +85,9 @@ module suffix {
   /// Ghost: the planned exit published its checkpoint after fills stopped. A resume, a host loss and a recovery end
   /// the exit and clear it.
   var drainPublished: bool
+  /// Ghost: the next entry id at the last fallback, 0 before any. Every entry acknowledged before that fallback has
+  /// a lower id.
+  var dropFloor: int
   /// The state an action starts from, for `RefusalChangesNothing`.
   var prior: (Set[Mutation], Set[int], List[Mutation], int, int)
   var phase: str
@@ -92,15 +106,16 @@ module suffix {
   action init = all {
     session' = 2, live' = Set(), ever' = Set(), nextId' = 1, lsnHead' = 0, open' = [], reserved' = RESERVE, capacity' = J,
     start' = 0, region' = 0.to(J - 1).mapBy(u => none), pending' = Set(), replaced' = -1, durable' = 0, certified' = 0,
-    chain' = [], cut' = 0, base' = Set(), passCut' = -1, passBase' = Set(), held' = Set(), payload' = UNITS.mapBy(u => 0), liveAt' = Map(), durableLive' = Set(), before' = Set(),
+    chain' = [], cut' = 0, base' = Set(), named' = true, passCut' = -1, passBase' = Set(), held' = Set(), payload' = UNITS.mapBy(u => 0), liveAt' = Map(), durableLive' = Set(), before' = Set(),
     phase' = "serving", recovered' = Set(),
     damage' = false, conflict' = false, excludedIds' = Set(), supersededIds' = Set(), droppedIds' = Set(),
     removedIds' = Set(), tombAt' = Map(), insAt' = Map(), damagedLsns' = Set(), drainPublished' = false,
-    prior' = (Set(), Set(), [], 0, 0), turn' = 0,
+    dropFloor' = 0, prior' = (Set(), Set(), [], 0, 0), turn' = 0,
     ev' = "init",
   }
   action tick(act: str): bool = all {
     turn < BOUND, turn' = turn + 1, ev' = act, prior' = (live, held, open, lsnHead, reserved),
+    dropFloor' = if (act == "fallBack") nextId else dropFloor,
   }
   action sameLog = all { lsnHead' = lsnHead, open' = open, reserved' = reserved, capacity' = capacity, start' = start }
   action sameMedia = all {
@@ -109,7 +124,7 @@ module suffix {
   }
   action sameStore = all {
     chain' = chain, cut' = cut, base' = base, passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage, conflict' = conflict, excludedIds' = excludedIds,
-    supersededIds' = supersededIds, droppedIds' = droppedIds, session' = session,
+    supersededIds' = supersededIds, droppedIds' = droppedIds, session' = session, named' = named,
   }
   /// The store's record and the planned exit's ghost, which a publish, a resume, a host loss and a recovery write.
   action sameRecord = all { sameStore, drainPublished' = drainPublished }
@@ -232,16 +247,17 @@ module suffix {
       if (raised > capacity) raised else capacity },
     region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = certified,
     liveAt' = liveAt.keys().filter(l => l >= lsnHead).mapBy(l => liveAt.get(l)), durableLive' = live, before' = before,
-    cut' = lsnHead, base' = live, passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage,
+    cut' = lsnHead, base' = live, named' = true, passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage,
     conflict' = conflict, excludedIds' = excludedIds, supersededIds' = supersededIds, droppedIds' = droppedIds,
     session' = session, chain' = chain.foldl([], (kept, sfx) => if (sfx.end <= lsnHead) kept else kept.append(sfx)),
     drainPublished' = phase == "fillsStopped",
   }
   /// A capture pass starts: the cut is the head with the open block sealed, and its snapshot is the live set. Every
-  /// record after the start, the REMOVEs of snapshot members among them, lies at or above the cut.
+  /// record after the start, the REMOVEs of snapshot members among them, lies at or above the cut. A tenure whose
+  /// record names no checkpoint takes its first checkpoint by `publish` at its head.
   action startPass: bool = all {
-    phase == "serving", open.length() == 0, passCut < 0, tick("startPass"), phase' = phase, sameLog, sameMedia,
-    sameLive, chain' = chain, cut' = cut, base' = base, recovered' = recovered, damage' = damage, conflict' = conflict,
+    phase == "serving", named, open.length() == 0, passCut < 0, tick("startPass"), phase' = phase, sameLog, sameMedia,
+    sameLive, chain' = chain, cut' = cut, base' = base, named' = named, recovered' = recovered, damage' = damage, conflict' = conflict,
     excludedIds' = excludedIds, supersededIds' = supersededIds, droppedIds' = droppedIds, session' = session,
     passCut' = lsnHead, passBase' = live, drainPublished' = drainPublished,
   }
@@ -255,7 +271,7 @@ module suffix {
     region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = certified,
     liveAt' = liveAt.keys().filter(l => l >= passCut).mapBy(l => liveAt.get(l)),
     durableLive' = if (durable > passCut) durableLive else passBase, before' = before,
-    cut' = passCut, base' = passBase, passCut' = -1, passBase' = Set(), recovered' = recovered, damage' = damage,
+    cut' = passCut, base' = passBase, named' = named, passCut' = -1, passBase' = Set(), recovered' = recovered, damage' = damage,
     conflict' = conflict, excludedIds' = excludedIds, supersededIds' = supersededIds, droppedIds' = droppedIds,
     session' = session, chain' = chain.foldl([], (kept, sfx) => if (sfx.end <= passCut) kept else kept.append(sfx)),
     drainPublished' = drainPublished,
@@ -299,13 +315,37 @@ module suffix {
       sameRecord, sameLive,
     }
   }
+  /// The lost tenure's suffix or a suffix of the chain holds, from the cut to its certified end, a block that is
+  /// not on the medium undamaged under its session: the damage for which a warm load refuses the whole history.
+  def refusable: bool = chain.append({ session: session, start: start, certified: certified, end: reserved })
+    .foldl(false, (found, sfx) => found or (if (sfx.start > cut) sfx.start else cut).to(sfx.certified - 1).exists(l =>
+      region.get(l % J).lsn != l or region.get(l % J).session != sfx.session or region.get(l % J).damaged))
+  /// The successor's fence ends every pending attempt, its warm load refuses the damaged history, and one write of
+  /// its record drops the checkpoint, the cut and the chain together: the record names no checkpoint, no entry and
+  /// no earlier suffix, and the floor of required history is the reserved end. A warm load reads a named checkpoint,
+  /// so the fallback is of a record that names one. The tenure, which installed nothing and wrote no block, ends;
+  /// the next incarnation's recovery opens cold from that record.
+  action fallBack: bool = all {
+    Set("lost", "transferred").contains(phase), named, refusable, tick("fallBack"), phase' = "dropped",
+    base' = Set(), cut' = reserved, chain' = [],
+    named' = false,
+    session' = session + 2, start' = reserved, lsnHead' = reserved, open' = [], reserved' = reserved,
+    capacity' = capacity, pending' = Set(), region' = region, replaced' = replaced, durable' = reserved,
+    certified' = reserved, liveAt' = Map(), durableLive' = Set(), before' = before, passCut' = -1,
+    passBase' = Set(), recovered' = recovered, damage' = damage, conflict' = conflict, excludedIds' = excludedIds,
+    supersededIds' = supersededIds, droppedIds' = droppedIds, drainPublished' = false,
+    live' = Set(), ever' = ever, nextId' = nextId, held' = Set(), payload' = payload, sameGhost,
+  }
   /// The successor's fence ends every pending attempt; its recovery replays the checkpoint, then every suffix of
   /// the chain from the cut: tombstones of whole blocks exclude, inserts apply up to each suffix's first hole, each
   /// suffix's certified end rises to the blocks the recovery read whole, and its own suffix starts at the
-  /// predecessor's reserved end with the floor's capacity.
+  /// predecessor's reserved end with the floor's capacity. A record that names no checkpoint opens cold: the
+  /// recovery loads nothing, keeps no suffix and owes no entry, the floor of required history is the reserved end,
+  /// and the record stays unnamed until the tenure's first publish.
   action recover: bool = {
+    val cold = not(named)
     val own = { session: session, start: start, certified: certified, end: reserved }
-    val suffixes = chain.append(own)
+    val suffixes = if (cold) [] else chain.append(own)
     def blockAt(l: int): Block = region.get(l % J)
     def valid(sfx: Suffix, l: int): bool =
       blockAt(l).lsn == l and blockAt(l).session == sfx.session and not(blockAt(l).damaged)
@@ -332,16 +372,18 @@ module suffix {
     val loaded = candidates.filter(p => candidates.forall(q => q == p or q._2.unit != p._2.unit or q._1 < p._1))
     val superseded = eligible.filter(p => not(candidates.contains(p))
       or candidates.exists(q => q._2.unit == p._2.unit and q._1 > p._1))
-    val floor = cut
+    val floor = if (cold) reserved else cut
     val capacityNext = (if (floor < reserved) floor else reserved) + J
     all {
-      Set("lost", "transferred").contains(phase), tick(if (phase == "transferred") "handoffRecover" else "recover"),
+      Set("lost", "transferred", "dropped").contains(phase),
+      tick(if (cold) "coldOpen" else if (phase == "transferred") "handoffRecover" else "recover"),
       phase' = "serving",
       pending' = Set(), region' = region, replaced' = replaced, durable' = reserved, certified' = reserved,
-      liveAt' = Map(), durableLive' = loaded.map(p => p._2), before' = durableLive,
+      liveAt' = Map(), durableLive' = loaded.map(p => p._2), before' = if (cold) Set() else durableLive,
       chain' = suffixes.foldl([], (acc, sfx) => acc.append({ ...sfx,
         certified: if (firstInvalid(sfx) > sfx.certified) firstInvalid(sfx) else sfx.certified })),
-      cut' = cut, base' = base, passCut' = -1, passBase' = Set(), recovered' = loaded.map(p => p._2), damage' = damaged,
+      cut' = floor, base' = base, named' = named, passCut' = -1, passBase' = Set(),
+      recovered' = loaded.map(p => p._2), damage' = damaged,
       conflict' = loaded.size() + superseded.size() != eligible.size(), excludedIds' = excluded,
       supersededIds' = superseded.map(p => p._2.id), droppedIds' = dropped, session' = session + 2,
       drainPublished' = false,
@@ -371,6 +413,7 @@ module suffix {
     corrupt(u),
     lose,
     recover,
+    fallBack,
   }
 
   /// The free scheduler with a planned exit: fills stop, the drain's publish, all mutations stop, the transfer, and
@@ -390,8 +433,9 @@ module suffix {
   /// on, for a split tombstone that never became whole too, and does not show that the damage resurrected the entry.
   def tombDamaged(id: int): bool =
     tombAt.keys().contains(id) and tombAt.get(id).exists(t => damagedLsns.contains(t._1) or damagedLsns.contains(t._2))
-  /// A recovery took the step: the successor's after a host loss, or the one after a planned transfer.
-  val recovering = ev == "recover" or ev == "handoffRecover"
+  /// A recovery took the step: the successor's after a host loss, the one after a planned transfer, or the cold
+  /// open behind a fallback.
+  val recovering = ev == "recover" or ev == "handoffRecover" or ev == "coldOpen"
   /// P6: no two recovered entries own one unit or one key.
   val OneOwner = recovered.forall(a => recovered.forall(b => a == b or (a.unit != b.unit and a.key != b.key)))
   /// P5: a recovery loads only acknowledged entries, and every checkpoint entry it does not load is excluded by a
@@ -444,14 +488,33 @@ module suffix {
   /// from, whose live set and head the transfer fixed.
   val HandoffCutIsExact = ev == "handoffRecover" implies (recovered == prior._1
     or (damage and damagedLsns.exists(l => l >= cut and l < prior._4)))
+  /// The dropped set never returns: a recovery behind a fallback, the cold open first, loads no entry acknowledged
+  /// before the fallback, and the cold open loads none at all.
+  val DroppedNeverReturns = recovering implies recovered.forall(r => r.id >= dropFloor)
+  /// A record that names no checkpoint holds no entry and no suffix: a record with a suffix and no checkpoint is one
+  /// no warm load replays.
+  val UnnamedHoldsNothing = not(named) implies (base.size() == 0 and chain.length() == 0)
+  /// A cold open loads no entry and leaves none live.
+  val ColdOpenIsEmpty = ev == "coldOpen" implies (recovered == Set() and live == Set())
   val safety = OneOwner and ReplayReflectsCut and NoResurrection and RecoveredIntact and Retained and NoConflict
     and HistoryNotReused and InTenureCapacity and RefusalChangesNothing and UncertifiedBounded and HandoffCutIsExact
-    and TransferAtCertifiedHead and TransferFollowsPublish
+    and TransferAtCertifiedHead and TransferFollowsPublish and DroppedNeverReturns and UnnamedHoldsNothing
+    and ColdOpenIsEmpty
 
   val witnessRecovered = ev == "recover" and recovered.size() >= 1
   val witnessDamage = ev == "recover" and damage
   val witnessRefused = ev == "refusedRange"
   val witnessWrapped = ev == "land" and replaced >= 0
+  /// A successor falls back behind a lost tenure whose live set was nonempty, and the next incarnation opens cold.
+  val witnessFallBack = ev == "fallBack" and prior._1 != Set()
+  val witnessColdOpen = ev == "coldOpen" and recovered == Set() and dropFloor > 1
+  /// A recovery behind a fallback loads a nonempty set, entries of the cold tenure alone: the cold tenure published
+  /// a checkpoint, so its record names one.
+  val witnessWarmBehindDrop = ev == "recover" and dropFloor > 0 and recovered.size() >= 1 and named
+  /// A cold tenure that acknowledged an entry and published no checkpoint is lost, and the next incarnation opens
+  /// cold again.
+  val witnessColdAgain = ev == "coldOpen" and dropFloor > 0 and nextId > dropFloor and prior._1 != Set()
+    and recovered == Set() and live == Set()
   /// A recovery after a planned transfer loads a nonempty membership, and one reports damage.
   val witnessHandoffRecovered = ev == "handoffRecover" and recovered.size() >= 1
   val witnessHandoffDamage = ev == "handoffRecover" and damage
