@@ -120,8 +120,8 @@ pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
     gathered(top, RUN_TABLE, &Listing::Fields)
 }
 
-/// `gathered` checks the family of every case against `run_table` in the cases' order, and reads
-/// the input texts of each case `listing` holds with them behind that case's own check.
+/// `gathered` checks the family of every case against `run_table` in the cases' order. Behind a
+/// case's own check it reads that case's input texts where `listing` holds the case with them.
 ///
 /// # Errors
 ///
