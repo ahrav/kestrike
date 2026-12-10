@@ -19,7 +19,7 @@ use crate::hit_gate::write_receipt;
 use crate::install_digest::{DigestError, InstallDigest, install_digest};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::{parent_os, parts_os, pure_os};
-use crate::process::{Interrupt, Interrupted, captured, refuse_ignored_sigchld, spawned};
+use crate::process::{Interrupt, Interrupted, Overlong, captured, refuse_ignored_sigchld, spawned};
 use crate::python::{self, WORD};
 use crate::text::{Text, newlines, strip_str};
 
@@ -126,14 +126,19 @@ pub(crate) fn identity(
 /// holds bytes outside UTF-8.
 fn version_text(program: &Path, environ: &Environ) -> Result<String, Error> {
     let failed = |error: io::Error| os_error(error, program);
-    let child = spawned(program.as_os_str(), environ, &mut |command| {
-        command
-            .arg("--version")
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        Ok(())
-    })
+    let child = spawned(
+        program.as_os_str(),
+        environ,
+        Overlong::Refused,
+        &mut |command| {
+            command
+                .arg("--version")
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            Ok(())
+        },
+    )
     .map_err(failed)?;
     // A fresh `Interrupt` records no signal, so `captured` returns only once the child has ended.
     let output = captured(child, &Interrupt::new())

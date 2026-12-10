@@ -80,7 +80,17 @@ leg's `attempt-1.stdout` or `attempt-1.stderr` holds the `--expect` text within
 one run of adjacent LF-separated lines that framing and backtraces leave.
 Framing covers the lines libtest and the panic hook print around a failure,
 the test ID's own lines and should_panic's echo of its expected text among
-them. libtest's note that a should_panic test did not panic stays searchable as
+them. A line `quoted stdout of ID` or `quoted stderr of ID` opens a quoted
+block: each next line that opens with `| ` and holds `| ` behind each CR, VT,
+FF, U+001C to U+001E, U+0085, U+2028 and U+2029 inside it, one final CR aside.
+`rerun` of the tools' library tests prints each stream of the test it starts
+again as one block. A line of a block is read without those prefixes and is
+framing by the shapes for `ID`, the test the header names. The header and the
+end of a block each bound a match, so an `--expect` text matches inside one
+block or outside every block. A block whose `ID` is longer than 4,096 bytes
+holds no searchable line, and a line that opens with `| ` outside a block is
+read whole.
+libtest's note that a should_panic test did not panic stays searchable as
 that failure's own diagnostic. Every other line counts, the test's own prints
 and other threads' panic messages included, so the text identifies the failing
 assertion only as narrowly as the author chooses it. The head is green only on

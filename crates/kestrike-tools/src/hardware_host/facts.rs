@@ -2,7 +2,7 @@
 //! reads them from the `/proc` and `/sys` roots its caller names and from one [`Kernel`] record.
 //!
 //! `kernel`, `machine` and `uname` all come from the one [`Kernel`] value, so they agree with each
-//! other. [`Kernel::read`] calls `uname(2)`, `sysconf(_SC_PAGESIZE)` and `getrlimit(RLIMIT_MEMLOCK)`
+//! other. [`Kernel::read`] calls `uname(2)`, `sysconf(_SC_PAGESIZE)` and `getrlimit64(RLIMIT_MEMLOCK)`
 //! once each; [`Kernel::new`] builds the record from supplied values.
 //!
 //! A device name joins the PCI devices directory as a pure POSIX path: an absolute name replaces the
@@ -35,14 +35,10 @@ pub struct Kernel {
 }
 
 impl Kernel {
-    /// `uname` holds the system, node, release, version and machine words in that order. Each limit of
-    /// `memlock` is reinterpreted as an `i64`, so `RLIM_INFINITY` becomes -1.
-    pub fn new(
-        uname: [Text; 5],
-        processor: Text,
-        page_size: i64,
-        memlock: [libc::rlim_t; 2],
-    ) -> Self {
+    /// `uname` holds the system, node, release, version and machine words in that order. `memlock`
+    /// holds the soft and hard 64-bit limits in that order. The receipt interprets their bits as
+    /// signed integers, so `RLIM64_INFINITY` becomes -1.
+    pub fn new(uname: [Text; 5], processor: Text, page_size: i64, memlock: [u64; 2]) -> Self {
         Self {
             words: named(uname, processor),
             page_size,
@@ -59,11 +55,7 @@ impl Kernel {
     pub fn read() -> io::Result<Self> {
         let uname = uname()?;
         let processor = uname[4].clone();
-        Ok(Self {
-            words: named(uname, processor),
-            page_size: page_size()?,
-            memlock: memlock()?.map(u64::cast_signed),
-        })
+        Ok(Self::new(uname, processor, page_size()?, memlock()?))
     }
 
     pub fn release(&self) -> &Text {
@@ -137,17 +129,17 @@ fn page_size() -> io::Result<i64> {
     if page == -1 {
         return Err(io::Error::other("sysconf gives no page size"));
     }
-    Ok(page)
+    #[allow(clippy::useless_conversion, reason = "c_long width varies by target")]
+    Ok(page.into())
 }
 
-fn memlock() -> io::Result<[libc::rlim_t; 2]> {
-    let mut limit = libc::rlimit {
+fn memlock() -> io::Result<[u64; 2]> {
+    let mut limit = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to the live local
-    // `limit`.
-    if unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) } != 0 {
+    // SAFETY: `&mut limit` points to writable `rlimit64` storage that outlives the call.
+    if unsafe { libc::getrlimit64(libc::RLIMIT_MEMLOCK, &mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok([limit.rlim_cur, limit.rlim_max])
