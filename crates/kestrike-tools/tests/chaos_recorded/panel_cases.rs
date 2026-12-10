@@ -24,6 +24,9 @@ use super::support::{array, document, object, text_of};
 /// The recorded file whose row `TEMPLATE` gives each case's tool, base, splice and arguments.
 const NAME: &str = "judges_limit_command_recorded.json";
 
+#[path = "stage_forms.rs"]
+mod stage_forms;
+
 const TEMPLATE: &str =
     "cluster-stale-read.ks-cluster-link-faults.0001-sound.lc_all-c.address-space-32000";
 

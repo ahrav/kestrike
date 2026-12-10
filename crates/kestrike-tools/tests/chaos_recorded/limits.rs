@@ -189,7 +189,7 @@ fn whole(row: &Object, key: &str) -> Option<u64> {
 
 /// `environment` gives the recorder's variables with the row's, a row's value taking the place
 /// of the recorder's under the same name.
-fn environment(row: &Object) -> BTreeMap<OsString, OsString> {
+pub(super) fn environment(row: &Object) -> BTreeMap<OsString, OsString> {
     let mut environ: BTreeMap<OsString, OsString> = ENVIRONMENT
         .iter()
         .map(|(name, value)| (OsString::from(name), OsString::from(value)))
@@ -274,7 +274,7 @@ fn listed_locales() -> Vec<String> {
     text.lines().map(str::to_owned).collect()
 }
 
-fn eligible(row: &Object, locales: &[String]) -> bool {
+pub(super) fn eligible(row: &Object, locales: &[String]) -> bool {
     let start = row.get("start").and_then(object).expect("a row's start");
     let named = start.get("locale").and_then(string);
     let archive = match whole(row, "locale_archive") {
@@ -306,6 +306,17 @@ fn unframed(recorded: &str) -> String {
 }
 
 pub(super) fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
+    compare(document, row, row, since)
+}
+
+/// Start `row` on its own tree with its own limits and streams. `recording` supplies only
+/// the expected status, streams and changed files. The same-limit replay passes `row` for both.
+pub(super) fn compare(
+    document: &Document,
+    row: &Object,
+    recording: &Object,
+    since: &str,
+) -> Vec<String> {
     let tree = Tree::build(document, row);
     tree.sources("chaos_judges");
     planted(&tree, row);
@@ -315,7 +326,7 @@ pub(super) fn differences(document: &Document, row: &Object, since: &str) -> Vec
         Part::Stderr => Ok(unframed(&recorded)),
         Part::Stdout => Ok(recorded),
     };
-    started(&tree, row).differs(&tree, &before, row, &adapt)
+    started(&tree, row).differs(&tree, &before, recording, &adapt)
 }
 
 /// `replay` takes the rows for which [`conditional`] gives `conditional_rows`, starts each
