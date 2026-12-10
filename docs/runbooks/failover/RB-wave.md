@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 40 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -579,8 +579,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Timeout:** two ticks.
 - **Deviation:** the canary was abandoned: go forward only by a `Start` or `Rollback` of another release id
   ([RB-rollback](RB-rollback.md)). Send that `Start` through step 2 and that `Rollback` through RB-rollback
-  step 2: each Action's pre-send checks apply to the release being sent. Where the wave is halted, the `Resume`
-  goes first and alone, behind step 6's checks and read for the installed release's target. Where the wave reads `Held` with
+  step 2: each Action's pre-send checks apply to the release being sent. Where the wave is halted, the replacement's
+  `Start` goes behind the installed release's `Resume`, which goes out first and alone, behind step 6's checks
+  and read for the installed release's target: the gate refuses a `Start` `halted` while a halt is latched
+  (`Gate::start`). A `Rollback` of another release id waits for no `Resume`: it goes out directly through
+  RB-rollback step 2 under the latched halt, which the gate clears where it installs that rollback
+  (`Gate::start`), so an installed release that cannot pass step 6's checks keeps no valid rollback from
+  being sent. Where the wave reads `Held` with
   `authorization`, the replacement's `Start` stands under step 4's precondition, and a `Rollback` of another
   release id stands under [RB-rollback](RB-rollback.md) step 2's precondition alone, also at `Held` with
   `authorization`; this step supplies the proof and the release id for both.
