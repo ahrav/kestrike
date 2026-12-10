@@ -29,9 +29,15 @@ request's branch and a new archive built from it.
   owner.
 - **Stops for the owner.** Each of these waits for the owner's answer, and the loop
   goes on with work that does not depend on it:
-  - a merge of a pull request, and marking a pull request ready for review. Set at:
-    #297, "Landing and Review Policy" (a pull request opens as a draft; the owner
-    merges);
+  - a merge of a pull request, and marking a pull request ready for review. The loop
+    makes neither. Both wait, in the owner's place, for the campaign that works the
+    pull request's ticket: it marks the pull request ready and lands it as
+    `docs/DECISIONS.md` states under "Landing", and a pull request that changes a
+    path under `frozen_paths` is marked ready and merged by the route of the item on
+    an edit under `frozen_paths` below. Set at: #297, "Landing and Review Policy" (a
+    pull request opens as a draft); `docs/DECISIONS.md`, "Landing", for how a pull
+    request lands, and, under "Guidance", the entry of 2026-12-10, for the owner's
+    words that give every merge to the campaign;
   - a change to an existing issue: the loop adds, edits and deletes no issue comment,
     and an edit or a close of an issue waits for the owner's approval of the exact
     change. Set at: #297, "Landing and Review Policy", which binds
@@ -44,10 +50,18 @@ request's branch and a new archive built from it.
     #297, OQ-2;
   - an exclusion: a property moved to `excluded`, and the approval of one listed
     there. Set at: #297, OQ-4;
-  - the freeze: the merge that fixes the contract, named by its full commit id. Set
-    at: #297, OQ-1 and "Out of Scope";
-  - an edit under `frozen_paths`. Set at: #297, KTD5 (a harness change makes every
-    receipt stale);
+  - the freeze: the merge that fixes the contract, named by its full commit id. It
+    waits for the route of the item on an edit under `frozen_paths` below in the
+    owner's place: the freeze is the merge that route ends in, and the record of that
+    merge names its full commit id as the freeze. Set at: #297, OQ-1 and "Out of
+    Scope"; `docs/DECISIONS.md`, "Guidance", the entry of 2026-12-10, for who merges;
+  - an edit under `frozen_paths`. It waits in the owner's place for a sitting of
+    three judges, of two model families or more, that approves the edit's exact diff
+    by name. The lead of the edit's ticket then marks its pull request ready, and the
+    driver of the campaign that works the ticket merges it by hand, behind the
+    driver's gate on `main`'s tip and a passing secret scan of the pull request's
+    exact head. Set at: #297, KTD5 (a harness change makes every receipt stale);
+    `docs/DECISIONS.md`, "Guidance", the entry of 2026-12-10, for the route;
   - a change to an invariant or its number, a scenario outside an agreed scenario's
     envelope, and a change to a profile, its default counts, a control or a history
     that a scenario row's profiles run, whether the row names it or the sweep
