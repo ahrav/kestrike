@@ -20,10 +20,10 @@ use super::ledger::{
     BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, MAX_LEDGER, Unread, streamed,
 };
 use super::measure::{
-    Admitted, IDENTITY_UNSYNCED, MARK_PAUSE, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured,
-    bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial, held_to,
-    inside, kernel_read, mark_written, marked, placed, released_then, state_rule, tagged,
-    unrecorded_read,
+    Admitted, IDENTITY_UNSYNCED, Left, MARK_PAUSE, NODE_POLL, Reads, Standing, Steps, Stopped,
+    Untenured, bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial,
+    held_to, inside, kernel_read, left_of, mark_written, marked, placed, released_then, state_rule,
+    tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
 use super::pattern::Pattern;
@@ -33,7 +33,8 @@ use super::state;
 use super::tools::{Clock, children_awaited, limits_as_errors, sha256_of};
 use super::units::{
     OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
-    ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit, unit_name,
+    ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
+    stop_timeout_ms, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -214,13 +215,19 @@ pub(crate) trait Owner: Steps {
     fn recorded_serial(&self) -> Result<Option<String>, String>;
 
     /// `release_under` releases the device of `serial` under `lock`, which the caller holds, and checks the standing
-    /// record against `whole` when given, as [`Steps::release`] does.
+    /// record against `whole` when given, as [`Steps::release`] does, with `left` as that release takes it.
     fn release_under(
         &self,
         lock: OwnerLock,
         serial: &str,
         whole: Option<&Recorded>,
+        left: Left<'_>,
     ) -> Result<Recorded, String>;
+
+    /// Whether the owner's parting hand reads the block node of the released record back, ahead of a clean end: `true`
+    /// for a kind whose release names the device by a stated serial, which a node of the record's address and
+    /// namespace confirms.
+    fn parts_by_read(&self) -> bool;
 }
 
 pub(crate) type Kind<'k> = &'k dyn Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String>;
@@ -257,8 +264,13 @@ impl Owner for Binder {
         lock: OwnerLock,
         serial: &str,
         whole: Option<&Recorded>,
+        _: Left<'_>,
     ) -> Result<Recorded, String> {
         Binder::release_under(self, lock, serial, whole)
+    }
+
+    fn parts_by_read(&self) -> bool {
+        false
     }
 }
 
@@ -516,7 +528,7 @@ pub(crate) fn settled_on(
     let (mut waited, mut settled) = (tick, tick);
     let release = || {
         released_then(
-            || binder.release(serial, whole),
+            || binder.release(serial, whole, &|| left_of(tick(), limit_us)),
             || limit_us,
             |admitted| recorded(binder, serial, admitted),
             &mut waited,
@@ -783,6 +795,18 @@ pub(crate) fn returned(
     last.is_ok()
 }
 
+/// The owner's parting ends this long ahead of the unit's stop timeout, for the signal's way to the owner's first
+/// reading and the end record behind the parting: one sixteenth of the limit.
+const PARTING_RESERVE_US_PER_LIMIT_S: u64 = 62_500;
+
+/// `parting_end` is the reading at which a parting that follows a stop request read at `asked` ends: the unit's stop
+/// timeout behind `asked`, less the parting's reserve.
+pub(crate) fn parting_end(asked: Option<u64>, limit_s: u64) -> Option<u64> {
+    let timeout_us = stop_timeout_ms(limit_s).checked_mul(1_000)?;
+    let reserve_us = limit_s.checked_mul(PARTING_RESERVE_US_PER_LIMIT_S)?;
+    asked?.checked_add(timeout_us.checked_sub(reserve_us)?)
+}
+
 pub(crate) struct Hand<'a> {
     pub(crate) base: &'a Base,
     pub(crate) ordinal: u64,
@@ -805,8 +829,9 @@ impl Hand<'_> {
         };
         returned(dir, self.ordinal, lock, held, |lock| {
             let (mut opened, mut now) = (|| (self.clock)(), || (self.clock)());
+            let whole_limit = || Duration::from_secs(self.base.limit_s);
             let released = released_then(
-                || self.binder.release_under(lock, self.serial, whole),
+                || (self.binder).release_under(lock, self.serial, whole, &whole_limit),
                 || window(&mut opened, self.base.limit_s).unwrap_or(0),
                 |admitted| kernel_read(self.binder, self.serial, admitted),
                 &mut now,
@@ -844,16 +869,32 @@ impl Hand<'_> {
         None
     }
 
+    /// `parted` hands the device back behind the owner's stop. `until` is the clock reading at which the parting
+    /// ends: the release's wait behind its own bind takes what the clock leaves of it, and for a kind that
+    /// `parts_by_read` the read of the released record's block node ends at it too. A node that is unread at
+    /// `until` ends the parting as a failed one.
     pub(crate) fn parted(
         &self,
         boot: String,
         binding: &Recorded,
         stopped: Stopped,
-        lock: OwnerLock,
+        (lock, until): (OwnerLock, Option<u64>),
     ) -> bool {
+        let until_us = until.unwrap_or(0);
         let freed = |lock: OwnerLock| {
-            let freed = (self.binder).release_under(lock, self.serial, Some(binding));
-            freed.map(drop).map_err(|error| format!("release: {error}"))
+            let left = || left_of((self.clock)(), until_us);
+            let release = || (self.binder).release_under(lock, self.serial, Some(binding), &left);
+            let freed = match self.binder.parts_by_read() {
+                false => release().map(drop),
+                true => {
+                    let mut now = || (self.clock)();
+                    let read =
+                        |admitted: &Recorded| kernel_read(self.binder, self.serial, admitted);
+                    let pause = || std::thread::sleep(NODE_POLL);
+                    released_then(release, || until_us, read, &mut now, pause).map(drop)
+                }
+            };
+            freed.map_err(|error| format!("release: {error}"))
         };
         let custody = (self.ordinal, Some(boot), self.early);
         let host = self.binder.host();
@@ -1222,6 +1263,7 @@ fn tenure(
     };
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
+    let parting = std::cell::Cell::new(None);
     reported(&mut rig.started);
     let noted = announced(base, ordinal, &record, workload_sha256);
     let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
@@ -1231,7 +1273,13 @@ fn tenure(
             (shape, exercise.seed),
             (&base.run, base.cycle),
             tenure,
-            Serving::requested,
+            || {
+                let asked = Serving::requested();
+                if asked && parting.get().is_none() {
+                    parting.set(parting_end(clock_us(), base.limit_s));
+                }
+                asked
+            },
             (
                 clock_us,
                 || in_host_time(Path::new("/proc")).unwrap_or(false),
@@ -1254,7 +1302,8 @@ fn tenure(
             Err(unfinished) => Stopped::Unfinished(unfinished),
         },
     };
-    let parted = hand.parted(boot, &binding, stopped, lock);
+    let until = (parting.get()).or_else(|| parting_end(clock_us(), base.limit_s));
+    let parted = hand.parted(boot, &binding, stopped, (lock, until));
     if let Err(Some(unheld)) = noted {
         unheld.tell();
     }

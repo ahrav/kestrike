@@ -274,7 +274,25 @@ pub(crate) trait Steps: Reads {
         cpus: Option<Cpus>,
     ) -> Result<(OwnerLock, Environment), Untenured>;
 
-    fn release(&self, serial: &str, whole: Option<&Recorded>) -> Result<Recorded, String>;
+    /// `release` restores the device of `serial` and removes its record, and checks the standing record against `whole` when given. `left` bounds the wait of a kind that reads the device's identity behind its own kernel-driver bind.
+    fn release(
+        &self,
+        serial: &str,
+        whole: Option<&Recorded>,
+        left: Left<'_>,
+    ) -> Result<Recorded, String>;
+}
+
+/// The time a release's caller has left for the release's wait behind its own kernel-driver bind. The release reads it when that wait opens, and a kind whose release reads no identity behind its own bind never calls it.
+pub(crate) type Left<'l> = &'l dyn Fn() -> Duration;
+
+/// The time ahead of `limit_us` that a release leaves for the read of the block node behind it: two polls of that read.
+const NODE_RESERVE: Duration = Duration::from_millis(100);
+
+/// `left_of` is what `reading` leaves of `limit_us`, less `NODE_RESERVE`. An unread clock leaves no time.
+pub(crate) fn left_of(reading: Option<u64>, limit_us: u64) -> Duration {
+    let left_us = reading.map_or(0, |now| limit_us.saturating_sub(now));
+    Duration::from_micros(left_us).saturating_sub(NODE_RESERVE)
 }
 
 pub(crate) type Kind<'k> = &'k dyn Fn(Binder) -> Result<Box<dyn Steps>, String>;
@@ -347,7 +365,12 @@ impl Steps for Binder {
         bound(state, binding, boot, cpus)
     }
 
-    fn release(&self, serial: &str, whole: Option<&Recorded>) -> Result<Recorded, String> {
+    fn release(
+        &self,
+        serial: &str,
+        whole: Option<&Recorded>,
+        _: Left<'_>,
+    ) -> Result<Recorded, String> {
         Binder::release(self, serial, whole)
     }
 }
@@ -1245,9 +1268,10 @@ pub(crate) fn release(
     deadline: impl FnOnce() -> u64,
 ) -> Released {
     let mut now = clock_us;
+    let limit_us = deadline();
     released_then(
-        || binder.release(serial, whole),
-        deadline,
+        || binder.release(serial, whole, &|| left_of(clock_us(), limit_us)),
+        || limit_us,
         |admitted| kernel_read(binder, serial, admitted),
         &mut now,
         || std::thread::sleep(NODE_POLL),
