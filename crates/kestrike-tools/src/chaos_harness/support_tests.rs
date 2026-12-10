@@ -8,21 +8,9 @@ use crate::restart::{rerun, started_again};
 
 const STARTED: &str = "KESTRIKE_CHAOS_HARNESS_ALONE";
 
-pub(crate) fn object(document: &str) -> crate::json::Object {
-    let crate::json::Value::Object(object) =
-        super::files::parsed(document.as_bytes()).expect("the fixture parses")
-    else {
-        panic!("the fixture is not an object")
-    };
-    object
-}
-
-pub(crate) fn scripts(top: &Path) {
-    let family = top.join("chaos/judges/core");
-    fs::create_dir_all(&family).expect("the judge directory");
-    for script in ["invariant.py", "validity.py"] {
-        fs::write(family.join(script), b"judge").expect("the judge source");
-    }
+/// `built` uses the digest from the case's judge table as a stand-in for a source-derived digest.
+pub(crate) fn built(_top: &Path, judge: &super::Judge<'_>) -> Result<String, crate::json::Text> {
+    Ok(judge.digest.to_owned())
 }
 
 /// `absent` returns false for an unreaped zombie because the kernel retains its `/proc` entry.

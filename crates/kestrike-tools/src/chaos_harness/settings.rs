@@ -13,6 +13,13 @@ use crate::text::{strip_str, text};
 use super::files::{parsed, raised, read_bounded, unparsed};
 use super::sweep::Fault;
 
+/// A judge tool the harness may start, with the digest a receipt of that judge names.
+#[derive(Clone, Copy, Debug)]
+pub struct Judge<'a> {
+    pub tool: &'a str,
+    pub digest: &'a str,
+}
+
 /// A ledger row a run judges, with the tool its `judge` field names.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Judged {
@@ -155,45 +162,28 @@ fn scripted(tool: &str) -> bool {
     parts.is_some_and(|(family, file)| word(family) && word(file))
 }
 
-/// A judge command names a regular script in a family directory and the row it decides.
-fn judge_of(top: &Path, name: &str, row: &Object) -> Result<String, Lacking> {
+/// `judge_of` returns the tool of a row's `judge`, which is `<judge tool> <row id>` for a tool of
+/// `judges`. A missing `judge` produces `KeyError`. For an invalid command, `ValueError` gives the
+/// expected path pattern if every tool satisfies `scripted`; otherwise it lists the tools.
+fn judge_of(name: &str, row: &Object, judges: &[Judge<'_>]) -> Result<String, Lacking> {
     let command = member(row, "judge")?;
     let words = string(command).map(Text::split).unwrap_or_default();
-    let script = match words.as_slice() {
-        [tool, id] if *id == name => tool.to_str().filter(|path| scripted(path)),
+    let tool = match words.as_slice() {
+        [tool, id] if *id == name => judges.iter().find(|judge| *tool == judge.tool),
         _ => None,
-    }
-    .ok_or_else(|| {
+    };
+    tool.map(|judge| judge.tool.to_owned()).ok_or_else(|| {
+        let tools: Vec<&str> = judges.iter().map(|judge| judge.tool).collect();
+        let form = match tools.iter().all(|tool| scripted(tool)) {
+            true => String::from("chaos/judges/<family>/<file>.py"),
+            false => format!("one of {}", tools.join(", ")),
+        };
         let head = text!("the judge of ", name, " is ", python::repr_3_9(command));
         (
             "ValueError",
-            text!(
-                head,
-                "; a judge is chaos/judges/<family>/<file>.py and its row id"
-            ),
+            text!(head, "; a judge is ", form, " and its row id"),
         )
-    })?;
-    let path = Path::new(script);
-    let family = path.parent().expect("scripted requires a family directory");
-    for entry in [Path::new("chaos/judges"), family, path] {
-        let kind = std::fs::symlink_metadata(top.join(entry));
-        if !kind.is_ok_and(|m| {
-            if entry == path {
-                m.is_file()
-            } else {
-                m.is_dir()
-            }
-        }) {
-            return Err((
-                "ValueError",
-                Text::from(format!(
-                    "{} is no regular file or directory of the judges",
-                    entry.display()
-                )),
-            ));
-        }
-    }
-    Ok(script.to_owned())
+    })
 }
 
 /// `listed_of` returns the row ids `invariants` lists, each once and other than the scenario's own.
@@ -228,8 +218,8 @@ impl Settings {
     ///
     /// `read` returns the refusal sentence for a ledger it cannot read, an id two rows share, a
     /// scenario the ledger lacks, and a row that lacks what the run needs or names a judge outside
-    /// the regular scripts under `chaos/judges/`.
-    pub fn read(top: &Path, scenario: &Text) -> Result<Self, Text> {
+    /// `judges`.
+    pub fn read(top: &Path, scenario: &Text, judges: &[Judge<'_>]) -> Result<Self, Text> {
         let unread =
             |(class, words): Lacking| text!("cannot read chaos/ledger.json: ", class, ": ", words);
         let path = top.join("chaos").join("ledger.json");
@@ -306,7 +296,7 @@ impl Settings {
                 rows.push((name.to_owned(), invariant));
             }
             let judged = |(id, row): (String, Object)| {
-                let tool = judge_of(top, &id, &row)?;
+                let tool = judge_of(&id, &row, judges)?;
                 Ok(Judged { id, row, tool })
             };
             let rows: Vec<Judged> = rows

@@ -31,7 +31,7 @@ use crate::text::text;
 use super::cgroup::{LOCK_HELD, Root};
 use super::files::{at, decoded, quoted, replace_file, sha256, unflushed};
 use super::judging::{JUDGE_WAIT, Judges, Places, RECEIPT_BYTES, Sources, result, tree_sources};
-use super::settings::Settings;
+use super::settings::{Judge, Settings};
 use super::stopper::{self, POLL, STOP_WAIT, Stopper};
 use super::sweep::{CHECKPOINT_BYTES, Fault, LINE_BYTES, OUTPUT_BYTES, Plan, Sweep, Swept};
 
@@ -55,7 +55,8 @@ pub struct Start<'a> {
     /// The run record uses `tool` as the key for `digest` in its `harness` object.
     pub tool: &'a str,
     pub digest: &'a str,
-    /// The interpreter and its options for starting each judge. The list is nonempty.
+    pub judges: &'a [Judge<'a>],
+    /// The program and the leading words that start a tool of this crate. The list is nonempty.
     pub program: &'a [OsString],
 }
 
@@ -646,7 +647,7 @@ fn harness(
     let given = |name: &str| values.get(name).filter(|value| !value.is_empty());
     let quoted = |text: &Text| crate::python::repr_3_9(&Value::String(text.clone()));
     let scenario = values.get("scenario").cloned().unwrap_or_default();
-    let settings = Settings::read(start.top, &scenario).map_err(Refused)?;
+    let settings = Settings::read(start.top, &scenario, start.judges).map_err(Refused)?;
     let id = |text: &Text| {
         text.to_str()
             .filter(|text| is_name(text))
@@ -897,6 +898,7 @@ impl Run<'_> {
         let judges = Judges {
             top: self.top,
             program: self.start.program,
+            table: self.start.judges,
             sources: self.sources,
             environ: self.environ,
             wait: JUDGE_WAIT,

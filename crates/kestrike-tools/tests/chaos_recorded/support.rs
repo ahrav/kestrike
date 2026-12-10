@@ -11,12 +11,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::judges;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::red_green::tree::blob_id;
 use sha1::Sha1;
@@ -116,7 +118,7 @@ const MEMBERS: [&str; 10] = [
 /// Each recorded file of this directory with its text and the count of its rows. The files named
 /// `*_command_recorded.json` hold rows whose command line starts the script from the tree's top
 /// with relative paths.
-pub const DOCUMENTS: [(&str, &str, usize); 9] = [
+pub const DOCUMENTS: [(&str, &str, usize); 17] = [
     (
         "neutral_probe_recorded.json",
         include_str!("neutral_probe_recorded.json"),
@@ -158,9 +160,49 @@ pub const DOCUMENTS: [(&str, &str, usize); 9] = [
         152,
     ),
     (
+        "judge_core_invariant_recorded.json",
+        include_str!("judge_core_invariant_recorded.json"),
+        585,
+    ),
+    (
+        "judge_core_validity_recorded.json",
+        include_str!("judge_core_validity_recorded.json"),
+        535,
+    ),
+    (
+        "judge_ordering_figure_recorded.json",
+        include_str!("judge_ordering_figure_recorded.json"),
+        559,
+    ),
+    (
+        "judge_ordering_validity_recorded.json",
+        include_str!("judge_ordering_validity_recorded.json"),
+        505,
+    ),
+    (
+        "judge_reach_reach_recorded.json",
+        include_str!("judge_reach_reach_recorded.json"),
+        618,
+    ),
+    (
+        "judge_reach_validity_recorded.json",
+        include_str!("judge_reach_validity_recorded.json"),
+        522,
+    ),
+    (
+        "judges_command_recorded.json",
+        include_str!("judges_command_recorded.json"),
+        528,
+    ),
+    (
+        "judges_limit_command_recorded.json",
+        include_str!("judges_limit_command_recorded.json"),
+        61,
+    ),
+    (
         "roots_command_recorded.json",
         include_str!("roots_command_recorded.json"),
-        11,
+        22,
     ),
 ];
 
@@ -237,8 +279,8 @@ fn is_blob(text: &str) -> bool {
 
 impl Document {
     /// `read` parses `text` as the recorded file `name` and checks it against `rows`, the pinned
-    /// count of its rows. For the project, approval policy and fence receipts stored by blob ID, it reads the
-    /// bytes from [`COMMIT`] and checks that ID before decoding the text.
+    /// count of its rows. For ledger, project, approval policy and fence receipt inputs stored by
+    /// blob ID, it checks the source path and the ID of the bytes at [`COMMIT`] before decoding them.
     ///
     /// # Errors
     ///
@@ -256,7 +298,8 @@ impl Document {
             return Err(format!("{name} is no JSON object"));
         };
         if let Some(Value::Object(texts)) = value.get_mut("texts") {
-            for path in [
+            for key in [
+                "ledger",
                 "chaos/project.yaml",
                 "chaos/approval-policy.md",
                 "chaos/receipts/fences/ks-fleet-compute-is-unreachable.json",
@@ -265,12 +308,20 @@ impl Document {
                 "chaos/receipts/fences/ks-no-workflow-file-push.json",
                 "chaos/receipts/fences/ks-run-keeps-earlier-runs.json",
             ] {
-                let Some(Value::Object(held)) = texts.get_mut(path) else {
+                let Some(Value::Object(held)) = texts.get_mut(key) else {
                     continue;
                 };
                 let Some(blob) = held.get("blob").and_then(string) else {
                     continue;
                 };
+                let path = if key == "ledger" {
+                    "chaos/ledger.json"
+                } else {
+                    key
+                };
+                if held.get("from").and_then(string) != Some(path) {
+                    return Err(format!("{name}: the blob for {key} must come from {path}"));
+                }
                 let output = Command::new("git")
                     .args(["--no-replace-objects", "show", &format!("{COMMIT}:{path}")])
                     .current_dir(top())
@@ -549,11 +600,6 @@ impl Tree {
             root,
             commit: None,
         };
-        if document.name.starts_with("neutral_")
-            && text_of(row, "tool") == "chaos/harness/run_scenario.py"
-        {
-            super::harness::place_judges(&tree);
-        }
         let base = document.base(text_of(row, "base"));
         for file in items_of(base, "files") {
             let file = object(file).expect("a base file is an object");
@@ -626,6 +672,41 @@ impl Tree {
         match &self.commit {
             Some(commit) => text.replace("<commit>", commit),
             None => text,
+        }
+    }
+
+    /// `sources` copies the files the build lists for `library`, resolving each path relative to
+    /// `judges::PACKAGE`. Each existing target must hold the bytes of its checkout source.
+    pub fn sources(&self, library: &str) {
+        let files = judges::files(library).expect("the build hashes the library's directory");
+        for file in files {
+            let below = Path::new(judges::PACKAGE).join(file);
+            let data = fs::read(top().join(&below)).expect("a library's source reads");
+            let mut names = Vec::new();
+            for part in below.components() {
+                match part {
+                    std::path::Component::Normal(name) => {
+                        names.push(name.to_str().expect("a source's path is UTF-8"));
+                    }
+                    std::path::Component::ParentDir => {
+                        names
+                            .pop()
+                            .expect("a source stands below the checkout's top");
+                    }
+                    other => panic!("{}: {other:?}", below.display()),
+                }
+            }
+            let target = self.below(&names.join("/"));
+            let folder = target.parent().expect("a source stands in a directory");
+            fs::create_dir_all(folder).expect("the directories above a source are made");
+            match fs::File::create_new(&target) {
+                Ok(mut copy) => copy.write_all(&data).expect("a source's copy is written"),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let planted = fs::read(&target).expect("a planted source reads");
+                    assert_eq!(planted, data, "{}", below.display());
+                }
+                Err(error) => panic!("{}: {error}", target.display()),
+            }
         }
     }
 

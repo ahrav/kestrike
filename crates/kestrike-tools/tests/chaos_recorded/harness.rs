@@ -4,7 +4,8 @@
 //!
 //! The rows of `run_scenario` are its dry runs and the refusals that return before a run's first
 //! directory is made. Each row returns before command execution and signal-handler installation.
-//! The ledger names each judge by its script path. The rows of `probe` put stand-ins for `id`, `gh` and `aws` in the
+//! The replay gives the entry a judge table that names each judge by its script path, the form the
+//! recorded ledger rows hold. The rows of `probe` put stand-ins for `id`, `gh` and `aws` in the
 //! directory their `PATH` names.
 //!
 //! The replay compares a `run_scenario` row's streams with one normalization: the number
@@ -17,7 +18,7 @@
 use std::ffi::OsString;
 
 use kestrike_tools::chaos_harness::reach::probe;
-use kestrike_tools::chaos_harness::{Start, run_scenario};
+use kestrike_tools::chaos_harness::{Judge, Start, run_scenario};
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::Object;
 
@@ -26,21 +27,15 @@ use super::support::{
     unruled as adapted, with_exit, with_text,
 };
 
-/// Each judge source comes from the checkout at the blob ID of the recording.
-pub(super) fn place_judges(tree: &Tree) {
-    use std::io::Write as _;
-    for (path, blob) in super::support::SCRIPTS {
-        if path.starts_with("chaos/judges/") {
-            let data =
-                super::support::from_checkout(path, blob).expect("the recorded judge script");
-            let at = tree.below(path);
-            std::fs::create_dir_all(at.parent().expect("a judge has a family"))
-                .expect("the judge family");
-            let mut file = std::fs::File::create_new(at).expect("the judge entry is new");
-            file.write_all(&data).expect("the script is written");
-        }
-    }
-}
+/// The judge scripts a recorded ledger row can name.
+const JUDGES: [&str; 6] = [
+    "chaos/judges/core/invariant.py",
+    "chaos/judges/core/validity.py",
+    "chaos/judges/ordering/figure.py",
+    "chaos/judges/ordering/validity.py",
+    "chaos/judges/reach/reach.py",
+    "chaos/judges/reach/validity.py",
+];
 
 /// The variables the recorder started each script with, ahead of the row's own.
 const ENVIRONMENT: [(&str, &str); 2] = [("LC_ALL", "C.UTF-8"), ("PATH", "/usr/bin:/bin")];
@@ -73,11 +68,13 @@ fn environment(tree: &Tree, row: &Object) -> Environ {
 }
 
 fn swept(tree: &Tree, row: &Object) -> Outcome {
+    let judges = JUDGES.map(|tool| Judge { tool, digest: "" });
     let program = [OsString::from("/bin/false")];
     let start = Start {
         top: &tree.root,
         tool: "run_scenario.py",
         digest: "",
+        judges: &judges,
         program: &program,
     };
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());

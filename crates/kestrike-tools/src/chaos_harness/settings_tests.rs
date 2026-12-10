@@ -4,14 +4,25 @@ use super::*;
 use crate::json;
 use crate::paths::tests::Scratch;
 
+const JUDGES: [Judge<'static>; 2] = [
+    Judge {
+        tool: "chaos-judge-validity",
+        digest: "v",
+    },
+    Judge {
+        tool: "chaos-judge-invariant",
+        digest: "i",
+    },
+];
+
 const LEDGER: &str = r#"{
   "fences": [{"id": "ks-fence"}],
   "invariants": [
-    {"id": "ks-one", "judge": "chaos/judges/core/invariant.py ks-one"},
-    {"id": "ks-two", "judge": "chaos/judges/core/invariant.py ks-two"}
+    {"id": "ks-one", "judge": "chaos-judge-invariant ks-one"},
+    {"id": "ks-two", "judge": "chaos-judge-invariant ks-two"}
   ],
   "scenarios": [
-    {"id": "ks-upload", "judge": "chaos/judges/core/validity.py ks-upload",
+    {"id": "ks-upload", "judge": "chaos-judge-validity ks-upload",
      "load": {"reference": " upload , cluster-broad,upload; no figure, applies", "multiple": 1,
               "workers": 28, "batch_s": 30, "for_s": 120, "count_restarts": 3, "count_a_b": 0},
      "deadline_s": 3600, "invariants": ["ks-two", "ks-one"]}
@@ -33,8 +44,8 @@ fn read(ledger: &str, scenario: &str) -> Result<Settings, String> {
     let scratch = Scratch::new("chaos-harness-settings");
     fs::create_dir(scratch.0.join("chaos")).expect("the chaos directory");
     fs::write(scratch.0.join("chaos/ledger.json"), ledger).expect("the ledger");
-    crate::chaos_harness::tests::scripts(&scratch.0);
-    Settings::read(&scratch.0, &Text::from(scenario)).map_err(|refusal| refusal.to_string())
+    Settings::read(&scratch.0, &Text::from(scenario), &JUDGES)
+        .map_err(|refusal| refusal.to_string())
 }
 
 fn refused(ledger: &str) -> String {
@@ -66,23 +77,24 @@ fn a_run_takes_its_profiles_counts_numbers_and_judged_rows_from_the_scenario_row
         .map(|row| (row.id.as_str(), row.tool.as_str()))
         .collect();
     let expected = [
-        ("ks-upload", "chaos/judges/core/validity.py"),
-        ("ks-two", "chaos/judges/core/invariant.py"),
-        ("ks-one", "chaos/judges/core/invariant.py"),
+        ("ks-upload", "chaos-judge-validity"),
+        ("ks-two", "chaos-judge-invariant"),
+        ("ks-one", "chaos-judge-invariant"),
     ];
     assert_eq!(judged, expected);
     let payload = |at: usize| json::text(&Value::Object(settings.rows[at].row.clone()));
     assert_eq!(
         payload(1),
-        r#"{"id":"ks-two","judge":"chaos/judges/core/invariant.py ks-two"}"#
+        r#"{"id":"ks-two","judge":"chaos-judge-invariant ks-two"}"#
     );
     assert_eq!(
         payload(2),
-        r#"{"id":"ks-one","judge":"chaos/judges/core/invariant.py ks-one"}"#
+        r#"{"id":"ks-one","judge":"chaos-judge-invariant ks-one"}"#
     );
-    assert!(payload(0).starts_with(
-        r#"{"id":"ks-upload","judge":"chaos/judges/core/validity.py ks-upload","load":{"#
-    ));
+    assert!(
+        payload(0)
+            .starts_with(r#"{"id":"ks-upload","judge":"chaos-judge-validity ks-upload","load":{"#)
+    );
     assert!(payload(0).ends_with(r#""deadline_s":3600,"invariants":["ks-two","ks-one"]}"#));
 }
 
@@ -150,7 +162,7 @@ fn a_scenario_whose_id_is_no_name_is_no_scenario_of_a_run() {
 #[test]
 fn a_ledger_that_cannot_be_read_is_refused_with_its_class() {
     let scratch = Scratch::new("chaos-harness-settings");
-    let absent = Settings::read(&scratch.0, &Text::from("ks-upload"));
+    let absent = Settings::read(&scratch.0, &Text::from("ks-upload"), &JUDGES);
     let path = scratch.0.join("chaos/ledger.json");
     assert_eq!(
         absent.expect_err("no ledger").to_string(),
@@ -364,38 +376,38 @@ fn a_row_that_lacks_what_a_run_needs_is_refused_with_the_class_and_the_rule() {
         r#"["ks-two", "ks-none"]"#,
         "KeyError: 'ks-none'",
     );
-    let tools = "; a judge is chaos/judges/<family>/<file>.py and its row id";
+    let tools = "; a judge is one of chaos-judge-validity, chaos-judge-invariant and its row id";
     for (from, to, shown) in [
         (
+            "chaos-judge-invariant ks-one",
             "chaos/judges/core/invariant.py ks-one",
-            "outside/core/invariant.py ks-one",
-            "the judge of ks-one is 'outside/core/invariant.py ks-one'",
+            "the judge of ks-one is 'chaos/judges/core/invariant.py ks-one'",
         ),
         (
-            "chaos/judges/core/invariant.py ks-one",
-            "chaos/judges/core/invariant.py ks-two",
-            "the judge of ks-one is 'chaos/judges/core/invariant.py ks-two'",
+            "chaos-judge-invariant ks-one",
+            "chaos-judge-invariant ks-two",
+            "the judge of ks-one is 'chaos-judge-invariant ks-two'",
         ),
         (
-            "chaos/judges/core/validity.py ks-upload",
-            "chaos/judges/core/validity.py ks-upload more",
-            "the judge of ks-upload is 'chaos/judges/core/validity.py ks-upload more'",
+            "chaos-judge-validity ks-upload",
+            "chaos-judge-validity ks-upload more",
+            "the judge of ks-upload is 'chaos-judge-validity ks-upload more'",
         ),
         (
-            "chaos/judges/core/validity.py ks-upload",
-            "chaos/judges/core/validity.py",
-            "the judge of ks-upload is 'chaos/judges/core/validity.py'",
+            "chaos-judge-validity ks-upload",
+            "chaos-judge-validity",
+            "the judge of ks-upload is 'chaos-judge-validity'",
         ),
     ] {
         lacks(from, to, &format!("ValueError: {shown}{tools}"));
     }
     lacks(
-        r#""judge": "chaos/judges/core/invariant.py ks-one""#,
+        r#""judge": "chaos-judge-invariant ks-one""#,
         r#""judge": 7"#,
         &format!("ValueError: the judge of ks-one is 7{tools}"),
     );
     lacks(
-        r#", "judge": "chaos/judges/core/invariant.py ks-two""#,
+        r#", "judge": "chaos-judge-invariant ks-two""#,
         "",
         "KeyError: 'judge'",
     );

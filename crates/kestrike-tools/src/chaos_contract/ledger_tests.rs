@@ -135,6 +135,85 @@ fn judge_tests_the_pure_form_of_the_script_under_the_root_through_links() {
     assert_eq!(findings(&checker), missing);
 }
 
+/// The frozen script reports four findings on an empty root (Python 3.9.25, `--root .` on a
+/// ledger of four rows), three of them the lines of `scripts`. For the judge tool's name, the
+/// line carries the first file of the judges' library that the root lacks. The test uses the
+/// checkout root because it contains the judges' library.
+#[test]
+fn judge_finds_a_judge_tool_whose_library_stands_under_the_root_and_tests_any_other_word_as_a_script()
+ {
+    let words = [
+        "chaos-judge-invariant",
+        "chaos-judge-invariants",
+        "chaos-run-scenario",
+        "chaos-reach-probe",
+    ];
+    let judged = |root: &std::path::Path| {
+        let root = Text::from(root.to_str().expect("a UTF-8 path"));
+        let mut checker = checker(r#"{"invariants": [{"id": "a"}]}"#, Some(root));
+        for word in words {
+            checker
+                .judge(
+                    Some(&Text::from("a")),
+                    &Value::String(Text::from(format!("{word} a"))),
+                )
+                .expect("no refusal");
+        }
+        findings(&checker)
+    };
+    let scripts = [
+        "a: missing-judge-script: chaos-judge-invariants does not exist under --root",
+        "a: missing-judge-script: chaos-run-scenario does not exist under --root",
+        "a: missing-judge-script: chaos-reach-probe does not exist under --root",
+    ];
+    let lacking = |file: &str| {
+        let tool = "a: missing-judge-script: chaos-judge-invariant does not exist under --root";
+        let mut lines = vec![format!("{tool} ({file})")];
+        lines.extend(scripts.map(str::to_owned));
+        lines
+    };
+    let scratch = Scratch::new("chaos-contract-ledger");
+    let listed = crate::judges::files("chaos_judges").expect("the build lists the judges");
+    let files: Vec<String> = listed
+        .iter()
+        .map(|file| crate::judges::below_top(file))
+        .collect();
+    assert_eq!(files[0], ".cargo/config.toml");
+    assert_eq!(judged(&scratch.0), lacking(&files[0]));
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(judged(&top), scripts);
+
+    for file in &files {
+        let to = scratch.0.join(file);
+        fs::create_dir_all(to.parent().expect("a parent")).expect("the directories");
+        fs::copy(top.join(file), to).expect("a file of the library is copied");
+    }
+    assert_eq!(judged(&scratch.0), scripts);
+    let at = |part: usize| &files[files.len() / part];
+    let (linked, early, late) = (at(4), at(3), at(2));
+    fs::remove_file(scratch.0.join(late)).expect("a file leaves");
+    assert_eq!(judged(&scratch.0), lacking(late));
+    fs::remove_file(scratch.0.join(early)).expect("an earlier file leaves");
+    fs::create_dir(scratch.0.join(early)).expect("a directory under the file's name");
+    assert_eq!(judged(&scratch.0), lacking(early));
+    let aside = scratch.0.join("aside");
+    fs::rename(scratch.0.join(linked), &aside).expect("a file moves aside");
+    symlink(scratch.0.join("absent"), scratch.0.join(linked)).expect("a link to no file");
+    assert_eq!(judged(&scratch.0), lacking(linked));
+    fs::remove_file(scratch.0.join(linked)).expect("the link leaves");
+    symlink(&aside, scratch.0.join(linked)).expect("a link to the file under its name");
+    assert_eq!(judged(&scratch.0), lacking(early));
+    fs::remove_dir(scratch.0.join(early)).expect("the directory leaves");
+    fs::copy(top.join(early), scratch.0.join(early)).expect("the earlier file returns");
+    assert_eq!(judged(&scratch.0), lacking(late));
+    fs::copy(top.join(late), scratch.0.join(late)).expect("the file returns");
+    assert_eq!(judged(&scratch.0), scripts);
+    let (crates, moved) = (scratch.0.join("crates"), scratch.0.join("moved"));
+    fs::rename(&crates, &moved).expect("a directory above the library moves aside");
+    symlink(&moved, &crates).expect("a link to the directory under its name");
+    assert_eq!(judged(&scratch.0), scripts);
+}
+
 #[test]
 fn judge_takes_a_root_no_file_name_encodes_as_naming_no_script() {
     let root = Text::from_code_points([0x2f, 0xd800]).expect("a lone surrogate");

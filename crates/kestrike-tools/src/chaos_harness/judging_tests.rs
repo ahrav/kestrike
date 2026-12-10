@@ -5,22 +5,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::*;
-use crate::chaos_harness::tests::object;
+use crate::chaos_judges::core::evidence_support::object;
 use crate::fixtures::tests::script;
 use crate::json;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-
-fn paired(_: &Path, name: &str) -> Result<Object, Text> {
-    let mut map = Object::new();
-    let digest = if name == "chaos-judge-invariant" {
-        "ii"
-    } else {
-        "vv"
-    };
-    map.insert(name, Value::String(digest.into()));
-    Ok(map)
-}
 
 const EXPECTED: &str = r#"{"row": "ks-one", "scenario": "ks-upload", "mode": "live", "defect": "",
   "command": ["chaos-judge-invariant", "ks-one"], "evidence": {"run.json": "aa"},
@@ -294,13 +283,18 @@ impl Bench {
     }
 
     fn judge(&self, wait: Duration) -> (Option<u8>, Vec<(u8, String)>) {
+        let table = [Judge {
+            tool: "chaos-judge-invariant",
+            digest: "dd",
+        }];
         let (top, evidence) = (self.at("top"), self.at("evidence"));
         let (staging, receipts, scratch) =
             (self.at("staging"), self.at("receipts"), self.at("scratch"));
         let judges = Judges {
             top: &top,
             program: &self.program,
-            sources: paired,
+            table: &table,
+            sources: crate::chaos_harness::tests::built,
             environ: &self.environ,
             wait,
         };
@@ -508,6 +502,16 @@ fn judge_all_binds_each_row_to_the_evidence_its_command_its_judge_and_the_rows_d
             evidence = hexdigest(b"{}\n"),
         )
     };
+    let table = [
+        Judge {
+            tool: "chaos-judge-validity",
+            digest: "vv",
+        },
+        Judge {
+            tool: "chaos-judge-invariant",
+            digest: "ii",
+        },
+    ];
     let mut binding = expected();
     for name in ["row", "command", "evidence", "judge", "rows"] {
         binding.remove(name);
@@ -535,19 +539,20 @@ fn judge_all_binds_each_row_to_the_evidence_its_command_its_judge_and_the_rows_d
             bench.at("receipts"),
             bench.at("scratch"),
         );
-        fn unreadable(top: &Path, judge: &str) -> Result<Object, Text> {
-            match judge {
-                "chaos-judge-invariant" => Err(Text::from("invariant.py: a link")),
-                _ => paired(top, judge),
+        fn unreadable(_: &Path, judge: &Judge<'_>) -> Result<String, Text> {
+            match judge.tool {
+                "chaos-judge-invariant" => Err(Text::from("src/chaos_judges/x.rs: a link")),
+                _ => Ok(judge.digest.to_owned()),
             }
         }
         let sources = match unread.get() {
             true => unreadable,
-            false => paired,
+            false => crate::chaos_harness::tests::built,
         };
         let judges = Judges {
             top: &top,
             program: &bench.program,
+            table: &table,
             sources,
             environ: &bench.environ,
             wait: JUDGE_WAIT,
@@ -564,7 +569,8 @@ fn judge_all_binds_each_row_to_the_evidence_its_command_its_judge_and_the_rows_d
         assert!(!staging.exists(), "the staging directory is removed");
         fs::create_dir(&staging).expect("the directory");
         if unread.get() {
-            let line = "run_scenario: cannot read the judge of ks-one: invariant.py: a link";
+            let line =
+                "run_scenario: cannot read the judge of ks-one: src/chaos_judges/x.rs: a link";
             assert_eq!(said.len(), 3, "the judge that started is relayed");
             assert_eq!((said[2].0, said[2].1.to_string().as_str()), (2, line));
             assert_eq!(bench.file("scratch/judge-ks-one.out"), "<absent>");
