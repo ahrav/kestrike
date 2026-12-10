@@ -5,15 +5,6 @@
 //! activation binds exactly the handshake it completes" and "a refused frame
 //! changes no session state".
 //!
-//! Q2 realizes the schedule of the Q1 session model's reachability
-//! witnesses `witnessStaleHello`, `witnessChallengeStale`,
-//! `witnessConfirmStale` and `witnessReadyRepeat`, the `reach-` cases of
-//! those names in `quint/check.py`: a replacement boot opens while the link
-//! delivers a second copy of its HELLO, of the owner's CHALLENGE, of its
-//! CONFIRM and of the READY. The ends refuse the second HELLO, CHALLENGE
-//! and CONFIRM as stale, and the second READY repeats the active session.
-//! The sibling runs the same opening with single copies.
-//!
 //! Each history judges that the owner and the replacement client hold one
 //! session for the peer at the one epoch the opening issued, the epoch
 //! after the older boot's, that the owner counted one displacement and the

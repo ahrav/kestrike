@@ -267,8 +267,6 @@ fn committed_detect_witness_traces_replay() {
     );
 }
 
-/// Quint regenerates each trace `quint/detect_witness_fixtures.py` declares; the committed fixture must equal the
-/// model's states, so the workspace replay of the committed fixtures replays the model's traces.
 #[test]
 #[ignore = "generated detect witness traces; the quint lane runs it with Quint on PATH"]
 fn generated_detect_witness_traces_replay() {
