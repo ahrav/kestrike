@@ -106,6 +106,8 @@ Decisions that change what this repository holds, each with its reason. A new de
 
 - **2026-12-10. Three chaos judge self-tests may change their callers during the staged cutover.** In #2137, the validator and harness move to Rust before the Python judges leave. Their self-tests still check those judges. The exceptions for `chaos/tests/test_judges.py`, `chaos/tests/test_reach.py` and `chaos/tests/test_ordering.py` cover only the test changes needed to run those checks, with no net increase in Python lines. Part 3 deletes the three self-tests and their exceptions together.
 
+- **2026-12-10. The tools crate pins `syn` 2.0.119 as a dev-dependency with `default-features = false` and the features `full`, `parsing` and `visit`, for the cell's start scan, which parses each Rust source of the cache crate's `cell/` directory as a syntax tree.** Reason: a scan that reads syntax tells a closure, an `async` block and a function from the tokens around them, where the token scan it replaces needed a rule for each spelling and was wrong in several. The case stands in the tools crate, so the cache crate's package listing, which every measured build is held to, is unchanged; the dependency adds one line to the lock and builds into no shipped executable. A hand-written reader was weighed and not taken, and so was a dev-dependency of the cache crate, which would change that listing.
+
 ## Judges and receipts
 
 - **2026-11-28. A tool acts with the authority of the process that starts it, and a record that a gate credits is computed over the bytes it names, in one read.** Reason: a path that is tested by name and then read again can change between the two.
