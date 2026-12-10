@@ -2074,6 +2074,21 @@ fn a_mark_past_the_former_ledgers_last_line_is_refused_ahead_of_rule_6() {
         Ok(Some("6")),
         "a lone successor under a boundary that marks no line reaches rule 6"
     );
+    let written = ledger_of(lines(&based.acts()[..1], &[session(3, 6)]));
+    let holding = Scene {
+        ledger: &written,
+        boundary: Some(
+            takeover((session(3, 2), session(3, 6)), Some(0), &[])
+                .boundary(B)
+                .unwrap(),
+        ),
+        ..alone
+    };
+    assert_eq!(
+        holding.judged(&misses()),
+        Err(mark.to_owned()),
+        "a lone successor whose own ledger holds a line at the mark's sequence number"
+    );
 }
 
 #[test]
@@ -3411,7 +3426,7 @@ fn a_former_that_reopened_above_its_successor_is_refused_by_the_boundarys_pair()
     );
 }
 
-/// When rule 6 elects a former, `histories` requires the boundary pair to match the two opening sessions in ascending order. Under an ordered boundary pair, even an unrelated one, a missing peer, a missing session, a refused open of either cell, or equal sessions yields `Six::Peer`. Under a reversed or an equal pair, each of those states yields the pair's refusal.
+/// When rule 6 elects a former, `histories` requires the boundary pair to match the two opening sessions in ascending order. Under an ordered boundary pair, even an unrelated one, a missing session, a refused open of either cell, or equal sessions yields `Six::Peer`. With a missing peer, an ordered boundary pair whose `last_seq` is `None` yields `Six::Peer`. Under a reversed or an equal pair, each of those states yields the pair's refusal.
 #[test]
 fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
     let pattern = pattern();
