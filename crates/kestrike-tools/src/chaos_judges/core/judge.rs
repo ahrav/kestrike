@@ -744,6 +744,7 @@ fn judged(
     };
     let warn = |err: &mut dyn Write, line: Text| drop(err.write(format!("{line}\n").as_bytes()));
     let row_id = locale::argument(values.get("row").expect("the row is required"));
+    super::forms::prepare_decision();
     armed(arming, libc::STDERR_FILENO, UNCAUGHT, 1);
     let compiled = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
     let hashed_first = hashed();
@@ -827,7 +828,7 @@ fn judged(
     };
     let (mut code, mut detail) = match verdict {
         Ok(decided) => decided,
-        Err(verdict) => (verdict.code(), verdict.detail().clone()),
+        Err(verdict) => verdict.into_parts(),
     };
     armed(arming, libc::STDERR_FILENO, UNCAUGHT, 1);
     let unread = parts
@@ -854,7 +855,7 @@ fn judged(
         match extension(family) {
             Ok(members) => added = members,
             Err(refused) if unread.is_none() => {
-                (code, detail) = (refused.code(), refused.detail().clone());
+                (code, detail) = refused.into_parts();
             }
             Err(_) => {}
         }
