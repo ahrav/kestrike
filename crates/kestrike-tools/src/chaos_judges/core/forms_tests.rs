@@ -195,6 +195,37 @@ fn without_wall_clock_drops_the_four_keys_at_every_depth_and_keeps_member_order(
 }
 
 #[test]
+fn copying_and_quoting_the_deepest_judge_record_keeps_its_leaf_and_member_order() {
+    let depth = super::LEVELS - 1;
+    let value =
+        "{\"z\":".repeat(depth) + r#"["\ud800", "\u0378", "'", -0.0]"# + &",\"a\":0}".repeat(depth);
+    let value = parse(value.as_bytes()).expect("within the judge's nesting bound");
+    let mut copy = value.try_clone().expect("copied");
+    let Value::Object(root) = &mut copy else {
+        panic!("object")
+    };
+    root.try_insert(Text::from("a"), Value::Null).unwrap();
+    assert!(!super::try_same(&value, &copy).unwrap());
+    let detail = super::super::values::try_shown(&value).expect("quoted");
+    let expected =
+        "{'z': ".repeat(depth) + r#"['\ud800', '\u0378', "'", -0.0]"# + &", 'a': 0}".repeat(depth);
+    assert_eq!(detail, expected);
+}
+
+#[test]
+fn a_suspect_class_preserves_a_surrogate_before_the_first_separator() {
+    let key = Text::from_code_points([0xdc80, 0x3a, 0x20, 0x61]).unwrap();
+    let (class, code, digest) = super::try_identity(&key).unwrap();
+    assert_eq!(class, Text::from_code_points([0xdc80]).unwrap());
+    assert_eq!((code, digest), (None, None));
+    assert!(!super::identity_class_is(&key, ""));
+    assert!(super::identity_class_is(
+        &Text::from("other: a: b"),
+        "other"
+    ));
+}
+
+#[test]
 fn rule_digest_hashes_the_utf8_bytes_and_gives_none_for_a_lone_surrogate() {
     assert_eq!(
         rule_digest(&Text::from("abc")).as_deref(),

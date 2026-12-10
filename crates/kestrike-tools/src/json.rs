@@ -155,12 +155,56 @@ impl Integer {
 }
 
 impl Integer {
+    pub(crate) fn parts(&self) -> (bool, &str) {
+        (self.negative, self.digits.as_str())
+    }
+
+    pub fn try_clone(&self) -> Result<Self, Unfit> {
+        Ok(Self {
+            negative: self.negative,
+            digits: Digits::try_new(self.digits.as_str())?,
+        })
+    }
+
+    pub(crate) fn try_unsigned(mut number: u128) -> Result<Self, Unfit> {
+        let mut buffer = [0; 39];
+        let mut at = buffer.len();
+        loop {
+            at -= 1;
+            buffer[at] = b'0' + (number % 10) as u8;
+            number /= 10;
+            if number == 0 {
+                break;
+            }
+        }
+        let digits = std::str::from_utf8(&buffer[at..]).expect("decimal digits");
+        Ok(Self {
+            negative: false,
+            digits: Digits::try_new(digits)?,
+        })
+    }
+
+    pub(crate) fn try_add_magnitudes(&self, other: &Self) -> Result<Option<Self>, Unfit> {
+        let sum = add_digits(self.digits.as_str(), other.digits.as_str())?;
+        if sum.len() > MAX_INTEGER_DIGITS {
+            return Ok(None);
+        }
+        let digits = Digits::short(&sum).unwrap_or(Digits::Long(sum));
+        Ok(Some(Self {
+            negative: false,
+            digits,
+        }))
+    }
+
     /// `checked_add` is the sum of the two integers, or `None` when it holds more than
     /// [`MAX_INTEGER_DIGITS`] digits.
     fn checked_add(&self, other: &Self) -> Option<Self> {
         if self.negative == other.negative {
-            let sum = add_digits(self.digits.as_str(), other.digits.as_str());
-            return Self::from_digits(self.negative, &sum);
+            let mut sum = self
+                .try_add_magnitudes(other)
+                .unwrap_or_else(|error| error.end())?;
+            sum.negative = self.negative;
+            return Some(sum);
         }
         let (larger, smaller) = match self.magnitude(other) {
             Ordering::Less => (other, self),
@@ -196,9 +240,10 @@ impl Integer {
 }
 
 /// `add_digits` adds two runs of ASCII decimal digits and returns the digits of the sum.
-fn add_digits(left: &str, right: &str) -> String {
+fn add_digits(left: &str, right: &str) -> Result<String, Unfit> {
     let (mut left, mut right) = (left.bytes().rev(), right.bytes().rev());
-    let mut sum = Vec::with_capacity(left.len().max(right.len()) + 1);
+    let mut sum = Vec::new();
+    room(&mut sum, left.len().max(right.len()) + 1)?;
     let mut carry = 0;
     loop {
         let (one, other) = (left.next(), right.next());
@@ -211,7 +256,7 @@ fn add_digits(left: &str, right: &str) -> String {
         carry = total / 10;
     }
     sum.reverse();
-    String::from_utf8(sum).expect("digits are ASCII")
+    Ok(String::from_utf8(sum).expect("digits are ASCII"))
 }
 
 /// `subtract_digits` subtracts the ASCII decimal digits `right` from `left`, which spells a value at least
@@ -236,12 +281,18 @@ impl crate::text::Piece for Integer {
     }
 }
 
+impl crate::text::TryPiece for Integer {
+    fn try_push_to(&self, text: &mut Text) -> Result<(), std::collections::TryReserveError> {
+        if self.negative {
+            text.try_push_str("-")?;
+        }
+        text.try_push_str(self.digits.as_str())
+    }
+}
+
 impl From<u64> for Integer {
     fn from(value: u64) -> Self {
-        Self {
-            negative: false,
-            digits: Digits::new(&value.to_string()),
-        }
+        Self::try_unsigned(value.into()).unwrap_or_else(|error| error.end())
     }
 }
 
@@ -285,6 +336,32 @@ impl PartialOrd for Integer {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Object(Vec<(Text, Value)>);
 
+impl Value {
+    /// Copies this value, reserving the storage of each container, string and long integer.
+    pub fn try_clone(&self) -> Result<Self, Unfit> {
+        self.try_clone_kept(|_| true)
+    }
+
+    pub(crate) fn try_clone_kept(&self, keep: fn(&Text) -> bool) -> Result<Self, Unfit> {
+        Ok(match self {
+            Self::Object(object) => Self::Object(object.try_copy(keep, keep)?),
+            Self::Array(items) => {
+                let mut copy = Vec::new();
+                room(&mut copy, items.len())?;
+                for item in items {
+                    copy.push(item.try_clone_kept(keep)?);
+                }
+                Self::Array(copy)
+            }
+            Self::String(text) => Self::String(copied(text)?),
+            Self::Integer(integer) => Self::Integer(integer.try_clone()?),
+            Self::Float(number) => Self::Float(*number),
+            Self::Bool(flag) => Self::Bool(*flag),
+            Self::Null => Self::Null,
+        })
+    }
+}
+
 impl Object {
     pub fn new() -> Self {
         Self::default()
@@ -314,11 +391,36 @@ impl Object {
 
     /// Replaces an existing key's value in place or appends a new member.
     pub fn insert(&mut self, key: impl Into<Text>, value: Value) {
-        let key = key.into();
+        self.try_insert(key.into(), value)
+            .unwrap_or_else(|error| error.end());
+    }
+
+    pub fn try_insert(&mut self, key: Text, value: Value) -> Result<(), Unfit> {
         match self.0.iter_mut().find(|(name, _)| *name == key) {
             Some((_, slot)) => *slot = value,
-            None => self.0.push((key, value)),
+            None => {
+                room(&mut self.0, 1)?;
+                self.0.push((key, value));
+            }
         }
+        Ok(())
+    }
+
+    pub fn try_clone(&self) -> Result<Self, Unfit> {
+        self.try_copy(|_| true, |_| true)
+    }
+
+    fn try_copy(
+        &self,
+        keep: impl Fn(&Text) -> bool,
+        inner: fn(&Text) -> bool,
+    ) -> Result<Self, Unfit> {
+        let mut copy = Vec::new();
+        for (key, member) in self.iter().filter(|(key, _)| keep(key)) {
+            room(&mut copy, 1)?;
+            copy.push((copied(key)?, member.try_clone_kept(inner)?));
+        }
+        Ok(Self(copy))
     }
 
     /// The remaining members keep their relative order.
@@ -328,13 +430,11 @@ impl Object {
     }
 
     pub(crate) fn without(&self, key: &str) -> Self {
-        Self(
-            self.0
-                .iter()
-                .filter(|(name, _)| *name != key)
-                .cloned()
-                .collect(),
-        )
+        self.try_without(key).unwrap_or_else(|error| error.end())
+    }
+
+    pub(crate) fn try_without(&self, key: &str) -> Result<Self, Unfit> {
+        self.try_copy(|name| *name != key, |_| true)
     }
 
     pub fn len(&self) -> usize {
@@ -444,10 +544,9 @@ fn text_room(text: &mut Text, bytes: usize) -> Result<(), Unfit> {
 }
 
 fn copied(text: &Text) -> Result<Text, Unfit> {
-    let mut copy = Text::new();
-    text_room(&mut copy, text.as_bytes().len())?;
-    copy.push_text(text);
-    Ok(copy)
+    text.try_clone().map_err(|_| Unfit {
+        bytes: text.as_bytes().len(),
+    })
 }
 
 fn held(text: &str) -> Result<String, Unfit> {
@@ -1243,13 +1342,21 @@ pub fn line(value: &Value) -> String {
 /// `line_sorted` uses the layout of Python's `json.dumps(value, sort_keys=True)`: the layout of [`line`]
 /// with object keys sorted by code point.
 pub fn line_sorted(value: &Value) -> String {
-    written(value, Layout::LINE_SORTED).unwrap_or_else(|unfit| unfit.end())
+    try_line_sorted(value).unwrap_or_else(|unfit| unfit.end())
+}
+
+pub(crate) fn try_line_sorted(value: &Value) -> Result<String, Unfit> {
+    written(value, Layout::LINE_SORTED)
 }
 
 /// `text_sorted` uses the layout of Python's `json.dumps(value, separators=(",", ":"), sort_keys=True)`:
 /// the layout of [`text`] with object keys sorted by code point.
 pub fn text_sorted(value: &Value) -> String {
-    written(value, Layout::COMPACT_SORTED).unwrap_or_else(|unfit| unfit.end())
+    try_text_sorted(value).unwrap_or_else(|unfit| unfit.end())
+}
+
+pub(crate) fn try_text_sorted(value: &Value) -> Result<String, Unfit> {
+    written(value, Layout::COMPACT_SORTED)
 }
 
 /// `indented` uses the layout of Python's `json.dumps(value, indent=2, sort_keys=True)`: object keys sorted
@@ -1539,7 +1646,7 @@ fn write(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritte
 
 /// `in_key_order` reserves space for all member references before collecting them. Keys of an
 /// object are distinct, so the unstable sort gives the one order of the keys.
-fn in_key_order(object: &Object) -> Result<Vec<&(Text, Value)>, Unfit> {
+pub(crate) fn in_key_order(object: &Object) -> Result<Vec<&(Text, Value)>, Unfit> {
     let mut members: Vec<&(Text, Value)> = Vec::new();
     members.try_reserve_exact(object.len()).map_err(|_| Unfit {
         bytes: object.len().saturating_mul(size_of::<&(Text, Value)>()),
