@@ -41,7 +41,7 @@ pub(super) const UNWRITTEN: libc::c_int = -1;
 /// # Errors
 ///
 /// `pipe` propagates `pipe2` errors and returns `InvalidData` when `pipe2`
-/// returns 0 with either descriptor word below 0.
+/// returns 0 with either descriptor word below 0 or with both words equal.
 fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut ends = [UNWRITTEN; 2];
     // SAFETY: `ends` provides writable storage for two descriptor numbers
@@ -51,15 +51,18 @@ fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
         return Err(io::Error::last_os_error());
     }
     let [read, write] = ends;
-    if read < 0 || write < 0 {
+    if read < 0 || write < 0 || read == write {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("`pipe2` returned 0 and left its descriptor words at {read} and {write}"),
         ));
     }
-    // SAFETY: `pipe2` returned 0 and replaced both words, so `read` and
-    // `write` are the new descriptors of that call. Each `OwnedFd` takes
-    // sole ownership of one.
+    // SAFETY: on success the kernel writes the two new descriptor numbers
+    // into `ends`, and both words now hold two distinct nonnegative
+    // numbers. A responder can also satisfy the check by returning 0 and
+    // writing two such numbers. Constructing the pair requires `pipe2` to
+    // have transferred both descriptors to the caller. Each `OwnedFd`
+    // takes sole ownership of one.
     Ok(unsafe { (OwnedFd::from_raw_fd(read), OwnedFd::from_raw_fd(write)) })
 }
 

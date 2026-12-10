@@ -2236,6 +2236,51 @@ fn a_listener_answers_its_own_call_alone_and_holds_it_past_a_signal() {
     });
 }
 
+#[test]
+fn a_pipe_whose_answer_names_one_descriptor_twice_owns_neither() {
+    let id = "child::tests::a_pipe_whose_answer_names_one_descriptor_twice_owns_neither";
+    run(id, DEADLINE, || {
+        let (read, _write) = io::pipe().expect("premise: the case makes a pipe");
+        let held = read.as_raw_fd();
+        let doubler = answering(
+            listened(libc::SYS_pipe2),
+            libc::SYS_pipe2,
+            1,
+            move |notice| {
+                let ends = notice.data.args[0] as usize as *mut libc::c_int;
+                // SAFETY: `answering` checked that the call is a `pipe2`,
+                // whose first argument addresses two `c_int` words. The
+                // reported thread stays in the call until the answer, and
+                // the words live in its frame through the call.
+                unsafe {
+                    ends.write(held);
+                    ends.add(1).write(held);
+                }
+                Ok(Some(value(0)))
+            },
+        );
+        let made = piped();
+        assert_eq!(doubler.join().unwrap(), Ok(()));
+        match made {
+            Err(error) => assert_eq!(
+                (error.kind(), error.to_string()),
+                (
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "`pipe2` returned 0 and left its descriptor words at {held} and {held}"
+                    )
+                )
+            ),
+            Ok(ends) => {
+                let numbers = (ends.0.as_raw_fd(), ends.1.as_raw_fd());
+                std::mem::forget(ends);
+                panic!("a pipe owns the descriptor numbers {numbers:?}");
+            }
+        }
+        assert!(!closed(held), "the refused pipe closed descriptor {held}");
+    });
+}
+
 /// A user-notification listener answers the start's `clone3` with the
 /// process ID of another supervised child and writes that child's
 /// descriptor number into the call's descriptor word. The answer writes no
