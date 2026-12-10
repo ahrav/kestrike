@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -357,7 +357,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   evidence that the checked deployment holds until the move has ended, as the last deployment check rule of
   RB-activation step 11's per-release entry states for a move. Where a check fails or cannot be completed, the
   report is not fresh, the record lacks a verified set for one of those digests, a family fails in either
-  direction or that evidence cannot be shown, the host is not moved.
+  direction or that evidence cannot be shown, the host is not moved. Last of all, read again that the host
+  still owns no shard, and hold that reading through the move as the deployment check is held: the
+  controller's evidence that the host gains no shard until the move has ended is `TBD - BLOCKS EXECUTION`
+  (O-12). A host that gained a shard is not moved outside the gate: it stays in place and takes the gate's
+  path, a restart that the wave admits.
 - **Expected invariant:** each admitted restart is a same-host restart that loads warm; an owner and its standby
   are never in flight together.
 - **Timeout:** `{wave_progress_us}` from its admission, per unreleased action that has not resumed in place; a

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 29 |
+| Revision | 30 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave an earlier send of the rollback installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -403,7 +403,11 @@ generations only rise across it.
   deployment holds until the move has ended, as the last deployment check rule of RB-activation step 11's
   per-release entry states for a move. Where a check fails or cannot be completed, the report is not fresh,
   the record lacks a verified set for one of those digests, a family fails in either direction or that
-  evidence cannot be shown, the host is not moved.
+  evidence cannot be shown, the host is not moved. Last of all, read again that the host still owns no
+  shard, and hold that reading through the move as the deployment check is held: the controller's evidence
+  that the host gains no shard until the move has ended is `TBD - BLOCKS EXECUTION` (O-12). A host that gained
+  a shard is not moved outside the gate: it stays in place and takes the gate's path, a restart that the wave
+  admits.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.
 - **Timeout:** as that runbook.
 - **Deviation:** as that runbook.
