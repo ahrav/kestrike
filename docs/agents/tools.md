@@ -1392,14 +1392,18 @@ checkout's top directory without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `
 each fault, and with `the index has no verdict` where the directory is not the top of a Git work
 tree: a copy of the tree without its repository, or below another repository's top, does not build
 the workspace. Of a regular file whose lines the rule does not read, an entry reads the first two
-bytes, which say whether the file opens as a script, and reads a script whole. A file that is in the work tree and not in the
+bytes, which say whether the file opens as a script, and reads a script whole. Every entry starts
+Git with `GIT_NO_REPLACE_OBJECTS=1` and `GIT_NO_LAZY_FETCH=1`, so it reads each object as the
+repository stores it, and an object that a partial clone lacks is a failed read with no verdict. A file that is in the work tree and not in the
 index is outside every entry until `git add` stages it.
 
 | Exit | Meaning | Output |
 | --- | --- | --- |
 | 0 | Every tree read passes | One line on standard output for each tree: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the commit's full id |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
-| 2 | A tree has no verdict: Git does not start or fails, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, `COMMIT` names no single commit, a ref line is not four fields with two full object ids, or the command line is refused | One line on standard error |
+| 2 | A tree has no verdict: Git does not start or fails, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, the tree's port list has another form than the rule reads, a file the rule reads whole does not fit in memory, `COMMIT` names no single commit, or a ref line is not two ref names and two full object ids in four fields | One line on standard error |
+| 2 | The command line is refused | The usage line and the refusal on standard error |
+| 120 | A write to standard output or standard error fails | What reached the stream |
 
 The tool replaces no script and has no row in [Rules held twice](#rules-held-twice). The cases
 `no_python::entries` hold each entry to a new `.py` file, a file renamed to `.py`, a first line that

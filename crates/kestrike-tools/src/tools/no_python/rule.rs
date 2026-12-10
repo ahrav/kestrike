@@ -107,7 +107,7 @@ pub fn findings(path: &[u8], held: Option<&[u8]>) -> Vec<Finding> {
 
 /// `shown` writes `bytes` as one line of UTF-8: each byte sequence outside it as U+FFFD and each
 /// control character as its escape.
-fn shown(bytes: &[u8]) -> String {
+pub fn shown(bytes: &[u8]) -> String {
     let mut line = String::new();
     for character in String::from_utf8_lossy(bytes).chars() {
         if character.is_control() {

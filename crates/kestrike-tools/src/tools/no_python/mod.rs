@@ -91,11 +91,11 @@ fn help() -> String {
 /// for a local or remote id that is no full object id.
 pub fn tips(input: &[u8]) -> Result<Vec<String>, String> {
     let mut found: Vec<String> = Vec::new();
+    if input.is_empty() {
+        return Ok(found);
+    }
     let lines = input.strip_suffix(b"\n").unwrap_or(input);
-    for line in lines
-        .split(|&byte| byte == b'\n')
-        .filter(|_| !input.is_empty())
-    {
+    for line in lines.split(|&byte| byte == b'\n') {
         let refused = || {
             format!(
                 "the ref line {:?} is not a local ref, a full object id, a remote ref and a \
@@ -121,49 +121,45 @@ pub fn tips(input: &[u8]) -> Result<Vec<String>, String> {
     Ok(found)
 }
 
-/// The trees one command line names, each with the words that name it in a line of the tool.
-fn named(
-    start: Start<'_>,
-    staged: bool,
-    pushed: bool,
-    commit: Option<&OsString>,
-) -> Result<Vec<(String, Option<String>)>, String> {
-    if staged {
-        return Ok(vec![("the index".to_owned(), None)]);
-    }
-    if pushed {
-        let mut input = Vec::new();
-        io::stdin()
-            .lock()
-            .read_to_end(&mut input)
-            .map_err(|error| format!("standard input: {error}"))?;
-        let tips = tips(&input)?;
-        return Ok(tips
-            .into_iter()
-            .map(|tip| (tip.clone(), Some(tip)))
-            .collect());
-    }
-    let rev = commit
-        .and_then(|rev| rev.to_str())
-        .ok_or("--commit names no commit in UTF-8")?;
+/// The trees one command line names.
+enum Mode {
+    Staged,
+    Pushed,
+    Commit(OsString),
+}
+
+/// `named` returns the trees of `mode`: `None` for the index, and the full id of each commit.
+fn named(start: Start<'_>, mode: &Mode) -> Result<Vec<Option<String>>, String> {
+    let rev = match mode {
+        Mode::Staged => return Ok(vec![None]),
+        Mode::Pushed => {
+            let mut input = Vec::new();
+            io::stdin()
+                .lock()
+                .read_to_end(&mut input)
+                .map_err(|error| format!("standard input: {error}"))?;
+            return Ok(tips(&input)?.into_iter().map(Some).collect());
+        }
+        Mode::Commit(rev) => rev.to_str().ok_or("--commit names no commit in UTF-8")?,
+    };
     let peeled = format!("{rev}^{{commit}}");
     let reply = output(
         start,
         &["rev-parse", "--verify", "--end-of-options", &peeled],
     )?;
     match reply.strip_suffix(b"\n").map(std::str::from_utf8) {
-        Some(Ok(id)) if is_object_id(id.as_bytes()) => {
-            Ok(vec![(id.to_owned(), Some(id.to_owned()))])
-        }
+        Some(Ok(id)) if is_object_id(id.as_bytes()) => Ok(vec![Some(id.to_owned())]),
         _ => Err(format!("--commit {rev:?} names no single commit")),
     }
 }
 
 /// `run` reads the trees its arguments name in this process's environment and working
-/// directory. It returns 0 where every tree passes, with one line on standard output for each,
-/// 1 with one line on standard error for each fault, and 2 with one line on standard error where
-/// a tree has no verdict, a refused command line included. The help goes to standard output with
-/// exit 0. It returns 120 where a write to a stream fails.
+/// directory. Its Git children run with `GIT_NO_LAZY_FETCH=1`, so an object a partial clone
+/// lacks is a failed read and no fetch. It returns 0 where every tree passes, with one line on
+/// standard output for each, 1 with one line on standard error for each fault, and 2 where a
+/// tree has no verdict, with one line on standard error, or the command line is refused, with
+/// the usage line and the refusal there. The help goes to standard output with exit 0. It
+/// returns 120 where a write to a stream fails.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let fail = |text: &str, code: u8| emit(stderr.as_fd(), text).map_or(120, |()| code);
@@ -174,20 +170,25 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let reader = Reader::new(NAME, USAGE, &help, Prefixes::Refuse, &OPTIONS);
     let parsed = match reader.parse(args) {
         Parsed::Run(values) => {
-            let modes = [values.flag("--staged"), values.flag("--pushed")];
-            let commit = values.get("--commit").map(OsString::from);
-            let chosen = modes.iter().filter(|mode| **mode).count() + usize::from(commit.is_some());
-            if chosen == 1 {
-                Parsed::Run((modes, commit))
-            } else {
-                reader.refuse("exactly one of --staged, --pushed and --commit is required".into())
+            let chosen = [
+                values.flag("--staged").then_some(Mode::Staged),
+                values.flag("--pushed").then_some(Mode::Pushed),
+                values
+                    .get("--commit")
+                    .map(|rev| Mode::Commit(rev.to_owned())),
+            ];
+            let mut chosen = chosen.into_iter().flatten();
+            match (chosen.next(), chosen.next()) {
+                (Some(mode), None) => Parsed::Run(mode),
+                _ => reader
+                    .refuse("exactly one of --staged, --pushed and --commit is required".into()),
             }
         }
         Parsed::Help(text) => Parsed::Help(text),
         Parsed::Refused { code, text } => Parsed::Refused { code, text },
     };
-    let ([staged, pushed], commit) = match parsed {
-        Parsed::Run(chosen) => chosen,
+    let mode = match parsed {
+        Parsed::Run(mode) => mode,
         Parsed::Help(text) => {
             return match emit(stdout.as_fd(), &text) {
                 Ok(()) => 0,
@@ -201,6 +202,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         git_spawned(&environ, |git| {
             let input = if piped { Stdio::piped() } else { Stdio::null() };
             git.args(args)
+                .env("GIT_NO_LAZY_FETCH", "1")
                 .stdin(input)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -208,14 +210,14 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         })
     };
     let refused = |sentence: &str| fail(&format!("{NAME}: {}\n", escaped(sentence)), 2);
-    let trees = match named(&start, staged, pushed, commit.as_ref()) {
+    let trees = match named(&start, &mode) {
         Ok(trees) => trees,
         Err(sentence) => return refused(&sentence),
     };
     let (mut passed, mut failed) = (String::new(), String::new());
-    for (words, id) in &trees {
-        let tree = id.as_deref().map_or(Tree::Staged, Tree::Commit);
-        match judged(&start, tree) {
+    for id in &trees {
+        let words = id.as_deref().unwrap_or("the index");
+        match judged(&start, id.as_deref().map_or(Tree::Staged, Tree::Commit)) {
             Ok(faults) if faults.is_empty() => {
                 passed.push_str(&format!("{NAME}: {words}: the tree holds no Python\n"));
             }

@@ -78,18 +78,17 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Option<Vec<Entry>> {
         let tab = record.iter().position(|&byte| byte == b'\t')?;
         let (fields, path) = (&record[..tab], &record[tab + 1..]);
         let fields: Vec<&[u8]> = fields.split(|&byte| byte == b' ').collect();
-        let (mode, id, kept) = match (tree, fields.as_slice()) {
+        let (mode, kind, id, kept) = match (tree, fields.as_slice()) {
             (Tree::Staged, [mode, id, [stage @ b'0'..=b'3']]) => {
-                (mode, id, matches!(stage, b'0' | b'2'))
+                (mode, None, id, matches!(stage, b'0' | b'2'))
             }
-            (Tree::Commit(_), [mode, kind, id]) if matches!(*kind, b"blob" | b"commit") => {
-                (mode, id, true)
-            }
+            (Tree::Commit(_), [mode, kind, id]) => (mode, Some(*kind), id, true),
             _ => return None,
         };
-        let regular = match *mode {
-            b"100644" | b"100755" => true,
-            b"120000" | b"160000" => false,
+        // A submodule's entry names a commit and every other entry a blob.
+        let regular = match (*mode, kind) {
+            (b"100644" | b"100755", None | Some(b"blob")) => true,
+            (b"120000", None | Some(b"blob")) | (b"160000", None | Some(b"commit")) => false,
             _ => return None,
         };
         if !is_object_id(id) || path.is_empty() {
@@ -232,14 +231,23 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
         found: Vec::new(),
         list: None,
     };
-    let (written, said, answered) = std::thread::scope(|scope| {
-        let writer = scope.spawn(|| asked(input, &ids));
+    let threads = std::thread::Builder::new;
+    let joined = std::thread::scope(|scope| {
+        let writer = threads().spawn_scoped(scope, || asked(input, &ids))?;
         // Git's standard error is read while the replies are, so a Git that writes more than a
         // pipe holds there goes on to its exit.
-        let reader = scope.spawn(move || {
+        let reader = threads().spawn_scoped(scope, move || {
             let mut said = Vec::new();
             errors.read_to_end(&mut said).map(|_| said)
         });
+        let reader = match reader {
+            Ok(reader) => reader,
+            Err(error) => {
+                // With the replies closed Git exits, and the writer ends at its closed pipe.
+                drop(replies);
+                return Err(error);
+            }
+        };
         let answered = (|| {
             for (path, id) in &listed {
                 let list = path == LEFT_PATH.as_bytes();
@@ -262,8 +270,17 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
         // Dropping the reader closes the replies, so a writer that still holds ids meets a
         // closed pipe once Git exits and the joins return.
         drop(replies);
-        (writer.join(), reader.join(), answered)
+        Ok((writer.join(), reader.join(), answered))
     });
+    // A thread that does not start leaves the batch unread: the child is stopped and reaped.
+    let (written, said, answered) = match joined {
+        Ok(joined) => joined,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(failed(error));
+        }
+    };
     let status = child.wait().map_err(failed)?;
     let said = match said {
         Ok(said) => String::from_utf8_lossy(&said.map_err(failed)?)

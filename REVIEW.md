@@ -101,10 +101,10 @@ not authorize fixes, commits, pushes, or tracker changes.
   `select-tests` prints as a `policy gap`, without blocking the PR.
   A nightly pass or a "not reproduced" result is not evidence of a fix.
 - Report a pull request that adds or rewrites a row of the port list in
-  `crates/kestrike-tools/src/tools/no_python/left.rs`: the list only loses
-  rows. Report a line that starts Python by a word spelled in pieces
-  (`pyth''on3`) or built at run time: the rule reads text, as
-  [the no-Python rule](docs/agents/tools.md#the-no-python-rule) states.
+  `crates/kestrike-tools/src/tools/no_python/left.rs`, or adds Python
+  behind a listed line: the list only loses rows. Report a line that starts
+  Python by a word spelled in pieces (`pyth''on3`) or built at run time; see
+  [the no-Python rule](docs/agents/tools.md#the-no-python-rule).
 - Read [the TLA+ guide](tla/README.md) when reviewing protocol models. Finite
   safety checks do not establish unbounded correctness, liveness, or
   equivalence to implementation. Inspect assumptions, explored bounds, and

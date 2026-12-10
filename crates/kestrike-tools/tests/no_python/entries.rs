@@ -554,3 +554,281 @@ fn a_file_outside_the_scanned_ones_is_read_whole_only_where_it_opens_as_a_script
         "each line of the script is a fault"
     );
 }
+
+/// A stand-in `git` that writes a megabyte to standard error ahead of each `cat-file` and then
+/// starts the `git` of `STAND_PATH` with its own arguments.
+const LOUD_GIT: &str = r#"#!/bin/sh
+PATH=$STAND_PATH
+export PATH
+if [ "$1" = cat-file ]; then head -c 1048576 /dev/zero | tr '\0' 'e' >&2; fi
+exec git "$@"
+"#;
+
+/// A batch whose Git writes more to standard error than a pipe holds ends with its verdict: the
+/// tool reads that stream while it reads the replies.
+#[test]
+fn a_batch_that_fills_its_standard_error_ends_with_the_verdict() {
+    let repo = passing("no-python-loud");
+    let stand = crate::pre_push_checks::push::fresh(&repo.temp, "stand-in-");
+    executable(&stand.join("git"), LOUD_GIT);
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    let mut searched = vec![stand];
+    searched.extend(std::env::split_paths(&path));
+    let mut command = repo.command(BINARY);
+    command
+        .arg(&repo.temp)
+        .arg(NAME)
+        .arg("--staged")
+        .env("STAND_PATH", &path)
+        .env(
+            "PATH",
+            std::env::join_paths(searched).expect("the PATH joins"),
+        );
+    let run = finished(spawn_with_input(&mut command, ""));
+    assert_eq!(read(run), passed("the index"));
+}
+
+/// A link and a submodule are read by their paths alone, in the index and in a commit, and a
+/// file of the work tree that the index does not hold is outside the tree.
+#[test]
+fn a_link_and_a_submodule_are_read_by_their_paths() {
+    let repo = passing("no-python-kinds");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let target = repo.blob(b"#!/usr/bin/env python3\n");
+    repo.write(b"loose.py", b"x = 1\n");
+    repo.stage("120000", &target, b"bin/link");
+    repo.stage("160000", &head, b"vendor/sub");
+    assert_eq!(read(tool(&repo, &["--staged"], "")), passed("the index"));
+    repo.stage("120000", &target, b"link.py");
+    repo.stage("160000", &head, b"sub.PY");
+    let faults = [
+        "link.py: the file's name is a Python file's",
+        "sub.PY: the file's name is a Python file's",
+    ];
+    assert_eq!(
+        read(tool(&repo, &["--staged"], "")),
+        (Some(1), String::new(), lines("the index", &faults))
+    );
+    repo.git(&["commit", "-q", "-m", "kinds"]);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    assert_eq!(
+        read(tool(&repo, &["--commit", "HEAD"], "")),
+        (Some(1), String::new(), lines(&tip, &faults))
+    );
+}
+
+/// `git commit -a` gives the hook an index of its own, which holds the work tree's change, and
+/// the hook refuses the commit by that index.
+#[test]
+fn the_pre_commit_hook_reads_the_index_git_gives_it_for_the_commit() {
+    let repo = passing("no-python-commit-a");
+    hooked(&repo);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let lane = fs::read_to_string(repo.repo.join(LANE)).expect("the lane script reads");
+    repo.write(LANE.as_bytes(), format!("{lane}{LANE_LINE}\n").as_bytes());
+    let mut git = repo.command("git");
+    git.args([
+        "-c",
+        "core.hooksPath=.githooks",
+        "commit",
+        "-q",
+        "-a",
+        "-m",
+        "x",
+    ])
+    .env("TOOLS_BINARY", BINARY)
+    .env("TOOLS_TOP", &repo.temp);
+    let run = finished(spawn_with_input(&mut git, ""));
+    let fault = format!("{LANE}: the line starts a Python interpreter: {LANE_LINE}");
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (Some(1), lines("the index", &[&fault]).as_str()),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), base);
+    assert_eq!(read(tool(&repo, &["--staged"], "")), passed("the index"));
+}
+
+/// The hosted job's step and the two hooks start the tool once each, by these words.
+#[test]
+fn the_hosted_step_and_the_hooks_start_the_tool_by_their_modes() {
+    let text = |path: &str| fs::read_to_string(top().join(path)).expect("the file reads");
+    let workflow = text(".github/workflows/agent-checks.yml");
+    let step = "      - name: No Python\n        env:\n          RUSTUP_TOOLCHAIN: ${{ env.STABLE }}\n        \
+                run: bash scripts/tool.sh no-python --commit HEAD\n";
+    assert!(workflow.contains(step), "the step No Python");
+    assert_eq!(workflow.matches("tool.sh no-python").count(), 1);
+    let commit = text(".githooks/pre-commit");
+    assert!(commit.ends_with("exec bash \"$top/scripts/tool.sh\" no-python --staged\n"));
+    let push = text(".githooks/pre-push");
+    let tool = "send | bash \"$(dirname -- \"${BASH_SOURCE[0]}\")/../scripts/tool.sh\"";
+    let first = push.find(&format!("{tool} no-python --pushed\n"));
+    let second = push.find(&format!("{tool} pre-push-checks \"${{1-}}\"\n"));
+    assert!(matches!((first, second), (Some(first), Some(second)) if first < second));
+    assert_eq!(push.matches("tool.sh\" no-python").count(), 1);
+}
+
+/// A stand-in `git` for one word of a command line: where an argument is `STAND_WORD` it writes
+/// the bytes of the file `STAND_REPLY` to standard output and exits with `STAND_EXIT`, and every
+/// other command line goes to the `git` of `STAND_PATH`.
+const ANSWERING_GIT: &str = r#"#!/bin/sh
+PATH=$STAND_PATH
+export PATH
+for word in "$@"; do
+  if [ "$word" = "$STAND_WORD" ]; then
+    cat "$STAND_REPLY"
+    exit "$STAND_EXIT"
+  fi
+done
+exec git "$@"
+"#;
+
+/// `answered` runs the tool with `args` in `repo` behind the stand-in, which answers the Git
+/// command line that holds `word` with `reply` and the exit status `exit`.
+fn answered(repo: &Repo, args: &[&str], word: &str, reply: &[u8], exit: u8) -> Run {
+    let stand = crate::pre_push_checks::push::fresh(&repo.temp, "stand-in-");
+    executable(&stand.join("git"), ANSWERING_GIT);
+    fs::write(stand.join("reply"), reply).expect("the reply is written");
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    let mut searched = vec![stand.clone()];
+    searched.extend(std::env::split_paths(&path));
+    let mut command = repo.command(BINARY);
+    command
+        .arg(&repo.temp)
+        .arg(NAME)
+        .args(args)
+        .env("STAND_PATH", &path)
+        .env("STAND_WORD", word)
+        .env("STAND_REPLY", stand.join("reply"))
+        .env("STAND_EXIT", exit.to_string())
+        .env(
+            "PATH",
+            std::env::join_paths(searched).expect("the PATH joins"),
+        );
+    finished(spawn_with_input(&mut command, ""))
+}
+
+/// One row of the case below: the tool's arguments, the word of the Git command line the
+/// stand-in answers, its reply and exit status, and the words the tool's line holds.
+type Answer<'a> = (&'a [&'a str], &'a str, Vec<u8>, u8, &'a str);
+
+/// A listing or a batch reply of another form than Git writes, and a Git child that fails, give
+/// no verdict: exit 2 with one line that names the read.
+#[test]
+fn a_reply_of_git_of_another_form_has_no_verdict() {
+    let repo = passing("no-python-replies");
+    let listed = repo.git(&["ls-files", "--stage"]);
+    let id = listed.split(' ').nth(1).expect("the index holds an entry");
+    let record = |fields: &str| format!("{fields}\tfile\0").into_bytes();
+    let another = "a record has another form";
+    let header = "which is not that blob's header and bytes";
+    let rows: [Answer<'_>; 12] = [
+        (
+            &["--staged"],
+            "ls-files",
+            record("100644 abc 0"),
+            0,
+            another,
+        ),
+        (
+            &["--staged"],
+            "ls-files",
+            record(&format!("040000 {id} 0")),
+            0,
+            another,
+        ),
+        (
+            &["--staged"],
+            "ls-files",
+            record(&format!("100644 {id} 4")),
+            0,
+            another,
+        ),
+        (
+            &["--staged"],
+            "ls-files",
+            record(&format!("100644 {id}")),
+            0,
+            another,
+        ),
+        (
+            &["--staged"],
+            "ls-files",
+            format!("100644 {id} 0\tfile").into_bytes(),
+            0,
+            another,
+        ),
+        (
+            &["--staged"],
+            "ls-files",
+            format!("100644 {id} 0\t\0").into_bytes(),
+            0,
+            another,
+        ),
+        (
+            &["--staged"],
+            "ls-files",
+            Vec::new(),
+            3,
+            "git ls-files --stage -z: exit status: 3",
+        ),
+        (
+            &["--commit", "HEAD"],
+            "ls-tree",
+            record(&format!("100644 commit {id}")),
+            0,
+            another,
+        ),
+        (
+            &["--commit", "HEAD"],
+            "ls-tree",
+            record(&format!("160000 blob {id}")),
+            0,
+            another,
+        ),
+        (
+            &["--staged"],
+            "cat-file",
+            format!("{id} missing\n").into_bytes(),
+            0,
+            header,
+        ),
+        (
+            &["--staged"],
+            "cat-file",
+            format!("{id} blob 5\nab").into_bytes(),
+            0,
+            header,
+        ),
+        (
+            &["--staged"],
+            "cat-file",
+            format!("{id} blob 99999999999999999999\n").into_bytes(),
+            0,
+            header,
+        ),
+    ];
+    for (args, word, reply, exit, sentence) in rows {
+        let run = answered(&repo, args, word, &reply, exit);
+        let shown = String::from_utf8_lossy(&reply);
+        assert_eq!(
+            (run.code, run.stdout.as_str()),
+            (Some(2), ""),
+            "{shown:?}: {}",
+            run.stderr
+        );
+        assert!(run.stderr.contains(sentence), "{shown:?}: {}", run.stderr);
+        assert_eq!(
+            run.stderr.matches('\n').count(),
+            1,
+            "{shown:?}: {}",
+            run.stderr
+        );
+    }
+    // The stand-in's answers are whole listings, so the empty one is a tree with no entry, which
+    // lacks every line of the list the tool was built with.
+    let run = answered(&repo, &["--staged"], "ls-files", b"", 0);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(run.stderr.lines().count(), LEFT.len(), "{}", run.stderr);
+}
