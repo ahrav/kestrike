@@ -1198,6 +1198,52 @@ fn a_state_directory_replaced_behind_its_open_receives_no_store_directory() {
     }
 }
 
+#[test]
+fn a_state_directory_replaced_between_its_open_and_its_check_is_judged_as_opened() {
+    for (case, opened, placed) in [("state-open", 0o750, 0o700), ("state-shut", 0o700, 0o750)] {
+        let state = state(case);
+        let lock = lock(&state);
+        let named = state.clone();
+        let replace = move || {
+            let aside = set_aside(&named, placed);
+            fs::set_permissions(&aside, fs::Permissions::from_mode(opened)).unwrap();
+        };
+        let judged = behind_step(Admission::Open, replace, || store_dir(&lock).map(drop));
+        let aside = aside(&state);
+        let modes = [&aside, &state].map(|dir| fs::metadata(dir).unwrap().mode() & 0o777);
+        assert_eq!(
+            modes,
+            [opened, placed],
+            "{case}: premise: the opened directory and the one at its path differ in mode"
+        );
+        let made = [&aside, &state].map(|dir| dir.join(STORE_DIR).exists());
+        match opened {
+            0o700 => assert_eq!(
+                (judged, made),
+                (Ok(()), [true, false]),
+                "{case}: the check reads the opened directory's mode"
+            ),
+            _ => {
+                let refused = judged.unwrap_err();
+                assert!(
+                    refused.ends_with("the opened directory differs"),
+                    "{case}: {refused}"
+                );
+                assert_eq!(
+                    made,
+                    [false, false],
+                    "{case}: no store directory is created"
+                );
+            }
+        }
+        fs::remove_dir(&state).unwrap();
+        fs::set_permissions(&aside, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::rename(&aside, &state).unwrap();
+        drop(lock);
+        remove(&state);
+    }
+}
+
 /// `store_dir` judges the store directory it opened and not the directory under its name. A store directory open
 /// to its group refuses though a private directory takes its name behind the open, and a private store directory
 /// is admitted though a directory open to its group takes its name behind the open.

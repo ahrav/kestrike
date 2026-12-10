@@ -304,6 +304,8 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     #[cfg(test)]
     behind(Admission::Rule);
     let state = HeldDir::open(lock.state_dir()).map_err(|error| format!("{rule}: {error}"))?;
+    #[cfg(test)]
+    behind(Admission::Open);
     let meta = state.0.metadata().map_err(failed)?;
     if meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
         return Err(format!("{rule}: the opened directory differs"));
@@ -345,6 +347,8 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Admission {
     Rule,
+    /// The state directory is open, and the check of its owner and mode comes next.
+    Open,
     State,
     Store,
 }
