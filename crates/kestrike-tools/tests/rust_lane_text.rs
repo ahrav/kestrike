@@ -1074,7 +1074,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         r"    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute\n",
         &recorded("build"), r"--message-format=json-render-diagnostics\n",
         r"  compiler_bound build-worker build-net build-failover build-library build\n",
-        r#"  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"#,
+        r#"  record=\$\(bash scripts/tool\.sh lane-read build-record "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"#,
         r"  LIST=\(deadline \d+m ",

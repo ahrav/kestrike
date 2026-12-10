@@ -1,0 +1,70 @@
+//! The words of `lane-read` and the read each one starts.
+
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+use super::NAME;
+use super::built::{library_record, target_executables, test_executable};
+use super::declared::{
+    INVENTORY, fuzz_seconds, isa, loom_crate, loom_modules, miri_controls, qualified,
+    quint_apalache, quint_archives, quint_prefix, tlc_digests, tlc_prefix, tlc_urls, verus,
+};
+use crate::text::Text;
+use crate::tools::json_field::document::{Stop, finish};
+
+pub const USAGE: &str = "\
+usage: lane-read loom-modules | miri-controls
+       lane-read qualified LANE HARNESS
+       lane-read isa LANE | loom-crate MODULE | fuzz-seconds LANE
+       lane-read verus FILE | tlc-urls FILE | tlc-digests FILE | tlc-prefix FILE
+       lane-read quint-archives FILE | quint-apalache FILE | quint-prefix FILE
+       lane-read build-record FILE | check-record FILE | test-executable FILE
+       lane-read worker-executables FILE";
+
+/// The standard output of `lane-read` for `args`, with `inventory` as the inventory's path.
+///
+/// # Errors
+///
+/// `answer` returns exit 2 with the usage for a word it does not serve or a word with another
+/// count of operands, and the read's own ending.
+pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
+    let words: Vec<&str> = args.iter().filter_map(|word| word.to_str()).collect();
+    let word = words.first().copied().unwrap_or_default();
+    match (word, &args[1.min(args.len())..]) {
+        ("loom-modules", []) => loom_modules(inventory),
+        ("miri-controls", []) => miri_controls(inventory),
+        ("qualified", [lane, harness]) => {
+            qualified(inventory, &Text::from_os(lane), &Text::from_os(harness))
+        }
+        ("isa", [lane]) => isa(inventory, &Text::from_os(lane)),
+        ("loom-crate", [module]) => loom_crate(inventory, &Text::from_os(module)),
+        ("fuzz-seconds", [lane]) => fuzz_seconds(inventory, &Text::from_os(lane)),
+        ("verus", [file]) => verus(file),
+        ("tlc-urls", [file]) => tlc_urls(file),
+        ("tlc-digests", [file]) => tlc_digests(file),
+        ("tlc-prefix", [file]) => tlc_prefix(file),
+        ("quint-archives", [file]) => quint_archives(file),
+        ("quint-apalache", [file]) => quint_apalache(file),
+        ("quint-prefix", [file]) => quint_prefix(file),
+        ("build-record", [file]) => match library_record(file, ".rlib")? {
+            Ok(record) => Ok(record),
+            Err(count) => Err(Stop::exit(1, "").after(format!(
+                "the build reported {count} kestrike library artifacts\n"
+            ))),
+        },
+        ("check-record", [file]) => library_record(file, ".rmeta")?.map_err(|count| {
+            Stop::exit(
+                1,
+                &format!("cargo check reported {count} kestrike library artifacts"),
+            )
+        }),
+        ("test-executable", [file]) => test_executable(file),
+        ("worker-executables", [file]) => target_executables(file, "sim_worker"),
+        _ => Err(Stop::exit(2, USAGE)),
+    }
+}
+
+/// `run` ends as [`finish`] ends [`answer`] on `args` and the inventory of the working directory.
+pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+    finish(NAME, || answer(args, OsStr::new(INVENTORY)))
+}

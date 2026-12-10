@@ -1,0 +1,81 @@
+use std::ffi::{OsStr, OsString};
+
+use super::{USAGE, answer};
+use crate::tools::json_field::document::Stop;
+use crate::tools::json_field::replay_support::replay;
+
+/// Each recorded row holds what an inline program of the lane script printed under Python
+/// 3.9.25 for an inventory, a registry or a build's messages, and the tool's word for the same
+/// read gives the same bytes and the same exit code.
+#[test]
+fn each_recorded_read_gives_the_program_s_output_and_exit_code() {
+    replay(include_str!("recorded.json"), |row| {
+        let inventory = row.dir.join("scripts/test-inventory.json");
+        answer(&row.words(), inventory.as_os_str())
+    });
+}
+
+/// The lane script starts the tool by seventeen lines, each `bash scripts/tool.sh lane-read`,
+/// a word and the word's operands. A word outside the tool's table, or a start with another
+/// count of operands, would end its lane line with the usage.
+#[test]
+fn each_word_the_lane_script_starts_is_one_the_tool_serves() {
+    let script = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/rust-lane.sh"),
+    )
+    .expect("the lane script reads");
+    let start =
+        regex::Regex::new(r"bash scripts/tool\.sh lane-read ([^|)\n\\]*)").expect("the pattern");
+    let mut words = Vec::new();
+    for found in start.captures_iter(&script) {
+        let operands: Vec<OsString> = found[1].split_whitespace().map(OsString::from).collect();
+        let ended = answer(&operands, OsStr::new("absent.json"));
+        assert_ne!(ended, Err(Stop::exit(2, USAGE)), "{:?}", &found[0]);
+        words.push(
+            found[1]
+                .split_whitespace()
+                .next()
+                .expect("a word")
+                .to_owned(),
+        );
+    }
+    words.sort();
+    let served = [
+        "build-record",
+        "check-record",
+        "fuzz-seconds",
+        "isa",
+        "loom-crate",
+        "loom-modules",
+        "miri-controls",
+        "qualified",
+        "quint-apalache",
+        "quint-archives",
+        "quint-prefix",
+        "test-executable",
+        "tlc-digests",
+        "tlc-prefix",
+        "tlc-urls",
+        "verus",
+        "worker-executables",
+    ];
+    assert_eq!(words, served);
+}
+
+#[test]
+fn a_word_the_tool_does_not_serve_or_one_with_other_operands_is_refused_with_the_usage() {
+    for words in [
+        &[][..],
+        &["loom"],
+        &["loom-modules", "sync"],
+        &["qualified", "isa-aarch64"],
+        &["isa"],
+        &["tlc-prefix"],
+        &["build-record", "a", "b"],
+        &["worker-executables"],
+    ] {
+        let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+        let refused = answer(&args, OsStr::new("absent.json"));
+        assert_eq!(refused, Err(Stop::exit(2, USAGE)), "{words:?}");
+    }
+}
