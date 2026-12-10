@@ -405,16 +405,17 @@ generations only rise across it.
   the record lacks a verified set for one of those digests, a family fails in either direction or that
   evidence cannot be shown, the host is not moved. Last of all, read again that the host still owns no
   shard, and hold that reading through the move as the deployment check is held: the controller's evidence
-  that the host gains no shard until the move has ended is the gate's record of the move, `Gate::host_moves`
-  ([RB-wave](RB-wave.md), What the code does). The controller sends `Command::HostMove` for the host ahead of
+  that the gate admits no transfer onto the host until the move has ended is the gate's record of the move,
+  `Gate::host_moves` ([RB-wave](RB-wave.md), What the code does), which also holds the gate's last whole
+  reading that the host owns no shard. That record is a reading and no fence: the evidence that no other writer of ownership, a standby's takeover or a replacement's flip, gives the host a shard between that reading and the end of its restart is `TBD - BLOCKS EXECUTION` (O-12). The controller sends `Command::HostMove` for the host ahead of
   the move, moves the host only on an `Accepted` decision and while `Gate::host_moves` lists the host with a
-  time no older than the gate's last tick, and sends `Command::HostMoved` once the move has ended. The
-  evidence holds where the list still names the host on the last tick ahead of that `HostMoved`. Where the
-  `HostMove` is refused or the host has left the list, the host is not moved. While the move stands the gate
+  time no older than the gate's last tick, and sends `Command::HostMoved` once the move has ended. Where the
+  `HostMove` is refused or the host has left the list, the host is not moved; where the host leaves the list
+  after its restart began, record the host and escalate to `{escalation_owner}`. While the move stands the gate
   counts its host in the flight, so the wave admits no restart that the move's host would join in the flight
   until the move has ended: a restart of an owner whose record names that host standby holds
-  `standby-in-flight`, and where the flight with that host holds `{wave_hosts}` hosts every other restart
-  waits `host-cap` ([RB-wave](RB-wave.md) step 4). A host that gained
+  `standby-in-flight`, and a restart that would add a host to a flight that already holds `{wave_hosts}`
+  hosts waits `host-cap` ([RB-wave](RB-wave.md) step 4). A host that gained
   a shard is not moved outside the gate: it stays in place and takes the gate's path, a restart that the wave
   admits.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.

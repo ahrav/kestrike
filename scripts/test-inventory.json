@@ -955,6 +955,7 @@
             "failover::rollout::tests::host_move::a_host_under_a_move_counts_in_the_flight_and_a_full_host_cap_refuses_a_move",
             "failover::rollout::tests::host_move::a_host_under_a_move_takes_a_place_under_the_host_cap_until_its_move_ends",
             "failover::rollout::tests::host_move::a_rebuild_ends_the_move_of_each_host_a_restored_row_holds_or_targets",
+            "failover::rollout::tests::host_move::a_rebuild_that_restores_a_row_its_released_retry_replaced_keeps_the_move_of_its_host",
             "failover::rollout::tests::host_move::a_repeated_host_move_and_every_host_moved_answer_accepted",
             "failover::rollout::tests::host_move::a_tick_beside_a_standing_move_reads_no_reason_of_the_move",
             "failover::rollout::tests::host_move::a_tick_stamps_a_standing_move_only_when_its_store_reads_are_whole",
