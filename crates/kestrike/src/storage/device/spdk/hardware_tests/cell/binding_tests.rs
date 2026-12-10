@@ -563,7 +563,7 @@ const SOAK_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal.
-const REPLACEMENTS: [(&str, &str, &str); 41] = [
+const REPLACEMENTS: [(&str, &str, &str); 42] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -822,6 +822,32 @@ const REPLACEMENTS: [(&str, &str, &str); 41] = [
             "            .as_deref()\n",
             "            .unwrap_or(\"\\n\");\n",
         ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "\n",
+            "    fn open_device(&self, node: &Path, claim: bool) -> io::Result<File> {\n",
+            "        self.kernel.open_device(node, claim)\n",
+            "    }\n",
+            "\n",
+            "    fn device_geometry(&self, device: &File) -> io::Result<(u32, u64)> {\n",
+            "        self.kernel.device_geometry(device)\n",
+            "    }\n",
+            "\n",
+            "    fn block_size(&self, device: &File) -> io::Result<u32> {\n",
+            "        self.kernel.block_size(device)\n",
+            "    }\n",
+            "\n",
+            "    fn set_block_size(&self, device: &File, size: u32) -> io::Result<()> {\n",
+            "        self.kernel.set_block_size(device, size)\n",
+            "    }\n",
+            "\n",
+            "    fn sync_device(&self, device: &File) -> io::Result<()> {\n",
+            "        self.kernel.sync_device(device)\n",
+            "    }\n",
+        ),
+        "",
     ),
     (
         ADAPTER,

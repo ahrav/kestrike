@@ -23,8 +23,7 @@ use super::{
 use crate::acceptance::{self, Digests, ExistingJudges, IMAGE, LANE_TIMEOUT, LaneAdapter, QUINT};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::environ::Environ;
-use crate::hardware_host::registry_rows;
-use crate::hardware_lane::profile_lane;
+use crate::hardware_lane::{profile_lane, registry_rows};
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, Refusal};
 use crate::hook::LAUNCHER;
 use crate::json::{self, Object, Value};
@@ -167,11 +166,11 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// and start the lister, the Python command and Git's listing of the tracked files there, each child
 /// under the limit of the `Sources`, counted on [`std::time::Instant`] from the spawn's return to the
 /// end of both streams and the exit; `pin` runs in the calling process alone. `judge` starts those
-/// children too, the registry's child of the Python command under the same limit, the tool
-/// `verify-receipts` of this process's image under [`LANE_TIMEOUT`], and Git's children of the
-/// checkout's commit and state and the
-/// rerun's child with no bound. Where `--output` names a path, `judge` writes its receipt there, and
-/// the caller trusts each directory on that path. The caller also trusts
+/// children too, the tool `verify-receipts` of this process's image under [`LANE_TIMEOUT`], and
+/// Git's children of the checkout's commit and state and the rerun's child with no bound; it checks
+/// the hardware manifest's registry rows in the calling process. Where `--output` names a path,
+/// `judge` writes its receipt there, and the caller trusts each directory on that path. The caller
+/// also trusts
 /// the record that `--record` names and each directory on the path it resolves to, and keeps every
 /// other writer off that record while `pin` runs, since `pin` reads the record and, where a pin
 /// changed, replaces it at that resolved path, and [`hit_gate::write_receipt`] resolves that path by
