@@ -39,6 +39,7 @@ use crate::tools::judge_kani::NAME;
 
 const COMMIT: &str = "db18ff4326c17afd40a04306a15c3aaf24d5a175";
 const SCRIPT: &str = "646590eec03f521ef7f496dc1bf937ece955fc7b";
+/// `KIT_HOME` supplies the value of the mark `{kit}`.
 const KIT_HOME: &str = "/home";
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -169,7 +170,7 @@ fn blob(name: &str) -> Checked<&'static Content> {
 }
 
 /// `Places` supplies the values of the marks `{base}`, `{top}` and `{revision}` in one case's
-/// scratch directory.
+/// scratch directory. [`KIT_HOME`] supplies the value of `{kit}`.
 struct Places {
     base: String,
     top: String,
@@ -1394,8 +1395,13 @@ replays! {
 #[test]
 fn the_document_names_its_recording_and_holds_the_listed_cases() {
     let recorded_text = include_str!("replay_recorded.json");
-    assert!(!recorded_text.contains("/home/") && !recorded_text.contains("/data/"));
-    assert!(!recorded_text.contains("amzn2023"));
+    for local in ["/home/", "/data/", "amzn2023"] {
+        assert_eq!(
+            recorded_text.find(local),
+            None,
+            "the byte offset of {local} in the recording"
+        );
+    }
     assert_eq!(text(member(head(), "commit").unwrap()), Ok(COMMIT));
     let scripts = object(member(head(), "scripts").unwrap()).unwrap();
     assert_eq!(

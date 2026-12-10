@@ -469,8 +469,13 @@ fn each_judge_row(root: &Path) {
 
 #[test]
 fn the_recorded_file_names_the_commit_and_the_blobs_of_its_recording() {
-    assert!(!RECORDED.contains("/home/") && !RECORDED.contains("/data/"));
-    assert!(!RECORDED.contains("amzn2023"));
+    for local in ["/home/", "/data/", "amzn2023"] {
+        assert_eq!(
+            RECORDED.find(local),
+            None,
+            "the byte offset of {local} in the recording"
+        );
+    }
     let read = [
         "scripts/test-inventory.json",
         "scripts/test-registry.json",

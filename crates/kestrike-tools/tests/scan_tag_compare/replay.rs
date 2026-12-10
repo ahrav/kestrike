@@ -663,8 +663,13 @@ fn replayed(root: &[(String, Vec<u8>)], case: &Object) -> Vec<String> {
 #[test]
 fn the_tool_replays_every_recorded_case_of_the_script() {
     let recorded_text = include_str!("replay_recorded.json");
-    assert!(!recorded_text.contains("/home/") && !recorded_text.contains("/data/"));
-    assert!(!recorded_text.contains("amzn2023"));
+    for local in ["/home/", "/data/", "amzn2023"] {
+        assert_eq!(
+            recorded_text.find(local),
+            None,
+            "the byte offset of {local} in the recording"
+        );
+    }
     let count = checked(&RECORDED).expect("the record holds a replay");
     let root = replay_root();
     let mut executed = 0;

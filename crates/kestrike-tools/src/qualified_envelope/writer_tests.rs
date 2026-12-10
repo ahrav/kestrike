@@ -1956,11 +1956,16 @@ fn each_accelerator_a_run_names_is_one_a_measurement_admits() {
 #[test]
 fn the_recorded_documents_first_member_names_its_recording() {
     let recorded_text = include_str!("envelope_recorded.json");
-    assert!(!recorded_text.contains("/home/") && !recorded_text.contains("/data/"));
-    assert!(!recorded_text.contains("amzn2023"));
+    for local in ["/home/", "/data/", "amzn2023"] {
+        assert_eq!(
+            recorded_text.find(local),
+            None,
+            "the byte offset of {local} in the recording"
+        );
+    }
     const COMMIT: &str = "at commit 1859e27627db57b342bc9350aa97f05c0f4ba745,";
     const INTERPRETER: &str = "under Python 3.9.25 (Unicode 13.0.0) started as python3 -I -B";
-    const RECORDER: &str = "49f36dfb489b7b0dd7b201288a51e23a2da1caf5d9cf20c0b380859c754aa732";
+    const RECORDER: &str = "7a683b500e19cd2f1ed66a76a34f35d4228395797ed228fd08b74c7ab951ad7f";
     let (key, value) = document()
         .iter()
         .next()

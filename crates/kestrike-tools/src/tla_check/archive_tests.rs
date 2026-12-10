@@ -88,8 +88,13 @@ fn rows_of(function: &str) -> Vec<&'static Row> {
 /// zlib's reason, and each other class of [`UNCAUGHT`] gives `Uncaught`.
 #[test]
 fn every_member_row_gives_its_recorded_bytes_or_class() {
-    assert!(!DOCUMENT.contains("/home/") && !DOCUMENT.contains("/data/"));
-    assert!(!DOCUMENT.contains("amzn2023"));
+    for local in ["/home/", "/data/", "amzn2023"] {
+        assert_eq!(
+            DOCUMENT.find(local),
+            None,
+            "the byte offset of {local} in the recording"
+        );
+    }
     let rows = rows_of("member");
     for row in &rows {
         let (label, bytes, name) = call(row);

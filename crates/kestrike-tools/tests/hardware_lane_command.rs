@@ -400,8 +400,13 @@ fn replay(top: &Path, inputs: &Object, row: &Value) {
 
 #[test]
 fn the_head_names_the_frozen_script_s_commit_and_each_loaded_file_s_blob() {
-    assert!(!RECORDED.contains("/home/") && !RECORDED.contains("/data/"));
-    assert!(!RECORDED.contains("amzn2023"));
+    for local in ["/home/", "/data/", "amzn2023"] {
+        assert_eq!(
+            RECORDED.find(local),
+            None,
+            "the byte offset of {local} in the recording"
+        );
+    }
     assert_eq!(head_holds(&document()), Ok(()));
     let altered = |edit: &dyn Fn(&mut Object)| {
         let Value::Object(mut document) = document() else {

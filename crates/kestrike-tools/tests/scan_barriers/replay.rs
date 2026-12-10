@@ -433,8 +433,13 @@ const DECLARATION_BLOB: &str = "46d4efd1279c4142d5dbb8fb621af3a5971c9df8";
 #[test]
 fn the_record_names_the_base_s_script_and_declaration_and_counts_its_cases() {
     let text = include_str!("replay_recorded.json");
-    assert!(!text.contains("/home/") && !text.contains("/data/"));
-    assert!(!text.contains("amzn2023"));
+    for local in ["/home/", "/data/", "amzn2023"] {
+        assert_eq!(
+            text.find(local),
+            None,
+            "the byte offset of {local} in the recording"
+        );
+    }
     let recorded = object(document().get("recorded"));
     assert_eq!(string(recorded.get("base")), BASE);
     assert_eq!(string(recorded.get("script")), SCRIPT_BLOB);

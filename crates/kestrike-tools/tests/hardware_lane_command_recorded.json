@@ -26,6 +26,7 @@
   },
   "normalized": {
    "{input}": "the input directory's absolute path, in each stream and each written file",
+   "the recording's kernel release": "written as <recorded-host-kernel-release-id> in the three inputs, for the release the recorder wrote there; the manifest's SHA-256 in the two paired inputs and in each written receipt is that of the input plain with the marker",
    "members": [
     "host",
     "monotonic_ns",
