@@ -679,8 +679,8 @@ fn checks_in(
         };
         let code = code.map_err(|unwaited| ended(program, unwaited))?;
         if let Some(file) = output {
-            let records = match comparison::records(*check, file, code) {
-                Ok(records) => records,
+            let report = match comparison::report(*check, file, code) {
+                Ok(report) => report,
                 Err(error) => {
                     failures.push(format!("{command}: tip {}: {error}", short(tip)));
                     continue;
@@ -707,7 +707,7 @@ fn checks_in(
                     tree,
                     base,
                     *check,
-                    &records,
+                    &report,
                     &label,
                 )?);
             }
@@ -752,7 +752,7 @@ fn base_results(
     tip_tree: &Path,
     base: &Text,
     check: Check,
-    tip: &std::collections::BTreeSet<comparison::Record>,
+    tip: &comparison::Report,
     label: &str,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
@@ -786,8 +786,8 @@ fn base_results(
         });
         let mut child = started.map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
         let code = cancel::comparison(&mut child).map_err(|why| ended(label, why))?;
-        let failures = match comparison::records(check, file, Some(code)) {
-            Ok(records) => {
+        let failures = match comparison::report(check, file, Some(code)) {
+            Ok(report) => {
                 let kind = if check == Check::Contract {
                     "findings"
                 } else {
@@ -795,12 +795,13 @@ fn base_results(
                 };
                 say(&format!(
                     "pre-push: {label}: {kind}: tip {}, base {}",
-                    tip.len(),
-                    records.len()
+                    tip.count(),
+                    report.count()
                 ))
                 .map_err(Ended::Stream)?;
-                tip.difference(&records)
-                    .map(|record| format!("{label}: new: {record}"))
+                tip.refusals(&report)
+                    .into_iter()
+                    .map(|reason| format!("{label}: {reason}"))
                     .collect()
             }
             Err(error) => vec![format!("{label}: {error}")],
