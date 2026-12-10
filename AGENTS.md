@@ -65,12 +65,12 @@ block device.
   [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
   not Linux the hook prints the row's line and runs no reconcile, so run the
   command on a Linux host before the push.
-- Before pushing a change under `chaos/`, under either validator library
-  (`crates/kestrike-tools/src/chaos_contract/` and `crates/kestrike-tools/src/chaos_judges/`),
-  or to the tool root `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`, run
+- Before pushing a change under `chaos/`, the validator or harness libraries
+  (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
+  `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness build digest, run
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
   A pass prints nothing and exits 0. At a tip with a contract, shared inputs are the
-  tools crate's sources and build inputs, including the launcher, manifests, lockfile,
+  tools crate's sources and build inputs and the files in the harness digest, including the launcher, manifests, lockfile,
   Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked
   claim `chaos/READINESS.md`, the receipts and their run evidence under `chaos/runs/`, and
   every path covered by `frozen_paths` in that tip's `chaos/project.yaml`. After a change to
@@ -85,8 +85,8 @@ block device.
   [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows: into a
   new file that `mktemp` makes in `chaos/`, which `chmod 644` and
   `mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
-  After a change under `chaos/harness/`, `chaos/judges/`, `chaos/tests/`,
-  `chaos/receipts/`, either validator library, or to the validator tool root, the ledger, `chaos/project.yaml`
+  After a change under `chaos/judges/`, `chaos/tests/`, `chaos/receipts/`, any of those three libraries,
+  or to the validator, scenario or probe tool root, the ledger, `chaos/project.yaml`
   or `chaos/approval-policy.md`, also run `python3 -I chaos/tests/test_judges.py`.
   Run it too after a change to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,

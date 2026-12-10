@@ -516,6 +516,12 @@ fn each_links_input_runs_its_checks() {
             true,
         ),
         ("crates/kestrike-tools/src/classes.rs", false, vec![], true),
+        (
+            "crates/kestrike-tools/src/acceptance/mod.rs",
+            false,
+            vec![],
+            true,
+        ),
         (LINKS_CASES, false, strings(&[LINKS_RUN]), false),
         (
             "crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs",

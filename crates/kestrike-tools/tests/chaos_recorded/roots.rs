@@ -233,7 +233,7 @@ fn each_root_ends_as_the_script_s_interpreter_under_a_codeset_it_has_no_codec_fo
     for locale in LOCALES {
         assert!(installed(locale), "the host installs no locale {locale}");
     }
-    assert_eq!(replay(), 3);
+    assert_eq!(replay(), 11);
 }
 
 #[test]

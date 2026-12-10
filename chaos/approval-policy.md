@@ -57,10 +57,13 @@ request's branch and a new archive built from it.
     "Ships without asking" lists. Set at: this contract's proposal, listed for the
     owner;
   - a new or changed `probe.identity` or `probe.command` of a fence row, and a new
-    or changed file under `chaos/harness/`, before `probe_fence.py` runs: the script
-    starts both strings as written, with the campaign's credentials, and they start
-    `chaos/harness/reach.py` from the working tree in python3's isolated mode, so
-    that file runs with those credentials as the working tree holds it. A new
+    or changed file that the probe's launcher builds or runs (`scripts/tool.sh`,
+    the workspace's `Cargo.toml`, `Cargo.lock` and `.cargo/`, `crates/kestrike-tools/`
+    and the workflow file that pins its toolchain), before `probe_fence.py` runs:
+    the script starts both strings as written, with the campaign's credentials, and
+    they start the tools `chaos-reach-probe` and `chaos-run-scenario`, which
+    `scripts/tool.sh` builds from the working tree, so those tools run with those
+    credentials as the working tree holds them. A new
     fence row, such as a later unit's harness fence, and a new or changed file
     there run once the reviewed pull request holds them, at the reviewed commit.
     Set at: this contract's proposal, listed for the owner.
