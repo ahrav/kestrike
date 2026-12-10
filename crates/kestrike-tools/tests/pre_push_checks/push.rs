@@ -79,7 +79,8 @@ pub const ADMIT: &str = "bash scripts/tool.sh verify-receipts admit";
 
 /// The contract check's script. A tip that holds it as [`STUB`] logs the check's line, and any change
 /// under `chaos/` selects the check.
-pub const VALIDATOR: &str = "chaos/tools/validate_contract.py";
+pub const VALIDATOR: &str = "chaos/tools/chaos-validate-contract";
+pub const LAUNCHER_STUB: &str = "name=$1\nshift\nexec python3 \"chaos/tools/$name\" \"$@\"\n";
 
 /// The changed files that start both stand-ins at a tip that holds [`VALIDATOR`] and [`JUDGES_TEST`]:
 /// the first selects the contract check and the second the judges' test.
@@ -121,6 +122,28 @@ pub const RUN_LIMIT: Duration = Duration::from_secs(120);
 
 #[cfg(target_os = "linux")]
 pub const ROW_LOCK: &str = "target/tools/pre-push.lock";
+
+/// After a locked row's announcement the tool prints a line holding `ABOVE` for each toolchain file in
+/// an ancestor directory of the row's worktree, and one holding `DIFFERS` for each toolchain file of the
+/// working copy that differs from the tip's.
+pub const ABOVE: &str =
+    "stands above the tip's worktree, where the row's Cargo and rustup look for configuration";
+pub const DIFFERS: &str = "differs from the tip's; the row's build reads the working copy's configuration beside the tip's";
+
+pub fn last_announced(stderr: &str, announced: &str) -> bool {
+    let mut kept = stderr;
+    while let Some(body) = kept.strip_suffix('\n') {
+        let start = body.rfind('\n').map_or(0, |at| at + 1);
+        if ![ABOVE, DIFFERS]
+            .iter()
+            .any(|words| body[start..].contains(words))
+        {
+            break;
+        }
+        kept = &kept[..start];
+    }
+    kept.ends_with(announced)
+}
 
 /// The stand-in creates `STUB_LOG.reached` to mark the point where the case can signal the tool, and
 /// polls for `STUB_LOG.signalled` with at most 3000 sleeps of 0.01 seconds each. If the final check
@@ -552,7 +575,14 @@ impl Fixture {
     /// holding [`STUB`]. At a tip above the base a change of `chaos/notes.md` starts the stand-in for
     /// the contract check, and a change of [`CONTROLS`] starts it for the judges' test.
     pub fn checking() -> Self {
-        Self::based(&[], &[(VALIDATOR, STUB), (JUDGES_TEST, STUB)])
+        Self::based(
+            &[],
+            &[
+                ("scripts/tool.sh", LAUNCHER_STUB),
+                (VALIDATOR, STUB),
+                (JUDGES_TEST, STUB),
+            ],
+        )
     }
 
     /// `with` is [`Fixture::new`] with `extra` added to the caller's environment before the fixture drops
@@ -701,6 +731,7 @@ impl Fixture {
     /// the contract check first.
     pub fn checks(&self, first: &str, second: &str) -> (String, String) {
         let held = self.commit(&[
+            ("scripts/tool.sh", LAUNCHER_STUB),
             (VALIDATOR, &format!("{first}\n{STUB}")),
             (JUDGES_TEST, &format!("{second}\n{STUB}")),
         ]);
