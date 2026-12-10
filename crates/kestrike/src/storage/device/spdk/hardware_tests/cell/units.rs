@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
 use super::exercise::{ending, entered, last_start, opening, ordinals, record_name, started};
-use super::inputs::Base;
+use super::inputs::{Base, Reader};
 use super::measure::{clock_us, inside};
 use super::owner::{FORM, Opened};
 use super::rules::Opening;
@@ -139,6 +139,11 @@ pub(crate) fn ready_digest(
 ) -> Result<Option<String>, String> {
     let read = ready_state(dir, ordinal, base)?;
     Ok(read.and_then(|(digest, confirmed)| confirmed.then_some(digest)))
+}
+
+pub(crate) fn loaded_another(ordinal: u64) -> String {
+    let name = Reader::name("WORKLOAD");
+    format!("{name}: the owner of start {ordinal} loaded another workload")
 }
 
 pub(crate) fn ready_state(
@@ -700,20 +705,25 @@ impl Units for Systemd {
 /// stand inside the limit" where a reading is at or past `limit_us` or the clock cannot be read.
 pub(crate) fn awaited(
     at: (&Path, &Base, u64),
+    workload_sha256: &str,
     units: &mut dyn Units,
     clock: Clock<'_>,
 ) -> Result<Option<(Opening, String)>, String> {
-    awaited_by(at, units, clock, &mut std::thread::sleep)
+    awaited_by(at, workload_sha256, units, clock, &mut std::thread::sleep)
 }
 
 pub(crate) fn awaited_by(
     (dir, base, ordinal): (&Path, &Base, u64),
+    workload_sha256: &str,
     units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
     pause: &mut dyn FnMut(Duration),
 ) -> Result<Option<(Opening, String)>, String> {
     let unit = unit_name(base, ordinal);
-    let ready = || ready_digest(dir, ordinal, base).map(|digest| digest.is_some());
+    let ready = || match ready_digest(dir, ordinal, base)? {
+        Some(loaded) if loaded != workload_sha256 => Err(loaded_another(ordinal)),
+        loaded => Ok(loaded.is_some()),
+    };
     let late = || "the open record did not stand inside the limit".to_owned();
     loop {
         let found = if ready()? {
@@ -722,9 +732,10 @@ pub(crate) fn awaited_by(
             None
         } else {
             let ended = opening(dir, ordinal, base)?;
+            let confirmed = ready()?;
             if let Some((open, _)) = &ended
                 && open.open != Opened::Refused
-                && !ready()?
+                && !confirmed
             {
                 return Err(format!(
                     "the owner of start {ordinal} ended and left no ready record behind its open"

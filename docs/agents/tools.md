@@ -15,13 +15,15 @@ bash scripts/tool.sh --fresh-build <directory> <tool> [argument ...]
 `<tool>` is the stem of the script the tool replaces. Where two ported scripts share a stem, the name is the
 script's directory, a hyphen and the stem. A tool that replaces no script, as `python-rise`, is named in
 the stems' form, lower-case words joined by hyphens, for what it judges.
-A trace writer that a family's module under `quint/` holds is named `<model>_fixtures`, after the model it runs. A caller that ran `python3 [-I] <path>/<stem>.py <arguments>`
+A Quint trace writer is named `<model>_fixtures`, after the model it runs. A caller that ran
+`python3 [-I] <path>/<stem>.py <arguments>`
 runs `bash scripts/tool.sh <tool> <arguments>` and changes nothing else. The second form builds the binary
 for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 Two callers start the binary by its path in place of the launcher: the `workspace` lane names
 `target/tools/<host>/debug/kestrike-tools . peak-rss run` as Cargo's runner, as
-[The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests of the binder, detect, route
-and detect-witness replays start the binary that `KESTRIKE_REPLAY_TOOLS` names, as
+[The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests for binder, creation,
+detect, detect-witness, keyops, loss, route, standbys and tenure start the binary that
+`KESTRIKE_REPLAY_TOOLS` names as
 `<binary> <top> <tool> <arguments>`, which in the `quint` lane is the lane's own
 [fresh build](#a-fresh-build).
 
@@ -383,7 +385,7 @@ build directory reruns it at the next build, and each generated list asserts at 
 build with `the package moved after its build script ran; remove the build directory`.
 
 The change that makes a tool startable deletes its script and the script's self-test with `git rm`, and
-edits each caller's command text; for a script switched one starter at a time, that change is the one that switches its last starter, as the entry of 2026-12-07 on Python self-test cases in `docs/DECISIONS.md` states. Where other scripts load the script, that change lands in one merge with the removal or the switch of each loader. A change that lands Rust cases for rules of a script ahead of that change deletes each Python self-test case whose last asserted rule it lands, with the support lines that lose their last user, names each deleted case beside its Rust case in the pull request's rule map with a planted defect that fails the Rust case, adds no Python line and changes no line of the script; which cases stay, and what a Rust case holds of the script while it stands, is in the entry of 2026-12-07 on self-test cases in `docs/DECISIONS.md`. Each change that turns a caller's command text from a script to its
+edits each caller's command text; for a script switched one starter at a time, that change is the one that switches its last starter, as the entry of 2026-12-07 on Python self-test cases in `docs/DECISIONS.md` states. Where other scripts load the script, that change lands in one merge with the removal or the switch of each loader. A caller that is a `.py` file changes only where the base's exceptions file names it ([the Python rise check](#the-python-rise-check)); where it does not, the caller's own port deletes it first, or its entry lands on `main` ahead of the switch. Where the base's exceptions file names a self-test's file, a change that lands Rust cases for rules of a script ahead of that change deletes each Python self-test case whose last asserted rule it lands, with the support lines that lose their last user, names each deleted case beside its Rust case in the pull request's rule map with a planted defect that fails the Rust case, adds no Python line and changes no line of the script; which cases stay, and what a Rust case holds of the script while it stands, is in the entry of 2026-12-07 on self-test cases in `docs/DECISIONS.md`. The cases of a self-test that the base's exceptions file does not name stay until the change that deletes the file whole, by the entry of 2026-12-08 on the exceptions file; an entry that the same change adds covers no cut in it. Each change that turns a caller's command text from a script to its
 tool is a switch, in the words of the entry of 2026-12-07 on the row files in `docs/DECISIONS.md`. The
 same change removes each row of
 [Rules held twice](#rules-held-twice) that names a file it deletes. A change that deletes a Python file
@@ -392,16 +394,17 @@ the Python file at `<path>`, and touches no other row file. By the row files the
 `python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` holds each
 tracked Python file to a count of lines. A change that removes lines of a Python file that stays leaves
 the file's row file as it is; the row files are lowered to the tip's counts by a change of their own.
-Beside the case, the tool `python-rise` fails a range of commits in which a commit adds a Python file,
-adds more lines to one than it removes, adds a row file or raises a row file's count, unless
-`verification/python-exceptions.json` names the Python file in the tree of the range's base and, for the
-Python file's rise, the commit sets the row file to the file's count.
+Beside the case, the tool `python-rise` gives a fault to each `.py` path that a commit adds or changes,
+a line added, removed or changed and a new mode included, and to each row file that a commit adds or
+raises, unless `verification/python-exceptions.json` names the Python file in the tree of the range's
+base. The deletion of a `.py` path gets no fault, so a change that removes lines of a Python file that
+stays, the cut of a self-test's cases included, passes only for a file that the exceptions file names
+at the base. For a file it names, a commit that adds the file or adds more lines to it than it removes
+also adds the file's row file or raises its count, to the file's count, as
+[Python files and their row files](#python-files-and-their-row-files) states in full.
 The hosted job `comment-policy` of `.github/workflows/agent-checks.yml` runs it on a pull request of this
 repository and on a push to `main`. [The Python rise check](#the-python-rise-check)
 states its rule and the two kinds of change that get no run.
-`scripts/hit-gate.py` and its
-self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
-of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
 `judge-tlc` and `tla-check` are the TLC judge and runner.
 
 The selector's script and its self-test left the tree: the tool `select-tests` serves every command a
@@ -420,13 +423,25 @@ null `module`, and `cases --case NAME`, with one pair for each case, prints the 
 their input texts and modules. A case whose family is outside the run table makes each form refuse
 with exit 2, as do operands of another form, a name given twice and a name that no case holds.
 
-The Rust library and family CLI tests compare the declarations, outputs and refusals with
-recorded runs.
+The listing test in `crates/kestrike-tools/tests/quint_cases.rs` compares each case in order with
+the frozen name and SHA-256 of its JSON. The family CLI tests replay recorded outputs and
+refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
+checks the frozen writer blob ID and the row counts.
+
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
 and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that
 list. For a Quint model pointer whose family lists a passing case it starts `quint-check cases` once more under the
 same bounds, with one `--case` pair for each passing case of that family, and reads the model's properties from those
 cases' texts (`Runner` of `crates/kestrike-tools/src/verify_receipts/quint_cases.rs`).
+
+Standbys and tenure share a pruner that refuses a second module-level declaration on an item's
+line. Local bindings stay in their enclosing declaration. The frozen standbys case records the
+reference result that dropped both declarations; the Rust case checks the refusal.
+
+Pooled fixture writers stop claiming traces when a worker reports a failure. They start
+publication after all traces pass and their state sequences are distinct. In existing-output mode
+publication replaces files by rename. In empty-output modes it uses a hard link, which refuses a
+name created during generation and preserves the file already at that name.
 
 The tool `judge-quint` is the Quint judge's one implementation: the Python judge left with the
 change that turned the workflow's join, the `quint` lane's five starts and the receipt verifier's five uses
@@ -471,7 +486,9 @@ launcher or a Rust module of another crate. The two hold the same rules. Some ro
 holds the pair or a part of it. For every rule a row lists that no test named in its row holds, an
 editor of one file reads the other.
 Where an edit changes a rule a row lists, change both files in one pull request and show that they agree
-on recorded inputs, or port the second file and remove its rows. A second file stays while it stands in
+on recorded inputs, or port the second file and remove its rows. A second file that is a `.py` file
+outside the exceptions changes in no pull request ([the Python rise check](#the-python-rise-check)), so
+an edit of a rule it holds waits for the port that deletes it. A second file stays while it stands in
 the tree, and a port's own script is listed until the change that deletes it.
 
 | Rust module | File that stays: Python, lane script, launcher or a Rust module of another crate | Rules held in both |
@@ -479,9 +496,6 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/chaos_replay/` | `chaos/harness/run_scenario.py` | The judge's wait and argument vector and what its exit and receipt mean: `JUDGE_WAIT` in the Rust module and `JUDGE_WAIT_S` in the Python file, 600 seconds; the outcome of each exit, `expected` in the Rust module and `OUTCOMES` in the Python file (0 `held`, 1 `broken`, 2 `invalid`, 3 `incomplete`); a judge's argument vector, `python3 -I -B <judge file> <row> --evidence <evidence> --receipt <receipt>`, which the Python file starts with its own interpreter; and the rule text a broken receipt's detail holds, the row's `control.expect` as a substring of `key.detail` where that detail is a string; the Python file refuses a detail of another kind, and the Rust module also finds the rule as an exact member of a list detail or a key of an object detail. |
 | `crates/kestrike-tools/src/fis_controller/mappings.rs` | `crates/kestrike/src/bind/mappings.rs` | The byte bound on a mappings file, `MAPPINGS_BYTES` in both: the next hops of `MAX_PEERS` peers at `NEXT_HOP_BYTES`, 34 bytes each, plus 1 MiB, 3,276,766 bytes. The binder's constant is `pub(crate)` in a private module and is built from its own `NEXT_HOP_BYTES` and from `MAX_PEERS` of `crates/kestrike/src/net/datagram.rs`; the reader's is the number `65535 * 34 + (1 << 20)`. `the_reader_s_byte_bound_is_the_binder_s_declared_bound` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` reads the binder's declarations of `NEXT_HOP_BYTES` and `MAPPINGS_BYTES`, its `use` of `MAX_PEERS` and the declaration of `MAX_PEERS` as source text, each as a whole line that stands once outside comments and literals, requires the `pub use datagram::{...}` group of `crates/kestrike/src/net/mod.rs` to list `MAX_PEERS` under its own name, and compares the reader's constant with `usize::from(u16::MAX) * 34 + (1 << 20)`. |
 | `crates/kestrike-tools/src/genmc/identity.rs` | `verification/genmc/provision.sh` | The toolchain record that the recipe's inline program writes and the Rust module checks: the digest of the `genmc-std` tree, `tree` in both; the libLLVM that `ldd` reports for the `genmc` binary, `loaded_llvm` in both, the first line whose name starts with `libLLVM`, resolved, where the Rust module passes over such a line with no target and the recipe takes it; and the fields `release`, `commit-hash` and `LLVM version` of `rustc -vV`, which the recipe records and `rustc_identity` reads. |
-| `crates/kestrike-tools/src/hit_gate/constants.rs`, `crates/kestrike-tools/src/hit_gate/read.rs` and `crates/kestrike-tools/src/hit_gate/refusal.rs` | `scripts/hit-gate.py` | What the scripts that load the Python file read first, under the same names in both: `read_file` and `read_open`, and the constant `READ_LIMIT`. Under other names: the exception `Refusal` is `Refusal` with its kind `Kind::Refused`; the path written as `{path!r}` in `read_file`'s refusals is the `Form` its caller passes, `Form::Text` for a string and `Form::Path` for a path object. The Python file's `read_open` ignores a failed close of the descriptor, where the Rust module returns a fault. The Rust module's `read_file` passes `O_NOCTTY` to its open beside `O_NONBLOCK`, where the Python file's passes `O_NONBLOCK` without it (line 23), so the Rust module's open of a terminal device leaves the process's controlling terminal as it was. A refusal of `read_file` for a failed open ends in the system's text alone, where the Python file writes the whole `OSError`, `[Errno N] <text>: '<path>'` (line 25), and for a path that holds a NUL byte in the standard library's text, where the Python file writes the `ValueError`'s; a path that holds a code point Unicode 13.0 leaves unassigned is written as it is in a refusal, where the Python file under Python 3.9.25 writes its escape. |
-| `crates/kestrike-tools/src/hit_gate/tree.rs` | `scripts/hit-gate.py` | The walk of an evidence tree, under the same names in both: `plain_tree` with `TREE_ENTRIES` and `TREE_DEPTH`, with its eight sentences and the order in which it gives them: the root's status read without following a link, a stack of directories whose last is listed first, a listing that takes at most one entry past the budget left and ends before an entry is examined, the count ahead of the entry's status, each status read by path without following a link, the depth before a directory is pushed, then the kind and the size against `READ_LIMIT`. An entry is named by its path below the root, joined by `/` and written by `repr`. Under other names: the Rust module's private `walk` takes the two bounds and the listing that `plain_tree` passes. The Rust module writes the system's text of the error behind the colon of the three sentences that end in one, where the Python file writes the whole `OSError`, `[Errno N] <text>: '<path>'` (lines 77, 85 and 94 of the Python file); it returns a fault of its own sentence, `<what> names a path that holds a NUL byte`, for a root that holds a NUL byte, where the Python file raises `ValueError` (line 74); and it writes a code point that Unicode 13.0 leaves unassigned as it is in an entry's name, where the Python file under Python 3.9.25, whose tables are of Unicode 13.0, writes its escape (lines 94, 97, 100 and 102). Entry names decode alike where the Python file's file system encoding is UTF-8 with `surrogateescape`; the code point difference above applies after decoding. |
-| `crates/kestrike-tools/src/hit_gate/write.rs` | `scripts/hit-gate.py` | The write of a receipt behind `--output`: `write_receipt` in both, for a path given as a text, which is the one form held; each sentence opens with `--output` and the path's `repr`, and the argument and the folded parent that the second refusal prints decode alike in both where the Python file's file system encoding is UTF-8 with `surrogateescape`, the difference of unassigned code points below applying after the decoding. In the Python file's order: the refusal of a path with a `..` component, ahead of every read and create (line 114); the refusal of a parent that is a symbolic link, a dangling one included, by `lstat` of the folded parent, where an absent parent, a parent below a file, a loop and a NUL byte are no link (line 116); the refusal of an entry at the folded path that `lstat` finds and that is no regular file, where an absent entry passes (lines 117 to 121); then a sibling in the folded parent named `.`, the last component, `.` and eight letters of `a` to `z`, `0` to `9` and `_`, created exclusively at mode 0600 for reading and writing without following a link and drawn again while the name is taken (line 122); mode 0666 less the umask on the open sibling (lines 124 to 126); the text written, synced and closed ahead of the rename over the folded path (lines 127 to 131); and the sibling's removal attempted on any failure after its create (lines 132 to 134). Each step of both acts on the path by name, and the Rust module's caller trusts the path's directory, each directory above it and, for a relative path, the working directory. The Rust module's private `staged` holds the steps from the sibling's create on and takes the check of the soft file size limit, the sync and the rename as parameters; a text over that limit fails the write before its first byte with `EFBIG` and the sibling removed, the Python file's own outcome (its write fails with `File too large`). Stated differences: the umask is read from `/proc/thread-self/status` and left as it is, where the Python file sets it to 0 and back, and a failed read is a fault (lines 124 and 125); a failed query of the soft file size limit is a fault of the write, a query the Python file does not make (line 127); the letters come from the kernel's random bytes, and a failed read of those bytes is a fault of the sibling's create, at most 10,000 names are drawn where Python 3.9.25 draws up to `tempfile.TMP_MAX`, and the sibling's path is not made absolute (line 122); at an interrupt the Python file removes the sibling and the Rust module leaves it (line 132); a failed removal joins the sentence, where the Python file raises the removal's error in place of the first (line 133); each failure that is no refusal is a `Refusal` of kind `Kind::Fault` with the Rust module's sentence `--output <repr> is not written: <step>: <error text>`, the system's text where the failed call returns an error code and the error's own text otherwise (the standard library's for a NUL byte, `it names no umask` for a thread status with no readable `Umask:` line, `no free name was found` for no free sibling name), where the Python file raises the interpreter's exception with `[Errno N]` and the sibling's drawn name, or `ValueError` for a NUL byte at line 118; after a failed write, the Python file's close of its stream writes the pending bytes again and can raise that later error in place of the first, where the Rust module writes once and reports the first write error when the close succeeds (lines 127 to 130); the text is written as its UTF-8 bytes, where the Python file encodes it in the locale's encoding (line 127); a failed mask read or mode closes the sibling's descriptor, which the Python file leaves open (lines 124 to 126); and a path that holds a code point Unicode 13.0 leaves unassigned writes it as it is in a sentence, where the Python file under Python 3.9.25 writes its escape. |
 | `crates/kestrike-tools/src/hook/guard.rs` | `chaos/tests/test_ordering.py` | The rule of a possible AWS account number, twelve ASCII digits with no ASCII letter or digit beside them, or three groups of four joined by `-` with no ASCII letter, digit or `-` beside them: the byte tests of `account_number` in the Rust module and the regular expression of the local `account_number` of the case `test_no_string_of_a_receipt_holds_what_the_hook_reads_as_an_account_number` in the Python file; and the walk over each key, string and integer a record decodes to, with a Boolean, a float and null skipped: `record_values` in the Rust module and `decoded_values` in the Python file. |
 | `crates/kestrike-tools/src/hook/table.rs` | `crates/kestrike-tools/src/verify_receipts/admit.rs` | The inputs of the receipt admission, a change to which selects the hook's rows `select-tests check` and `verify-receipts admit`: `selection_input` of the hook's module, and what `admit` of the verifier reads from the tree and takes from its own image. The hook's list is the seven paths of `SELECTION_INPUTS` (`scripts/test-inventory.json`, `scripts/test-registry.json`, `verification/obligations.json`, `verification/control-less.json`, `.github/workflows/agent-checks.yml`, `verification/atomics/census.json` and `verification/verus/inventory.json`); a judge script `scripts/judge-<name>.py` and a checker's `verification/<name>/expected.json` (`SELECTION_PATTERN`); each path under `verification/intake/` (`INTAKE_PREFIX`); the verifier's sources under `crates/kestrike-tools/src/verify_receipts/` and `crates/kestrike-tools/src/control_text/` and its two tool roots, `crates/kestrike-tools/src/tools/verify_receipts.rs` and `crates/kestrike-tools/src/tools/verify_receipts_child.rs` (`VERIFIER_PREFIXES`, whose third prefix matches both roots); each path at or under the three directories of `ADMISSION_MODULES`, which are `crates/kestrike-tools/src/kani/` (the library of the tool `judge-kani`, whose word `profiles` `kani_declaration` of `crates/kestrike-tools/src/verify_receipts/checker.rs` starts), `crates/kestrike-tools/src/tla_check/` (`tla_check::cases` in `runner_cases` of `crates/kestrike-tools/src/verify_receipts/catalog.rs`, and `definitions`, `cases`, `completes`, `configuration`, `checked`, `statements` and `safety` in `tla_properties` of `crates/kestrike-tools/src/verify_receipts/models.rs`) and `crates/kestrike-tools/src/judge_quint/` (`blocked_cases` in `quint_blocks` of the verifier's module); each path under the selector library `crates/kestrike-tools/src/selector/` (`SELECTOR_PREFIX`); each path at or under the Quint runner's library `crates/kestrike-tools/src/quint_check/` (`QUINT_CHECK_PREFIX`); each model file `quint/<name>.qnt` directly under `quint/`; and the census tool, which the admission starts through `bounded-start`, at or under `crates/kestrike-tools/src/classify_atomics/` and `crates/kestrike-tools/src/control_text/` (`CENSUS_DIRS`) and in the five files of `CENSUS_READS`: `crates/kestrike-tools/src/tools/classify_atomics.rs`, `crates/kestrike-tools/src/production_text.rs`, `crates/kestrike-tools/src/rust_text.rs`, `crates/kestrike-tools/src/bounded_start.rs` and `crates/kestrike-tools/src/tools/bounded_start.rs`. The cases `a_judge_script_change_runs_selection_checks`, `each_admission_input_runs_its_checks`, `each_module_the_admission_reads_in_its_own_process_runs_the_admission` and `a_path_beside_a_module_the_admission_reads_selects_the_links_check_alone` of `crates/kestrike-tools/src/hook_tests.rs` hold the hook's list to these paths. No case compares the list with the verifier's reads: an editor who gives the admission a read of a further file of the tree or of a further module of the crate adds its path to the hook's list, to those cases and to this row. |
 | `crates/kestrike-tools/src/judge_quint/command.rs` | `crates/kestrike-tools/src/verify_receipts/checker.rs` | The two words of the tool `judge-quint` the receipt verifier starts for the job `quint`, each from its own image through `bounded-start` under the limit its caller holds, crediting exit 0 with an empty standard error alone: `derive --evidence=<directory>`, with `--revision=<revision>` for a given revision, in `derive_checker_receipt`, whose one line is a JSON object with the members `report` and `receipt`, the join's run handed to the tool as `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` with `QUINT_HOST_RUN` removed; and `model-files` in `checker_inputs`, one repository path a line, each line ended by a line feed, which `model_files` of the tool's module writes and `repository_paths` of the verifier's module reads. The verifier refuses, with `judge-quint model-files printed <text>, which is no list of repository paths`, an output with no final line feed, a line that stands twice, and a line that is blank, absolute or holds an empty, `.` or `..` component, and joins each path to the checkout's top. `the_quint_lane_binds_each_path_the_built_judge_lists` of `crates/kestrike-tools/tests/verify_receipts_starts.rs` holds the pair for `model-files` on the built binary. Every other end of a start is the verifier's `Crash`. |
@@ -1191,9 +1205,12 @@ parent, and the head is the merge, made as a trial merge where the branch has no
 commit's difference from the target's tip holds the branch's net change. A pull request is judged as
 its merge, in the hosted step and at its landing alike: its inner commits are judged as one, by the
 merge's difference from its first parent. A range along a branch's own
-first-parent line judges each merge of the target into the branch by everything the target changed
-since the branch last met it: such a merge fails for a Python file that the target raised with its row
-file and then shortened, though no commit of the branch changed the file.
+first-parent line judges each merge of the target into the branch by that merge's difference from its
+first parent, the branch's tip ahead of the merge, under the exceptions of the range's base. Such a
+merge fails for each Python file outside those exceptions that the difference adds or changes, and for
+a named one that the difference leaves with more lines added than removed under a row file of another
+count, as where the target raised the file with its row file and then shortened it to a count above the
+branch's, though no commit of the branch changed the file.
 
 ### The exceptions file
 
@@ -1201,7 +1218,9 @@ file and then shortened, though no commit of the branch changed the file.
 each a text that holds more than white space: `path`, the path of one tracked file from the top of the
 tree; `reason`, one sentence that says why the work cannot be Rust now; `decision`, the heading of the
 entry of `docs/DECISIONS.md` that rules it; `issue`, the issue that tracks the file's deletion; and
-`leaves`, the date by which the file leaves, as `YYYY-MM-DD`. The tool reads the file from the tree of
+`leaves`, the date by which the file leaves, as `YYYY-MM-DD`. A fix of a gate that fails on `main` and
+has to change a `.py` file is recorded as such an entry, whose `reason` names the gate beside why the
+fix cannot be Rust now. The tool reads the file from the tree of
 `BASE` and from no other commit, so a change of the file inside the range grants nothing in that range:
 an entry lands on `main` in an earlier pull request than the change that uses it. A base whose tree
 holds no entry at that path names no path. An entry there that is no regular file, as a link or a
@@ -1220,10 +1239,21 @@ passes the tool, and [the review policy](../../REVIEW.md#tests-and-evidence) has
 
 ### Python files and their row files
 
-In a commit, a path whose name ends in `.py` fails in three cases:
+In a commit, a path whose name ends in `.py` and that the base's exceptions file does not name gets a
+fault wherever the commit adds it or changes it: only its deletion gets none. A line added, removed or
+changed, a file left with no line, a change Git counts no lines for and a change of the file's mode
+alone each get the fault, whatever the commit does to a row file. The fault's line says that the commit
+adds the file, for an added path and for a change of the type of its entry, and for every other change
+that the commit changes the file and only its deletion passes. The difference is read with renames
+turned off, so a renamed file is a deleted path and an added one, each read under its own name: the old
+path gets no fault, and the new path gets the fault of an added file where its name ends in `.py` and
+the exceptions file does not name it. The tool reads a path by its name, so a commit that moves a `.py`
+file to a name without `.py` deletes the one Python path and adds a file that the tool reads under
+[the next heading](#shell-files-and-lines-that-start-python) alone; such a move stays the reviewer's.
 
-- The commit adds the path. The difference is read with renames turned off, so a renamed file is a
-  deleted path and an added one. A commit that changes the type of the path's entry, as where a link
+A path whose name ends in `.py` and that the base's exceptions file names fails in three cases:
+
+- The commit adds the path. A commit that changes the type of the path's entry, as where a link
   becomes a regular file or a regular file a link, is judged as one that adds the path, whatever lines
   Git counts for it.
 - The commit adds more lines to the path than it removes, by the counts of
@@ -1231,9 +1261,9 @@ In a commit, a path whose name ends in `.py` fails in three cases:
 - Git counts no lines for the path, as for a file it reads as binary. No count then shows that the
   commit adds no more lines than it removes.
 
-A commit that deletes a Python file or removes at least as many lines as it adds passes. A path that
-the base's exceptions file does not name fails in each of the three cases whatever the commit does to
-a row file. For a path that the base's exceptions file names, a commit passes for the Python file at `<path>` where it also
+Such a path gets no fault in every other case: where the commit deletes it, and where the commit
+neither adds it nor changes the type of its entry and Git counts no more lines added than removed. In
+each of the three cases a commit passes for the Python file at `<path>` where it also
 adds that file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/`, or
 raises its count above the count that the row file holds as a regular file at the first parent, where
 the row file and the Python file are regular files at the commit, and where the
@@ -1532,13 +1562,16 @@ the measurement frame's deleted script, scripts/measurement-frame.py, and stays 
 `evidence` text of the hardware packages' source in `verification/measurement/acceptance.json` also names
 the recovery packages' deleted script, and it stays under the same pin. Line 111 of
 `verification/measurement/acceptance.json`, the `evidence` text of its `comparisons` source that
-names the measurement frame's script, names `scripts/hit-gate.py` as H's
-judge; that file stays, cut, and the text stays under the same pin.
+names the measurement frame's script, names the deleted Python hit gate, scripts/hit-gate.py, as H's
+judge, and the text stays under the same pin.
 
 The last line of the `requalification` list of `verification/measurement/frame.json` names the census
 self-test that the change making `classify-atomics` startable deleted; the frame's pins hold that text, so it
 stays. Its checks are `bash scripts/tool.sh classify-atomics check` over the committed census and
 `cargo test -p kestrike-tools --lib -- classify_atomics::`, whose cases plant defects in the checkout's sources.
+The member `hit_gate.judge` of the same frame names the deleted scripts/hit-gate.py, and `JUDGE` of
+`crates/kestrike-tools/src/measurement_frame/frame.rs` requires that text in the frame's check; both stay
+under the frame's pins until a frame revision changes them together. The judge is the tool `hit-gate`.
 
 ## The tool peak-rss
 
