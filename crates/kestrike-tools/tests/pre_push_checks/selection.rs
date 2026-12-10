@@ -185,13 +185,13 @@ fn each_links_input_runs_its_checks() {
             (&lines[4], &check),
             (&lines[5], &[Check::Links, Check::LinksSelfTest]),
             (&lines[6], &[Check::LinksSelfTest]),
-            (&lines[7], &check),
+            (&lines[7], &[Check::Links, Check::Contract]),
         ],
     );
 }
 
-/// Removing the registry selects `Links`. Removing it with the links module selects `Links` and
-/// `LinksSelfTest`. Moving the registry unchanged selects `Links`, because the planner reads the source
+/// Removing the registry selects `Links`. Removing it with the links module also selects
+/// `LinksSelfTest` and `Contract`, since the harness digest includes that module. Moving the registry unchanged selects `Links`, because the planner reads the source
 /// and the destination as separate changed paths.
 #[test]
 fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_keeps_it() {
@@ -224,7 +224,10 @@ fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_kee
         &[(&kept, &base), (&gone, &base), (&renamed, &base)],
         &[
             (&kept, &[Check::Links]),
-            (&gone, &[Check::Links, Check::LinksSelfTest]),
+            (
+                &gone,
+                &[Check::Links, Check::LinksSelfTest, Check::Contract],
+            ),
             (&renamed, &[Check::Links]),
         ],
     );
