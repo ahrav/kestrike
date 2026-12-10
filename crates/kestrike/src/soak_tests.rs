@@ -270,6 +270,7 @@ fn a_no_fault_soak_reads_exact_bytes_across_many_bounded_windows_and_drains() {
     );
     let line = lifecycle(&ended);
     assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
+    assert!(!line.contains("\"paused_turns\""), "{line}");
     assert!(
         line.contains(&format!(
             "\"session\": {SESSION}, \"tenure_session\": {SESSION},"
@@ -1085,12 +1086,13 @@ fn an_exhausted_invalidation_budget_takes_no_feed_position() {
 
 #[test]
 fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
+    use crate::failover::records::Reach;
     use crate::storage::MetadataOutcome;
     let mismatch = SoakFailure::Metadata {
         outcome: MetadataOutcome::FormatMismatch,
     };
     let remedy = mismatch
-        .remedy()
+        .remedy(Reach::Instance)
         .expect("a format mismatch names its remedy");
     assert!(remedy.contains("root slots"), "{remedy}");
     let root_area = crate::failover::records::ROOT_UNITS * crate::storage::IO_UNIT as u64;
@@ -1105,12 +1107,24 @@ fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
     let stale = SoakFailure::Metadata {
         outcome: MetadataOutcome::StaleSession,
     }
-    .remedy()
+    .remedy(Reach::Instance)
     .expect("a stale session names its remedy");
     assert!(stale.contains("soak-store"), "{stale}");
     assert!(stale.contains("restore the store"), "{stale}");
     assert!(stale.contains("is replaced"), "{stale}");
     assert!(stale.contains("new state directory"), "{stale}");
+    assert!(remedy.contains("BlankDevice"), "{remedy}");
+    let blank = SoakFailure::Metadata {
+        outcome: MetadataOutcome::BlankDevice,
+    }
+    .remedy(Reach::Instance)
+    .expect("a blank device under a committed label names its remedy");
+    assert!(blank.contains("committed label"), "{blank}");
+    assert!(blank.contains("new state directory"), "{blank}");
+    assert!(
+        blank.contains("sessions a new store would issue again"),
+        "{blank}"
+    );
     for failure in [
         SoakFailure::Metadata {
             outcome: MetadataOutcome::MetadataFailed,
@@ -1118,6 +1132,55 @@ fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
         SoakFailure::Untracked,
         SoakFailure::Receipt,
     ] {
-        assert_eq!(failure.remedy(), None, "{failure:?}");
+        assert_eq!(failure.remedy(Reach::Instance), None, "{failure:?}");
+    }
+}
+
+#[test]
+fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_adds_its_own() {
+    use crate::failover::records::Reach;
+    use crate::storage::{MetadataOutcome, Slot};
+    const FORMAT_MISMATCH: &str = "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory";
+    const STALE_SESSION: &str = "a valid root slot holds a session at or above the one this run took from the soak store in the state directory's soak-store directory. That store must stay with the volume for the volume's whole life: restore the store that last attached this volume. A volume whose roots a binary wrote with medium-derived generations, or whose store is lost, is replaced, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
+    let shared = |failure: SoakFailure| failure.remedy(Reach::Shared);
+    let outcomes = [
+        (MetadataOutcome::FormatMismatch, Some(FORMAT_MISMATCH)),
+        (MetadataOutcome::StaleSession, Some(STALE_SESSION)),
+        (MetadataOutcome::BlankDevice, None),
+        (MetadataOutcome::OtherDevice, None),
+        (MetadataOutcome::Bootstrapping, None),
+        (MetadataOutcome::Unformatted, None),
+        (MetadataOutcome::Open, None),
+        (MetadataOutcome::SlotUnreadable { slot: Slot::A }, None),
+        (MetadataOutcome::TiedRoots, None),
+        (MetadataOutcome::EntropyUnavailable, None),
+        (MetadataOutcome::MetadataFailed, None),
+        (MetadataOutcome::Collided, None),
+    ];
+    for (outcome, expected) in outcomes {
+        let failure = SoakFailure::Metadata { outcome };
+        assert_eq!(shared(failure), expected, "{outcome:?}");
+    }
+    for failure in [
+        SoakFailure::Untracked,
+        SoakFailure::Receipt,
+        SoakFailure::Label,
+    ] {
+        assert_eq!(shared(failure), None, "{failure:?}");
+    }
+    for reach in [Reach::Instance, Reach::Attached] {
+        let remedy = |outcome| SoakFailure::Metadata { outcome }.remedy(reach);
+        let mismatch = remedy(MetadataOutcome::FormatMismatch).unwrap();
+        let added = mismatch.strip_prefix(FORMAT_MISMATCH);
+        assert!(
+            added.is_some_and(|added| added.starts_with(". On a single-reach device")),
+            "{reach:?}: {mismatch}"
+        );
+        assert!(remedy(MetadataOutcome::BlankDevice).is_some(), "{reach:?}");
+        assert_eq!(
+            remedy(MetadataOutcome::StaleSession),
+            Some(STALE_SESSION),
+            "{reach:?}"
+        );
     }
 }

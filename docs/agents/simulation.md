@@ -268,7 +268,9 @@ for the evidence a cut requires.
 Each `rules.scopes.<scope>.uncaught` list contains texts with zero catches
 credited to that scope. Check the
 scopes each run reaches: `boundary`, `world` and `cluster` for live runs,
-and `history` and, when the history records rows, `oracle` for histories.
+`fleet` alone for the runs of a fleet profile, which the other checks do not
+judge, and `history` and, when the history records rows, `oracle` for
+histories.
 A passing result records its observed outcome; only a caught control
 shows that a check can reject its planted defect. Shared texts can be
 credited to an earlier scope even when they appear in a later scope's
@@ -381,9 +383,10 @@ checkout, on a mount `campaign` accepts (xfs, or ext4 with a journal), under
 ancestors only you or root can write. Where `$TMPDIR` is unset or shared, as
 `/tmp` is, the bare command is rejected: pass `--work DIR` or set `TMPDIR` to
 such a directory. The runner runs on Linux alone and reads its umask from
-`/proc/thread-self/status`. It starts `python3`, the first on `PATH`, for
-each proof rerun and for each check of a rerun's verdict by the head's copy
-of `scripts/reproduce-test.py`. The runner sweeps each plant's archive
+`/proc/thread-self/status`. It starts each proof rerun as the tool
+`reproduce-test` of its own image, `/proc/self/exe`, with the proof's
+worktree as the tool's top and working directory. The
+runner sweeps each plant's archive
 in a scratch worktree and writes `target/plants/score.json`, which reads
 "k of n plants at commit C". A run with `--plant` writes a score over the
 selected plants and names them in its `settings`. A swept miss is one
@@ -403,23 +406,226 @@ CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo tes
 ```
 
 These two runs are the base selection. Add the tests of every other module
-whose callers the change reaches, as `AGENTS.md` directs.
+whose callers the change reaches, as `AGENTS.md` directs. A change of
+`crates/kestrike-tools/src/plants/roots.rs` or of `plants_due` in
+`scripts/rust-lane.sh` reaches the selection rule's cases, which run on Linux:
+
+```sh
+CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --test tools -- plants_due::
+```
+
+The lane `plants` of `scripts/rust-lane.sh` makes that run and judges its
+score. From the top of a checkout of the head, with `STABLE` set to the
+stable toolchain that `.github/workflows/agent-checks.yml` pins:
+
+```sh
+bash scripts/rust-lane.sh plants [ID...]
+```
+
+It builds the head's `campaign`, runs the runner (`bash scripts/tool.sh
+plant-runner`) over the store, or over
+the plants named to it, and writes the runner's output, its exit and the
+score into `EVIDENCE`. The runner gets a copy of that binary, in a directory
+the lane makes for the run under `RUNNER_TEMP`, `TMPDIR` or `/tmp` and
+removes behind the runner, at a stop of the lane or where the copy fails: every plants lane of one user on one host builds
+in one target cache, so a second lane's build replaces the cache's binary
+and leaves the first run's copy as it was. That directory must lie where
+programs run: the runner rejects a copy on a filesystem mounted `noexec` at
+its start, ahead of any worktree, with exit 2 and `no campaign binary at`
+the copy's path. Behind the runner the lane starts the tool's judge (`bash
+scripts/tool.sh plant-runner judge`) on the score, the runner's exit and
+the work directory the runner names on its error output, in the first line
+there that starts with `work: `. A work directory whose path holds a line
+feed or bytes outside UTF-8 reaches the judge altered, so the judge reads no
+record there and the lane is red.
+The lane is green when the score names the checkout's
+`HEAD` and holds exactly the selected plants, a plant named twice counting
+once, each proof exits 0 on the head
+and 1 on its plant, each plant is `caught` or is `missed` with the
+`miss_cause` its record declares, and the runner exits 0. The judge reads
+each proof's two exits from the record that the tool `reproduce-test`
+wrote for each rerun under the work directory,
+`artifact.json`: the score names that file and the SHA-256 of its bytes in
+`proof_logs`, and the lane is red where a named record is missing, has other
+bytes, states another exit than the score's `proof_exits`, or is the record of
+another package, test, target or revision than the plant's proof at the score's
+commit. The runner writes those names and digests itself, so the lane
+catches a run that sums its reruns up wrongly and credits a run that writes
+false records; `bash scripts/tool.sh plant-runner judge --help` states the
+rule whole. A miss with its
+declared cause therefore keeps the lane green, and the summary names it: the
+heading of a credited summary carries the tally, as `credited, 0 of 9
+caught, 9 missed with their declared cause`.
+`PLANTS_WORKERS` sets the sweep's workers, by default one a processor up to
+the runner's 28, and `PLANTS_WORK` names the runner's work directory. The
+lane credits no record of `verification/obligations.json`.
+
+No workflow job runs this lane, on a pull request, on a push or at night,
+and no hook does: on a worker of 8 processors the run of the nine plants
+took 52 minutes, 16 of them the proofs' reruns. The check that keeps a
+stored patch applying reads no proof, so this lane's run is the one place
+where a proof shows red on its plant. The lane's selection rule names the
+changes it covers:
+
+```sh
+bash scripts/rust-lane.sh plants-due [BASE]
+```
+
+That command reads the change from the merge base of `BASE`, by default
+`origin/main`, to `HEAD` and prints the lane command that covers it, with
+each plant's name quoted for the shell. Set `STABLE` for it as for the lane
+`plants`: the command asks rustup for that toolchain's Cargo by its path
+(`rustup which --toolchain "$STABLE" cargo`) and hands the path to the tool,
+which starts that file and searches no `PATH` for the roots of the crate's
+test targets. With `STABLE` unset, or where rustup names no such Cargo, the
+command asks none, and each plant with a `target` is due for every change. It reads the
+proofs' paths from the checkout's files and the change list from
+`BASE...HEAD`, so it reads a clean checkout as the change stands. A change
+to the runner, the tool `plant-runner` of the tools crate
+(`crates/kestrike-tools/src/plants/`, `crates/kestrike-tools/src/plants_tests.rs`,
+`crates/kestrike-tools/src/tools/plant_runner/`), to its cases
+(`crates/kestrike-tools/tests/plant_runner/`), to the
+`Cargo.lock` at the checkout's top, which every tree the runner reruns a
+proof or builds an archive in holds as the head tracks it, or to a file of
+the store outside a plant's directory makes the whole store due; the modules
+of the tools crate that the runner shares with other tools stand outside
+the rule. So does a
+changed path of fewer than four parts under the store, one the checkout
+holds or one the change removed: a plant's files lie four parts deep, so
+such a path is the store's own or one directly under it. So does a
+file removed from a directory of the store that the checkout still holds
+without its `plant.json`, or a change in a directory whose `plant.json` the
+command cannot read: the runner rejects such a store. A record that does
+not parse, one nested past the interpreter's depth among them, is left out
+of the store the command reads: a change of that record makes the whole
+store due, and a change that leaves it as it is does not name its plant.
+The runner refuses a store that holds such a record, whichever plants the
+run names, with exit 2 and `plant.json is unreadable`. A change
+under a plant's directory, to a file its record names in `files`, or to the
+file that holds its proof makes that plant due. A record names its proof by
+test ID and no file, so the command takes the proof's file from the ID: the
+file that the module walk of `crates/kestrike-tools/src/verify_receipts/module_walk.rs` reaches for the ID's
+module path from the root of the proof's test target, through each `mod`
+declaration and each `#[path]` attribute, as the compiler looks a module up.
+A record without a `target` walks from the library's root of `kestrike`. A
+record with one walks from that target's root as Cargo names it. The command
+starts the tool `bash scripts/tool.sh plant-runner roots` in the checkout and,
+where the change touches the crate, in the merge base's tree, and the tool
+asks `cargo metadata --no-deps` for the crate's test targets;
+`bash scripts/tool.sh plant-runner roots --help` states the answer's form.
+Cargo therefore decides every spelling of the manifest: a `path` in each
+string form and behind each key form, an inline table, and, for a table
+without `path` or a target without a table, the one default root Cargo finds.
+A change of that root file makes the plant due, under the path Cargo names in
+the merge base as under the one it names in the checkout, inside
+`crates/kestrike/` or outside it. So does every change of
+`crates/kestrike/Cargo.toml`: Cargo's answer carries a target's root and
+leaves out keys of its table, `harness` among them, so the command takes a
+change of the file as a change of every target. The walk starts at a root
+that is a regular file of the tree and that the path Cargo names resolves to.
+Where the tool gives no answer for the checkout, every changed path makes
+each plant with a `target` due, and the plant's line names those paths:
+`STABLE` is unset or names a toolchain rustup does not hold, the launcher or
+Cargo cannot be started, the host is not Linux, where the tool exits 2, or
+Cargo refuses the checkout's manifest or the manifest of another member of
+the workspace. Every other state without a start leaves the target undecided,
+and every change under `crates/kestrike/` then makes its plant due:
+
+- the tool gives no answer for the merge base's tree, as where Cargo refuses
+  that tree's manifest;
+- Cargo lists no test target of that name, which is also its answer for a
+  table without `path` that has two default roots or none;
+- the root is a link, lies behind a directory that is a link, lies outside
+  the tree, or is a directory or absent;
+- the record's `target` is neither a string nor null.
+
+A record with a `target` whose proof the walk reaches in neither tree is due
+for every such change too. A record whose `target` is null reads as a record
+without one; the runner refuses a record whose `target` is present and no
+string, null among them. The merge base's tree is the archive of
+`crates/kestrike` alone, in which the crate is its own workspace: a manifest
+that takes a key from the workspace's root, as `edition.workspace = true`
+does, is refused there, and a root outside the crate is absent there, so
+each leaves the target undecided for a change under the crate. The command
+starts the tool at the checkout's top for both trees, and the tool gives
+Cargo the tree as `CARGO_HOME`. Cargo ends its search for a workspace root at
+its home, so a `Cargo.toml` above the checkout or above the temporary
+directory changes no answer. Cargo and rustup read their configuration and
+toolchain files from the checkout's top and the directories above it, as
+every Cargo call made there does, and none from the directories above the
+merge base's tree; Cargo reads a `config.toml` at a tree's top as its home's
+configuration. The launcher builds the tools crate
+on a checkout's first call, which took 36 s on a host of 32 processors, and
+each later call starts the built tool. The plant's line says
+`Cargo names no root file for the test target`, with the target as JSON text,
+only where no changed path names the plant: where the change holds a file
+under the plant's directory, one its record names in `files`, its proof's
+file, its target's root or the crate's manifest, the line names those changed
+paths in place of that sentence. A record with a `target`
+is due by its target's walk alone, so a change of the library's root that
+leaves the target's root and files as they are makes its plant not due. The walk follows the first
+route to the proof's module. It skips a module under `#[cfg(any())]` or
+`#[cfg(false)]` and weighs no other `cfg` on the way, so a change of a
+condition, of another file that a `cfg_attr` gives a module as its `path`,
+or of a file that supplies a test through `include!` makes a plant due by
+the rules above alone: where the changed file is the proof's file, the
+target's root or one the record names in `files`, or where the change puts
+a module on the proof's route under `#[cfg(any())]` or `#[cfg(false)]`, so
+that the walk no longer reaches the proof. Where the
+change touches that crate, the command also walks the merge base's tree:
+a removed proof file makes its plant due, and so does a changed declaration
+that moves the proof's module to another file or cuts it off. A file the
+proof draws on beside its own, such as a fixture another module holds, is
+selected only where `files` names it. One limit of the root's reading stays:
+a root that is a link, or lies behind one, and whose file lies outside
+`crates/kestrike/` is undecided, so a change of that file that touches
+nothing under the crate does not name the plant. One limit of the merge
+base's tree stands beside it: that tree holds no link outside `src`, so a
+default root that is a link at the merge base is absent from it, and where
+the merge base holds two default roots, one of them such a link, and the
+change removes the link, the target reads as decided in both trees. The
+command writes that tree from the names Git lists for the merge base, each
+file and link by its last name inside the directory that holds it, and ends
+the run with the reason on standard error, the lane's error line and no
+verdict where a name has an empty, `.` or `..` component, where a name is
+listed twice or below a file or a link, and where a link under `src` is
+absolute or leaves the tree, by its text or through another link. A walk
+that starts at a target's root reads files of the tree, so a proof module
+outside the crate, behind a root outside it, is found; a walk from the
+library's roots reads files of the crate alone. The changed paths are read
+from Git as bytes, so a path with a carriage return in its name is matched as
+it stands. A launcher that cannot be started at all, or a reply of the tool
+at exit 0 that is no such object, ends the run with the lane's error line and
+no verdict.
 
 Before you add a plant, show that its `proof` exits 0 on the head and 1 on the
 plant, with a Cargo target directory of each tree's own:
 
 ```sh
-python3 scripts/reproduce-test.py --package kestrike --target lib --test PROOF --attempts 1
+bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF --attempts 1
 ```
 
-`PROOF` is the plant's `proof`. On the plant it must exit 1 through the
+`PROOF` is the plant's `proof`. A proof that builds in another test target of
+`kestrike` than the library's takes that target's name in the place of
+`lib`, and the plant's record holds it as `target`: the unit tests of
+`failover` build in `failover_unit`, but for those of the modules that define
+their own `unit_test!`, and those of `net` in `net_unit`, but for the modules
+`net/mod.rs` keeps in the library's target. The library's executable does
+not list such a test, and the tool rejects an ID its target does not list
+(exit 2), which leaves the plant with no verdict;
+`bash scripts/tool.sh select-tests check` holds each stored plant to the target its
+proof builds in. On the plant it must exit 1 through the
 regression's own assertion: name that assertion from the planted attempt's
 output, since a fixture panic or an earlier guard also exits 1. The runner
 reruns that command at the scored head, on the head and on each plant that
-applies, before it builds the plant's archive. Both reruns use the head's
-copy of the helper, kept outside the tree a patch changes, and that copy's
-own check reads the verdict. A
-rerun counts when it exits 0 or 1, prints last the verdict of that exit,
+applies, before it builds the plant's archive. Both reruns start the
+runner's own image as that tool, which a patch of the tree leaves as it is,
+and the runner reads the verdict by its own texts. The tool gives Cargo
+`--locked`, so a rerun in a tree that holds the run's `Cargo.lock`, where
+that lock does not satisfy the tree's manifests, ends with exit 2; a tree
+without the run's lock is the runner's own check, below. A
+rerun counts when it exits 0 or 1, the last line of its output opens with
+the verdict of that exit,
 `not reproduced` or `reproduced`, and leaves the run's `Cargo.lock` in the
 tree as it was. Any other ending on either the head or the plant leaves the
 plant with no verdict. So does an apply or a reset that fails in the proof's
@@ -440,16 +646,38 @@ no plant. Name each `not live` plant in the pull request that changes the
 store, and in that pull request repair its patch or remove its directory
 from the store.
 
+A stored patch names lines of the planted file as context, so a change that
+rewrites one of them leaves the patch `does not apply`, and the runner reruns
+no proof on it. The case `each_stored_plant_applies_to_the_checkout_s_files`
+of the tools crate (`crates/kestrike-tools/tests/plant_runner/stored.rs`),
+which the workspace lane runs with the workspace's tests, fails on such a
+patch and names its plant. In the change that
+rewrote the line, make the patch anew: restore the defect in the file as it
+stands, write that `git diff` to `plant.patch`, and show the proof's two
+exits as for a new plant.
+
 Start a plant's scratch traces from the cluster profiles for a plant under
-`net/`, and from `upload`, `faulted` and the cluster profiles for one under
-`storage/`. List in `expected` each traced profile one of whose runs executes
-a planted line, as a scratch trace at that line shows, and no other, with one
-exception. Leave out a profile with no passing run on the unpatched head at
-the default counts, such as `cluster-long`, when other expected profiles
-remain, and give the reason in the evidence sentence. An `expected` entry is
-a traced profile, a scripted history's among them. The runner does not
+`net/`, from `upload`, `faulted` and the cluster profiles for one under
+`storage/`, and from the fleet profile
+([Sweep a fleet scenario](#sweep-a-fleet-scenario)) for one in a file that
+the fleet world alone runs, as `crates/kestrike/src/failover/reconcile.rs`
+is. List in `expected` each traced profile one of whose runs executes
+a planted line, as a scratch trace at that line shows, and no other profile,
+with one exception. Leave out a profile with no passing run on the unpatched
+head at the default counts, such as `cluster-long`, when other expected
+profiles remain, and give the reason in the evidence sentence or, where the
+plant's `miss_cause` is `null`, in the decision entry of the change that
+made it so. An `expected` entry is a traced profile, a scripted history's
+among them. The runner does not
 sweep the head: a `no_pass` in the planted sweep blocks a miss, and a plant
-that lets such a profile pass could still miss. Give a plant that sweeps miss
+that lets such a profile pass could still miss. A scripted history that
+passes on the head and fails on the plant through the rule it judges enters
+`expected` by its name beside those profiles: `campaign sweep` takes a
+history's name as a profile's, and the runner counts a catch only for a
+suspect of a name `expected` holds. Show the history's two endings as the
+proof's two exits are shown, each tree with a Cargo target directory of its
+own, and name the rule the planted run ends in. A plant that such a history
+catches holds a `miss_cause` of `null`. Give a plant that sweeps miss
 a `miss_cause` with one sentence of evidence and one of these causes:
 
 - `environment`: the planted file lies in code that no profile, control or
@@ -524,16 +752,20 @@ of the member expression;
 the catalog is kept by hand, so a
 scenario with no entry runs in no scheduled member. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
-situation in the situations line, and the count of the digest line, which
-the self-test's `fleet_scenario_lines` in `scripts/test-select-tests.py`
-states too. A new situation takes its name in `FLEET_SITUATIONS` of that
-script, and a hostile entry takes its name in the exclusion list of the
+situation in the situations line, and the count of the digest line.
+`crates/kestrike-tools/src/selector/samples.rs` derives the row's sample
+count line and situations line from the row, and holds the digest line's
+count as a literal that a writer changes with the witness. A new situation takes its name in `fleet_situations` of
+`crates/kestrike-tools/src/selector/samples.json`, and a hostile entry takes its name in the exclusion list of the
 member expression's legal alternative. The lane's judges are
-in `scripts/select-tests.py`: `judge_fleet_scenarios` for the
-`fleet-scenarios` row, `judge_fleet_cycles` for the `fleet-cycles` row and
-`judge_fleet_cycle_set` for the rows that `FLEET_CYCLE_SETS` names.
+functions of the selector library: `judge_fleet_scenarios` of
+`crates/kestrike-tools/src/selector/fleet_scenarios.rs` for the
+`fleet-scenarios` row, and `judge_fleet_cycles` and `judge_fleet_cycle_set` of
+`crates/kestrike-tools/src/selector/rows.rs` for the `fleet-cycles` row and
+the rows that `FLEET_CYCLE_SETS` names.
 `judge_fleet_scenarios` credits a member line only when it names the
-verdicts the `judged` table holds for its scenario, in their order, with
+verdicts the `judged` table holds for its scenario, in their order, each
+with the word `pass`, with
 every required situation reached, and a hostile line only when its credit
 and its count of required situations equal the `hostile` table's, it names
 the verdicts that table holds for its scenario, in their order, each with
@@ -621,6 +853,74 @@ failing entry's configuration for that root: the same report lines, ending
 in its `report` hash, reproduce it, and other lines are a harness defect to
 fix first. Classify the finding as this guide states, then
 freeze the failing configuration by hand as a named fast-tier test.
+
+### Sweep a fleet scenario
+
+A fleet profile is a sweep profile whose run is one run of a fleet scenario,
+under a root its bundle's chooser draws from the manifest's root
+(`net::world_tests::fleet`). The worker lists two:
+`fleet-standby-across-flip`, which runs `Config::standby_across_flip`, and its
+control `fleet-standby-across-flip-advanced`. A sweep takes them by name, as
+it takes any profile:
+
+```sh
+campaign sweep --root "$ROOT" --archive "$ARCHIVE" --campaign "$(hostname)" \
+  --profiles fleet-standby-across-flip
+```
+
+The profile judges one property, the last clause of the obligation record
+`admitted-set-enrollment-is-not-ownership`: a standby's attach record whose
+volume write commits across a flip returns no witness. Read its endings as
+follows.
+
+- A pass is a fleet report with credit `pass` whose flip applied inside the
+  standby's step. The run fires the Contain obligation, the one of the
+  oracle's eight whose rule the property is a case of.
+- A violation carries the rule text "a standby's attach record returned its
+  witness on a volume a flip displaced", which the worker's catalog lists
+  under the scope `fleet`. Triage it as any violation, and rerun the fleet
+  for its report lines: a temporary test that calls `fleet::run` on
+  `Config::standby_across_flip` of the fleet's root prints them. The fleet's
+  root is not the suspect's seed: it is the bundle's one recorded decision,
+  eight bytes drawn from that seed, and the bundle's Config field holds the
+  fleet configuration's text with it.
+- An unsuccessful run names, in at most 41 bytes, the fleet rule that failed
+  or the witness the run missed. The profile raises no violation for a fleet
+  rule other than its own: the `fleet-scenarios` row judges those. Classify
+  such a run by [the class table](#classify-every-result) from the fleet's
+  report, as a failure of a scheduled fleet row is triaged, and do not report
+  it as a harness result before you have read the rule it names.
+- A run for which the fleet returned no report ends unsuccessful under one
+  of two texts. `a fleet wait passed its turn budget` is a stall: a wait of
+  the fleet spent its turns with its condition still false, and the run's
+  verdicts are undecided. Read it as a liveness result of the fleet on that
+  root and not as a harness refusal. Rerun the fleet at the root as for a
+  violation: `fleet::run` returns `Stopped::Stalled` with the shard, the wait
+  and the round, and the stall has no report to classify from, so classify
+  it by [the class table](#classify-every-result) from that wait. `the fleet
+  stopped before its report` is any other stop, a bound of the fleet's
+  topology or an episode its profile refuses. The profile's scenario has a
+  fixed shape and script, so no root reaches one: fix it as a harness
+  defect.
+- A run whose fleet rounds pass the manifest's `turns` ends inconclusive at
+  that limit, with no credit, as a run of any profile that reaches its turn
+  limit does. The scenario's runs take a few hundred rounds, 347 at root 3,
+  so the default counts leave them whole; a root that ends so under the
+  default counts ran far past the scenario's length and is a finding to
+  rerun.
+
+The control replaces the step's verdict in the fleet's report with the
+verdict of a witness before the report is judged, so it is caught by the
+profile's rule on each root whose run forms the flip, and ends unsuccessful
+under the no-effect text on any other. The bundle of a fleet run records one
+choice and no turn: its chooser draws the fleet's root, the fleet draws its
+own decisions from that root and keeps its own tape, and a replay feeds the
+fleet the recorded root. A new fleet profile
+takes its shape in `net::world_tests::fleet::PROFILES`, its two names in the
+worker's catalog, each rule text it raises in
+`crates/kestrike/src/net/world_tests/narrate/rules.rs` under `fleet`, and
+its control beside it in
+`crates/campaign-supervisor/src/campaign/calibration/controls.rs`.
 
 ## Triage a fuzz finding
 
@@ -810,8 +1110,8 @@ with the checks `AGENTS.md` lists for Rust changes:
 ```sh
 cargo test -p kestrike --test net_unit -- net::world_tests
 cargo test -p kestrike --test sim_worker -- --exact histories::each_history_replays_in_a_fresh_process
-python3 scripts/test-select-tests.py
-python3 scripts/verify-receipts.py admit
+bash scripts/tool.sh select-tests check
+bash scripts/tool.sh verify-receipts admit
 ```
 
 The tests of `net::world_tests` build in the `net_unit` test target, with

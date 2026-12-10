@@ -130,13 +130,13 @@ fn stop<N: Native>(disk: &mut SpdkDisk<'_, N>) {
 }
 
 /// Undoes `registration` after `disk` stopped, then detaches the controller.
-fn teardown<N: Native>(mut registration: ArenaRegistration<'_>, disk: &mut SpdkDisk<'_, N>) {
+fn teardown<N: Native>(mut registration: ArenaRegistration<'_>, mut disk: SpdkDisk<'_, N>) {
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     let undone = registration.unregister(&watchdog).unwrap();
-    assert!(disk.detach(&undone));
+    assert!(disk.detach(&undone).is_ok());
 }
 
 fn start<'a, 'l>(
@@ -316,7 +316,7 @@ fn shut(volume: SpdkVolume<'_, '_, '_>, registration: ArenaRegistration<'_>) {
         },
     );
     stop(&mut disk);
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
 }
 
 fn address(bdf: &str) -> PciAddress {
@@ -398,7 +398,7 @@ fn the_spdk_driver_meets_the_disk_contract() {
     }
     drop(guard);
     stop(&mut disk);
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
 }
 
 /// The attached volume derives a persistence profile from the facts the SPDK
@@ -465,7 +465,7 @@ fn the_attached_volume_derives_a_persistence_profile() {
         digest(raw.namespace())
     );
     stop(&mut disk);
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
 }
 
 /// The persistence contract holds on the volume across a host-side
@@ -514,7 +514,7 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
         report.proven && report.cc & 1 == 0 && report.csts & 1 == 0,
         "CC.EN and CSTS.RDY read zero: {report:?}"
     );
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
     let (registration, mut disk) = start(&lock, &env, &arena);
     // SAFETY: as for the first half.
     let landed = unsafe {
@@ -553,7 +553,7 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
     );
     eprintln!("observe: late-landing none within {}", window.as_millis());
     stop(&mut disk);
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
 }
 
 #[test]
@@ -666,7 +666,7 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
     let mut out = Vec::with_capacity(4);
     disk.pick_completions(&mut CompletionSink::new(&mut out, 4));
     assert!(out.is_empty(), "Stopped produces no later terminal");
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
     drop((buffer, held));
 
     // A volume over a fresh driver round-trips a record.
@@ -1075,10 +1075,10 @@ fn stop_with(reads: u64, writes: u64) {
     drop(out);
     eprintln!("final census: {:?}", census(&table, &arena));
     assert_eq!(census(&table, &arena), (0, 0, 0));
-    let Ok(mut disk) = table.release_idle() else {
+    let Ok(disk) = table.release_idle() else {
         panic!("a quiesced table holds no pending or abandoned record");
     };
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
     drop(guard);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
@@ -1203,9 +1203,8 @@ fn an_expired_read_held_by_a_synthetic_delay_ends_at_its_late_terminal() {
     assert!(end.expired);
     assert_eq!((end.variant, end.op), ("Abandoned", Operation::Read));
     assert!(injected(end.status), "{:?}", end.status);
-    let mut disk = shut_table(table, &arena);
-    teardown(registration, &mut disk);
-    drop(disk);
+    let disk = shut_table(table, &arena);
+    teardown(registration, disk);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
     assert!(matches!(
@@ -1229,9 +1228,8 @@ fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
         (false, "Failed", Operation::Read)
     );
     assert!(injected(end.status), "{:?}", end.status);
-    let mut disk = shut_table(table, &arena);
-    teardown(registration, &mut disk);
-    drop(disk);
+    let disk = shut_table(table, &arena);
+    teardown(registration, disk);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
     assert!(matches!(
@@ -2003,7 +2001,7 @@ fn stop_under_fault(
         .map_err(|_| "proven")
         .expect("released");
     stop(&mut disk);
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
     drop(guard);
 }
 
@@ -2133,8 +2131,8 @@ fn a_drained_table_shuts_to_a_driver_that_proves_its_stop_for_teardown() {
         table.driver().stop_proof().is_none(),
         "the running driver proves no stop"
     );
-    let mut disk = shut_table(table, &arena);
-    teardown(registration, &mut disk);
+    let disk = shut_table(table, &arena);
+    teardown(registration, disk);
 }
 
 fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -> BufferArena<P> {

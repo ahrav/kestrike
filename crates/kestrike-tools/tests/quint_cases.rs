@@ -1,0 +1,142 @@
+#![cfg(target_os = "linux")]
+//! These tests compare `quint-check cases` with the listing that `quint/check.py` gave at the commit
+//! `sweep_listing_recorded.json` names: each case's name in order and the SHA-256 of its JSON text.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use kestrike_tools::json::{self, Value};
+use kestrike_tools::python::hexdigest;
+use kestrike_tools::temp_dir::make_temp_dir;
+
+use crate::scratch_support::scratch_root;
+
+const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+const RECORD: &str = include_str!("../src/quint_check/sweep_listing_recorded.json");
+
+fn tree() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the checkout's top resolves")
+}
+
+/// `Scratch` owns a directory under the scratch root. On drop, `Scratch` attempts recursive removal
+/// and ignores errors.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `copied` makes a scratch top whose `quint` holds a copy of each file of the checkout's `quint` but
+/// `skipped`, and whose `crates` links to the checkout's `crates`, where the replay inputs read their
+/// committed traces.
+fn copied(skipped: &str) -> Scratch {
+    let root = scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    let top = Scratch(make_temp_dir("quint-cases-", &root).expect("the scratch directory is made"));
+    fs::create_dir(top.0.join("quint")).expect("quint is made");
+    std::os::unix::fs::symlink(tree().join("crates"), top.0.join("crates"))
+        .expect("the link to the committed traces is made");
+    for entry in fs::read_dir(tree().join("quint")).expect("quint reads") {
+        let entry = entry.expect("the entry reads");
+        let kind = entry.file_type().expect("the entry's type reads");
+        if kind.is_file() && entry.file_name() != skipped {
+            fs::copy(entry.path(), top.0.join("quint").join(entry.file_name()))
+                .expect("the file is copied");
+        }
+    }
+    top
+}
+
+fn cases(top: &Path, operands: &[&str]) -> Output {
+    Command::new(BINARY)
+        .arg(top)
+        .args(["quint-check", "cases"])
+        .args(operands)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("the command runs")
+}
+
+fn rows(member: &str) -> Vec<Value> {
+    let Ok(Value::Object(document)) = json::parse_unique(RECORD) else {
+        panic!("the recording is a JSON object");
+    };
+    match document.get(member) {
+        Some(Value::Array(rows)) => rows.clone(),
+        other => panic!("the recording holds {member} as an array: {other:?}"),
+    }
+}
+
+fn text(value: &Value) -> &str {
+    match value {
+        Value::String(text) => text.to_str().expect("the text is UTF-8"),
+        other => panic!("a text: {other:?}"),
+    }
+}
+
+fn pair(row: &Value) -> (&str, &str) {
+    match row {
+        Value::Array(pair) if pair.len() == 2 => (text(&pair[0]), text(&pair[1])),
+        other => panic!("a row holds a name and a digest: {other:?}"),
+    }
+}
+
+#[test]
+fn the_listing_holds_the_frozen_listing_row_by_row() {
+    let listing = cases(&tree(), &[]);
+    assert_eq!(listing.status.code(), Some(0), "{listing:?}");
+    assert!(listing.stderr.is_empty(), "{listing:?}");
+    let text = std::str::from_utf8(&listing.stdout).expect("the listing is text");
+    let Ok(Value::Array(listed)) = json::parse_unique(text) else {
+        panic!("the listing is an array");
+    };
+    let recorded = rows("rows");
+    assert_eq!(recorded.len(), 2607);
+    assert_eq!(listed.len(), recorded.len());
+    for (case, row) in listed.iter().zip(&recorded) {
+        let (name, digest) = pair(row);
+        let Value::Object(members) = case else {
+            panic!("{name}: a listed case is an object");
+        };
+        assert_eq!(members.get("name").map(self::text), Some(name));
+        let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
+        assert_eq!(actual, digest, "{name}");
+    }
+}
+
+#[test]
+fn a_missing_model_ends_the_listing_with_the_library_s_sentence_and_exit_2() {
+    let whole = copied("");
+    let listing = cases(&whole.0, &[]);
+    assert_eq!(listing.status.code(), Some(0), "{listing:?}");
+    let top = copied("session.qnt");
+    let listing = cases(&top.0, &[]);
+    assert_eq!(listing.status.code(), Some(2), "{listing:?}");
+    assert!(listing.stdout.is_empty(), "{listing:?}");
+    let error = String::from_utf8_lossy(&listing.stderr);
+    let place = top.0.to_str().expect("the scratch path is text");
+    assert_eq!(
+        error.replace(place, "{top}"),
+        "{top}/quint/session.qnt: No such file or directory (os error 2)\n"
+    );
+}
+
+#[test]
+fn an_operand_behind_cases_ends_2_with_one_line() {
+    let listing = cases(&tree(), &["--case", "typecheck"]);
+    assert_eq!(listing.status.code(), Some(2), "{listing:?}");
+    assert!(listing.stdout.is_empty(), "{listing:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&listing.stderr),
+        "quint-check: error: cases takes no operands\n"
+    );
+}

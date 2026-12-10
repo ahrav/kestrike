@@ -139,6 +139,21 @@ fn a_single_reach_kind_attaches_with_all_four_supplies_accepted_and_opens_warm_u
         shared.live,
         "premise: the sealed checkpoint loads warm: {shared:?}"
     );
+    let versions = [0, 4096].map(|at| {
+        let media = a.media.borrow();
+        u32::from(u16::from_le_bytes([media[at + 8], media[at + 9]]))
+    });
+    let range = crate::failover::rollout::FormatSet::current();
+    let range = range.versions(crate::failover::rollout::Family::RecoveryBlock);
+    for version in versions {
+        assert_eq!(version, u32::from(crate::storage::RECOVERY_SEALED_VERSION));
+        assert!(
+            (range.reads.0..=range.reads.1).contains(&version),
+            "the recovery block's read range {:#x}..={:#x} holds the recovered root version {version:#x}",
+            range.reads.0,
+            range.reads.1
+        );
+    }
     let own = shared.format.expect("the roots' format ID");
     let committed = opened(&a, Labeled::Committed(own));
     assert_eq!(committed.outcome, MetadataOutcome::Open, "{committed:?}");

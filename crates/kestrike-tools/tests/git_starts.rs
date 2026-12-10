@@ -2,7 +2,7 @@
 //!
 //! A start that hands in the child's environment and names its program by a bare name goes
 //! through `process::spawned`, which `git::spawned` calls, so one list of candidates spells every
-//! such start; [`MAKERS`] names the starts behind a hook, the starts by a path and the seven
+//! such start; [`MAKERS`] names the starts behind a hook, the starts by a path and the
 //! starts that keep the standard library's search. The test matches the
 //! source tokens of the Rust files Git tracks under `src/` whose names end neither in `_tests.rs`
 //! nor in `/tests.rs`, across all `cfg` branches. It holds each function that names
@@ -32,20 +32,28 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 27] = [
-    // `started_by` is the body of `process::spawned`: it names each command by one candidate's
-    // path, and by the bare program on the hook path. The second row is the command for a
-    // target other than Linux.
+const MAKERS: &[(&str, &str)] = &[
     ("src/process.rs", "started_by"),
     ("src/git.rs", "prepared"),
+    ("src/fixtures/quint.rs", "start"),
+    ("src/fis_controller/aws.rs", "child"),
+    ("src/guest_binder/check.rs", "version"),
+    ("src/plants_due.rs", "git"),
+    ("src/plants_due.rs", "named"),
+    ("src/tools/suite_with_selection/mod.rs", "architecture"),
+    ("src/tools/suite_with_selection/mod.rs", "judged"),
+    ("src/verify_receipts/command.rs", "git_revision"),
     // These register `exec_last` last, behind a hook of their own where they have one.
+    ("src/bounded_start.rs", "spawned"),
     ("src/chaos_replay/receipt.rs", "started"),
     ("src/fis_controller/lane_case.rs", "start"),
-    ("src/links/child.rs", "start"),
-    ("src/plants/child.rs", "asked"),
+    ("src/guest_binder/supervise.rs", "start"),
+    ("src/hardware_run/controller.rs", "start"),
+    ("src/hardware_run/sweep.rs", "start"),
+    ("src/peak_rss/run.rs", "start"),
     ("src/plants/child.rs", "logged"),
     ("src/red_green/legs.rs", "run_leg"),
-    ("src/test_run/supervise.rs", "start_leader"),
+    ("src/test_run/supervise.rs", "start_session"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
@@ -56,22 +64,23 @@ const MAKERS: [(&str, &str); 27] = [
     ("src/tools/weaken_orderings/runner.rs", "new"),
     // These name their program by a path: one `host_stop::find` selected, the test executable's
     // own, or a fixed one.
-    ("src/fis_controller/judge.rs", "judge"),
+    (
+        "src/hit_gate/replay_support.rs",
+        "every_recorded_seam_row_is_used",
+    ),
     ("src/host_stop/launch.rs", "command"),
+    (
+        "src/restart/guard.rs",
+        "a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry",
+    ),
     ("src/restart/guard.rs", "passes_under"),
     ("src/restart/guard.rs", "ran"),
     (
         "src/restart/mod.rs",
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
     ),
-    // The standard library searches for these programs along this process's `PATH`: the first
-    // word of the configured AWS command, the Quint program, the program `--qemu` names, and
-    // `uname`, Cargo and `python3` of `suite-with-selection`.
-    ("src/fis_controller/aws.rs", "child"),
-    ("src/fixtures/quint.rs", "run"),
-    ("src/guest_binder/check.rs", "version"),
-    ("src/tools/suite_with_selection/mod.rs", "architecture"),
-    ("src/tools/suite_with_selection/mod.rs", "judged"),
+    ("src/tools/measure_judge.rs", "collected"),
+    ("src/verify_receipts/starts.rs", "run"),
 ];
 
 fn ident(token: Option<&Token>, name: &str) -> bool {
@@ -221,7 +230,7 @@ fn refusals(sources: &[(String, String)]) -> Vec<String> {
 /// `stale` names each row of [`MAKERS`] whose function names no `Command::new` in `sources`.
 fn stale(sources: &[(String, String)]) -> Vec<String> {
     let mut found = Vec::new();
-    for (file, name) in MAKERS {
+    for &(file, name) in MAKERS {
         let held = sources.iter().any(|(path, text)| {
             if path != file {
                 return false;

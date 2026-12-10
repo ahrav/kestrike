@@ -997,7 +997,7 @@ impl Publisher<'_> {
 /// The flag records whether the sequence used the restart's lineage arm ([`Restarted::lineage`]).
 type Taken = (ServingAuthority, Fencing, bool, Option<Enrollment>);
 
-fn enrolled(authority: ServingAuthority, read: &Read<ShardRecord>) -> ServingAuthority {
+pub(crate) fn enrolled(authority: ServingAuthority, read: &Read<ShardRecord>) -> ServingAuthority {
     authority.labeled(labeled(read.value()))
 }
 

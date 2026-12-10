@@ -27,9 +27,9 @@
 // A root that brings in the `#[test]` attribute of `unit-test-attribute`
 // receives each test function of the tree through the `unit_test!` in scope
 // where the function stands. This one covers every module that defines none
-// of its own and gives the tests to the library's test target; `net`
-// defines its own. A root without the attribute compiles the standard
-// `#[test]` and never expands these macros.
+// of its own and gives the tests to the library's test target; `net` and
+// `failover` define their own. A root without the attribute compiles the
+// standard `#[test]` and never expands these macros.
 #[cfg(test)]
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };

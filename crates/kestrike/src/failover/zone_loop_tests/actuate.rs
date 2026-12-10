@@ -13,7 +13,7 @@ use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{
     CoveragePage, EventKind, Host, Layout, Namespace, Record, ShardRecord, VolumeId, VolumeRecord,
 };
-use crate::failover::report::{Gauge, Headroom};
+use crate::failover::report::{Gauge, Headroom, VolumeEntry};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::standbys::{Census, Need, Population};
@@ -448,9 +448,14 @@ impl Cell {
     }
 
     pub(super) fn survey(&mut self) -> Survey {
+        self.survey_of(|_| Vec::new())
+    }
+
+    /// A survey over reports in which each host that is not silent publishes `entries` of its number.
+    pub(super) fn survey_of(&mut self, entries: impl Fn(u64) -> Vec<VolumeEntry>) -> Survey {
         for number in 1..=self.fixture.hosts {
             if !self.silent.contains(&number) {
-                self.fixture.publish(number, &[]);
+                self.fixture.publish(number, &entries(number));
             }
         }
         let directory = Ok(self.fixture.directory());

@@ -5,7 +5,7 @@
 
 mod admit_base;
 mod cancelled;
-mod chaos_checks;
+pub(crate) mod chaos_checks;
 mod exits;
 pub(crate) mod file_size;
 mod functions;
@@ -24,6 +24,8 @@ mod row_unit;
 mod scanned;
 mod selected;
 mod selection;
+mod sent;
 mod starts;
+mod unread;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-mod validated;
+pub(crate) mod validated;

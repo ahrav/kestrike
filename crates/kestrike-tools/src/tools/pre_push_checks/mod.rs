@@ -8,11 +8,45 @@
 //! user owns in a directory its group or other users can write. It then reads
 //! standard input whole, decodes it as UTF-8 with each other byte kept as a surrogate, and splits it into
 //! lines, and refuses the input before any Git read where a line's local or remote field is no full
-//! object id. [`Plan`] decides each line's checks, scans and guarded records; the tool then runs the
-//! weakened-test scan of each range through [`scan_range`], with standard error as its report stream, the
-//! chaos record guard, and each tip's checks in a worktree of the tip that the run adds and removes. Every
-//! failure is printed as `pre-push: failed: <failure>` at the end.
+//! object id. [`Plan`] decides each line's checks, scans, guarded records and sent commits; the tool then
+//! runs the weakened-test scan of each range through [`scan_range`], with standard error as its report
+//! stream, the research-artifact scan of each sent commit through [`research_artifacts::scan`], with
+//! standard error as both of its streams, the chaos record guard, and each tip's checks in a worktree of
+//! the tip that the run adds and removes. The tool prints every failure as `pre-push: failed: <failure>`
+//! at the end.
 //! Where the plan names a base for a tip's admission, `--base` and that commit follow the admission's words.
+//!
+//! A ref line that pushes a commit sends each commit its tip reaches that no bound reaches. The line's
+//! remote commit is a bound in every clone where it is the comparison base. In a clone where
+//! `git remote get-url origin` prints a URL of this repository's host and path, the one other bound is
+//! the object of `refs/remotes/origin/main`, which the tool takes from the line of that full name in
+//! the listing of `git for-each-ref`. In every other clone the other bounds are the destination's
+//! remote-tracking refs, which record the clone's last fetch or push of each branch and can be stale.
+//! The tool compares the URL
+//! with the `repository` value of the crate's manifest, the scheme, a user part, one trailing slash and
+//! a trailing `.git` set aside. A URL names a place under the schemes `https`, `http`, `ssh`, `git`,
+//! `git+ssh` and `ssh+git`, where its host ends at the first `/` with no `?` or `#` ahead of it, or
+//! with no scheme as `user@host:path`, where no `/` stands ahead of the first `:`; the host holds ASCII
+//! letters, digits, `.`, `-`, `:`, `[` and `]` alone. The tool compares the host case-insensitively and
+//! the path byte for byte.
+//! A clone of this repository whose URL names the host with a port or a trailing dot, or the path in
+//! another case, uses the bounds for a clone
+//! of another repository until `git remote set-url origin` gives it the manifest's spelling. That test
+//! reads the clone's configuration and no network, so it shows
+//! where the clone records `origin` to point. Where no bound names a commit, none given or none that
+//! `git rev-list --max-count=1` answers with a commit, a tip with a parent is refused with exit 2 and
+//! `pre-push: <tip>: its history was not scanned: this clone knows no commit that the destination holds;
+//! <remedy>`, and a tip without one is scanned alone, by the id the line gives. The remedy is to fetch
+//! `main` from `origin` in a clone of this repository; in another clone to fetch the destination with
+//! pruning where the clone lists it as a remote whose name selects refs, and otherwise to push by such
+//! a remote's name. A push that sends more than [`crate::hook::SENT_LIMIT`] commits over its
+//! ref lines, each commit counted once, is refused at the line that passes the count, with exit 2 and
+//! `pre-push: <tip>: the push sends <count> commits that the destination is not known to hold, above
+//! the bound of 200 commits; push the range in parts, or <fetch>`, where the fetch is of `main` from
+//! `origin` in a clone of this repository and of the destination with pruning in another. Either refusal ends the push before any scan or check, and
+//! the later ref lines are not planned. Each id gets one scan, in first-seen order across ref lines.
+//! Before each scan, the tool prints `pre-push: <id, 12>: tool.sh scan-research-artifacts`, and any
+//! nonzero scan exit code is the failure `scripts/tool.sh scan-research-artifacts --head <id>`.
 //!
 //! Exit 0 passes; 1 is a failed check or a failed step of the tool's own, a scratch directory whose
 //! status cannot be read, a Git start error with a raw OS error code and a
@@ -21,20 +55,33 @@
 //! <tree>: git: <error>`; a guarded chaos record that is missing or not JSON is a failure listed at the
 //! end with the failed checks. 2 is every other refusal before the checks, named by a `pre-push: ` line:
 //! a scratch directory that another user can reach by ownership, a write bit or a link, a malformed ref
-//! line, a
-//! Git read that exits nonzero where the read is not a presence test, Git output
+//! line, a ref line whose sent commits no bound limits or that takes the push past that count, a
+//! Git read that exits nonzero (subject to the presence-test, `git cat-file blob` and `git merge-base`
+//! rules below, and to the rule above for `git remote get-url origin`), Git output
 //! that is not UTF-8, a tree entry or a raw diff record of a form Git's manual does not give,
 //! and a `git worktree add` that exits nonzero, which exits 1
 //! where Git cannot start for the removal; 2 is also signal handlers that cannot be installed and a
 //! checkout's top that cannot be made absolute, each named by a `pre-push-checks: ` line.
-//! A presence read, and a read of the inventory or the registry, whose Git
-//! command exits nonzero reads as an absent file, and a removal that Git refuses is a warning. The tool
+//! The presence test of a line's remote commit, `git cat-file -e`, reads a nonzero exit as a commit
+//! this clone lacks. The tool then compares the
+//! line against the tip's merge base with `origin/main`. The tool reads the Verus inventory and the
+//! links registry with `git cat-file blob` and changed Rust files with a batch read. If
+//! `git cat-file blob` exits nonzero or the batch returns no bytes for a file,
+//! the tool lists the file's entry in that commit's tree with `git ls-tree`: a path with no entry and a
+//! submodule's entry read as an absent file, and so does a tree at the path of a Rust file. With a
+//! tree at the inventory's or the registry's path the tool selects that file's check on a nonempty
+//! diff. Both reads print by an entry's object id, so a submodule's entry whose id names a blob of
+//! this clone reads as that blob. A listed blob that `git cat-file blob` fails to
+//! print is the refusal with that
+//! command, and a listing that exits nonzero is the refusal with its own command, as it is where the
+//! tool asks whether a tip holds a row's file. The tool warns if `git worktree remove` exits nonzero.
+//! The tool
 //! asks for the merge base of `refs/remotes/origin/main` and a tip where `git for-each-ref` lists a ref
 //! under that name, which matches by prefix, and names the remote-tracking ref in full, so a local
 //! branch or tag named `origin/main` decides nothing. Where the listing holds a line equal to the full
 //! name, a `git merge-base` that exits 1 with no output names no base; where it holds none, each answer
 //! of `git merge-base`, a commit or that exit 1, is a refusal with exit 2. 120 is a
-//! failed write to standard error; 101 a panic in the scan; and
+//! failed write to standard error; 101 a panic in either scan; and
 //! `128 + n` the first signal `n` that [`cancel`] records, regardless of its inherited disposition. The
 //! tool checks the signal record after reading the scratch directory's status, after reading standard
 //! input, after each Git read of a ref line's plan and
@@ -58,6 +105,14 @@
 //! [`block_file_size_signal`] and writes its diagnostic. With the signal blocked it exits 2, or 120
 //! where the write fails; where the block fails as well, the write runs under the action and the mask
 //! SIGXFSZ had at the tool's start.
+//!
+//! The research-artifact scan asks its caller for three dispositions, and the tool sets each before its
+//! first child starts: SIGXFSZ caught, by [`catch_file_size_signal`] in [`entered`]; SIGPIPE ignored,
+//! as Rust's start-up sets it before `main`; and SIGCHLD at its default, which keeps each ended child's
+//! status until its wait and which [`cancel`]'s installation sets. The tool waits only on the children
+//! it starts itself, so the scan alone reaps the scan's Git children. A write of the scan's lines that
+//! fails, past the file size limit or to a pipe with no reader, is the scan's code 120 and one failed
+//! check.
 
 mod cancel;
 mod clock;
@@ -73,6 +128,7 @@ use std::path::Path;
 
 use crate::git::GitError;
 use crate::hook::{Failure, Plan, argument, short};
+use crate::research_artifacts;
 use crate::stream::{SLICE, block_file_size_signal, catch_file_size_signal, emit, writable};
 use crate::text::Text;
 use crate::tools::scan_weakened_tests::scan_range;
@@ -255,6 +311,23 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
         if code != 0 {
             failures.push(format!(
                 "scripts/tool.sh scan-weakened-tests --base {base} --head {tip}"
+            ));
+        }
+    }
+    let stderr = io::stderr();
+    for commit in plan.sent() {
+        let said = say(&format!(
+            "pre-push: {}: tool.sh scan-research-artifacts",
+            short(commit)
+        ));
+        cancel::check()?;
+        said?;
+        let code =
+            research_artifacts::scan(environ, &argument(commit), stderr.as_fd(), stderr.as_fd());
+        cancel::check()?;
+        if code != 0 {
+            failures.push(format!(
+                "scripts/tool.sh scan-research-artifacts --head {commit}"
             ));
         }
     }

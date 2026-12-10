@@ -41,12 +41,14 @@ impl Aborted {
 
 /// An unforeseen failure of a step. [`Fault::text`] names its class: `Refusal` for a mark's value
 /// or bytes a check refused and for the lock's refusal, `Unwritten` for a mark's write that failed
-/// after its link, the class Python gives a system error's number, `RuntimeError` for a step asked
-/// for before the state it reads, and `panic` for a panic.
+/// after its link and for one whose link's outcome is unknown ([`Fault::MayStand`]), the class
+/// Python gives a system error's number, `RuntimeError` for a step asked for before the state it
+/// reads, and `panic` for a panic.
 #[derive(Debug)]
 pub enum Fault {
     Refusal(Text),
     Unwritten(Text),
+    MayStand(Text),
     Os { code: Option<i32>, text: String },
     Order(String),
     Panic(String),
@@ -61,8 +63,9 @@ impl Fault {
     }
 
     /// The fault of a mark's write at `path`: a failed step is its system error, a write that took
-    /// no byte is the system error `EIO` with the write's sentence, and a failure after the link is
-    /// the sentence of what stands.
+    /// no byte is the system error `EIO` with the write's sentence, a link whose outcome is unknown
+    /// is the sentence of the mark that may stand, and a failure after the link is the sentence of
+    /// what stands.
     pub(crate) fn unwritten(unwritten: &Unwritten, path: &Path) -> Self {
         match unwritten {
             Unwritten::Failed { error, .. } => Self::os(error),
@@ -70,7 +73,10 @@ impl Fault {
                 code: Some(libc::EIO),
                 text: unwritten.sentence(path).to_string(),
             },
-            _ => Self::Unwritten(unwritten.sentence(path)),
+            Unwritten::MayStand { .. } => Self::MayStand(unwritten.sentence(path)),
+            Unwritten::Removed { .. }
+            | Unwritten::RemovalUnsynced { .. }
+            | Unwritten::Stands { .. } => Self::Unwritten(unwritten.sentence(path)),
         }
     }
 
@@ -91,7 +97,7 @@ impl Fault {
                 text.push_str("Refusal: ");
                 text.push_text(message);
             }
-            Self::Unwritten(message) => {
+            Self::Unwritten(message) | Self::MayStand(message) => {
                 text.push_str("Unwritten: ");
                 text.push_text(message);
             }
@@ -113,27 +119,7 @@ impl Fault {
     }
 }
 
-/// The class name Python 3 gives an `OSError` of the error number `code`: the subclass its fixed
-/// table maps the number to, else `OSError`.
-pub(crate) fn os_error_class(code: i32) -> &'static str {
-    match code {
-        libc::EAGAIN | libc::EALREADY | libc::EINPROGRESS => "BlockingIOError",
-        libc::ECHILD => "ChildProcessError",
-        libc::EPIPE | libc::ESHUTDOWN => "BrokenPipeError",
-        libc::ECONNABORTED => "ConnectionAbortedError",
-        libc::ECONNREFUSED => "ConnectionRefusedError",
-        libc::ECONNRESET => "ConnectionResetError",
-        libc::EEXIST => "FileExistsError",
-        libc::ENOENT => "FileNotFoundError",
-        libc::EISDIR => "IsADirectoryError",
-        libc::ENOTDIR => "NotADirectoryError",
-        libc::EINTR => "InterruptedError",
-        libc::EACCES | libc::EPERM => "PermissionError",
-        libc::ESRCH => "ProcessLookupError",
-        libc::ETIMEDOUT => "TimeoutError",
-        _ => "OSError",
-    }
-}
+pub(crate) use crate::python::os_error_class;
 
 /// How a step ends early: a refusal, with whether `injection/` may stand after it; a cause of the
 /// abort path; a signal the record raised; a failed call; or an unforeseen failure.

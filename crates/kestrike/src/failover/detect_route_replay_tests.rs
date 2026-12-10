@@ -7,7 +7,15 @@
 //! step runs the cores. The driver compares each step's result with the recorded one and, after each step, the
 //! peer's stored suspicion kind, window health flag and declared count, capped at the model's 3.
 
+// The tests of this module and of the module below it build in the library's test target, where `failover`'s
+// own `unit_test!` would give them to `failover_unit`: the Quint check of the model runs the replays there
+// by name.
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use super::{arbiter::*, detect::*, identity::Exhid, route::*};
+use crate::bind::fixture::{ReplayScratch, replay_tool};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration, Tenure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -444,12 +452,12 @@ fn generated_traces_replay(
 #[test]
 #[ignore = "generated detect traces; the quint lane runs it with Quint on PATH"]
 fn generated_detect_traces_replay() {
-    generated_traces_replay(ReplayScratch::generate("detect"), &DETECT, replay_detect);
+    generated_traces_replay(generate_detect_route("detect"), &DETECT, replay_detect);
 }
 #[test]
 #[ignore = "generated route traces; the quint lane runs it with Quint on PATH"]
 fn generated_route_traces_replay() {
-    generated_traces_replay(ReplayScratch::generate("route"), &ROUTE, replay_route);
+    generated_traces_replay(generate_detect_route("route"), &ROUTE, replay_route);
 }
 #[test]
 fn altered_route_and_nomination_results_fail_at_their_action() {
@@ -568,71 +576,254 @@ fn a_trace_off_its_declared_recipe_fails_at_that_action() {
     }
 }
 
-pub(in crate::failover) struct ReplayScratch(std::path::PathBuf);
-impl ReplayScratch {
-    /// A directory of this call's own under the temporary directory, named
-    /// for `name`.
-    fn create(name: &str) -> ReplayScratch {
-        ReplayScratch(crate::scratch::own_dir(
-            &std::env::temp_dir(),
-            &format!("{name}-replay"),
-            0o777,
-        ))
-    }
-
-    /// Runs `quint/detect_route_check.py --family family --quint quint --output`
-    /// into a scratch directory named for the family.
-    fn generate(family: &str) -> Self {
-        Self::run(family, "detect_route_check.py", &["--family", family])
-    }
-
-    /// Runs `quint/<script> <args> --quint quint --output` into a scratch
-    /// directory named for `name`.
-    pub(in crate::failover) fn run(name: &str, script: &str, args: &[&str]) -> Self {
-        let scratch = Self::create(name);
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let status = crate::bind::fixture::status_quiet(
-            std::process::Command::new("python3")
-                .arg(root.join("quint").join(script))
-                .args(args)
-                .args(["--quint", "quint"])
-                .arg("--output")
-                .arg(&scratch.0),
-        )
-        .unwrap();
-        assert!(status.success(), "trace generation completed");
-        scratch
-    }
-
-    pub(in crate::failover) fn trace(&self, name: &str) -> String {
-        std::fs::read_to_string(self.0.join(format!("{name}.itf.json"))).unwrap()
-    }
+fn generate_detect_route(family: &str) -> ReplayScratch {
+    ReplayScratch::tool(family, "detect_route_fixtures", &["--family", family])
 }
-impl Drop for ReplayScratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+
 /// A run's scratch directory is new and empty while an earlier run's
 /// directory of the same name keeps its contents, and dropping the scratch
 /// removes its directory.
 #[test]
 fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
-    let earlier = ReplayScratch::create("detect-route-own");
-    std::fs::create_dir(earlier.0.join("kept")).unwrap();
-    let scratch = ReplayScratch::create("detect-route-own");
-    assert_ne!(scratch.0, earlier.0);
+    use crate::exact_child::{ExactChild, Outcome, is_child};
+    use restart::{Start, started_again};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::time::{Duration, Instant};
+
+    const CASE: &str = "failover::detect_route_replay_tests::a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop";
+    const START: &str = "KESTRIKE_REPLAY_SCRATCH_START";
+    if !is_child(CASE) {
+        let start = Start::of(START);
+        let child = ExactChild::spawn(CASE, &[start.env()]).expect("the child starts");
+        let outcome = child.finish(Instant::now() + Duration::from_secs(30));
+        start.expect_taken();
+        assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+        return;
+    }
+
+    let base = started_again(START).expect("the child claims its parent's token");
+    // SAFETY: Only the child calls `umask`, so the process-wide mask change stays in the child.
+    unsafe { libc::umask(0) };
+    let control = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o777)
+        .open(base.join("mode-control"))
+        .unwrap();
+    assert_eq!(
+        control.metadata().unwrap().permissions().mode() & 0o777,
+        0o777,
+        "creation in the private test directory preserves all permission bits"
+    );
+    let earlier = ReplayScratch::create(&base, "detect-route-own");
+    std::fs::create_dir(earlier.path().join("kept")).unwrap();
+    let scratch = ReplayScratch::create(&base, "detect-route-own");
+    assert_ne!(scratch.path(), earlier.path());
     assert!(
-        std::fs::read_dir(&scratch.0).unwrap().next().is_none(),
+        std::fs::read_dir(scratch.path()).unwrap().next().is_none(),
         "the run's directory starts empty"
     );
     assert!(
-        earlier.0.join("kept").exists(),
+        earlier.path().join("kept").exists(),
         "the earlier run's contents stay"
     );
-    let out = scratch.0.clone();
+    let mode = std::fs::metadata(scratch.path())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        mode & 0o777,
+        0o700,
+        "the scratch directory is created with mode 0700 under umask 000"
+    );
+    let out = scratch.path().to_owned();
     drop(scratch);
     assert!(!out.exists(), "the scratch directory is removed on drop");
 }
 
+#[test]
+fn a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top() {
+    use crate::exact_child::{ExactChild, Outcome, is_child};
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+
+    const CASE: &str = "failover::detect_route_replay_tests::a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top";
+    const STAND_IN: &[u8] =
+        b"#!/bin/sh\nprintf '%s\\0' \"$(pwd -P)\" \"$@\" > \"$KESTRIKE_REPLAY_HANDOFF\"\n";
+    if is_child(CASE) {
+        let arguments = ["--family", "detect"];
+        drop(ReplayScratch::tool(
+            "handoff",
+            "detect_route_fixtures",
+            &arguments,
+        ));
+        return;
+    }
+    let executable = std::env::current_exe().unwrap();
+    let beside = executable
+        .parent()
+        .expect("the test executable has a directory");
+    let place = crate::scratch::own_dir(beside, "replay-handoff", 0o700);
+    let stand_in = place.join("stand-in");
+    let record = place.join("record");
+    {
+        let _quiet = crate::bind::fixture::spawn_quiet();
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&stand_in)
+            .unwrap();
+        file.write_all(STAND_IN).unwrap();
+    }
+    let here = std::env::current_dir().unwrap();
+    let mut relative = std::path::PathBuf::new();
+    if let Some(name) = here.file_name() {
+        relative.push("..");
+        relative.push(name);
+    }
+    for _ in here.components().skip(1) {
+        relative.push("..");
+    }
+    relative.push(stand_in.strip_prefix("/").unwrap());
+    assert!(relative.is_relative(), "{}", relative.display());
+    let mut records = Vec::new();
+    for named in [stand_in.as_path(), relative.as_path()] {
+        let _ = std::fs::remove_file(&record);
+        let env = [
+            (
+                "KESTRIKE_REPLAY_TOOLS",
+                named.to_str().expect("the build directory's path is UTF-8"),
+            ),
+            (
+                "KESTRIKE_REPLAY_HANDOFF",
+                record
+                    .to_str()
+                    .expect("the build directory's path is UTF-8"),
+            ),
+        ];
+        let child = ExactChild::spawn(CASE, &env).expect("the child starts");
+        let outcome = child.finish(Instant::now() + Duration::from_secs(30));
+        records.push((outcome, std::fs::read(&record)));
+    }
+    let _ = std::fs::remove_dir_all(&place);
+    for (outcome, recorded) in records {
+        assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+        held(&recorded.unwrap());
+    }
+}
+
+fn held(recorded: &[u8]) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let words: Vec<&OsStr> = recorded
+        .split(|byte| *byte == 0)
+        .map(OsStr::from_bytes)
+        .collect();
+    let [
+        directory,
+        top,
+        tool,
+        family,
+        detect,
+        quint,
+        name,
+        flag,
+        output,
+        end,
+    ] = words[..]
+    else {
+        panic!("the stand-in's record: {words:?}");
+    };
+    assert_eq!(
+        [tool, family, detect, quint, name, flag, end],
+        [
+            "detect_route_fixtures",
+            "--family",
+            "detect",
+            "--quint",
+            "quint",
+            "--output",
+            ""
+        ]
+        .map(OsStr::new)
+    );
+    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = std::fs::canonicalize(checkout).unwrap();
+    assert_eq!(std::path::Path::new(directory), checkout);
+    assert_eq!(std::path::Path::new(top), checkout);
+    let output = std::path::Path::new(output);
+    assert!(output.is_absolute(), "{}", output.display());
+    let leaf = output.file_name().unwrap().as_encoded_bytes();
+    assert!(leaf.starts_with(b"handoff-replay-"), "{}", output.display());
+}
+
+#[test]
+fn a_tool_starts_from_the_checkout_s_top_with_an_absolute_output() {
+    let command = replay_tool(
+        "detect_route_fixtures",
+        &["--family", "detect"],
+        std::path::Path::new("relative/detect-replay"),
+    );
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(
+        std::fs::canonicalize(command.get_current_dir().unwrap()).unwrap(),
+        std::fs::canonicalize(top).unwrap()
+    );
+    let words: Vec<_> = command.get_args().collect();
+    let output = std::env::current_dir()
+        .unwrap()
+        .join("relative/detect-replay");
+    assert!(output.is_absolute(), "{}", output.display());
+    let expected: [&std::ffi::OsStr; 6] = [
+        "--family".as_ref(),
+        "detect".as_ref(),
+        "--quint".as_ref(),
+        "quint".as_ref(),
+        "--output".as_ref(),
+        output.as_os_str(),
+    ];
+    assert_eq!(words[words.len() - 6..], expected);
+}
+
+/// Three processes run the case. The first starts the second from the temporary directory with
+/// `TMPDIR=.`. The second issues a start and runs the case a third time, and the third claims
+/// that start at an absolute path through the same relative `TMPDIR`.
+#[test]
+fn a_start_issued_under_a_relative_temporary_directory_is_claimed() {
+    use crate::exact_child::{ExactChild, Outcome, is_child};
+    use restart::{Start, started_again};
+    use std::time::{Duration, Instant};
+
+    const CASE: &str = "failover::detect_route_replay_tests::a_start_issued_under_a_relative_temporary_directory_is_claimed";
+    const START: &str = "KESTRIKE_RELATIVE_TEMPORARY_START";
+    // Quoted expansion of `TMPDIR` preserves non-UTF-8 path bytes.
+    const FROM_THE_TEMPORARY_DIRECTORY: &str = r#"cd -- "${TMPDIR:-/tmp}" && TMPDIR=. exec "$@""#;
+    if !is_child(CASE) {
+        let shell = ["-c", FROM_THE_TEMPORARY_DIRECTORY, "sh"];
+        let child = ExactChild::spawn_under("sh", &shell, CASE, &[]).expect("the child starts");
+        let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+        assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+        return;
+    }
+    if let Some(place) = started_again(START) {
+        assert!(place.is_absolute(), "{}", place.display());
+        assert!(place.is_dir(), "{}", place.display());
+        return;
+    }
+    assert!(
+        std::env::temp_dir().is_relative(),
+        "the start is issued under a relative temporary directory"
+    );
+    let start = Start::of(START);
+    let child = ExactChild::spawn(CASE, &[start.env()]).expect("the child starts");
+    let outcome = child.finish(Instant::now() + Duration::from_secs(30));
+    start.expect_taken();
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+}
+
+#[path = "../restart/mod.rs"]
+mod restart;
 mod witness;

@@ -3630,6 +3630,57 @@ fn a_handoff_of_a_shard_with_no_named_standby_is_refused() {
     assert_eq!(outcome.admitted, []);
 }
 
+/// A handoff's admission reads the record pairs as a wave candidate's check does. Its outgoing owner joins the
+/// flight, so while the standby of another shard that owner holds is in flight the handoff is refused, and it is
+/// admitted once that standby's host has left the flight.
+#[test]
+fn a_handoff_is_refused_while_a_standby_of_its_owner_s_shards_is_in_flight() {
+    let mut world = World::new();
+    world.entry(4).exit = exit(operation(9), ExitStatus::Draining);
+    let mut gate = gate_with(2, 2);
+    let command = handoff(&world, 1, 7);
+    let refused = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        refused.decisions,
+        [Decision::Refused(Reason::StandbyInFlight)]
+    );
+    assert_eq!(refused.admitted, []);
+    world.later(1);
+    world.entry(4).exit = None;
+    let command = handoff(&world, 1, 8);
+    let admitted = tick(&mut gate, &mut world, vec![command]);
+    assert!(matches!(admitted.decisions[..], [Decision::Admitted(_)]));
+    assert_eq!(admitted_pairs(&admitted), [(1, 1)]);
+}
+
+/// A retry's check reads the record pairs as a new candidate's does. While the standby of another shard its host
+/// owns is in flight the retry is refused and the zone holds, and the retry is admitted once that standby's host
+/// has left the flight.
+#[test]
+fn a_retry_is_refused_while_a_standby_of_its_host_s_shards_is_in_flight() {
+    let mut world = solo();
+    let mut gate = gate_with(2, 1);
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let action = first.admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(action.id, resumed());
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(100);
+    world.entry(4).exit = exit(operation(9), ExitStatus::Draining);
+    let held = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (held.state, held.reason),
+        (State::Held, Some(Reason::StandbyInFlight))
+    );
+    assert_eq!(held.admitted, []);
+    world.later(1);
+    world.entry(4).exit = None;
+    let retried = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&retried), [(1, 1)]);
+    assert_eq!(retried.admitted[0].retry, 1);
+}
+
 #[test]
 fn a_refused_rollback_leaves_the_halt_latched() {
     let mut world = solo();

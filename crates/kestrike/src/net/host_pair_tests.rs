@@ -401,10 +401,10 @@ fn the_owner_serves_the_volume() {
         .expect("the stop proof is this registration's");
     let undone = teardown(port, pools, registration, &arena);
     assert!(
-        disk.detach(&undone),
+        disk.detach(&undone).is_ok(),
         "the controller detached after the undo"
     );
-    drop((view, disk));
+    drop(view);
     finish(env);
     assert!(matches!(
         arena.release().map_err(|_| "held"),

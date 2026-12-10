@@ -1,0 +1,449 @@
+//! Each test writes a register under a scratch checkout and answers the lookups from fixed lists.
+
+use std::fs;
+
+use super::fault::Fault;
+use super::intake::{Lookups, intake_judgment};
+use super::rows::Target;
+use crate::json::{self, Text, Value};
+use crate::paths::tests::Scratch;
+
+const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const CATALOG: &str = r#"{"records": [
+    {"id": "held", "property": "p", "transition": "t", "invariant": "i", "job": "workspace",
+     "tests": ["t"], "controls": [], "reference": "r"},
+    {"id": "shapeless"}]}"#;
+
+#[derive(Default)]
+struct Fixed {
+    asked: Vec<String>,
+    unreadable: bool,
+}
+
+impl Fixed {
+    fn answer(&mut self, question: String, holds: bool) -> Result<bool, Fault> {
+        self.asked.push(question);
+        if self.unreadable {
+            return Err(Fault::new("Crash", "unreadable narrate/rules.rs"));
+        }
+        Ok(holds)
+    }
+}
+
+impl Lookups for Fixed {
+    fn is_rule_text(&mut self, text: &Text) -> Result<bool, Fault> {
+        self.answer(
+            format!("rule {text}"),
+            *text == "a write is acknowledged once",
+        )
+    }
+
+    fn is_history_name(&mut self, name: &Text) -> Result<bool, Fault> {
+        let listed = ["torn write", "clean write", "late ack"];
+        self.answer(
+            format!("history {name}"),
+            listed.iter().any(|history| *name == *history),
+        )
+    }
+
+    fn model_gap(&mut self, model: &Value, name: &Text) -> Result<Option<Text>, Fault> {
+        let held = *model == Value::String("tla/Cache.tla".into()) && *name == "TypeOK";
+        let gap = format!(
+            "{} is no invariant of the model {}",
+            name.repr(),
+            json::line(model)
+        );
+        let held = self.answer(format!("model {name}"), held)?;
+        Ok((!held).then(|| gap.into()))
+    }
+
+    fn regression_gap(&mut self, target: &Target, test: &Value) -> Result<Option<Text>, Fault> {
+        let file = target
+            .file
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let held = *test == Value::String("cases::holds".into());
+        let gap = format!(
+            "fix.regression {file} declares no #[test] fn {}",
+            json::line(test)
+        );
+        let held = self.answer(format!("test {}", json::line(test)), held)?;
+        Ok((!held).then(|| gap.into()))
+    }
+}
+
+struct Judged {
+    refused: Vec<(String, String)>,
+    extra: String,
+    asked: Vec<String>,
+}
+
+fn judged(rows: &[(&str, &str)]) -> Judged {
+    let scratch = Scratch::new("intake");
+    let register = scratch.0.join("verification/intake");
+    for (name, text) in rows {
+        let path = register.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fs::create_dir_all(&register).unwrap();
+    for file in [
+        "crates/tools/Cargo.toml",
+        "crates/tools/src/lib.rs",
+        "crates/tools/src/cases.rs",
+    ] {
+        let path = scratch.0.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    }
+    let mut lookups = Fixed::default();
+    let catalog = json::parse(CATALOG).unwrap();
+    let (refusals, extra) =
+        intake_judgment(&scratch.0, &catalog, &register, &[], &mut lookups).unwrap();
+    let refused = refusals
+        .iter()
+        .map(|refusal| {
+            assert_eq!(refusal.code, "intake");
+            let Value::String(record) = &refusal.record else {
+                panic!("a text, not {:?}", refusal.record);
+            };
+            (record.to_string(), refusal.reason.to_string())
+        })
+        .collect();
+    Judged {
+        refused,
+        extra: json::line_sorted(&Value::Object(extra)),
+        asked: lookups.asked,
+    }
+}
+
+fn reasons(judged: &Judged, record: &str) -> Vec<String> {
+    judged
+        .refused
+        .iter()
+        .filter(|(name, _)| name == record)
+        .map(|(_, reason)| reason.clone())
+        .collect()
+}
+
+fn whole(extra: &str) -> String {
+    format!(
+        r#""site": {{"path": "src/lib.rs", "function": "read"}}, "fix": {{"state": "merged", "pull_request": 7}}, "class": "safety bug", "property": {{"text": "a read returns the last write", "pointer": "held", "place": "obligation"}}{extra}"#
+    )
+}
+
+fn escape(id: &str, extra: &str) -> String {
+    format!(r#"{{"id": "{id}", "kind": "escape", {}}}"#, whole(extra))
+}
+
+fn tally() -> String {
+    format!(
+        r#"{{"build": "{DIGEST}", "history": {{"name": "torn write", "runs": "1..40", "missed": 0}}, "controls": [{{"name": "clean write", "runs": 40, "missed": 0}}]}}"#
+    )
+}
+
+#[test]
+fn an_open_row_is_listed_and_admitted() {
+    let closed = format!(
+        r#", "cause": "workload", "evidence": {{"steps": "s", "sweep": "{DIGEST}"}}, "catch": {{"history": "torn write", "control": "clean write", "rule": "a write is acknowledged once", "tally": {}}}"#,
+        tally()
+    );
+    let judged = judged(&[
+        ("bare.json", &escape("bare", "")),
+        ("caught.json", &escape("caught", &closed)),
+        (
+            "caused.json",
+            &escape(
+                "caused",
+                r#", "cause": "environment", "evidence": {"gap": "g", "standing_check": "c"}"#,
+            ),
+        ),
+        (
+            "split.json",
+            r#"{"id": "split", "kind": "disagreement", "sources": ["spec", "code"]}"#,
+        ),
+        (
+            "told.json",
+            r#"{"id": "told", "kind": "incident", "property_action": {"action": "none", "reason": "no property changed"}}"#,
+        ),
+        (
+            "exclusions/waiver.json",
+            r#"{"id": "waiver", "reason": "why", "covers": ["gone", "gone", 3]}"#,
+        ),
+    ]);
+    assert_eq!(
+        judged.refused,
+        [
+            ("exclusions/waiver", "covers 'gone' more than once"),
+            (
+                "exclusions/waiver",
+                "covers 'gone', which is no escape row naming waiver"
+            ),
+            (
+                "exclusions/waiver",
+                "covers 'gone', which is no escape row naming waiver"
+            ),
+            (
+                "exclusions/waiver",
+                "covers 3, which is no escape row naming waiver"
+            )
+        ]
+        .map(|(record, reason)| (record.to_owned(), reason.to_owned()))
+    );
+    assert_eq!(
+        judged.extra,
+        r#"{"intake": {"contract-change": 0, "disagreement": 1, "escape": 3, "exclusion": 1, "incident": 1}, "open_disagreements": [{"id": "split", "sources": ["spec", "code"]}], "open_escapes": [{"id": "bare", "lacks": ["cause", "evidence", "catch or exclusion"]}, {"id": "caused", "lacks": ["catch or exclusion"]}], "open_exclusions": [{"covers": 1, "id": "waiver"}]}"#
+    );
+}
+
+#[test]
+fn a_row_is_refused_under_its_file_s_name_for_its_id_its_kind_and_its_fields() {
+    let judged = judged(&[
+        (
+            "renamed.json",
+            r#"{"id": "other", "kind": "rumour", "class": 3}"#,
+        ),
+        (
+            "thin.json",
+            r#"{"id": "thin", "kind": "escape", "class": "nuisance", "evidence": {}, "exclusion": "absent"}"#,
+        ),
+        ("told.json", r#"{"id": "told", "kind": "contract-change"}"#),
+    ]);
+    assert_eq!(
+        reasons(&judged, "renamed"),
+        [
+            "id 'other' differs from its file name",
+            "kind 'rumour' is none of escape, incident, contract-change, disagreement"
+        ]
+    );
+    assert_eq!(
+        reasons(&judged, "thin"),
+        [
+            "lacks property",
+            "lacks site",
+            "lacks fix",
+            "class 'nuisance' is none of safety bug, correctness bug",
+            "holds evidence and no cause",
+            "holds exclusion and no cause",
+            "exclusion 'absent' names no file under verification/intake/exclusions/"
+        ]
+    );
+    assert_eq!(reasons(&judged, "told"), ["lacks property_action"]);
+    assert!(
+        judged.extra.contains(r#""open_escapes": []"#),
+        "{}",
+        judged.extra
+    );
+}
+
+#[test]
+fn a_pointer_resolves_against_its_place() {
+    let action = |place: &str, reference: &str| {
+        format!(
+            r#"{{"kind": "incident", "property_action": {{"action": "added", "place": "{place}", "reference": "{reference}", "model": "tla/Cache.tla"}}}}"#
+        )
+    };
+    let judged = judged(&[
+        ("a.json", &action("obligation", "held")),
+        ("b.json", &action("obligation", "shapeless")),
+        ("c.json", &action("rule", "a write is acknowledged once")),
+        ("d.json", &action("rule", "a write is lost")),
+        ("e.json", &action("model", "TypeOK")),
+        ("f.json", &action("model", "Absent")),
+        ("g.json", &action("spec", "held")),
+        (
+            "h.json",
+            &escape("h", "").replace(
+                r#""pointer": "held", "place": "obligation""#,
+                r#""pointer": "TypeOK", "place": "model", "model": "quint/cache.qnt""#,
+            ),
+        ),
+    ]);
+    let gaps: Vec<String> = judged
+        .refused
+        .iter()
+        .filter(|(_, reason)| !reason.starts_with("id "))
+        .map(|(record, reason)| format!("{record}: {reason}"))
+        .collect();
+    assert_eq!(
+        gaps,
+        [
+            "b: property_action added 'shapeless' is no record id of verification/obligations.json",
+            "d: property_action added 'a write is lost' is no rule text of narrate/rules.rs",
+            "f: property_action added 'Absent' is no invariant of the model \"tla/Cache.tla\"",
+            "g: property_action is neither none with a reason nor added with a reference and a place among obligation, rule, model",
+            "h: property 'TypeOK' is no invariant of the model \"quint/cache.qnt\"",
+        ]
+    );
+}
+
+#[test]
+fn a_catch_names_quoted_histories_a_rule_and_a_tally_of_each() {
+    let caught = |members: &str| {
+        let cause =
+            format!(r#", "cause": "workload", "evidence": {{"steps": "s", "sweep": "{DIGEST}"}}"#);
+        escape("row", &format!(r#"{cause}, "catch": {{{members}}}"#))
+    };
+    let gaps = |members: &str| reasons(&judged(&[("row.json", &caught(members))]), "row");
+    let rule = r#""rule": "a write is acknowledged once""#;
+    let tallied = format!(r#""tally": {}"#, tally());
+    let whole = format!(r#""history": "torn write", "control": "clean write", {rule}, {tallied}"#);
+    assert!(gaps(&whole).is_empty());
+    assert_eq!(
+        gaps(r#""site": " ""#),
+        [
+            "catch lacks history",
+            "catch lacks rule",
+            "catch lacks tally",
+            "catch.site is no nonblank text"
+        ]
+    );
+    assert_eq!(
+        gaps(&format!(
+            r#""history": "unheard", "control": 5, "rule": "a write is lost", {tallied}"#
+        )),
+        [
+            "catch.history 'unheard' is no quoted history name in the history sources",
+            "catch.control 5 is no quoted history name in the history sources",
+            "catch.rule 'a write is lost' is no rule text of narrate/rules.rs"
+        ]
+    );
+    assert_eq!(
+        gaps(&format!(
+            r#""history": "late ack", "control": "late ack", {rule}, {tallied}"#
+        )),
+        [
+            "catch.control 'late ack' repeats catch.history",
+            "catch.tally holds no entry named for catch.history 'late ack' with its own runs and missed: a catch with a control tallies its history under history and each control in controls",
+            "catch.tally holds no entry named for catch.control 'late ack' with its own runs and missed: a catch with a control tallies its history under history and each control in controls"
+        ]
+    );
+    let also = |entries: &str| {
+        gaps(&format!(
+            r#"{whole}, "site": "world.rs", "also": {entries}"#
+        ))
+    };
+    assert_eq!(also("[]"), ["catch.also is no nonempty list"]);
+    assert_eq!(
+        gaps(&format!(r#"{whole}, "also": "late ack""#)),
+        [
+            "catch lacks site: a catch with further histories names its own site",
+            "catch.also is no nonempty list"
+        ]
+    );
+    let further = format!(
+        r#"[{{"history": "late ack", "site": "s", {tallied}}}, 4, {{"history": "clean write", "site": ""}}, {{"history": "late ack", "site": "s", "tally": {{}}}}]"#
+    );
+    assert_eq!(
+        also(&further),
+        [
+            "catch.also[1] is no object",
+            "catch.also[2] lacks tally",
+            "catch.also[2].history 'clean write' repeats a history of the catch",
+            "catch.also[2].site is no nonblank text",
+            "catch.also[3].history 'late ack' repeats a history of the catch",
+            "catch.also[3].tally is empty"
+        ]
+    );
+}
+
+#[test]
+fn a_fix_s_regression_names_a_target_and_each_test_once() {
+    let fixed = |fix: &str| {
+        let row = escape("row", "").replace(r#"{"state": "merged", "pull_request": 7}"#, fix);
+        let judged = judged(&[("row.json", &row)]);
+        (reasons(&judged, "row"), judged.asked)
+    };
+    let gaps = |fix: &str| fixed(fix).0;
+    assert_eq!(
+        gaps(r#"{"state": "pending"}"#),
+        ["fix needs a state among merged, not-delivered"]
+    );
+    assert_eq!(
+        gaps(r#"{"state": "merged", "pull_request": true}"#),
+        ["a merged fix names its pull request by number"]
+    );
+    let regression = |path: &str, tests: &str| {
+        format!(
+            r#"{{"state": "merged", "pull_request": 7, "regression": {{"path": "{path}", "tests": {tests}}}}}"#
+        )
+    };
+    assert_eq!(
+        gaps(&regression("crates/tools/src/cases.rs", "[]")),
+        ["fix.regression needs a path and its tests"]
+    );
+    let (unplaced, asked) = fixed(&regression(
+        "crates/tools/benches/cases.rs",
+        r#"["cases::holds"]"#,
+    ));
+    assert_eq!(
+        unplaced,
+        [
+            "fix.regression 'crates/tools/benches/cases.rs' is no Rust source of a crate's src or tests"
+        ]
+    );
+    assert!(asked.is_empty(), "{asked:?}");
+    let (listed, asked) = fixed(&regression(
+        "crates/tools/src/cases.rs",
+        r#"["cases::holds", "cases::gone", "cases::holds", "cases::gone"]"#,
+    ));
+    assert_eq!(
+        listed,
+        [
+            "fix.regression lists the test 'cases::gone' more than once",
+            "fix.regression lists the test 'cases::holds' more than once",
+            "fix.regression cases.rs declares no #[test] fn \"cases::gone\""
+        ]
+    );
+    assert_eq!(asked.len(), 4);
+}
+
+#[test]
+fn a_lookup_is_asked_only_for_a_row_that_reaches_it_and_its_fault_ends_the_judgment() {
+    let rows = [
+        (
+            "split.json",
+            r#"{"id": "split", "kind": "disagreement", "sources": ["spec", "code"]}"#.to_owned(),
+        ),
+        (
+            "bare.json",
+            escape("bare", r#", "catch": {"history": " ", "rule": 4}"#),
+        ),
+    ];
+    let rows: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|(name, row)| (*name, row.as_str()))
+        .collect();
+    assert!(judged(&rows).asked.is_empty());
+
+    let scratch = Scratch::new("intake-fault");
+    let register = scratch.0.join("intake");
+    fs::create_dir(&register).unwrap();
+    let row = escape(
+        "row",
+        r#", "catch": {"rule": "a write is acknowledged once"}"#,
+    );
+    fs::write(register.join("row.json"), row).unwrap();
+    let mut lookups = Fixed {
+        unreadable: true,
+        ..Fixed::default()
+    };
+    let catalog = json::parse(CATALOG).unwrap();
+    let fault = match intake_judgment(&scratch.0, &catalog, &register, &[], &mut lookups) {
+        Ok((refusals, _)) => panic!("{} refusals", refusals.len()),
+        Err(fault) => fault.to_string(),
+    };
+    assert_eq!(fault, "Crash: unreadable narrate/rules.rs");
+    assert_eq!(lookups.asked, ["rule a write is acknowledged once"]);
+    let fault = match intake_judgment(&scratch.0, &Value::Null, &register, &[], &mut lookups) {
+        Ok((refusals, _)) => panic!("{} refusals", refusals.len()),
+        Err(fault) => fault.to_string(),
+    };
+    assert_eq!(
+        fault,
+        "AttributeError: 'NoneType' object has no attribute 'get'"
+    );
+}

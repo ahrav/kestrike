@@ -75,7 +75,7 @@ not authorize fixes, commits, pushes, or tracker changes.
   and stored-generation expected values only grow: flag an edit to one, and a
   deletion that keeps its decoder.
 - Changed code that grants test, receipt, or lane credit, such as
-  `scripts/verify-receipts.py`, a judge, or an oracle, treats producer-written
+  the tool `verify-receipts`, a judge, or an oracle, treats producer-written
   fields as hostile. On every credit path, direct or imported, it re-derives
   credit from raw evidence bound to the manifest or inventory that declares it.
   A producer's flag, summary, substring match, empty set, or exit status after a
@@ -97,9 +97,14 @@ not authorize fixes, commits, pushes, or tracker changes.
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
   state. A test that failed once in CI follows the flaky-test policy there.
   Each ignored test has a `scripts/test-registry.json` row whose class matches
-  its cause. Report each `select-tests: policy gap:` line that
-  `scripts/select-tests.py` prints as a `policy gap`, without blocking the PR.
+  its cause. Report each `select-tests: policy gap:` line that the tool
+  `select-tests` prints as a `policy gap`, without blocking the PR.
   A nightly pass or a "not reproduced" result is not evidence of a fix.
+- Report a pull request that adds, changes or restores an entry of
+  `verification/python-exceptions.json`: `python-rise` reads the base's file
+  and passes it. Report a line that starts Python by a word spelled in
+  pieces (`pyth''on3`) or built at run time: the tool reads text, as
+  [the Python rise check](docs/agents/tools.md#the-python-rise-check) states.
 - Read [the TLA+ guide](tla/README.md) when reviewing protocol models. Finite
   safety checks do not establish unbounded correctness, liveness, or
   equivalence to implementation. Inspect assumptions, explored bounds, and

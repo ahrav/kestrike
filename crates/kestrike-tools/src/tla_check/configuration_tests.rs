@@ -13,10 +13,9 @@ use super::{
 use crate::fixtures;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
-use crate::python;
 use crate::text::Text;
 use crate::tla_check::recorded_support::{
-    self, Raised, Row, member, named, object_of, replay, text_of, top, value, values,
+    self, Raised, Row, member, named, object_of, replay, text_of, top, unescaped, value, values,
 };
 use crate::tla_check::{Case, Error, cases};
 
@@ -57,51 +56,149 @@ fn text_argument(arguments: &[Value]) -> &str {
     }
 }
 
-fn holds_unassigned(value: &Value) -> bool {
-    match value {
-        Value::String(text) => text.to_str().is_some_and(|text| text.contains('\u{378}')),
-        Value::Array(items) => items.iter().any(holds_unassigned),
-        Value::Object(members) => members.iter().any(|(_, member)| holds_unassigned(member)),
-        _ => false,
-    }
-}
+/// The code point that Unicode 13.0 leaves unassigned in the recorded sentences: Python's `repr` writes
+/// it as the escape `\u0378`, and [`Text::repr`] writes the code point itself.
+const UNASSIGNED: [char; 1] = ['\u{378}'];
 
-/// Python's `repr` writes U+0378, which Unicode 13.0 leaves unassigned, as the escape `\u0378`, and
-/// [`Text::repr`] writes the code point itself. For a row whose arguments hold U+0378, `as_written` reads
-/// the recorded sentence as `repr` writes escapes: `\\` is one escaped backslash, and only a `\u0378`
-/// that no such pair consumes becomes U+0378.
-fn as_written(row: &Row) -> Result<Value, Raised> {
-    let holds = row.arguments.iter().any(holds_unassigned);
+fn turned(row: &Row, turn: impl Fn(&str) -> String) -> Result<Value, Raised> {
     row.result.clone().map_err(|raised| Raised {
-        sentence: raised.sentence.map(|sentence| {
-            if holds {
-                unescaped(&sentence)
-            } else {
-                sentence
-            }
-        }),
+        sentence: raised.sentence.map(|sentence| turn(&sentence)),
         ..raised
     })
 }
 
-fn unescaped(sentence: &str) -> String {
-    let mut out = String::with_capacity(sentence.len());
-    let mut rest = sentence;
-    while let Some(at) = rest.find('\\') {
-        out.push_str(&rest[..at]);
-        let escape = &rest[at..];
-        let (written, length) = if escape.starts_with("\\\\") {
-            ("\\\\", 2)
-        } else if escape.starts_with("\\u0378") {
-            ("\u{378}", 6)
+/// A refusal of a text reader is fixed words around one `repr`, so `as_written` reads the whole recorded
+/// sentence as `repr` writes escapes: `\\` is one escaped backslash, and only a `\u0378` that no such pair
+/// consumes becomes U+0378.
+fn as_written(row: &Row) -> Result<Value, Raised> {
+    turned(row, |sentence| unescaped(sentence, &UNASSIGNED))
+}
+
+/// A refusal of [`configuration`] opens with the case's name, or with its name and its base where it
+/// carries a refusal of [`statements`], and the refusal of its selectors ends with the case's
+/// specification. `as_refused` keeps those three as they stand and reads the sentence between them as
+/// [`as_written`] reads a whole one.
+fn as_refused(case: &Case, row: &Row) -> Result<Value, Raised> {
+    turned(row, |sentence| {
+        let name = format!("{}: ", case.name);
+        let from = format!("{name}the configuration from {}: ", case.base);
+        let selects = format!("{name}the configuration selects ");
+        let alone = format!(", not SPECIFICATION {} alone", case.spec);
+        let (opening, closing) = if sentence.starts_with(&from) {
+            (from.as_str(), "")
+        } else if sentence.starts_with(&selects) && sentence.ends_with(&alone) {
+            (selects.as_str(), alone.as_str())
         } else {
-            ("\\", 1)
+            (name.as_str(), "")
         };
-        out.push_str(written);
-        rest = &escape[length..];
+        let between = sentence
+            .strip_prefix(opening)
+            .and_then(|rest| rest.strip_suffix(closing))
+            .unwrap_or_else(|| panic!("the sentence {sentence:?} opens with no {name:?}"));
+        format!("{opening}{}{closing}", unescaped(between, &UNASSIGNED))
+    })
+}
+
+fn value_error(sentence: &str) -> Result<Value, Raised> {
+    Err(Raised {
+        class: "ValueError".to_owned(),
+        sentence: Some(sentence.to_owned()),
+    })
+}
+
+#[test]
+fn as_written_turns_the_escape_of_the_code_point_and_keeps_an_escaped_backslash() {
+    let row = Row {
+        function: "statements".to_owned(),
+        arguments: vec![value("\u{378}\\u0378\\\u{378}\\\\u0378")],
+        result: value_error(
+            r"configuration text '\u0378\\u0378\\\u0378\\\\u0378' precedes every keyword",
+        ),
+    };
+    assert_eq!(
+        as_written(&row),
+        value_error(&format!(
+            "configuration text '\u{378}{}{}\u{378}{}' precedes every keyword",
+            r"\\u0378", r"\\", r"\\\\u0378"
+        ))
+    );
+}
+
+fn made_case(replaced: &[(&str, Value)], base: Option<Value>, sentence: &str) -> Row {
+    let mut fields = Object::new();
+    for &(field, ref held) in replaced {
+        fields.insert(field, held.clone());
     }
-    out.push_str(rest);
-    out
+    let mut arguments = vec![value("put"), Value::Object(fields)];
+    arguments.extend(base);
+    Row {
+        function: "configuration".to_owned(),
+        arguments,
+        result: value_error(sentence),
+    }
+}
+
+/// The made case's name and specification hold the six characters `\u0378` and its `extra` holds
+/// U+0378: the recorded sentence writes the name and the closing specification as they stand and
+/// escapes the code point inside the list's `repr`, where the specification stands as the two words
+/// `\` and `u0378` with its backslash doubled.
+#[test]
+fn as_generated_keeps_the_name_the_base_and_the_specification_as_they_stand() {
+    let literal = r"\u0378";
+    let row = made_case(
+        &[
+            ("name", value(literal)),
+            ("spec", value(literal)),
+            ("extra", value("NEXT \u{378}\n")),
+        ],
+        None,
+        &format!(
+            "{literal}: the configuration selects ['SPECIFICATION \\\\ u0378', 'NEXT {literal}'], \
+             not SPECIFICATION {literal} alone"
+        ),
+    );
+    let written = value_error(&format!(
+        "{literal}: the configuration selects ['SPECIFICATION \\\\ u0378', 'NEXT \u{378}'], \
+         not SPECIFICATION {literal} alone"
+    ));
+    assert_eq!(as_generated(&row), written);
+    assert_eq!(
+        replay(&[row], "configuration", as_generated, generated_from),
+        1
+    );
+}
+
+/// One refusal of a made base, given once as text and once as the bytes of its UTF-8: the two rows hold
+/// one recorded sentence and the library gives both the same one.
+#[test]
+fn a_made_base_given_as_text_and_as_bytes_gives_one_refusal() {
+    let bare = [
+        ("settings", Value::Object(Object::new())),
+        ("invariant", Value::Null),
+    ];
+    let sentence = r"put: the configuration from Lifecycle.cfg: configuration text '\u0378' precedes every keyword";
+    let text = "\u{378} SPECIFICATION Spec\n";
+    let bytes = text
+        .bytes()
+        .map(|byte| Value::Integer(json::Integer::from(u64::from(byte))))
+        .collect();
+    let rows = [
+        made_case(&bare, Some(value(text)), sentence),
+        made_case(&bare, Some(Value::Array(bytes)), sentence),
+    ];
+    for row in &rows {
+        assert_eq!(
+            as_generated(row),
+            value_error(
+                "put: the configuration from Lifecycle.cfg: configuration text '\u{378}' precedes every \
+                 keyword"
+            )
+        );
+    }
+    assert_eq!(
+        replay(&rows, "configuration", as_generated, generated_from),
+        2
+    );
 }
 
 #[test]
@@ -112,8 +209,6 @@ fn every_row_names_one_of_the_recorded_functions_and_constants() {
         "CONFIG_KEYWORDS",
         "PRUNING",
         "checked",
-        "configuration",
-        "generated",
         "statements",
         "uncommented",
         "unchecked",
@@ -290,7 +385,7 @@ fn as_generated(row: &Row) -> Result<Value, Raised> {
             class: class.clone(),
             sentence: Some(library_sentence(&case, row)),
         }),
-        _ => as_written(row),
+        _ => as_refused(&case, row),
     }
 }
 
@@ -338,12 +433,6 @@ fn library_sentence(case: &Case, row: &Row) -> String {
             json::line(&Value::Array(row.arguments.clone()))
         );
     }
-}
-
-#[test]
-fn configuration_gives_each_recorded_text_or_sentence() {
-    let count = replay(recorded(), "configuration", as_generated, generated_from);
-    assert_eq!(count, 100);
 }
 
 #[test]
@@ -684,27 +773,87 @@ fn an_empty_source_and_an_empty_base_read_the_working_directory() {
     }
 }
 
-fn digest(text: &str) -> Result<Value, Error> {
-    let mut digest = Object::new();
-    digest.insert("sha256", value(&python::hexdigest(text.as_bytes())));
-    digest.insert("checked", lists(&checked(text)?));
-    Ok(Value::Object(digest))
+#[test]
+fn made_configurations_check_selectors_and_pruning() {
+    let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
+    let base = "SPECIFICATION Spec\nINVARIANT Safe\n";
+    let derive = |case: &Case| super::from_text(case, base.to_owned()).map_err(|e| e.to_string());
+    assert_eq!(derive(&case), Ok(base.to_owned()));
+    case.extra = "CONSTRAINT x\n".into();
+    assert_eq!(
+        derive(&case),
+        Err(
+            "made: search pruning, a view or a deadlock override is not allowed: ['CONSTRAINT']"
+                .into()
+        )
+    );
+    case.extra = "NEXT Next\n".into();
+    assert_eq!(derive(&case), Err("made: the configuration selects ['SPECIFICATION Spec', 'NEXT Next'], not SPECIFICATION Spec alone".into()));
+    case.extra.clear();
+    case.symmetry = true;
+    case.liveness = true;
+    assert_eq!(
+        derive(&case),
+        Err("made: a liveness check under symmetry can miss a violating cycle".into())
+    );
 }
 
 #[test]
-fn each_generated_configuration_has_its_recorded_digest_and_checked_lists() {
-    let rows = recorded();
-    let names: Vec<&str> = rows
-        .iter()
-        .filter(|row| row.function == "generated")
-        .map(|row| text_argument(&row.arguments))
-        .collect();
-    let declared: Vec<String> = cases().into_iter().map(|case| case.name).collect();
-    assert_eq!(names, declared);
-    let count = replay(rows, "generated", as_written, |arguments| {
-        digest(&configuration(&named(arguments), &top().join("tla"))?)
-    });
-    assert_eq!(count, 162);
+fn made_configurations_hold_the_setting_symmetry_and_search_rules() {
+    let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
+    let derive = |case: &Case, base: &str| {
+        super::from_text(case, base.to_owned()).map_err(|e| e.to_string())
+    };
+    let base = "SPECIFICATION Spec\nINVARIANT Safe\n";
+    let symmetric = format!("{base}SYMMETRY Permute\n");
+    assert_eq!(derive(&case, &symmetric), Ok(base.to_owned()));
+    case.symmetry = true;
+    assert_eq!(derive(&case, &symmetric), Ok(symmetric));
+    case.symmetry = false;
+    case.extra = "SYMMETRY Permute\n".into();
+    assert_eq!(
+        derive(&case, base).unwrap_err(),
+        "made: the configuration holds a SYMMETRY statement the case does not declare"
+    );
+    for extra in ["INIT Init", "SPECIFICATION Other"] {
+        case.extra = format!("{extra}\n");
+        assert_eq!(
+            derive(&case, base).unwrap_err(),
+            format!(
+                "made: the configuration selects ['SPECIFICATION Spec', '{extra}'], not SPECIFICATION Spec alone"
+            )
+        );
+    }
+    for keyword in [
+        "ACTION_CONSTRAINT",
+        "ACTION_CONSTRAINTS",
+        "CHECK_DEADLOCK",
+        "CONSTRAINTS",
+        "VIEW",
+    ] {
+        case.extra = format!("{keyword} TRUE\n");
+        assert_eq!(
+            derive(&case, base).unwrap_err(),
+            format!(
+                "made: search pruning, a view or a deadlock override is not allowed: ['{keyword}']"
+            )
+        );
+    }
+    case.extra.clear();
+    case.settings = vec![("Bound".into(), "3".into())];
+    let once = format!("{base}CONSTANTS\nBound = 1\n");
+    assert_eq!(
+        derive(&case, &once),
+        Ok(format!("{base}CONSTANTS\nBound = 3\n"))
+    );
+    assert_eq!(
+        derive(&case, base).unwrap_err(),
+        "made: expected one setting for Bound, got 0"
+    );
+    assert_eq!(
+        derive(&case, &format!("{once}Bound = 2\n")).unwrap_err(),
+        "made: expected one setting for Bound, got 2"
+    );
 }
 
 /// The test treats a missing registry `properties` field as an empty list.

@@ -1,0 +1,37 @@
+{
+  "recorded": {
+    "commit": "03158855b88a152aed10f333d5d8ad9be557997f",
+    "release": "3.9.25",
+    "judge_sha256": "58fdfedb675a041821215aba622dae290e9619c6eb485271778ff1dc82f79974",
+    "command": "Materialize each row using number_cases() and Arranged::written, including the alternate cell. From the row directory, with an existing receipt.json, run LC_ALL=C.UTF-8 python3 -I -B path/to/frozen/scripts/hit-gate.py judge --manifest manifest.json --obligations catalog.json --campaign campaign.json --output receipt.json. Load the judge and its three Python dependencies from the recorded commit. Hash the sorted sha256sum lines for the raw inputs; hash the new receipt after substituting only its judge digest with {judge_sha256}."
+  },
+  "rows": {
+    "header-number": {
+      "inputs_sha256": "d37649416877e6afac6c6e78772d6076a1ac5743d6bb641c976111a0ef303db5",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "",
+      "receipt_sha256": "f0b7d22191781968591930da9a421b3cb3991f123db7c723b4d2908c23960ac0",
+      "idle": "Refusal: the samples header keys are not ['previous', 'rate', 'records', 'requests', 'seed', 'slots', 'source', 'started_unix_ms', 'weights', 'workload']",
+      "alternate": "pass"
+    },
+    "receipt-number": {
+      "inputs_sha256": "3b7a990535b9558b2ef2ee41d998f50c64b72c4f3965b9264db607365a99cc61",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "",
+      "receipt_sha256": "e7230d8c6829bc9be6259b4c649fb404af089f29675d478c65a8c8362eb4ea84",
+      "idle": "AttributeError: 'int' object has no attribute 'get'",
+      "alternate": "pass"
+    },
+    "sample-number": {
+      "inputs_sha256": "aeb36cb45bbbe47b25961d2f92dc4e4c7312c4609c8e9988f32b47ee0b498531",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "",
+      "receipt_sha256": "f1cd9e127a295f4ff6f340ba615eb6ab9d36f33e23372f119b43ecb64eb049e2",
+      "idle": "Refusal: sample 1 is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]",
+      "alternate": "pass"
+    }
+  }
+}

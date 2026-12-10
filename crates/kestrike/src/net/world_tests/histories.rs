@@ -34,6 +34,7 @@ use super::super::upload::{SupplyRefused, UploadOutcome};
 use super::narrate::rules::PREFIX_MISREAD;
 use super::{Mixed, Plan, QUIET, Step, budget, fill, ticks};
 
+mod cancelled_first;
 mod cancelled_reads;
 mod cancelled_uploads;
 mod closed_references;
@@ -48,6 +49,7 @@ mod delayed_results;
 mod displaced_charges;
 mod expiry_samples;
 mod full_shares;
+mod grant_refused;
 mod handshakes;
 mod healed_pools;
 mod healed_uploads;
@@ -58,6 +60,7 @@ mod keyops;
 mod late_results;
 mod lent_commands;
 mod lost_completes;
+mod lost_publications;
 mod lost_results;
 mod middle_fragments;
 mod named_gets;
@@ -69,6 +72,7 @@ mod receipts;
 mod refused;
 mod rekeys;
 mod resolved_uploads;
+mod restarted_owners;
 mod restarts;
 mod retained;
 mod retained_rows;
@@ -229,6 +233,10 @@ pub(super) struct State<'s, 'm> {
     recovered: Option<crate::oracle::Script>,
     /// The GET beside a stopped owner and the client that issued it.
     beside: Option<(RequestId, isolation::Via)>,
+    /// The GET client 0 holds under the session of an owner that restarts
+    /// under it, and that session's epoch number. The GET survives the
+    /// relaunch with that client.
+    outlived: Option<(RequestId, u64)>,
     at_stop: Option<isolation::Accounts>,
     at_beside: Option<isolation::Accounts>,
     /// Warm-load state survives an owner relaunch.
@@ -236,6 +244,8 @@ pub(super) struct State<'s, 'm> {
     /// The root generations the root-slot histories judge.
     roots: Option<root_slots::Roots>,
     cuts: Option<Box<power_cuts::Cuts>>,
+    /// The frames the grant-refused histories sent and the owner's counts before them.
+    asked: Option<grant_refused::Asked>,
 }
 
 impl State<'_, '_> {
@@ -243,8 +253,8 @@ impl State<'_, '_> {
     /// snapshot the history kept from the previous incarnation, so each
     /// later step reads only the living incarnation. Marks, cohort events,
     /// recorded times, the owner polls at close, the recovered-lookup rows,
-    /// the warm-load state and a GET beside the stopped owner through the
-    /// peer's client stay.
+    /// the warm-load state, a GET beside the stopped owner through the
+    /// peer's client and the GET of a client the relaunch keeps stay.
     pub(super) fn relaunched(&mut self) {
         *self = Self {
             marks: std::mem::take(&mut self.marks),
@@ -264,6 +274,7 @@ impl State<'_, '_> {
             beside: self
                 .beside
                 .filter(|&(_, via)| !matches!(via, isolation::Via::Stopped)),
+            outlived: self.outlived,
             ..Self::default()
         };
     }
@@ -1015,6 +1026,7 @@ fn activated(marks: &[&'static str]) -> Vec<Obligation> {
         .chain(&handshakes::CHECKS)
         .chain(&copies::CHECKS)
         .chain(&restarts::CHECKS)
+        .chain(&restarted_owners::CHECKS)
         .chain(&isolation::CHECKS)
         .chain(&keyops::CHECKS)
         .chain(&resolved_uploads::CHECKS)
@@ -1042,6 +1054,8 @@ fn activated(marks: &[&'static str]) -> Vec<Obligation> {
         .chain(&refused::CHECKS)
         .chain(&middle_fragments::CHECKS)
         .chain(&command_tokens::CHECKS)
+        .chain(&lost_publications::CHECKS)
+        .chain(&cancelled_first::CHECKS)
         .filter(|(check, _)| marks.contains(check))
         .map(|&(_, obligation)| obligation)
         .collect()
@@ -6583,6 +6597,7 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(incidents::SOURCES_PAST_A_LOST_SEND.iter())
         .chain(incidents::SWEEPS_BELOW_A_DEADLINE.iter())
         .chain(incidents::ACKS_WITHIN_THE_MANIFEST.iter())
+        .chain(incidents::RETENTION_UNDER_A_STALLED_RECEIPT.iter())
         .chain(cohorts::COHORTS.iter())
         .chain(handshakes::HANDSHAKES.iter())
         .chain(copies::COPIES.iter())
@@ -6602,6 +6617,7 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(held_writes::HELD_WRITES.iter())
         .chain(second_gets::SECOND_GETS.iter())
         .chain(retained_rows::RETAINED_ROWS.iter())
+        .chain(lost_publications::LOST_PUBLICATIONS.iter())
         .chain(warm_loads::WARM_LOADS.iter())
         .chain(root_slots::ROOT_SLOTS.iter())
         .chain(power_cuts::POWER_CUTS.iter())
@@ -6627,13 +6643,16 @@ fn scenarios() -> impl Iterator<Item = &'static History> {
         .chain(deferred_deadlines::DEFERRED_DEADLINES.iter())
         .chain(displaced_charges::DISPLACED_CHARGES.iter())
         .chain(healed_pools::HEALED_POOLS.iter())
+        .chain(restarted_owners::RESTARTED_OWNERS.iter())
         .chain(deferred_outcomes::DEFERRED_OUTCOMES.iter())
         .chain(share_charges::SHARE_CHARGES.iter())
         .chain(peer_charges::PEER_CHARGES.iter())
         .chain(rekeys::REKEYS.iter())
         .chain(refused::REFUSED_GETS.iter())
+        .chain(grant_refused::GRANT_REFUSED.iter())
         .chain(middle_fragments::MIDDLE_FRAGMENTS.iter())
         .chain(command_tokens::COMMAND_TOKENS.iter())
+        .chain(cancelled_first::CANCELLED_FIRST.iter())
 }
 
 /// The scenario a history's name selects.
@@ -6915,8 +6934,8 @@ mod tests {
     pub(super) const ROOTS: [u64; 3] = [11, 4_302_617_955_180_736_441, 15_611_090_472_388_207_913];
 
     /// The families that each hold one property's history, its sibling and
-    /// the controls of their checks.
-    const SIBLING_FAMILIES: [&[super::History]; 11] = [
+    /// the controls and falsifiers of their checks.
+    const SIBLING_FAMILIES: [&[super::History]; 12] = [
         &super::healed_uploads::HEALED_UPLOADS,
         &super::stalled_uploads::STALLED_UPLOADS,
         &super::resolved_uploads::RESOLVED_UPLOADS,
@@ -6928,12 +6947,14 @@ mod tests {
         &super::held_writes::HELD_WRITES,
         &super::second_gets::SECOND_GETS,
         &super::retained_rows::RETAINED_ROWS,
+        &super::lost_publications::LOST_PUBLICATIONS,
     ];
 
     /// Each sibling family's control declares the rule its family's check
-    /// raises and a premise its run marks before that check, and the
-    /// families hold no other history that expects a failure. The seeded
-    /// test below runs each control under the pinned roots.
+    /// raises and a premise its run marks before that check, and each
+    /// falsifier declares the premise its run leaves unformed. The families
+    /// hold no other history that expects a failure. The seeded test below
+    /// runs each of them under the pinned roots.
     #[test]
     fn every_sibling_family_control_fails_through_its_named_check() {
         use crate::oracle::Obligation::{Bytes, Contain, History, Resources};
@@ -6958,13 +6979,22 @@ mod tests {
                 Contain,
                 "a PUT frame naming a GET changed more than its counter",
             ),
+            (
+                "lp1-ready-fill-judged-as-published",
+                History,
+                "a ready fill was published on a lost volume",
+            ),
         ];
+        let unsuccessful = [(
+            "lp1-ready-fill-on-a-live-volume-judged-as-lost",
+            "the volume was lost under the ready fill",
+        )];
         let controls: Vec<_> = SIBLING_FAMILIES
             .into_iter()
             .flatten()
             .filter(|history| history.expect != Expect::Pass)
             .collect();
-        assert_eq!(controls.len(), killed.len());
+        assert_eq!(controls.len(), killed.len() + unsuccessful.len());
         for (name, obligation, rule) in killed {
             let control = controls.iter().find(|h| h.name == name).expect(name);
             assert_eq!(
@@ -6973,6 +7003,10 @@ mod tests {
                 "{name}"
             );
             assert!(!control.premise.is_empty(), "{name} declares its premise");
+        }
+        for (name, witness) in unsuccessful {
+            let falsifier = controls.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(falsifier.expect, Expect::Unsuccessful(witness), "{name}");
         }
     }
 
@@ -8083,7 +8117,9 @@ mod tests {
 
     #[test]
     fn every_scenario_control_fails_through_its_named_check() {
-        use crate::oracle::Obligation::{Bytes, Contain, Custody, History, Progress, Resources};
+        use crate::oracle::Obligation::{
+            Bytes, Contain, Custody, History, Isolation, Progress, Resources,
+        };
         let killed = [
             (
                 "rc1-put-receipt-as-publication",
@@ -8281,6 +8317,11 @@ mod tests {
                 "unrelated work stalled or read bytes outside the visible versions",
             ),
             (
+                "ro1-cancel-across-an-owner-restart-judged-as-sent",
+                Isolation,
+                "a lost session's CANCEL was sent under its successor",
+            ),
+            (
                 "sc1-get-past-share-judged-admitted",
                 Resources,
                 "a peer's charge left its live requests or its share",
@@ -8351,6 +8392,16 @@ mod tests {
                 "a refused GET's wire identity stayed unsettled",
             ),
             (
+                "gr1-get-refused-for-its-grant-judged-as-admitted",
+                Resources,
+                "a settled GET's row held an admitted request",
+            ),
+            (
+                "gr1-get-refused-for-its-grant-judged-unsettled",
+                Resources,
+                "a refused GET's wire identity stayed unsettled",
+            ),
+            (
                 "df2-put-unsupplied-judged-past-its-wait",
                 Resources,
                 "a deferred upload outlived its one deadline",
@@ -8380,6 +8431,16 @@ mod tests {
                 Custody,
                 "an exclusive custodian retook an incarnation it had returned",
             ),
+            (
+                "ca1-get-behind-its-cancel-judged-as-admitted",
+                Resources,
+                "a settled GET's row held an admitted request",
+            ),
+            (
+                "ca1-get-ahead-of-its-cancel-judged-with-its-read-held",
+                Resources,
+                "a settled GET's row held an admitted request",
+            ),
         ];
         let unsuccessful = [
             (
@@ -8389,6 +8450,22 @@ mod tests {
             (
                 "ss2-peer-read-submitted-as-waiting",
                 "the peer's read waited for the command",
+            ),
+            (
+                "ro1-cancel-ahead-of-the-handshake",
+                "the cancel's poll activated a session",
+            ),
+            (
+                "ro1-cancel-across-a-renumbered-restart-judged-as-same",
+                "the session took the lost one's epoch",
+            ),
+            (
+                "ro1-cancel-across-an-owner-restart-judged-as-renumbered",
+                "the session took another epoch",
+            ),
+            (
+                "ro1-cancel-repeated-across-an-owner-restart",
+                "the activating poll handed a frame out",
             ),
             (
                 "ss2-three-commands-trader-read-as-refused",
@@ -8423,12 +8500,36 @@ mod tests {
                 "a terminal met the next GET at the owner",
             ),
             (
+                "gr1-get-inside-its-window-judged-as-refused",
+                "the owner refused the first GET",
+            ),
+            (
+                "gr1-get-refused-for-its-grant-judged-as-inside",
+                "the owner admitted the first GET",
+            ),
+            (
+                "gr1-get-refused-for-its-grant-sent-once",
+                "the owner's serve core took both GETs",
+            ),
+            (
                 "sc1-get-share-held-get-ended",
                 "the peer's share was full at the owner",
             ),
             (
                 "sc1-get-share-held-read-ended",
                 "the peer's share was full at the owner",
+            ),
+            (
+                "ca1-get-behind-its-cancel-judged-unnamed",
+                "the slot's watermark names the GET",
+            ),
+            (
+                "ca1-get-ahead-of-its-cancel-judged-as-behind",
+                "the GET landed behind its CANCEL",
+            ),
+            (
+                "ca1-get-behind-its-cancel-judged-as-ahead",
+                "the GET landed ahead of its CANCEL",
             ),
         ];
         let controls: Vec<_> = super::scenarios()

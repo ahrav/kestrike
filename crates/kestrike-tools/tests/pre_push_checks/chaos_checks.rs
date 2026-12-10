@@ -7,10 +7,21 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 use super::push::directory;
-use super::push::{Fixture, STUB, ZERO};
+use super::push::{ADMIT, Fixture, STUB, ZERO};
+use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
-const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
+
+/// The contract check's command, as the hook announces it and lists it among a push's failures.
+pub fn contract_command() -> String {
+    format!("python3 -I chaos/tools/{CONTRACT_CHECK}")
+}
+/// A Rust source the judges' test reads: its change runs the test at a tip that holds [`JUDGES_TEST`].
+pub const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
+/// The judges' test, which the hook starts as `python3 -I chaos/tests/test_judges.py`.
+pub const JUDGES_TEST: &str = "chaos/tests/test_judges.py";
+/// The line the stand-in logs for a start of [`JUDGES_TEST`].
+pub const JUDGES_RAN: &str = "test_judges.py";
 
 pub const RUN: &str =
     "{\"system_build\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n";
@@ -107,6 +118,15 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure
     );
 }
 
+/// `cargo_runs` lists the lines the stand-in `cargo` logged, in the log's order.
+#[cfg(target_os = "linux")]
+fn cargo_runs(fx: &Fixture) -> Vec<String> {
+    fx.ran()
+        .into_iter()
+        .filter(|line| line.starts_with("cargo"))
+        .collect()
+}
+
 /// The line the stand-in `cargo` logs for the game-day judge's row.
 #[cfg(target_os = "linux")]
 pub const GAMEDAY_RUN: &str =
@@ -135,15 +155,11 @@ fn a_game_day_input_push_runs_the_isolated_self_test_and_its_failure_blocks() {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
-        let cargo: Vec<String> = fx
-            .ran()
-            .into_iter()
-            .filter(|line| line.starts_with("cargo"))
-            .collect();
-        assert_eq!(cargo, [GAMEDAY_RUN]);
+        assert_eq!(cargo_runs(&fx), [GAMEDAY_RUN]);
         assert_eq!(fx.targets(), [target.as_str()]);
         let own = fs::canonicalize(fx.top.join("target/pre-push.d"))
             .expect("the tool's directory under the checkout resolves");
@@ -204,27 +220,26 @@ const SUITE_RUN: &str =
 #[test]
 fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
     let fx = Fixture::new();
-    let input = "scripts/test-inventory.json";
-    let target = fx.top.join("target/tools").to_string_lossy().into_owned();
-    let cargo = |fx: &Fixture| -> Vec<String> {
-        fx.ran()
-            .into_iter()
-            .filter(|line| line.starts_with("cargo"))
-            .collect()
-    };
+    let input = "scripts/test-registry.json";
+    let target = fs::canonicalize(&fx.top)
+        .expect("the checkout's top resolves")
+        .join("target/tools")
+        .to_string_lossy()
+        .into_owned();
     let head = fx.commit(&[(input, "{}\n")]);
     assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
-    assert_eq!(cargo(&fx), Vec::<String>::new());
+    assert_eq!(cargo_runs(&fx), Vec::<String>::new());
     let held = fx.commit(&[(SUITE_CASES, "")]);
     let tip = fx.commit(&[(input, "{}\n\n")]);
     for remote in [held.as_str(), ZERO] {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
-        assert_eq!(cargo(&fx), [SUITE_RUN]);
+        assert_eq!(cargo_runs(&fx), [SUITE_RUN]);
         assert_eq!(fx.targets(), [target.as_str()]);
         assert!(
             run.stderr.contains(&format!("failed: {SUITE_RUN}")),
@@ -244,7 +259,7 @@ fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
     fx.clear();
     let run = fx.push(&[(&removed, &tip)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(cargo(&fx), [SUITE_RUN]);
+    assert_eq!(cargo_runs(&fx), [SUITE_RUN]);
     assert_eq!(fx.targets(), [target.as_str()]);
     assert!(
         run.stderr
@@ -256,6 +271,152 @@ fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
         !run.stderr.contains(&format!("failed: {SUITE_RUN}")),
         "{}",
         run.stderr
+    );
+}
+
+/// The root of the TLC runner's library module, whose presence at a tip says the tip holds its cases.
+#[cfg(target_os = "linux")]
+const TLA_CHECK_CASES: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
+
+/// The line the stand-in `cargo` logs for the row of the TLC runner library's cases.
+#[cfg(target_os = "linux")]
+const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_recording() {
+    let fx = Fixture::new();
+    let script = "tla/Lifecycle.cfg";
+    let target = fs::canonicalize(&fx.top)
+        .expect("the checkout's top resolves")
+        .join("target/tools")
+        .to_string_lossy()
+        .into_owned();
+    let head = fx.commit(&[(script, "# a\n")]);
+    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
+    assert_eq!(cargo_runs(&fx), Vec::<String>::new());
+    fx.clear();
+    let document = "crates/kestrike-tools/src/tla_check/case_recorded.json";
+    let lacking = fx.commit(&[(document, "{}\n")]);
+    let run = fx.push(&[(&lacking, &head)]);
+    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+    assert!(
+        !run.stderr.contains(&format!("failed: {TLA_CHECK_RUN}")),
+        "{}",
+        run.stderr
+    );
+    let held = fx.commit(&[(TLA_CHECK_CASES, "")]);
+    let tip = fx.commit(&[(script, "# b\n")]);
+    fx.git(&["checkout", "-q", "--detach", &head]);
+    let failed = format!(
+        "pre-push: failed: {TLA_CHECK_RUN}: check the TLC registry, model inputs and recorded answers against the runner and judge"
+    );
+    for remote in [held.as_str(), ZERO] {
+        fx.clear();
+        if remote == ZERO {
+            fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
+        }
+        let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        assert_eq!(fx.targets(), [target.as_str()]);
+        let last = run.stderr.lines().last().unwrap_or_default();
+        assert_eq!(last, failed, "{}", run.stderr);
+        assert_eq!(
+            run.stderr.contains("no comparison base"),
+            remote == ZERO,
+            "{}",
+            run.stderr
+        );
+    }
+    fx.clear();
+    let run = fx.push(&[(&tip, &held)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+    assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
+    fx.git(&["checkout", "-q", "--detach", &tip]);
+    let mut parent = tip;
+    for input in [
+        "tla/Device.cfg",
+        "tla/Device.tla",
+        "tla/DeviceMC.tla",
+        "tla/Identity.cfg",
+        "tla/Identity.tla",
+        "tla/IdentityMC.tla",
+        "tla/Lifecycle.cfg",
+        "tla/Lifecycle.tla",
+        "tla/LifecycleMC.tla",
+        "tla/Recovery.cfg",
+        "tla/Recovery.tla",
+        "tla/RecoveryMC.tla",
+        "verification/tlc/expected.json",
+    ] {
+        fx.clear();
+        let changed = fx.commit(&[(input, "{}\n")]);
+        let run = fx.push(&[(&changed, &parent)]);
+        assert_eq!(run.code, Some(0), "{input}: {}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN], "{input}");
+        parent = changed;
+    }
+    fx.clear();
+    fx.git(&["checkout", "-q", "--detach", &head]);
+    let model = fx.commit(&[("tla/Lifecycle.tla", "{}\n")]);
+    let run = fx.push(&[(&model, &head)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), Vec::<String>::new());
+}
+
+/// `root_reads` pushes `tip` over `base` under a Git trace, asserts the exit `code`, and returns the
+/// count of the Git commands in the trace that name the module's root, with the lines the stand-in
+/// `cargo` logged. The trace holds the tool's other Git commands, which the helper asserts.
+#[cfg(target_os = "linux")]
+fn root_reads(fx: &mut Fixture, tip: &str, base: &str, code: i32) -> (usize, Vec<String>) {
+    let trace = fx.temp.join("trace.log");
+    let _ = fs::remove_file(&trace);
+    fx.clear();
+    fx.set("GIT_TRACE", trace.clone());
+    let run = fx.push(&[(tip, base)]);
+    assert_eq!(run.code, Some(code), "{}", run.stderr);
+    fx.unset("GIT_TRACE");
+    let text = fs::read_to_string(&trace).expect("the trace reads");
+    let lookups: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("trace: built-in: git "))
+        .collect();
+    assert!(
+        !lookups.is_empty(),
+        "the trace records the tool's other lookups"
+    );
+    let reads = lookups
+        .iter()
+        .filter(|line| line.contains(TLA_CHECK_CASES))
+        .count();
+    (reads, cargo_runs(fx))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_push_asks_git_for_the_library_s_root_only_where_a_file_its_cases_read_changed_alone() {
+    let mut fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let script = fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
+    assert_eq!(
+        root_reads(&mut fx, &script, &held, 0),
+        (1, vec![TLA_CHECK_RUN.to_owned()])
+    );
+    let unrelated = fx.commit(&[("docs/notes.md", "n\n")]);
+    assert_eq!(root_reads(&mut fx, &unrelated, &script, 0), (0, Vec::new()));
+    let both = fx.commit(&[
+        ("tla/Lifecycle.cfg", "c\n"),
+        (
+            "crates/kestrike-tools/src/tla_check/case_recorded.json",
+            "{}\n",
+        ),
+    ]);
+    assert_eq!(
+        root_reads(&mut fx, &both, &unrelated, 1),
+        (0, vec![TLA_CHECK_RUN.to_owned()])
     );
 }
 
@@ -277,26 +438,25 @@ const CELL_STARTS_RUN: &str =
 fn a_cell_source_push_runs_the_cell_start_scan_s_cases_and_their_failure_blocks() {
     let fx = Fixture::new();
     let input = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tools.rs";
-    let target = fx.top.join("target/tools").to_string_lossy().into_owned();
-    let cargo = |fx: &Fixture| -> Vec<String> {
-        fx.ran()
-            .into_iter()
-            .filter(|line| line.starts_with("cargo"))
-            .collect()
-    };
+    let target = fs::canonicalize(&fx.top)
+        .expect("the checkout's top resolves")
+        .join("target/tools")
+        .to_string_lossy()
+        .into_owned();
     let head = fx.commit(&[(input, "fn ran() {}\n")]);
     assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
-    assert_eq!(cargo(&fx), Vec::<String>::new());
+    assert_eq!(cargo_runs(&fx), Vec::<String>::new());
     let held = fx.commit(&[(CELL_STARTS_CASES, "")]);
     let tip = fx.commit(&[(input, "fn ran() {}\n\n")]);
     for remote in [held.as_str(), ZERO] {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
-        assert_eq!(cargo(&fx), [CELL_STARTS_RUN]);
+        assert_eq!(cargo_runs(&fx), [CELL_STARTS_RUN]);
         assert_eq!(fx.targets(), [target.as_str()]);
         assert!(
             run.stderr.contains(&format!("failed: {CELL_STARTS_RUN}")),
@@ -316,7 +476,7 @@ fn a_cell_source_push_runs_the_cell_start_scan_s_cases_and_their_failure_blocks(
     fx.clear();
     let run = fx.push(&[(&removed, &tip)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(cargo(&fx), [CELL_STARTS_RUN]);
+    assert_eq!(cargo_runs(&fx), [CELL_STARTS_RUN]);
     assert_eq!(fx.targets(), [target.as_str()]);
     assert!(
         run.stderr
@@ -371,7 +531,7 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
     let text = fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = text
         .lines()
-        .filter(|line| line.contains("cat-file"))
+        .filter(|line| line.contains("trace: built-in: git "))
         .collect();
     assert!(
         !lookups.is_empty(),
@@ -390,7 +550,7 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
     let text = fs::read_to_string(&trace).expect("the trace reads");
     assert!(
         text.lines()
-            .any(|line| line.contains("cat-file") && line.contains(HOST_STOP_CASES)),
+            .any(|line| line.contains("ls-tree") && line.contains(HOST_STOP_CASES)),
         "a push that changes a file the cases read asks Git for the cases' module: {text}"
     );
     assert!(fx.ran().iter().any(|line| line.starts_with("cargo")));
@@ -461,6 +621,7 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     assert!(!run.stderr.contains(&format!("failed: {HOST_STOP_RUN}")));
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     fx.clear();
     assert_eq!(fx.push(&[(&head, ZERO)]).code, Some(0));
     assert!(
@@ -498,18 +659,14 @@ fn a_failing_contract_check_or_judges_test_fails_the_push() {
 }
 
 /// Without `origin/main`, each tip runs every check and the contract check and judges' test it holds.
+/// The receipt admission of each tip is one of those checks, and the tool's image refuses the
+/// fixture's tree, so the admissions are the push's failures. The image reconciles each tip once.
 #[test]
 fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
-    let fx = Fixture::new();
-    let every = [
-        "test-select-tests.py",
-        "verify-receipts.py admit",
-        "judge-verus.py reconcile",
-    ];
+    let fx = Fixture::admitting();
     let base = contract(&fx);
     let mut tips = vec![base.clone()];
-    let mut expected: Vec<String> = every.iter().map(|line| (*line).to_owned()).collect();
-    expected.extend([CONTRACT_CHECK.to_owned(), "test_judges.py".to_owned()]);
+    let mut expected = vec![CONTRACT_CHECK.to_owned(), "test_judges.py".to_owned()];
     for (removed, checks) in [
         ("chaos/tests/test_judges.py", [CONTRACT_CHECK]),
         ("chaos/ledger.json", ["test_judges.py"]),
@@ -518,12 +675,24 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
         fx.git(&["rm", "-q", "--", removed]);
         fx.git(&["commit", "-q", "-m", "remove"]);
         tips.push(fx.git(&["rev-parse", "HEAD"]));
-        expected.extend(every.iter().chain(&checks).map(|line| (*line).to_owned()));
+        expected.extend(checks.iter().map(|line| (*line).to_owned()));
     }
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     let run = fx.push(&[(&tips[0], ZERO), (&tips[1], ZERO), (&tips[2], ZERO)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    run.admitted(&[ADMIT; 3]);
+    assert_eq!(run.failures(), [ADMIT; 3], "{}", run.stderr);
     assert_eq!(fx.ran(), expected);
+    for tip in &tips {
+        let line = super::push::reconcile_line(tip);
+        assert_eq!(
+            run.stderr.matches(&line).count(),
+            1,
+            "{tip}: {}",
+            run.stderr
+        );
+    }
 }
 
 /// The host stop controller's row runs with a sticky, world-writable `TMPDIR` because the row's worktree is under the checkout.

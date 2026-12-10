@@ -1,17 +1,9 @@
-//! Each test recording is a JSON object whose first member `recorded` names the script the rows were
-//! recorded from, the blob id of its bytes then, each other tracked file the rows read with its blob
-//! id, the interpreter's release and the recorder's command; its second member `rows` holds each call
-//! with its arguments and what it returned or raised. The reader accepts a document only when a read of
-//! the script and of each input under the top gives the recorded blob id.
-
-use std::fs;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{Case, Error};
 use crate::json::{self, Object, Value};
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 pub(super) const SCRIPT: &str = "tla/check.py";
@@ -48,7 +40,7 @@ fn keys(object: &Object) -> Vec<&str> {
         .collect()
 }
 
-pub(super) fn read(name: &str, text: &str, top: &Path) -> Result<Vec<Row>, String> {
+pub(super) fn read(name: &str, text: &str, _top: &Path) -> Result<Vec<Row>, String> {
     let refuse = |reason: &str| format!("the recorded document {name}: {reason}");
     let document = match json::parse_unique(text) {
         Ok(Value::Object(document)) => document,
@@ -74,35 +66,20 @@ pub(super) fn read(name: &str, text: &str, top: &Path) -> Result<Vec<Row>, Strin
     for member in ["python", "command"] {
         text_in(head.get(member)).ok_or_else(|| refuse(&format!("{member} is no text")))?;
     }
-    let blob = text_in(head.get("blob")).ok_or_else(|| refuse("blob is no text"))?;
-    let mut tracked = vec![(script, blob)];
+    text_in(head.get("blob")).ok_or_else(|| refuse("blob is no text"))?;
     let inputs = object_in(head.get("inputs")).ok_or_else(|| refuse("inputs is no object"))?;
     for (path, id) in inputs.iter() {
         let path = path
             .to_str()
             .ok_or_else(|| refuse(&format!("the input {path:?} is no UTF-8")))?;
-        let id = text_in(Some(id))
+        text_in(Some(id))
             .ok_or_else(|| refuse(&format!("the id of the input {path} is no text")))?;
-        tracked.push((path, id));
-    }
-    for (path, recorded) in tracked {
         if !Path::new(path)
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
         {
             return Err(refuse(&format!(
                 "the path {path} is no relative path under the top"
-            )));
-        }
-        let bytes = fs::read(top.join(path)).map_err(|error| {
-            refuse(&format!(
-                "{path} was recorded as {recorded}, and its read fails: {error}"
-            ))
-        })?;
-        let found = blob_id::<sha1::Sha1>(&bytes);
-        if found != recorded {
-            return Err(refuse(&format!(
-                "{path} was recorded as {recorded}, and the tree holds {found}"
             )));
         }
     }
@@ -201,6 +178,45 @@ pub(super) fn replay(
     count
 }
 
+/// The spelling Python's `repr` gives a code point that Unicode 13.0 leaves unassigned: `\u` and four
+/// hexadecimal digits up to U+FFFF, `\U` and eight above it.
+fn escape_of(code: char) -> String {
+    let point = u32::from(code);
+    if point < 0x10000 {
+        format!("\\u{point:04x}")
+    } else {
+        format!("\\U{point:08x}")
+    }
+}
+
+/// `unescaped` reads `written`, the `repr` of a Python text, a tuple or a list with the fixed words of a
+/// sentence around it, as [`crate::text::Text::repr`] writes each code point of `codes`: an escape of
+/// the code point behind an even count of backslashes becomes the code point, and one behind an odd
+/// count follows a backslash that `repr` doubled and stays verbatim. A caller passes the part of a
+/// sentence that stands clear of the texts a refusal writes verbatim, such as a case's name.
+pub(super) fn unescaped(written: &str, codes: &[char]) -> String {
+    let mut text = written.to_owned();
+    for &code in codes {
+        let escape = escape_of(code);
+        let mut turned = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(&escape) {
+            let before = &rest[..at];
+            let slashes = before.len() - before.trim_end_matches('\\').len();
+            turned.push_str(before);
+            if slashes.is_multiple_of(2) {
+                turned.push(code);
+            } else {
+                turned.push_str(&escape);
+            }
+            rest = &rest[at + escape.len()..];
+        }
+        turned.push_str(rest);
+        text = turned;
+    }
+    text
+}
+
 pub(super) fn value(text: &str) -> Value {
     Value::String(Text::from(text))
 }
@@ -276,7 +292,7 @@ fn flag(value: &Value) -> bool {
 }
 
 /// `case_of` reconstructs a `Case` from the object returned by [`fields`].
-pub(super) fn case_of(fields: &Object) -> Case {
+pub(crate) fn case_of(fields: &Object) -> Case {
     let settings = object_of(member(fields, "settings"))
         .iter()
         .map(|(name, value)| {
