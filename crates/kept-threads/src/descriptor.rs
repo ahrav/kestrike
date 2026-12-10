@@ -60,9 +60,9 @@ use std::path::Path;
 /// - The `pidfd_open` error unchanged, including `ESRCH` when no process
 ///   holds process ID `child`. No other error of this call carries an OS
 ///   error code.
-/// - `InvalidData` for 0 from `pidfd_open`, an error for an ID above
-///   `pid_t`'s range, and each failed check's error, which leaves the
-///   value open and unowned.
+/// - `InvalidData` for 0 from `pidfd_open`, `InvalidInput` for an ID of 0
+///   or above `pid_t`'s range, for which `pidfd_open` is not called, and
+///   each failed check's error, which leaves the value open and unowned.
 pub fn of_child(child: u32) -> io::Result<OwnedFd> {
     let (root, numbered) = numbered_proc()?;
     open_descriptor(child, &root, numbered)
@@ -146,13 +146,21 @@ fn numbered_proc() -> io::Result<(File, u64)> {
 ///
 /// # Errors
 ///
+/// - `InvalidInput`, ahead of the `pidfd_open`, for an ID of 0 or above
+///   `pid_t`'s range, which names no one process.
 /// - The `pidfd_open` error, including `ESRCH` when no process holds
 ///   process ID `process`.
 /// - `returned` rejects descriptor 0 from `pidfd_open`.
 /// - If the check fails, `named` returns its error and leaves the value
 ///   open and unowned in the caller.
 fn named(process: u32, root: &File, numbered: u64) -> io::Result<(RawFd, libc::pid_t)> {
-    let pid = libc::pid_t::try_from(process).map_err(io::Error::other)?;
+    let pid = libc::pid_t::try_from(process).ok().filter(|pid| *pid > 0);
+    let pid = pid.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{process} is no ID of one process"),
+        )
+    })?;
     // SAFETY: `pidfd_open` takes a process ID and flags by value and touches
     // no memory.
     let fd = unsafe { raw(libc::SYS_pidfd_open, [Word::from(pid), 0, 0, 0, 0, 0]) };

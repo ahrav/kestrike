@@ -3365,6 +3365,12 @@ fn each_open_owns_a_value_only_once_it_names_its_process() {
             "{no_child}"
         );
 
+        for refused in [of_child(0), of_process(0), of_process(u32::MAX)] {
+            let refused = refused.expect_err("an ID of no one process gives a descriptor");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
+            assert_eq!(refused.raw_os_error(), None, "{refused}");
+        }
+
         let before = descriptor_zero();
         answered(&[libc::SYS_pidfd_open], libc::SECCOMP_RET_ERRNO);
         for refused in [of_child(child), of_process(child), of_process(own)] {

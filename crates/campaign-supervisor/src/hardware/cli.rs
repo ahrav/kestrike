@@ -108,10 +108,16 @@ impl Args {
 ///
 /// The view holds the state directory whose marker this call read through
 /// the view's handle. The store's locked directory is the entry `hardware`
-/// that this call opened beneath that handle: the store opens by its path,
-/// and its directory's device and inode equal that entry's. Without
-/// `initialize`, the entry's marker is read through the entry's handle
-/// before the store opens.
+/// that this call opened beneath that handle: the store opens by its path
+/// through [`Store::open_as`], which compares the locked directory's device
+/// and inode with that entry's ahead of its first write, and a store that
+/// marks an unmarked state directory opens the same way against the view's
+/// root. Behind the store's lock the call requires that the view's path
+/// still names the view's root and that the entry `hardware` beneath it is
+/// still the store's directory; a move behind that check is outside it.
+/// Without `initialize`, the entry's marker is read through the entry's
+/// handle before the store opens. The `mkdir` of `hardware` goes by path and
+/// can leave an entry in a directory that replaced the state directory.
 ///
 /// # Errors
 ///
@@ -147,7 +153,7 @@ fn hardware_store(state: &std::path::Path, initialize: bool) -> Result<(Store, V
     match view.require_state_marker() {
         Ok(()) => {}
         Err(crate::store::Error::Refused(crate::store::Refusal::Unmarked)) if initialize => {
-            drop(Store::open(state)?);
+            drop(Store::open_as(state, view.root().identity())?);
             view.require_state_marker()?;
         }
         Err(error) => return Err(error.into()),
@@ -167,8 +173,9 @@ fn hardware_store(state: &std::path::Path, initialize: bool) -> Result<(Store, V
     if !initialize {
         view.require_marker(&child)?;
     }
-    let store = Store::open(&hardware)?;
-    if store.root().identity() != child.identity() {
+    let store = Store::open_as(&hardware, child.identity())?;
+    let entry = view.open_dir(view.root(), &super::name("hardware"))?;
+    if !view.current()? || entry.is_none_or(|entry| entry.identity() != child.identity()) {
         return Err(crate::store::Error::Replaced.into());
     }
     Ok((store, view))

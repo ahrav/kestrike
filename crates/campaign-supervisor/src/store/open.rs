@@ -68,8 +68,28 @@ impl Store {
     /// naming the locked directory during startup; [`Error::Io`] for a
     /// failed call, a symlink at `path` included.
     pub fn open(path: &Path) -> Result<Self, Error> {
+        Self::open_checked(path, None)
+    }
+
+    /// Opens as [`Store::open`] does, once the directory this call locked
+    /// has the device and inode `expected`. The comparison stands behind
+    /// the lock and ahead of the first sync and the first write, so a
+    /// directory of another identity is left as it stands.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Replaced`] when `path` names a directory of another
+    /// identity; otherwise as [`Store::open`].
+    pub(crate) fn open_as(path: &Path, expected: (u64, u64)) -> Result<Self, Error> {
+        Self::open_checked(path, Some(expected))
+    }
+
+    fn open_checked(path: &Path, expected: Option<(u64, u64)>) -> Result<Self, Error> {
         let (lock, path) = locked(path)?;
         let root = &lock.0;
+        if expected.is_some_and(|expected| root.identity() != expected) {
+            return Err(Error::Replaced);
+        }
         sync_root(root)?;
         // The marker check precedes the first write, so a refused directory
         // is left unchanged.

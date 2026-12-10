@@ -1,10 +1,8 @@
 //! The hardware store a command opens is the child, named `hardware`, of the
 //! state directory whose marker the command checked.
 
-use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use super::hardware_store;
 use crate::campaign::Error;
@@ -62,13 +60,14 @@ fn a_replaced_state_directory_admits_no_other_history(initialize: bool) {
     );
     let mut replaced = 0;
     for (at, step) in steps.iter().enumerate() {
-        let reached = Rc::new(Cell::new(0_usize));
+        let mut reached = 0_usize;
         let (state, away, other) = (mine.state.clone(), aside.clone(), theirs.state.clone());
         let result = observed(
             move |_| {
-                if reached.replace(reached.get() + 1) == at {
+                if reached == at {
                     replace(&state, &away, &other);
                 }
+                reached += 1;
             },
             || hardware_store(&mine.state, initialize),
         );

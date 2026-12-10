@@ -145,10 +145,14 @@
 //!   open finds the tool running (`tool`). The read of that record goes
 //!   through `openat2`, so a tool run needs Linux 5.6 or later, below the
 //!   5.14 that the ENI's capture needs, and a `/proc` that numbers the
-//!   binder's PID namespace; where either is missing the open is refused
-//!   and the run returns that error. The check keeps a value that is no
-//!   new descriptor of the tool, such as the 0 a seccomp filter's error
-//!   answer returns, from being signaled through or closed.
+//!   binder's PID namespace; where either is missing every open is
+//!   refused: a run whose tool has exited at the wait behind the open
+//!   still returns its result, a run whose tool still runs then returns
+//!   the open's error, and a stop or a drop signals that tool by PID
+//!   behind a wait that found it running, as for every refused open
+//!   (`tool`). The check refuses 0, which a seccomp filter's error answer
+//!   returns, and each value that `/proc` does not show as a process
+//!   descriptor of the tool's PID.
 
 mod authority;
 #[cfg(test)]

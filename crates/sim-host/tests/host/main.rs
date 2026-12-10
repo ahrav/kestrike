@@ -12,9 +12,9 @@ mod fake;
 mod runner;
 
 /// Restores SIGCHLD's default disposition with no flags. An ignored
-/// SIGCHLD or `SA_NOCLDWAIT` inherited across `exec` makes the kernel
-/// release each exited child at once, so a wait for it fails with `ECHILD`
-/// and its process ID can name another process.
+/// SIGCHLD, which a process keeps across `exec`, makes the kernel release
+/// each exited child at once, so a wait for it fails with `ECHILD` and its
+/// process ID can name another process.
 fn keep_children_waitable() -> std::io::Result<()> {
     // SAFETY: an all-zero `sigaction` is a valid value with an empty mask
     // and no flags.

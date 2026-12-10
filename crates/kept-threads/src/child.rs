@@ -104,7 +104,8 @@ const CUT: &str = "the transcript was cut at the drain's bound";
 const KEPT_BYTES: usize = 64 * 1024;
 
 /// [`PIECE`] bounds the bytes one read of a child's pipe returns, and so
-/// the bytes a reader holds of a line it discards.
+/// the bytes a muted reader holds from its first read that returns behind
+/// the mute.
 const PIECE: usize = 8 * 1024;
 
 /// The threads that read the pipes of children and that their children's
@@ -804,10 +805,14 @@ impl Reader {
     /// pipe's close are a line.
     ///
     /// Behind each read the reader looks at its state before it keeps a
-    /// byte of the piece: it returns once the [`Lines`] has dropped, and
-    /// once muted it discards the piece with the part of a line it holds
-    /// and sets `discarded`. A muted reader therefore holds at most one
-    /// piece, whether or not the output has a line feed. A reader that is
+    /// byte of the piece: it returns once the [`Lines`] has dropped, an
+    /// interrupted read included, and once muted it discards the piece
+    /// with the part of a line it holds and sets `discarded`; a muted
+    /// reader whose read fails sets it too where it holds part of a line.
+    /// From its first read that returns behind the mute, a muted reader
+    /// therefore holds at most one piece, whether or not the output has a
+    /// line feed; a reader blocked in a read when the mute arrives keeps
+    /// the part of a line it holds until that read returns. A reader that is
     /// not muted holds a line until its line feed arrives, with no bound
     /// on the line's length. It returns too when a send finds the
     /// receiver gone. Its return closes the pipe's read end.
@@ -817,8 +822,14 @@ impl Reader {
         loop {
             let piece = match pipe.fill_buf() {
                 Ok(piece) => piece,
+                Err(_) if self.dropped.load(Ordering::Relaxed) => return,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return,
+                Err(_) => {
+                    if self.muted.load(Ordering::Relaxed) && !line.is_empty() {
+                        self.discarded.store(true, Ordering::Relaxed);
+                    }
+                    return;
+                }
             };
             if self.dropped.load(Ordering::Relaxed) {
                 return;

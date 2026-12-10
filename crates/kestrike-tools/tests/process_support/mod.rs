@@ -143,20 +143,55 @@ pub(crate) struct Pinned {
     armed: bool,
 }
 
+/// Linux places these generic `fdinfo` fields ahead of a file type's own, and a pidfd's own first field
+/// is its `Pid:` line.
+const GENERIC: [&str; 5] = ["pos:\t", "flags:\t", "mnt_id:\t", "ino:\t", "lock:\t"];
+
 /// `opened` opens a pidfd for the process that holds `pid` and owns the value `pidfd_open` returns
-/// once `/proc/thread-self/fdinfo` shows `pid` for it. A seccomp filter's error answer can return 0
-/// for `pidfd_open`, and descriptor 0 is one the process already holds, so `opened` refuses 0.
+/// once `/proc/thread-self/fdinfo` shows `pid` for it: the record's first field behind the generic
+/// ones is `Pid:` with that id, and the record holds no other `Pid:` line. Ahead of the open it
+/// requires that `/proc/thread-self/status` numbers this process in its own PID namespace. Each
+/// record is read through [`marker`], a regular file within its bound. A seccomp filter's error
+/// answer can return 0 for `pidfd_open`, and descriptor 0 is one the process already holds, so
+/// `opened` refuses 0. A value that passes is owned though the process may have held it already: the
+/// check reads what the number names, and does not show that it is new.
 ///
 /// # Errors
 ///
-/// The `pidfd_open` error, the error of the fdinfo read, and `InvalidData` for a value of 0 or one
-/// whose fdinfo names another id or none. A refused value stays open and unowned.
+/// `InvalidInput`, ahead of the open, for an id below 1. The `pidfd_open` error, the error of a
+/// record's read, and `InvalidData` for a `/proc` of another PID namespace, for a value of 0 and
+/// for one whose fdinfo names another id or none. A refused value stays open and unowned.
 pub(crate) fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
-    // SAFETY: `pidfd_open` takes both `pid` and its flags by value.
+    if pid < 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{pid} is no id of one process"),
+        ));
+    }
+    let own = std::process::id();
+    let status = marker(Path::new("/proc/thread-self/status"))?;
+    let status = String::from_utf8_lossy(&status);
+    let ids: Vec<&str> = status
+        .lines()
+        .filter(|line| line.starts_with("Tgid:") || line.starts_with("NStgid:"))
+        .collect();
+    let tgid = format!("Tgid:\t{own}");
+    if ids != [tgid.as_str(), format!("NStgid:\t{own}").as_str()] && ids != [tgid.as_str()] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("/proc numbers another PID namespace than that of the process {own}"),
+        ));
+    }
+    // SAFETY: `pidfd_open` takes both `pid` and its flags by value. The arguments are six long words
+    // for musl's `syscall`; the kernel's `pidfd_open` reads the first two.
     let opened = unsafe {
         libc::syscall(
             libc::SYS_pidfd_open,
             libc::c_long::from(pid),
+            0 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
             0 as libc::c_long,
         )
     };
@@ -173,9 +208,13 @@ pub(crate) fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
     if opened == 0 {
         return Err(refused("which is refused as a descriptor number"));
     }
-    let info = fs::read_to_string(format!("/proc/thread-self/fdinfo/{opened}"))?;
-    let mut shown = info.lines().filter_map(|line| line.strip_prefix("Pid:\t"));
-    if shown.next() != Some(pid.to_string().as_str()) || shown.next().is_some() {
+    let info = marker(Path::new(&format!("/proc/thread-self/fdinfo/{opened}")))?;
+    let info = String::from_utf8_lossy(&info);
+    let first = info
+        .lines()
+        .find(|line| !GENERIC.iter().any(|key| line.starts_with(key)));
+    let named = info.lines().filter(|line| line.starts_with("Pid:")).count();
+    if first != Some(format!("Pid:\t{pid}").as_str()) || named != 1 {
         return Err(refused(
             "which /proc does not show as a pidfd of that process",
         ));
