@@ -15,13 +15,15 @@ bash scripts/tool.sh --fresh-build <directory> <tool> [argument ...]
 `<tool>` is the stem of the script the tool replaces. Where two ported scripts share a stem, the name is the
 script's directory, a hyphen and the stem. A tool that replaces no script, as `python-rise`, is named in
 the stems' form, lower-case words joined by hyphens, for what it judges.
-A trace writer that a family's module under `quint/` holds is named `<model>_fixtures`, after the model it runs. A caller that ran `python3 [-I] <path>/<stem>.py <arguments>`
+A Quint trace writer is named `<model>_fixtures`, after the model it runs. A caller that ran
+`python3 [-I] <path>/<stem>.py <arguments>`
 runs `bash scripts/tool.sh <tool> <arguments>` and changes nothing else. The second form builds the binary
 for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 Two callers start the binary by its path in place of the launcher: the `workspace` lane names
 `target/tools/<host>/debug/kestrike-tools . peak-rss run` as Cargo's runner, as
-[The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests of the binder, detect, route
-and detect-witness replays start the binary that `KESTRIKE_REPLAY_TOOLS` names, as
+[The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests for binder, creation,
+detect, detect-witness, keyops, loss, route, standbys and tenure start the binary that
+`KESTRIKE_REPLAY_TOOLS` names as
 `<binary> <top> <tool> <arguments>`, which in the `quint` lane is the lane's own
 [fresh build](#a-fresh-build).
 
@@ -383,7 +385,7 @@ build directory reruns it at the next build, and each generated list asserts at 
 build with `the package moved after its build script ran; remove the build directory`.
 
 The change that makes a tool startable deletes its script and the script's self-test with `git rm`, and
-edits each caller's command text; for a script switched one starter at a time, that change is the one that switches its last starter, as the entry of 2026-12-07 on Python self-test cases in `docs/DECISIONS.md` states. Where other scripts load the script, that change lands in one merge with the removal or the switch of each loader. A change that lands Rust cases for rules of a script ahead of that change deletes each Python self-test case whose last asserted rule it lands, with the support lines that lose their last user, names each deleted case beside its Rust case in the pull request's rule map with a planted defect that fails the Rust case, adds no Python line and changes no line of the script; which cases stay, and what a Rust case holds of the script while it stands, is in the entry of 2026-12-07 on self-test cases in `docs/DECISIONS.md`. Each change that turns a caller's command text from a script to its
+edits each caller's command text; for a script switched one starter at a time, that change is the one that switches its last starter, as the entry of 2026-12-07 on Python self-test cases in `docs/DECISIONS.md` states. Where other scripts load the script, that change lands in one merge with the removal or the switch of each loader. A caller that is a `.py` file changes only where the base's exceptions file names it ([the Python rise check](#the-python-rise-check)); where it does not, the caller's own port deletes it first, or its entry lands on `main` ahead of the switch. Where the base's exceptions file names a self-test's file, a change that lands Rust cases for rules of a script ahead of that change deletes each Python self-test case whose last asserted rule it lands, with the support lines that lose their last user, names each deleted case beside its Rust case in the pull request's rule map with a planted defect that fails the Rust case, adds no Python line and changes no line of the script; which cases stay, and what a Rust case holds of the script while it stands, is in the entry of 2026-12-07 on self-test cases in `docs/DECISIONS.md`. The cases of a self-test that the base's exceptions file does not name stay until the change that deletes the file whole, by the entry of 2026-12-08 on the exceptions file; an entry that the same change adds covers no cut in it. Each change that turns a caller's command text from a script to its
 tool is a switch, in the words of the entry of 2026-12-07 on the row files in `docs/DECISIONS.md`. The
 same change removes each row of
 [Rules held twice](#rules-held-twice) that names a file it deletes. A change that deletes a Python file
@@ -392,10 +394,14 @@ the Python file at `<path>`, and touches no other row file. By the row files the
 `python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` holds each
 tracked Python file to a count of lines. A change that removes lines of a Python file that stays leaves
 the file's row file as it is; the row files are lowered to the tip's counts by a change of their own.
-Beside the case, the tool `python-rise` fails a range of commits in which a commit adds a Python file,
-adds more lines to one than it removes, adds a row file or raises a row file's count, unless
-`verification/python-exceptions.json` names the Python file in the tree of the range's base and, for the
-Python file's rise, the commit sets the row file to the file's count.
+Beside the case, the tool `python-rise` gives a fault to each `.py` path that a commit adds or changes,
+a line added, removed or changed and a new mode included, and to each row file that a commit adds or
+raises, unless `verification/python-exceptions.json` names the Python file in the tree of the range's
+base. The deletion of a `.py` path gets no fault, so a change that removes lines of a Python file that
+stays, the cut of a self-test's cases included, passes only for a file that the exceptions file names
+at the base. For a file it names, a commit that adds the file or adds more lines to it than it removes
+also adds the file's row file or raises its count, to the file's count, as
+[Python files and their row files](#python-files-and-their-row-files) states in full.
 The hosted job `comment-policy` of `.github/workflows/agent-checks.yml` runs it on a pull request of this
 repository and on a push to `main`. [The Python rise check](#the-python-rise-check)
 states its rule and the two kinds of change that get no run.
@@ -414,11 +420,23 @@ families through `RUN_TABLE` and preserves the declaration order. The `cases` wo
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. A case whose family is outside the run table makes the listing refuse with exit 2.
 
-The Rust library and family CLI tests compare the declarations, outputs and refusals with
-recorded runs.
+The listing test in `crates/kestrike-tools/tests/quint_cases.rs` compares each case in order with
+the frozen name and SHA-256 of its JSON. The family CLI tests replay recorded outputs and
+refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
+checks the frozen writer blob ID and the row counts.
+
 The receipt verifier's `admit` starts `bash scripts/tool.sh quint-check cases` once, through `bounded-start` under 300 seconds and 512 MiB, at
 the first Quint control or Quint model pointer it judges, and reads each control's outcome and each model's
 properties from the listing (`Runner` of `crates/kestrike-tools/src/verify_receipts/quint_cases.rs`).
+
+Standbys and tenure share a pruner that refuses a second module-level declaration on an item's
+line. Local bindings stay in their enclosing declaration. The frozen standbys case records the
+reference result that dropped both declarations; the Rust case checks the refusal.
+
+Pooled fixture writers stop claiming traces when a worker reports a failure. They start
+publication after all traces pass and their state sequences are distinct. In existing-output mode
+publication replaces files by rename. In empty-output modes it uses a hard link, which refuses a
+name created during generation and preserves the file already at that name.
 
 The tool `judge-quint` is the Quint judge's one implementation: the Python judge left with the
 change that turned the workflow's join, the `quint` lane's five starts and the receipt verifier's five uses
@@ -463,7 +481,9 @@ launcher or a Rust module of another crate. The two hold the same rules. Some ro
 holds the pair or a part of it. For every rule a row lists that no test named in its row holds, an
 editor of one file reads the other.
 Where an edit changes a rule a row lists, change both files in one pull request and show that they agree
-on recorded inputs, or port the second file and remove its rows. A second file stays while it stands in
+on recorded inputs, or port the second file and remove its rows. A second file that is a `.py` file
+outside the exceptions changes in no pull request ([the Python rise check](#the-python-rise-check)), so
+an edit of a rule it holds waits for the port that deletes it. A second file stays while it stands in
 the tree, and a port's own script is listed until the change that deletes it.
 
 | Rust module | File that stays: Python, lane script, launcher or a Rust module of another crate | Rules held in both |
@@ -1180,9 +1200,12 @@ parent, and the head is the merge, made as a trial merge where the branch has no
 commit's difference from the target's tip holds the branch's net change. A pull request is judged as
 its merge, in the hosted step and at its landing alike: its inner commits are judged as one, by the
 merge's difference from its first parent. A range along a branch's own
-first-parent line judges each merge of the target into the branch by everything the target changed
-since the branch last met it: such a merge fails for a Python file that the target raised with its row
-file and then shortened, though no commit of the branch changed the file.
+first-parent line judges each merge of the target into the branch by that merge's difference from its
+first parent, the branch's tip ahead of the merge, under the exceptions of the range's base. Such a
+merge fails for each Python file outside those exceptions that the difference adds or changes, and for
+a named one that the difference leaves with more lines added than removed under a row file of another
+count, as where the target raised the file with its row file and then shortened it to a count above the
+branch's, though no commit of the branch changed the file.
 
 ### The exceptions file
 
@@ -1190,7 +1213,9 @@ file and then shortened, though no commit of the branch changed the file.
 each a text that holds more than white space: `path`, the path of one tracked file from the top of the
 tree; `reason`, one sentence that says why the work cannot be Rust now; `decision`, the heading of the
 entry of `docs/DECISIONS.md` that rules it; `issue`, the issue that tracks the file's deletion; and
-`leaves`, the date by which the file leaves, as `YYYY-MM-DD`. The tool reads the file from the tree of
+`leaves`, the date by which the file leaves, as `YYYY-MM-DD`. A fix of a gate that fails on `main` and
+has to change a `.py` file is recorded as such an entry, whose `reason` names the gate beside why the
+fix cannot be Rust now. The tool reads the file from the tree of
 `BASE` and from no other commit, so a change of the file inside the range grants nothing in that range:
 an entry lands on `main` in an earlier pull request than the change that uses it. A base whose tree
 holds no entry at that path names no path. An entry there that is no regular file, as a link or a
@@ -1209,10 +1234,21 @@ passes the tool, and [the review policy](../../REVIEW.md#tests-and-evidence) has
 
 ### Python files and their row files
 
-In a commit, a path whose name ends in `.py` fails in three cases:
+In a commit, a path whose name ends in `.py` and that the base's exceptions file does not name gets a
+fault wherever the commit adds it or changes it: only its deletion gets none. A line added, removed or
+changed, a file left with no line, a change Git counts no lines for and a change of the file's mode
+alone each get the fault, whatever the commit does to a row file. The fault's line says that the commit
+adds the file, for an added path and for a change of the type of its entry, and for every other change
+that the commit changes the file and only its deletion passes. The difference is read with renames
+turned off, so a renamed file is a deleted path and an added one, each read under its own name: the old
+path gets no fault, and the new path gets the fault of an added file where its name ends in `.py` and
+the exceptions file does not name it. The tool reads a path by its name, so a commit that moves a `.py`
+file to a name without `.py` deletes the one Python path and adds a file that the tool reads under
+[the next heading](#shell-files-and-lines-that-start-python) alone; such a move stays the reviewer's.
 
-- The commit adds the path. The difference is read with renames turned off, so a renamed file is a
-  deleted path and an added one. A commit that changes the type of the path's entry, as where a link
+A path whose name ends in `.py` and that the base's exceptions file names fails in three cases:
+
+- The commit adds the path. A commit that changes the type of the path's entry, as where a link
   becomes a regular file or a regular file a link, is judged as one that adds the path, whatever lines
   Git counts for it.
 - The commit adds more lines to the path than it removes, by the counts of
@@ -1220,9 +1256,9 @@ In a commit, a path whose name ends in `.py` fails in three cases:
 - Git counts no lines for the path, as for a file it reads as binary. No count then shows that the
   commit adds no more lines than it removes.
 
-A commit that deletes a Python file or removes at least as many lines as it adds passes. A path that
-the base's exceptions file does not name fails in each of the three cases whatever the commit does to
-a row file. For a path that the base's exceptions file names, a commit passes for the Python file at `<path>` where it also
+Such a path gets no fault in every other case: where the commit deletes it, and where the commit
+neither adds it nor changes the type of its entry and Git counts no more lines added than removed. In
+each of the three cases a commit passes for the Python file at `<path>` where it also
 adds that file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/`, or
 raises its count above the count that the row file holds as a regular file at the first parent, where
 the row file and the Python file are regular files at the commit, and where the

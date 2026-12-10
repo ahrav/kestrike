@@ -3099,7 +3099,7 @@ require:
   `crates/kestrike-tools/src/production_text.rs`,
   `crates/kestrike-tools/src/rust_text.rs`,
   `crates/kestrike-tools/src/bounded_start.rs` and
-  `crates/kestrike-tools/src/tools/bounded_start.rs`), the Quint runner and a file at or under the TLC or Quint runner libraries,
+  `crates/kestrike-tools/src/tools/bounded_start.rs`), a `.qnt` file directly under `quint/`, or a file at or under the TLC or Quint runner libraries,
   `crates/kestrike-tools/src/tla_check/` and
   `crates/kestrike-tools/src/quint_check/`, or the Quint judge's library
   `crates/kestrike-tools/src/judge_quint/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or

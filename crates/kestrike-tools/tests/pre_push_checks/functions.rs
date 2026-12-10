@@ -459,25 +459,54 @@ fn fleet_bound_paths() -> Vec<String> {
     paths
 }
 
-/// `owning_paths` returns the root file of each module of `OWNING.judges`, the Rust sources whose
-/// digests a readiness receipt records beside the game-day judge's.
+/// `owning_paths` returns, for each judge of `OWNING.judges`, its script's path, its module's
+/// directory and every entry below that directory.
 #[cfg(target_os = "linux")]
 fn owning_paths() -> Vec<String> {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    OWNING
-        .judges
-        .iter()
-        .map(|(_, module)| {
-            let path = format!("crates/kestrike-tools/src/{module}/mod.rs");
-            // A path the tree holds is one a pushed change can name.
-            let status = fs::metadata(top.join(&path));
-            assert!(
-                status.as_ref().is_ok_and(fs::Metadata::is_file),
-                "{path} is a file, not {status:?}"
-            );
-            path
-        })
-        .collect()
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut owning = Vec::new();
+    for (key, module) in OWNING.judges {
+        let directory = format!("crates/kestrike-tools/src/{module}");
+        let mut entries = Vec::new();
+        entries_below(&sources.join(module), &directory, &mut entries);
+        assert!(
+            entries.contains(&format!("{directory}/mod.rs")),
+            "{directory} holds the judge's module"
+        );
+        owning.push(format!("scripts/{key}.py"));
+        owning.push(directory);
+        owning.append(&mut entries);
+    }
+    assert!(!owning.is_empty(), "OWNING.judges names a judge");
+    owning.sort_unstable();
+    let listed = owning.len();
+    owning.dedup();
+    assert_eq!(
+        owning.len(),
+        listed,
+        "a path stands for one judge: {owning:?}"
+    );
+    owning
+}
+
+#[cfg(target_os = "linux")]
+fn entries_below(directory: &Path, prefix: &str, found: &mut Vec<String>) {
+    let entries = fs::read_dir(directory).unwrap_or_else(|error| panic!("{prefix}: {error}"));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|error| panic!("{prefix}: {error}"));
+        let name = entry
+            .file_name()
+            .into_string()
+            .unwrap_or_else(|name| panic!("{prefix}: {name:?}"));
+        let path = format!("{prefix}/{name}");
+        let kind = entry
+            .file_type()
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        if kind.is_dir() {
+            entries_below(&entry.path(), &path, found);
+        }
+        found.push(path);
+    }
 }
 
 /// `OWNING` is Linux-only, so `owning_paths` returns an empty vector on other targets.
