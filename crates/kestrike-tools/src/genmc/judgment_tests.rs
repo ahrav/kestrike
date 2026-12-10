@@ -10,7 +10,7 @@ use super::{Evidence, Lane, derive, receipt as composed};
 use crate::environ::Environ;
 use crate::genmc::command::command;
 use crate::genmc::identity::tests::{
-    Ended, Places, RECORDED_RC11, RECORDED_SCRIPT, argument, at, bytes, denies, ended, entry_blob,
+    Ended, Places, RECORDED_GATE, RECORDED_RC11, RECORDED_SCRIPT, argument, at, bytes, denies, ended, entry_blob,
     environ_of, items, members, one_line, overlaid, panic_words, place, relative, separable, utf8,
 };
 use crate::genmc::refusal::Error;
@@ -1302,8 +1302,9 @@ fn each_python_case_of_the_document_has_its_rust_case() {
     }
 }
 
-/// The document's head names [`RECORDED_SCRIPT`] for `scripts/judge-genmc.py`, and each other file the
-/// recorder loaded must hash in the working tree to the Git blob id the head names for it.
+/// The document's head names [`RECORDED_SCRIPT`] for `scripts/judge-genmc.py` and [`RECORDED_GATE`] for
+/// `scripts/hit-gate.py`, and each other file the recorder loaded must hash in the working tree to the
+/// Git blob id the head names for it.
 #[test]
 fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1311,8 +1312,8 @@ fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
     assert_eq!(scripts.iter().count(), 4);
     assert_eq!(utf8(at(scripts, "scripts/judge-genmc.py")), RECORDED_SCRIPT);
     assert_eq!(utf8(at(scripts, "scripts/judge-rc11.py")), RECORDED_RC11);
+    assert_eq!(utf8(at(scripts, "scripts/hit-gate.py")), RECORDED_GATE);
     for name in [
-        "scripts/hit-gate.py",
         "crates/kestrike-tools/src/genmc/identity_recorded.json",
     ] {
         assert_eq!(
