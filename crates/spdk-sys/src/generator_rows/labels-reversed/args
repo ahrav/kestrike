@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT_.)$
+sh
+-c
+cat >/dev/null; printf '"WANT_B" 2\n"WANT_A" 1\n'

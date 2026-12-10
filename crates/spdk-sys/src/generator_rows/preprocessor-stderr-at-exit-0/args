@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT_SUM)$
+sh
+-c
+printf "a warning\n" >&2; exec cc -E -P -w -x c -

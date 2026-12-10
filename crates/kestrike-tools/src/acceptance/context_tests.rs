@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use super::{RECORD, context};
 use crate::acceptance::{Context, ROWS};
+use crate::hit_gate::run_support::client_named;
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{
     self, Form, Kind, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, parse, read_document,
@@ -183,6 +184,18 @@ fn versioned(manifest: &mut Value) {
 
 fn unrated(manifest: &mut Value) {
     *at(manifest, &["qualification", "offered_rate"]) = whole(0);
+}
+
+fn toolchain_client(manifest: &mut Value) {
+    client_named(manifest, "toolchain");
+}
+
+fn dependencies_client(manifest: &mut Value) {
+    client_named(manifest, "dependencies");
+}
+
+fn driver_client(manifest: &mut Value) {
+    client_named(manifest, "driver");
 }
 
 fn qualified(manifest: &mut Value) {
@@ -453,6 +466,22 @@ fn defects() -> Vec<Defect> {
             Owner("malformed qualification: offered_rate", gate_check),
         ),
         defect(
+            "a client role named toolchain",
+            &[(MANIFEST, Json(toolchain_client))],
+            Owner(
+                "malformed qualification: role toolchain has the name",
+                gate_check,
+            ),
+        ),
+        defect(
+            "a client role named dependencies",
+            &[(MANIFEST, Json(dependencies_client))],
+            Owner(
+                "malformed qualification: role dependencies has the name",
+                gate_check,
+            ),
+        ),
+        defect(
             "a manifest without a qualification",
             &[(MANIFEST, Json(unqualified))],
             Owner("malformed qualification: keys", gate_check),
@@ -513,6 +542,17 @@ fn each_refusal_and_fault_fires_alone_beside_the_unedited_documents() {
         let found = case.refusal();
         judged(defect.name, defect.expected, &mut case, &found);
     }
+}
+
+#[test]
+fn a_client_role_of_another_name_passes_the_hit_gates_check_and_meets_the_frames() {
+    let found = Case::new(&[(MANIFEST, Edit::Json(driver_client))]).refusal();
+    assert!(
+        found
+            .to_string()
+            .contains("the frame pins another hit gate"),
+        "{found}"
+    );
 }
 
 #[test]

@@ -1641,6 +1641,54 @@ fn a_flip_that_names_a_checkpoint_one_version_above_an_observed_name_withdraws_t
 }
 
 #[test]
+fn a_successor_write_that_keeps_the_observed_checkpoint_withdraws_the_client_that_wrote_it() {
+    use crate::failover::loss::tests::single_reach::single;
+    use crate::failover::loss::tests::{Plant, with_plant};
+    let named = ShardRecord {
+        checkpoint: Some(NAMED),
+        cut: 5,
+        ..single(Reach::Instance)
+    };
+    let volume = VolumeId::new("vol-0c").unwrap();
+    for kept in [false, true] {
+        let store = seeded();
+        put(&store, named);
+        let mut decider = client(&store);
+        let read = decider.read::<ShardRecord>(key()).unwrap();
+        assert_eq!(decider.alarm(), Alarm::Clear, "the name stands");
+        let commits = store.0.borrow().commit_count(&key());
+        let written = match kept {
+            true => with_plant(Plant::KeepsCheckpoint, || {
+                decider.supersede(&read, volume, named.owner)
+            }),
+            false => decider.supersede(&read, volume, named.owner),
+        }
+        .map(drop);
+        assert_eq!(
+            store.0.borrow().commit_count(&key()),
+            commits + 1,
+            "the store commits the successor write, kept checkpoint: {kept}"
+        );
+        let after = stored(&store);
+        assert_eq!(
+            (after.generation.get(), after.attempts, after.checkpoint),
+            (named.generation.get() + 1, 0, kept.then_some(NAMED)),
+            "the stored record of g + 1 at E = 0, kept checkpoint: {kept}"
+        );
+        let expected = match kept {
+            true => withdrawn(),
+            false => ADMITTED,
+        };
+        assert_eq!(
+            (written, decider.alarm()),
+            expected,
+            "the observed checkpoint of generation g named at generation g + 1 by the client's own write: {kept}"
+        );
+        assert_eq!(decider.withdrawn(), kept);
+    }
+}
+
+#[test]
 fn control_each_first_name_a_writer_commits_above_an_observed_record_is_admitted() {
     type Steps = fn(&mut History);
     let rows: [(&str, Steps); 9] = [

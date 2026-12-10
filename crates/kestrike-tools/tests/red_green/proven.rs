@@ -9,14 +9,10 @@ use kestrike_tools::text::Text;
 
 use super::support::{
     Call, Done, EXPECT, Fixture, RECORD, TEST, at, chmod, executable, json_of, keys, members,
-    private_dir, read, root, sha256, split, text, texts, write,
+    private_dir, read, sha256, split, text, texts, write,
 };
 use crate::main_ref_support::{CARRIERS, MAIN, READS, calls_of, link_main, tag_fifo};
 
-/// A red base and a green head are proven: the receipt names both commits, the carried blob, the
-/// digests of the runner and its selector and of each leg's artifact and attempt output, and the
-/// command that repeats the run; both builds share the build directory and hold the lock with the empty
-/// lock file as their standard input, where the command's own holds a line.
 #[test]
 fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
     let fx = Fixture::new();
@@ -55,14 +51,25 @@ fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
         json_of(at(&receipt, "carried")),
         format!("[{{\"blob\":\"{blob}\",\"path\":\"table_tests.rs\"}}]")
     );
-    let scripts = at(&receipt, "scripts");
-    assert_eq!(keys(scripts), ["reproduce-test.py", "select-tests.py"]);
-    for name in ["reproduce-test.py", "select-tests.py"] {
-        assert_eq!(
-            text(at(scripts, name)),
-            sha256(&root().join("scripts").join(name))
-        );
-    }
+    assert_eq!(
+        keys(&receipt),
+        [
+            "base",
+            "cargo_target_dir",
+            "carried",
+            "command",
+            "expect",
+            "head",
+            "legs",
+            "package",
+            "release",
+            "result",
+            "target",
+            "test",
+            "tool",
+            "watchdog_seconds"
+        ]
+    );
     let image = std::env::current_exe().expect("the test executable is known");
     assert_eq!(
         text(at(at(&receipt, "tool"), "executable")),

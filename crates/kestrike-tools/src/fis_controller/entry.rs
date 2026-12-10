@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::bounds::{check_grace, check_profiles, episode_bound};
 use super::close_out::{encoded, episode};
-use super::command::{Command, TOOL, Word, read};
+use super::command::{Command, TOOL, Word, read_with_lane};
 use super::episode::{Invocation, Stopped};
 use super::error::{Error, Rejected};
 use super::failure::{Failure, SystemError};
@@ -50,7 +50,20 @@ pub fn entry(
     err: &mut dyn Write,
     delivered: &Delivered,
 ) -> u8 {
-    let command = match read(top, environ, arguments) {
+    entry_with_lane(top, arguments, environ, out, err, delivered, None)
+}
+
+/// `entry_with_lane` runs as [`entry`] and passes `lane` to [`read_with_lane`].
+pub fn entry_with_lane(
+    top: &Path,
+    arguments: &[OsString],
+    environ: &Environ,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    delivered: &Delivered,
+    lane: Option<Text>,
+) -> u8 {
+    let command = match read_with_lane(top, environ, arguments, lane) {
         Parsed::Run(command) => command,
         Parsed::Help(help) => {
             return written(
@@ -263,7 +276,7 @@ fn utf8(bytes: &[u8]) -> Result<&str, Ended> {
         .map_err(|error| Ended::Rejected(text!("UnicodeDecodeError: ", error.to_string())))
 }
 
-fn writable_and_searchable(directory: &OsStr) -> bool {
+pub(crate) fn writable_and_searchable(directory: &OsStr) -> bool {
     let Ok(path) = CString::new(directory.as_bytes()) else {
         return false;
     };

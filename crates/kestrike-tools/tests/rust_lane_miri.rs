@@ -1,0 +1,482 @@
+//! The replay record contains the corpus command and a command for the failing test or seed.
+
+#![cfg(target_os = "linux")]
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use kestrike_tools::json::{Value, parse};
+use kestrike_tools::selector::load_registry;
+use regex::Regex;
+
+use crate::pre_push_checks::push::{Run, top};
+use crate::restart::{executable, shell_word};
+use crate::rust_lane::{Lane, cancelled_workflow_pins};
+use crate::suite_with_selection::{member, texts};
+
+const HEADER: &str =
+    "     Running unittests src/lib.rs (/tmp/miri/debug/deps/kestrike-2d37337a438c04e5)";
+const REPLAY: &str = "CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS=";
+const CARGO_MIRI: &str = "cargo +nightly-2026-07-27 miri test";
+const EXACT: &str = "--locked -p kestrike --lib -- --exact";
+const PROVENANCE: &str = "-Zmiri-permissive-provenance";
+
+fn load(path: &str) -> Value {
+    parse(&fs::read_to_string(top().join(path)).unwrap()).expect("JSON input")
+}
+
+fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    let Some(Value::Array(values)) = member(value, key) else {
+        panic!("{key} is an array");
+    };
+    values
+}
+
+fn property<'a>(value: &'a Value, key: &str) -> &'a str {
+    let Some(Value::String(text)) = member(value, key) else {
+        panic!("{key} is a string");
+    };
+    text.to_str().expect("UTF-8 property")
+}
+
+fn listing(names: &[String]) -> String {
+    let mut lines = vec![HEADER.to_owned()];
+    lines.extend(names.iter().map(|name| format!("{name}: test")));
+    lines.push(format!("\n{} tests, 0 benchmarks\n", names.len()));
+    lines.join("\n")
+}
+
+struct Corpus {
+    tests: Vec<String>,
+    ignored: Vec<String>,
+    controls: Vec<(String, String)>,
+}
+
+impl Corpus {
+    fn load(scope: &str) -> Self {
+        let inventory = load("scripts/test-inventory.json");
+        let miri = member(&inventory, "miri").expect("Miri inventory");
+        let target = property(miri, "target");
+        let registry = load_registry(
+            &top().join("scripts/test-registry.json"),
+            property(&inventory, "baseline"),
+        )
+        .expect("Miri test registry");
+        Self {
+            tests: texts(member(
+                member(&inventory, scope).expect("Miri scope"),
+                "tests",
+            )),
+            ignored: registry
+                .rows()
+                .iter()
+                .map(|row| row.key())
+                .filter(|key| key.cfg == "miri" && key.target == target)
+                .map(|key| key.id.to_str().expect("UTF-8 test ID").to_owned())
+                .collect(),
+            controls: items(miri, "controls")
+                .iter()
+                .map(|row| {
+                    (
+                        property(row, "test").to_owned(),
+                        property(row, "diagnostic").to_owned(),
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+fn stub(lane: &Lane, command: &mut Command, key: &str, text: &str) {
+    let path = lane.path(key);
+    lane.tree()
+        .replace(Path::new(key), text.as_bytes())
+        .unwrap();
+    command.env(key, path);
+}
+
+fn configure_corpus(
+    lane: &Lane,
+    command: &mut Command,
+    corpus: &Corpus,
+    controls: bool,
+    run: &str,
+) {
+    let mut listed = corpus.tests.clone();
+    listed.extend(corpus.ignored.iter().cloned());
+    if controls {
+        listed.extend(corpus.controls.iter().map(|(name, _)| name.clone()));
+    }
+    stub(lane, command, "STUB_LIST", &listing(&listed));
+    stub(lane, command, "STUB_IGNORED", &listing(&corpus.ignored));
+    stub(lane, command, "STUB_RUN", run);
+}
+
+/// Call `provision` once per lane; each [`scoped`] command then runs in the same scratch tree.
+fn provision(lane: &Lane) {
+    lane.tree().make_directory(OsStr::new("home")).unwrap();
+    for relative in [
+        "Cargo.lock",
+        "scripts/rust-lane.sh",
+        "scripts/test-inventory.json",
+        "scripts/test-registry.json",
+        "verification/obligations.json",
+    ] {
+        let bytes = fs::read(top().join(relative)).unwrap();
+        let (directory, name) = lane.tree().parent(Path::new(relative), true).unwrap();
+        directory.create(&name, &bytes).unwrap();
+    }
+    executable(
+        &lane.path("scripts/tool.sh"),
+        &format!(
+            "#!/bin/sh\nexec {} {} \"$@\"\n",
+            shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
+            shell_word(lane.dir())
+        ),
+    );
+}
+
+fn scoped(lane: &Lane, scope: &str) -> Command {
+    let mut command = lane.lane(lane.dir(), Path::new("scripts/rust-lane.sh"), &[scope]);
+    command
+        .env("HOME", lane.path("home"))
+        .env("RUNNER_TEMP", lane.dir());
+    command
+}
+
+fn step(lane: &Lane, scope: &str) -> Command {
+    provision(lane);
+    scoped(lane, scope)
+}
+
+fn evidence_json(lane: &Lane) -> Value {
+    parse(&lane.read("evidence/report.json")).expect("lane wrote a readable report.json")
+}
+
+#[test]
+fn cancelled_miri_step_leaves_no_process() {
+    let pins = cancelled_workflow_pins(&Lane::new(), "miri");
+    assert!(
+        pins.contains("miri 0.1.0 (stub); MIRIFLAGS=-Zmiri-seed=0 -Zmiri-permissive-provenance"),
+        "{pins}"
+    );
+}
+
+#[test]
+fn cancelled_sweep_step_leaves_no_process() {
+    let pins = cancelled_workflow_pins(&Lane::new(), "sweep");
+    assert!(
+        pins.contains("MIRIFLAGS=-Zmiri-many-seeds=0..64 -Zmiri-permissive-provenance -Zthreads=1"),
+        "{pins}"
+    );
+}
+
+#[test]
+fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
+    let lane = Lane::new();
+    let corpus = Corpus::load("miri");
+    let (failing, remaining) = corpus.tests.split_first().expect("Miri declares a corpus");
+    let mut run = format!("{HEADER}\nrunning {} tests\n", corpus.tests.len());
+    for id in &corpus.tests {
+        let result = if id == failing { "FAILED" } else { "ok" };
+        run.push_str(&format!("test {id} ... {result}\n"));
+    }
+    run.push_str(&format!(
+        "\ntest result: FAILED. {} passed; 1 failed; 0 ignored; 0 measured; {} filtered out; finished in 51.86s\n",
+        remaining.len(),
+        corpus.ignored.len(),
+    ));
+    let mut command = step(&lane, "miri");
+    command.envs([
+        ("MIRIFLAGS", "-Zmiri-disable-stacked-borrows"),
+        ("MIRI_SYSROOT", "/elsewhere"),
+        ("RUSTFLAGS", "--cfg x"),
+        ("CARGO_ENCODED_RUSTFLAGS", "--cfg\x1fx"),
+        ("CARGO_BUILD_RUSTFLAGS", "--cfg x"),
+        ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "--cfg x"),
+        ("RUSTC_WRAPPER", "sccache"),
+        ("RUSTC_WORKSPACE_WRAPPER", "sccache"),
+        ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
+        ("CARGO_BUILD_JOBS", "4"),
+        ("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu"),
+        ("STUB_RUN_EXIT", "101"),
+    ]);
+    command.env("STUB_ENV", lane.path("cargo-env.txt"));
+    configure_corpus(&lane, &mut command, &corpus, false, &run);
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(1), "{got:?}");
+    let env = lane.read("evidence/miri-env.txt");
+    let lines: Vec<_> = env.lines().collect();
+    assert_eq!(lines.len(), 3, "{env}");
+    assert_eq!(lines[0], "CARGO_ENCODED_RUSTFLAGS=");
+    assert_eq!(lines[1], format!("MIRIFLAGS=-Zmiri-seed=0 {PROVENANCE}"));
+    let prefix = format!("MIRI_SYSROOT={}/miri-sysroot.", lane.dir().display());
+    let suffix = lines[2]
+        .strip_prefix(&prefix)
+        .expect("fresh Miri sysroot path");
+    assert!(Regex::new(r"\A\w+\z").unwrap().is_match(suffix), "{env}");
+    let calls = lane.read("cargo-env.txt");
+    let miri: Vec<_> = calls
+        .lines()
+        .filter(|line| line.split(' ').any(|word| word == "miri"))
+        .collect();
+    assert_eq!(miri.len(), 5, "{calls}");
+    assert!(
+        miri.iter().all(|line| line.starts_with("encoded=[] ")),
+        "{calls}"
+    );
+    assert!(lane.read("evidence/failure.txt").contains("failed"));
+    let recorded = lane.read("evidence/run.txt");
+    assert!(
+        recorded.contains(&format!("test {failing} ... FAILED")),
+        "{recorded}"
+    );
+    assert_eq!(lane.read("evidence/exit.txt"), "101\n");
+    assert_eq!(
+        property(&evidence_json(&lane), "verdict"),
+        "execution mismatch"
+    );
+    let replay = lane.read("evidence/replay.txt");
+    let lines: Vec<_> = replay.lines().collect();
+    assert_eq!(lines.len(), corpus.tests.len() + 1, "{replay}");
+    assert!(
+        lines[0].ends_with(&format!(
+            "--exact {} --test-threads=1",
+            corpus.tests.join(" ")
+        )),
+        "{replay}"
+    );
+    let prefix = format!("{REPLAY}\"-Zmiri-seed=0 {PROVENANCE}\" {CARGO_MIRI} ");
+    assert!(
+        lines.iter().all(|line| line.starts_with(&prefix)),
+        "{replay}"
+    );
+    let selected = format!("{prefix}{EXACT} {failing} --test-threads=1");
+    assert!(lines.contains(&selected.as_str()), "{replay}");
+}
+
+#[test]
+fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
+    let corpus = Corpus::load("miri");
+    let mut run = format!("{HEADER}\nrunning {} tests\n", corpus.tests.len());
+    for id in &corpus.tests {
+        run.push_str(&format!("test {id} ... ok\n"));
+    }
+    run.push_str(&format!(
+        "\ntest result: ok. {} passed; 0 failed; 0 ignored; 0 measured; {} filtered out; finished in 51.86s\n",
+        corpus.tests.len(),
+        corpus.ignored.len() + corpus.controls.len(),
+    ));
+    let named = corpus
+        .controls
+        .iter()
+        .map(|(_, diagnostic)| diagnostic.as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let all = format!("error: Undefined Behavior: {named}");
+    let timed_out = format!("{all}\ndeadline: cargo passed 10m; stopping it");
+    // The rows share one lane, so the test detects `controls.txt` lines left over from the row
+    // before.
+    let lane = Lane::new();
+    provision(&lane);
+    lane.tree()
+        .make_directory(OsStr::new("control-output"))
+        .unwrap();
+    let controls = lane.tree().directory(Path::new("control-output")).unwrap();
+    let count = corpus.controls.len();
+    let own: Vec<_> = corpus
+        .controls
+        .iter()
+        .map(|(_, diagnostic)| diagnostic.as_str())
+        .collect();
+    let mut other = own.clone();
+    other[1] = own[0];
+    assert_ne!(other[1], own[1]);
+    let mut last = own.clone();
+    last[count - 1] = own[0];
+    assert_ne!(last[count - 1], own[count - 1]);
+    for (texts, exit, refused_at) in [
+        (vec![all.as_str(); count], "1", None),
+        (own, "1", None),
+        (
+            vec!["test result: ok. 1 passed; 0 failed"; count],
+            "0",
+            Some(0),
+        ),
+        (vec![all.as_str(); count], "0", Some(0)),
+        (
+            vec!["error: Undefined Behavior: an unrelated use after free"; count],
+            "1",
+            Some(0),
+        ),
+        (other, "1", Some(1)),
+        (last, "1", Some(count - 1)),
+        (vec![timed_out.as_str(); count], "124", Some(0)),
+    ] {
+        let mut command = scoped(&lane, "miri");
+        configure_corpus(&lane, &mut command, &corpus, true, &run);
+        for ((id, _), text) in corpus.controls.iter().zip(&texts) {
+            controls.replace(Path::new(id), text.as_bytes()).unwrap();
+        }
+        command
+            .env("STUB_CONTROL_DIR", lane.path("control-output"))
+            .env("STUB_CONTROL_EXIT", exit);
+        let got: Run = lane.run(command);
+        assert_eq!(
+            got.code,
+            Some(i32::from(refused_at.is_some())),
+            "{exit}: {texts:?}: {got:?}"
+        );
+        let ran = &corpus.controls[..refused_at.map_or(count, |index| index + 1)];
+        let rows: String = ran
+            .iter()
+            .zip(&texts)
+            .enumerate()
+            .map(|(index, ((id, diagnostic), text))| {
+                assert_eq!(
+                    lane.read(&format!("evidence/control-{}.txt", index + 1))
+                        .trim(),
+                    *text
+                );
+                let decision = if text.contains(diagnostic) {
+                    "found"
+                } else {
+                    "absent"
+                };
+                format!("{id}\t{exit}\t{decision}\n")
+            })
+            .collect();
+        assert_eq!(lane.read("evidence/controls.txt"), rows);
+        if let Some(index) = refused_at {
+            let failure = lane.read("evidence/failure.txt");
+            assert!(
+                failure.contains(&format!("the Miri control {} exited {exit}", ran[index].0)),
+                "{failure}"
+            );
+        }
+        assert_eq!(
+            lane.read("evidence/exit.txt").trim(),
+            if exit == "124" { "124" } else { "0" }
+        );
+        let replay = lane.read("evidence/replay.txt");
+        let last = &ran.last().expect("a control ran").0;
+        assert!(
+            replay
+                .lines()
+                .last()
+                .is_some_and(|line| line.ends_with(&format!("--exact {last} --test-threads=1"))),
+            "{replay}"
+        );
+    }
+}
+
+#[test]
+fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argument_list() {
+    let lane = Lane::new();
+    lane.tree()
+        .make_directory(OsStr::new("control-output"))
+        .unwrap();
+    let controls = lane.tree().directory(Path::new("control-output")).unwrap();
+    let (id, other) = ("a::negative_control_one", "a::negative_control_two");
+    for name in [id, other] {
+        controls.replace(Path::new(name), b"reply\n").unwrap();
+    }
+    let cargo = [
+        "+nightly-2026-07-27",
+        "miri",
+        "test",
+        "--locked",
+        "-p",
+        "kestrike",
+        "--lib",
+    ];
+    let flattened = format!("x --exact {id}");
+    for (words, reply) in [
+        (
+            vec!["--", "--exact", id, "--test-threads=1"],
+            (Some(7), "reply\n"),
+        ),
+        (
+            vec!["--", "--exact", id, other, "--test-threads=1"],
+            (Some(97), ""),
+        ),
+        (vec!["--", "--exact", id], (Some(97), "")),
+        (vec!["--exact", id, "--test-threads=1"], (Some(97), "")),
+        (
+            vec!["--", "--exact", id, "--test-threads=2"],
+            (Some(97), ""),
+        ),
+        (vec!["--", flattened.as_str()], (Some(97), "")),
+    ] {
+        let mut command = lane.command(lane.bin().join("cargo"));
+        command
+            .args(cargo)
+            .args(&words)
+            .env("STUB_CONTROL_DIR", lane.path("control-output"))
+            .env("STUB_CONTROL_EXIT", "7");
+        let got = lane.run_within(command, std::time::Duration::from_secs(10));
+        assert_eq!((got.code, got.stdout.as_str()), reply, "{words:?}: {got:?}");
+    }
+    let tail = ["--", "--exact", id, "--test-threads=1"];
+    for (at, word) in [(5, "other"), (0, "+nightly"), (3, "--offline")] {
+        let mut ahead = cargo;
+        ahead[at] = word;
+        let mut command = lane.command(lane.bin().join("cargo"));
+        command
+            .args(ahead)
+            .args(tail)
+            .env("STUB_CONTROL_DIR", lane.path("control-output"))
+            .env("STUB_CONTROL_EXIT", "7");
+        let got = lane.run_within(command, std::time::Duration::from_secs(10));
+        assert_eq!(
+            (got.code, got.stdout.as_str()),
+            (Some(97), ""),
+            "{ahead:?}: {got:?}"
+        );
+    }
+    let mut command = lane.command(lane.bin().join("cargo"));
+    command
+        .args(cargo)
+        .arg("--release")
+        .args(tail)
+        .env("STUB_CONTROL_DIR", lane.path("control-output"))
+        .env("STUB_CONTROL_EXIT", "7");
+    let got = lane.run_within(command, std::time::Duration::from_secs(10));
+    assert_eq!((got.code, got.stdout.as_str()), (Some(97), ""), "{got:?}");
+}
+
+#[test]
+fn a_failing_sweep_seed_leaves_its_one_seed_replay() {
+    let lane = Lane::new();
+    let corpus = Corpus::load("miri_sweep");
+    let count = corpus.tests.len();
+    let mut run = format!("{HEADER}\nTrying seed: 0\n\nrunning {count} tests\n");
+    for id in &corpus.tests {
+        run.push_str(&format!("test {id} ... ok\n"));
+    }
+    let filtered = corpus.ignored.len();
+    let failing = corpus.tests.first().expect("the sweep declares a corpus");
+    run.push_str(&format!("\ntest result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; {filtered} filtered out; finished in 0.7s\n"));
+    run.push_str(&format!(
+        "\nTrying seed: 1\n\nrunning {count} tests\ntest {failing} ... FAILED\nFAILING SEED: 1\n"
+    ));
+    let mut command = step(&lane, "sweep");
+    configure_corpus(&lane, &mut command, &corpus, false, &run);
+    command.env("STUB_RUN_EXIT", "101");
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(1), "{got:?}");
+    assert!(lane.path("evidence/failure.txt").is_file(), "{got:?}");
+    let exact = format!(
+        "{CARGO_MIRI} {EXACT} {} --test-threads=1",
+        corpus.tests.join(" ")
+    );
+    assert_eq!(
+        lane.read("evidence/replay.txt"),
+        format!(
+            "{REPLAY}\"-Zmiri-many-seeds=0..64 {PROVENANCE} -Zthreads=1\" {exact}\n{REPLAY}\"-Zmiri-seed=1 {PROVENANCE}\" {exact}\n"
+        ),
+    );
+    assert_eq!(property(&evidence_json(&lane), "reason"), "seed 1 failed");
+}
