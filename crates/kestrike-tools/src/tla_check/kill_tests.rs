@@ -143,6 +143,105 @@ fn a_made_mutation_needs_a_unique_anchor_outside_init_and_an_unambiguous_graph()
 }
 
 #[test]
+fn made_identity_edits_match_the_recorded_span_and_confinement_refusals() {
+    use std::io::Write;
+
+    let scratch = Scratch::new("kill-basis-identity");
+    fs::File::create_new(scratch.0.join("Identity.cfg"))
+        .unwrap()
+        .write_all(b"SPECIFICATION Spec\nINVARIANT Safe\n")
+        .unwrap();
+    fs::File::create_new(scratch.0.join("Identity.tla"))
+        .unwrap()
+        .write_all(
+            br"---- MODULE Identity ----
+Free == 0
+VARIABLE x
+vars == <<x>>
+Init == x = 0
+Live == {x}
+Held(p) == p \in Live
+Room(p) == Held(p)
+Admit == x' = IF Room(2) THEN 2 ELSE 1
+Next == Admit
+Spec == Init /\ [][Next]_vars
+Safe == x \in {0, 1}
+====
+",
+        )
+        .unwrap();
+    let mut case = Case::new(
+        "admit-over-share",
+        "Identity.cfg",
+        "Identity",
+        "Identity.tla",
+        &[],
+    );
+    case.expected = violation("Safe");
+    let room = "Room(p) == Held(p)";
+    case.mutation = Some((room.into(), "Room(p) == TRUE".into()));
+    let admitted = kill_basis(&case, &scratch.0).unwrap();
+    assert_eq!(admitted.get("definition"), Some(&value("Room")));
+    assert_eq!(
+        admitted.get("actions"),
+        Some(&Value::Array(vec![value("Admit")]))
+    );
+
+    for (anchor, replacement, reason) in [
+        (
+            "Live == {x}\nHeld(p) ==",
+            "Live == {}\nHeld(p) ==",
+            "the mutation anchor spans the definitions ['Live', 'Held'] of Identity.tla",
+        ),
+        (
+            "MODULE Identity ",
+            "MODULE Identity ",
+            "the mutation anchor spans the definitions [] of Identity.tla",
+        ),
+        (
+            "Free == 0\nVARIABLE",
+            "Free == 1\nVARIABLE",
+            "the mutation anchor reaches module text of Identity.tla outside Free",
+        ),
+        (
+            "\nFree == 0",
+            "\nFree == 1",
+            "the mutation anchor reaches module text of Identity.tla outside Free",
+        ),
+        (
+            room,
+            "    /\\ FALSE\nRoom(p) == Held(p)",
+            "the mutation changes definitions of Identity.tla other than Room",
+        ),
+        (
+            room,
+            "SpareRoom(p) == Held(p)",
+            "the mutation changes definitions of Identity.tla other than Room",
+        ),
+        (
+            room,
+            "Room(p) == TRUE\nExtra == TRUE",
+            "the mutation changes definitions of Identity.tla other than Room",
+        ),
+        (
+            room,
+            "Room(p) == TRUE\nASSUME TRUE",
+            "the mutation changes module text of Identity.tla outside its definitions",
+        ),
+    ] {
+        case.mutation = Some((anchor.into(), replacement.into()));
+        assert_eq!(
+            kill_basis(&case, &scratch.0).map_err(|error| match error {
+                crate::tla_check::Error::Refused(reason) => reason.to_string(),
+                other => panic!("expected an edit refusal, got {other:?}"),
+            }),
+            Err(format!("admit-over-share: {reason}")),
+            "{anchor:?} -> {replacement:?}"
+        );
+    }
+}
+
+#[test]
 fn a_refused_instance_skips_the_replacement_allocation() {
     let large = "z".repeat(8192);
     for (module, refuses) in [("A == INSTANCE B", true), ("A == \"INSTANCE\" B", false)] {
