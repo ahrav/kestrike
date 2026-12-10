@@ -263,7 +263,7 @@ fn staged(top: &Path, rows: &[(&str, usize)]) -> PathBuf {
     let digest = python::hexdigest(MADE_MODEL);
     let made = made_dirs(top, "made");
     for &(row, steps) in rows {
-        let states = vec!["0"; steps + 1].join(",");
+        let states = vec!["{}"; steps + 1].join(",");
         let trace = format!(
             r##"{{"#meta":{{"k":{{"model_sha256":"{digest}","steps":{steps}}}}},"states":[{states}]}}"##
         );

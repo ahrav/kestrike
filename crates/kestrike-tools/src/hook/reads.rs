@@ -393,36 +393,11 @@ pub(super) fn sent_commits(
     Ok(sent)
 }
 
-/// The admission's script, whose text at a tip decides whether its `admit` takes a base.
-const ADMISSION_SCRIPT: &str = "scripts/verify-receipts.py";
-
-/// The option's spelling between double quotes, as the script's parser declares it.
-const QUOTED_BASE_OPTION: &[u8] = b"\"--base\"";
-
-pub(crate) const ADMIT_TARGET: &str = "KESTRIKE_ADMIT_TOOLS_TARGET";
-
-#[derive(Debug, Default)]
-pub(super) struct Admission {
-    pub(super) base: Option<Text>,
-    pub(super) builds: bool,
-}
-
-pub(super) fn admission(reads: Reads<'_>, tip: &Text) -> Result<Admission, Failure> {
-    let tip_id = tip.to_str().expect("a tip of the plan is a full object id");
-    let script = match blob_bytes(reads, &[format!("{tip_id}:{ADMISSION_SCRIPT}")])?.pop() {
-        Some(Some(bytes)) => Some(bytes),
-        _ => unread(reads, tip, &[ADMISSION_SCRIPT])?.pop().flatten(),
-    };
-    let bytes = script.as_deref().unwrap_or_default();
-    let holds = |mark: &[u8]| bytes.windows(mark.len()).any(|window| window == mark);
-    Ok(Admission {
-        base: if holds(QUOTED_BASE_OPTION) {
-            main_base(reads, tip)?
-        } else {
-            None
-        },
-        builds: holds(ADMIT_TARGET.as_bytes()),
-    })
+/// `admission_base` returns [`main_base`] of `tip`: the admission runs in the hook's own image, which
+/// takes a base whatever the tip's sources hold. The function propagates the errors of
+/// [`main_base`].
+pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text>, Failure> {
+    main_base(reads, tip)
 }
 
 /// `printed` runs `git cat-file blob <commit>:<path>` and returns the blob bytes on success, or for a

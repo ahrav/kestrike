@@ -481,6 +481,16 @@ struct Owned {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Warmed {
+    install_run: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Generated {
     pattern_bytes: u64,
     pattern_us: u64,
@@ -538,6 +548,7 @@ struct Record {
     #[serde(deserialize_with = "stated")]
     shape: Option<Keyed<Shaped>>,
     cpus: Keyed<Owned>,
+    warm: Keyed<Warmed>,
     #[serde(deserialize_with = "stated")]
     generator: Option<Keyed<Generated>>,
     #[serde(deserialize_with = "stated")]

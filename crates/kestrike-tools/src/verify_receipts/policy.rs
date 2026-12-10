@@ -36,7 +36,7 @@ pub(super) const HEAVY_JOBS: &[&str] = &[
 ];
 pub(super) const ADVISORY_JOBS: &[&str] = &["asan"];
 pub(super) const ADVISORY_RESULTS: &[&str] = &["success", "failure", "cancelled"];
-pub(super) const PENDING_JOBS: &[(&str, &str)] = &[
+pub const PENDING_JOBS: &[(&str, &str)] = &[
     ("barriers", "native AArch64 Linux runner is not provisioned"),
     (
         "isa-aarch64",

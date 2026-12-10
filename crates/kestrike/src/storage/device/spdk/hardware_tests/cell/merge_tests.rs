@@ -2061,7 +2061,7 @@ fn the_merge_takes_64_units_and_refuses_65() {
     assert_eq!(listed(65), Err("KESTRIKE_CELL_UNITS".to_owned()));
 }
 
-const RECORD_KEYS: [&str; 35] = [
+const RECORD_KEYS: [&str; 36] = [
     "form",
     "run",
     "cycle",
@@ -2081,6 +2081,7 @@ const RECORD_KEYS: [&str; 35] = [
     "io",
     "shape",
     "cpus",
+    "warm",
     "generator",
     "hugepages",
     "opens",
@@ -2169,7 +2170,7 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 21] = [
+    let typed: [(&str, Value); 26] = [
         ("rustc", 1.into()),
         ("load_source", Value::Null),
         ("load_start", 1.into()),
@@ -2191,6 +2192,11 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         (counts, json!({"load": {"hit": 0}})),
         ("cut", 1.into()),
         ("limit", json!({})),
+        ("warm", Value::Null),
+        ("warm", 16.into()),
+        ("warm", json!({})),
+        ("warm", json!({"install_run": "16"})),
+        ("warm", json!({"install_run": 16, "other": 1})),
     ];
     for (key, value) in typed {
         let pair = recorded(1, |record| record[key] = value.clone());
@@ -2216,6 +2222,9 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         (record["authority"], record["coverage"]) = ("a".into(), "c".into());
         record["wc_manifest_sha256"] = Value::Null;
         record["kernel_read"] = "another reading".into();
+        let tick = json!({"install_run": 16});
+        assert_ne!(record["warm"], tick);
+        record["warm"] = tick;
     });
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
@@ -2262,8 +2271,9 @@ fn a_record_member_the_measure_command_writes_as_an_object_is_refused_as_an_arra
     };
     let (exit, record) = full().merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
-    let objects: [(&str, &[&str]); 4] = [
+    let objects: [(&str, &[&str]); 5] = [
         ("cpus", &["owner", "recovery"]),
+        ("warm", &["install_run"]),
         (
             "generator",
             &[

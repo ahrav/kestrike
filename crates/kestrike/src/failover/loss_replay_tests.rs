@@ -38,7 +38,7 @@ use serde_json::Value;
 use super::Provisioner;
 use super::commits;
 use super::replay_driver::{Message, Op, Reply, states};
-use crate::failover::detect_route_replay_tests::ReplayScratch;
+use crate::bind::fixture::ReplayScratch;
 use crate::failover::loss::{CreateError, Health, Phase, Provider, Receipt, Request};
 use crate::failover::reconcile::{Flip, OperatorRelease, ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
@@ -1824,7 +1824,7 @@ fn a_create_after_a_crash_at_the_call_repeats_the_issued_token_and_makes_one_vol
 #[test]
 #[ignore = "generated loss traces; the quint lane runs it with Quint on PATH"]
 fn generated_loss_traces_replay() {
-    let traces = ReplayScratch::run("loss", "loss_fixtures.py", &["--timeout", "0"]);
+    let traces = ReplayScratch::tool("loss", "loss_fixtures", &["--timeout", "0"]);
     let mut actions = 0;
     for (name, committed) in FIXTURES {
         let generated = traces.trace(name);

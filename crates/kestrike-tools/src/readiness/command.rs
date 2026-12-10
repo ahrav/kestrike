@@ -20,7 +20,7 @@ use super::{
     PINS, RECORD_LIMIT, SUBJECT, check, checkout_commit, context, entry_digest, guard_output,
     modified_files, pinned, pinned_files,
 };
-use crate::acceptance::{self, Digests, ExistingJudges, LANE_TIMEOUT, LaneAdapter, QUINT};
+use crate::acceptance::{self, Digests, ExistingJudges, IMAGE, LANE_TIMEOUT, LaneAdapter, QUINT};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::environ::Environ;
 use crate::hardware_host::registry_rows;
@@ -58,9 +58,7 @@ pub const HIT_GATE: &str = "hit-gate";
 pub struct OwningKeys {
     /// Each pair holds a receipt key and the name of the module of [`crate::judges::NAMES`] that the
     /// key stands for, in that order.
-    pub judges: [(&'static str, &'static str); 8],
-    /// Each key names the file `scripts/<key>`.
-    pub scripts: [&'static str; 2],
+    pub judges: [(&'static str, &'static str); 10],
     /// The game-day judge's key.
     pub tool: &'static str,
 }
@@ -69,6 +67,7 @@ pub struct OwningKeys {
 pub const OWNING: OwningKeys = OwningKeys {
     judges: [
         (ACCEPTANCE, "acceptance"),
+        ("control-text", "control_text"),
         ("hardware-lane", "hardware_lane"),
         (HIT_GATE, "hit_gate"),
         ("measurement-frame", "measurement_frame"),
@@ -76,8 +75,8 @@ pub const OWNING: OwningKeys = OwningKeys {
         ("reproduce-test", "test_run"),
         ("select-tests", "selector"),
         ("sizing-worksheet", "sizing_worksheet"),
+        ("verify-receipts", "verify_receipts"),
     ],
-    scripts: ["verify-receipts.py", "select-tests.py"],
     tool: gameday_judge::NAME,
 };
 
@@ -168,8 +167,9 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// and start the lister, the Python command and Git's listing of the tracked files there, each child
 /// under the limit of the `Sources`, counted on [`std::time::Instant`] from the spawn's return to the
 /// end of both streams and the exit; `pin` runs in the calling process alone. `judge` starts those
-/// children too, the registry's child of the Python command under the same limit, the receipt
-/// verifier under [`LANE_TIMEOUT`], and Git's children of the checkout's commit and state and the
+/// children too, the registry's child of the Python command under the same limit, the tool
+/// `verify-receipts` of this process's image under [`LANE_TIMEOUT`], and Git's children of the
+/// checkout's commit and state and the
 /// rerun's child with no bound. Where `--output` names a path, `judge` writes its receipt there, and
 /// the caller trusts each directory on that path. The caller also trusts
 /// the record that `--record` names and each directory on the path it resolves to, and keeps every
@@ -339,30 +339,18 @@ fn committed(root: &Path, sources: &mut Sources) -> Result<Committed, Refusal> {
     )
 }
 
-const SCRIPTS: &str = "scripts";
-
-/// `owning_map` reads each file key of [`OWNING`] as `scripts/<key>` under `root` and returns the map
-/// of the receipt's owning judges: each judge key with the build's digest of its module, then each
-/// file key with the SHA-256 of the bytes read.
-fn owning_map(root: &Path) -> Result<Object, Refusal> {
+/// `owning_map` returns the map of the receipt's owning judges: each judge key of [`OWNING`] with the
+/// build's digest of its module.
+fn owning_map() -> Object {
     let mut map = Object::new();
     for (key, module) in OWNING.judges {
         map.insert(key, Value::String(own_digest(module)));
     }
-    for key in OWNING.scripts {
-        let path = script(root, key);
-        let data = hit_gate::read_file(&path, Form::Path, &Text::from(key), None)?;
-        map.insert(key, Value::String(Text::from(hexdigest(&data))));
-    }
-    Ok(map)
+    map
 }
 
 fn own_digest(judge: &str) -> Text {
     Text::from(judges::digest(judge).expect("the judge is a judge of the build"))
-}
-
-fn script(root: &Path, key: &str) -> PathBuf {
-    root.join(SCRIPTS).join(key)
 }
 
 /// `digests` gives the acceptance judges the digests `owning` holds under the keys of the packages',
@@ -389,7 +377,7 @@ fn judged(
     root: &Path,
     sources: &mut Sources,
 ) -> Result<(String, u8), Refusal> {
-    let owning = owning_map(root)?;
+    let owning = owning_map();
     let (parsed, record_sha256) = document(record, SUBJECT, Some(RECORD_LIMIT))?;
     let committed = committed(root, sources)?;
     let inputs_path = PathBuf::from(
@@ -414,7 +402,6 @@ fn judged(
     let mut constants = Constants::new();
     let command = [OsString::from(LAUNCHER[0]), root.join(LAUNCHER[1]).into()];
     let target = root.join("target");
-    let python = sources.python().to_owned();
     let registry = |profiles: &Value| registry_rows(root, profiles).map(drop);
     let adapters = Adapters::new(
         &committed,
@@ -427,8 +414,7 @@ fn judged(
     );
     let digests = digests(&owning);
     let adapter = LaneAdapter {
-        interpreter: PathBuf::from(&python),
-        verifier: script(root, "verify-receipts.py"),
+        image: PathBuf::from(IMAGE),
         catalog: root.join(OBLIGATIONS),
         quint: root.join(QUINT),
         top: root.to_path_buf(),
@@ -455,7 +441,7 @@ fn judged(
     );
     revised(&inputs, root, &environ)?;
     let judge_sha256 = own_digest(TOOL);
-    let mut again = || owning_map(root);
+    let mut again = || Ok(owning_map());
     let mut caller = Caller {
         judge_sha256: &judge_sha256,
         owning: &owning,
@@ -482,8 +468,7 @@ fn judged(
     else {
         return Ok((text, exit));
     };
-    let mut named = vec![record.to_path_buf(), inputs_path];
-    named.extend(OWNING.scripts.map(|key| script(root, key)));
+    let named = [record.to_path_buf(), inputs_path];
     published(output, judges.adapters(), &named, &text)?;
     Ok((String::new(), exit))
 }
