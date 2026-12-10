@@ -259,6 +259,10 @@ impl Provider for Calls<'_> {
             }
         }
     }
+
+    fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
+        Provider::admits(&*self.world, layout)
+    }
 }
 
 impl RequestSink for Calls<'_> {

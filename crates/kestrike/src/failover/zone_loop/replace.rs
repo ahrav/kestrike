@@ -91,7 +91,8 @@ use crate::failover::loss::{
 };
 use crate::failover::reconcile::{Flip, ReconcileError, StandbyGate, unused};
 use crate::failover::records::{
-    EventKind, Host, Layout, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    EventKind, Host, Layout, LayoutRefusal, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use crate::failover::report::status::AttachOutcome;
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
@@ -100,7 +101,7 @@ use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict, backoff
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::ZoneView;
-use crate::failover::zone_loop::plan::{complete_loss, hold_due, pending};
+use crate::failover::zone_loop::plan::{complete_loss, hold_due, pending, unissuable};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
@@ -161,6 +162,10 @@ impl<P: Provider> Provider for Sent<'_, P> {
         let created = self.provider.create(token, layout);
         self.reply = Some(created.map(|_| ()));
         created
+    }
+
+    fn admits(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
+        self.provider.admits(layout)
     }
 }
 
@@ -368,6 +373,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (backoff, backoff_max) = (config.create_backoff_us, config.create_backoff_max_us);
         if receipt.attempt > config.create_attempts_max {
             return (Verdict::Alarm(Reason::Attempts), None);
+        }
+        if let Some(refusal) = unissuable(receipt) {
+            return (self.failed(ReconcileError::Layout(refusal)), None);
         }
         let last =
             (self.creates.get(&shard).copied()).filter(|last| last.request == receipt.request);

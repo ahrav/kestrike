@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::loss::{CreateError, Provider};
-use kestrike::failover::records::{Layout, VolumeId};
+use kestrike::failover::records::{Layout, LayoutRefusal, VolumeId};
 use kestrike::failover::zone_loop::config::ZoneBounds;
 use kestrike::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, DetachReply, Witness,
@@ -110,8 +110,12 @@ impl VolumeSpec {
     /// layout to and leaves the volume two payload units or more, the
     /// fewest a validated volume holds.
     fn holds(&self, layout: &Layout) -> bool {
+        self.check(layout).is_ok()
+    }
+
+    fn check(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
         let units = (u64::from(self.size_gib) << 30) / IO_UNIT as u64;
-        layout.check_created_on(units).is_ok()
+        layout.check_created_on(units)
     }
 }
 
@@ -230,6 +234,10 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
             VolumeId::new(document.text_of("volumeId")?)
         });
         volume.ok_or(CreateError::Unknown)
+    }
+
+    fn admits(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
+        self.spec.check(layout)
     }
 }
 

@@ -188,8 +188,8 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt};
 use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable};
 use crate::failover::records::{
-    EventKind, Host, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord, VolumeId,
-    VolumeRecord,
+    EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
+    VolumeId, VolumeRecord,
 };
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecoveryCheck,
@@ -1619,6 +1619,9 @@ impl<'a> Zone<'a> {
                 {
                     true
                 }
+                (ShardState::Replacing { .. }, Some(receipt)) if unissuable(receipt).is_some() => {
+                    true
+                }
                 (ShardState::Replacing { .. }, _) if inflight < max => {
                     inflight += 1;
                     true
@@ -1973,6 +1976,13 @@ struct Admission {
 enum Bar {
     Hold,
     Window,
+}
+
+/// If [`Layout::check_created`] refuses an open `receipt`'s layout, `Reconciler::create_attempt` returns
+/// `ReconcileError::Layout` before the issue write.
+pub(super) fn unissuable(receipt: &Receipt) -> Option<LayoutRefusal> {
+    let open = receipt.phase == Phase::Open;
+    open.then(|| receipt.layout.check_created().err()).flatten()
 }
 
 fn reserves(step: &Step) -> bool {

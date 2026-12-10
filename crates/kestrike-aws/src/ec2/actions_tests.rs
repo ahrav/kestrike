@@ -427,6 +427,27 @@ fn an_unsendable_create_is_unknown_before_any_request() {
     }
 }
 
+/// `admits` reports layout refusals locally using the adapter's `VolumeSpec`, which `create` checks before
+/// sending a request.
+#[test]
+fn admits_reports_the_refusal_of_a_layout_the_volume_spec_does_not_hold() {
+    use kestrike::failover::records::LayoutRefusal;
+    let units = 500 << 18;
+    let replay = Replay::default();
+    let adapter = actions(&replay);
+    let layout_of = |units| Layout { units, ..LAYOUT };
+    let narrow = LayoutRefusal::TooWide {
+        units: units - 1,
+        max: units - 2,
+    };
+    assert_eq!(adapter.admits(&layout_of(units - 1)), Err(narrow));
+    assert_eq!(adapter.admits(&layout_of(units - 2)), Ok(()));
+    let floor = LayoutRefusal::NoDeltaBlock { units: 29 };
+    assert_eq!(adapter.admits(&layout_of(29)), Err(floor));
+    assert_eq!(adapter.admits(&layout_of(30)), Ok(()));
+    assert_eq!(replay.count(), 0);
+}
+
 /// Each attach reply maps to its outcome after one request naming the pair.
 #[test]
 fn attach_replies_map_to_accepted_listed_refused_or_unknown() {

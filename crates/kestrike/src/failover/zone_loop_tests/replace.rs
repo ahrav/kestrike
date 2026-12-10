@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use crate::failover::loss::{CreateError, Decision, Phase, Provider, Receipt};
 use crate::failover::reconcile::{OperatorRelease, ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
-    EventKind, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    EventKind, Layout, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::VolumeEntry;
 use crate::failover::report::alarm_tests::controls::slot as at;
@@ -881,6 +881,71 @@ fn a_create_on_a_stale_survey_sends_no_attempt_past_the_bound() {
     assert_eq!(calls(&cell), before, "no create of attempt {}", max + 1);
     let now = receipt(&cell, 1).unwrap();
     assert_eq!((now.attempt, now.phase), (max + 1, Phase::Open));
+}
+
+fn open_with(cell: &mut Cell, lost: &ShardRecord, layout: Layout) -> Receipt {
+    let evidence = (lost.active, crate::failover::loss::Health::Lost);
+    let Decision::Provision(request) = crate::failover::loss::decide(lost, evidence, 0) else {
+        panic!("the loss of shard 1 provisions");
+    };
+    let open = Receipt {
+        request,
+        layout,
+        attempt: 1,
+        phase: Phase::Open,
+        held: false,
+        released: false,
+    };
+    reconciler_client(cell.store())
+        .create(Key::Replacement(shard(1)), open.clone())
+        .unwrap();
+    open
+}
+
+fn alarms(cell: &mut Cell, alarm: Verdict) -> bool {
+    (0..40).any(|_| replace_verdict(&cell.tick().1) == Some(alarm))
+}
+
+/// REPLACE for an open receipt whose layout `Layout::check_created` refuses: each tick's step raises the refusal
+/// before budget allocation.
+#[test]
+fn an_open_receipt_of_a_layout_the_created_rule_refuses_alarms_ahead_of_the_budget() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let (slots, entries) = (u64::from(held.slots), u64::from(held.entries));
+    let units = crate::failover::records::prefix_floor(slots, entries).unwrap();
+    let refused = open_with(&mut cell, &lost, Layout { units, ..held });
+    let clause = refused.layout.check_created().unwrap_err();
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    assert!(alarms(&mut cell, alarm));
+    for _ in 0..3 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), Some(alarm));
+        assert!(cell.zone.tried.is_empty(), "{:?}", cell.zone.tried);
+    }
+    assert_eq!(calls(&cell), 0);
+    assert_eq!(receipt(&cell, 1), Some(refused));
+}
+
+/// When the open receipt's layout exceeds the provider's limit, each tick's step raises the provider's refusal.
+#[test]
+fn a_layout_the_provider_refuses_keeps_the_loop_s_receipt_open() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let open = open_with(&mut cell, &lost, held);
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let clause = crate::failover::records::LayoutRefusal::TooWide {
+        units: held.units,
+        max: held.units - 1,
+    };
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    assert!(alarms(&mut cell, alarm));
+    for _ in 0..3 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), Some(alarm));
+    }
+    assert_eq!(calls(&cell), 0);
+    assert_eq!(receipt(&cell, 1), Some(open));
 }
 
 /// CORRELATED-HOLD's latch with a stale survey: the loop surveys an open receipt beside an impaired volume, another

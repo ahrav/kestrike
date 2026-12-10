@@ -6320,7 +6320,8 @@ fn the_zone_holds_withhold_replacement_work_and_keep_the_latch() {
 /// REPLACE's unit count: at `replacements_inflight_max = 1` two isolated losses with no receipt plan one start, in
 /// shard order, and two plan at a limit of two. An open receipt over a volume that no longer reads lost holds no
 /// unit, so the other shard's start still plans; an issued receipt holds its unit. An open receipt over a confirmed
-/// loss takes the free unit while its attempt is within `create_attempts_max`, and takes none past it.
+/// loss takes the free unit when its attempt is within `create_attempts_max` and `Layout::check_created` admits
+/// its layout. An attempt above the limit or a refused layout leaves the unit to shard 2.
 #[test]
 fn replacements_take_inflight_units_for_provider_work_alone() {
     let scene_of = |first: Option<crate::failover::loss::Phase>, first_lost: bool| {
@@ -6365,6 +6366,16 @@ fn replacements_take_inflight_units_for_provider_work_alone() {
     );
     exhausted.shards[0].receipt.as_mut().unwrap().attempt -= 1;
     assert_eq!(replaced_shards(&exhausted.plan_under(&at(1))), [1]);
+    let mut refused = scene_of(Some(crate::failover::loss::Phase::Open), true);
+    let stored = &mut refused.shards[0].receipt.as_mut().unwrap().layout;
+    let (slots, entries) = (u64::from(stored.slots), u64::from(stored.entries));
+    stored.units = crate::failover::records::prefix_floor(slots, entries).unwrap();
+    assert!(stored.check_created().is_err());
+    assert_eq!(
+        replaced_shards(&refused.plan_under(&at(1))),
+        [1, 2],
+        "an open receipt of a layout the created rule refuses keeps its alarm step and leaves the unit to shard 2"
+    );
 }
 
 /// The replacement's host needs attachment headroom, the owner included, and one plan charges each host it picks:

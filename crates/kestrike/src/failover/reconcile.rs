@@ -1594,7 +1594,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Held`] for a held receipt, or one this step latched, before any provider call;
     /// [`ReconcileError::Layout`] before any write or provider call for a layout below the floor, and before the
     /// issue write for an open receipt's layout that [`Layout::check_created`] refuses; an issued receipt keeps its
-    /// token under the floor check alone, since its create may have reached the provider;
+    /// token under the floor check alone, since its create may have reached the provider. If
+    /// [`Provider::admits`] refuses an open receipt's layout, the step returns [`ReconcileError::Layout`] before
+    /// the issue write;
     /// [`ReconcileError::Stale`] for a created receipt whose generation the shard record already holds;
     /// [`ReconcileError::Stale`] for an open receipt past its generation before any write or provider call, and for an
     /// issued receipt past its generation after step 4, by either shard read; [`ReconcileError::Create`]
@@ -1695,6 +1697,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 current
                     .layout
                     .check_created()
+                    .map_err(ReconcileError::Layout)?;
+                provider
+                    .admits(&current.layout)
                     .map_err(ReconcileError::Layout)?;
                 let next = Receipt {
                     phase: Phase::Issued,
