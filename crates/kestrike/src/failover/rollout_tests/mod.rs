@@ -22,6 +22,7 @@ use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
 mod changed;
 mod gate;
+mod host_move;
 mod rules;
 mod unknown_build;
 

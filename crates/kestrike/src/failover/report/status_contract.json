@@ -739,7 +739,9 @@
    "progress-unverified",
    "resumed-twice",
    "halted",
-   "receipts"
+   "receipts",
+   "host-move",
+   "owns"
   ],
   "gate.state": [
    "absent",

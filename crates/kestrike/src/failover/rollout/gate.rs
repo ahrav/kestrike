@@ -15,6 +15,8 @@
 //! - SERIAL: the caps hold for one gate per zone. A second gate counts another gate's action only once a report
 //!   shows its exit, so one controller per zone serializes admissions, and a successor gate rebuilds from the complete
 //!   action log before it takes commands.
+//! - OUTSIDE: the gate refuses a `Handoff` whose target is under a move outside the gate ([`Gate::host_moves`]),
+//!   and accepts a [`Command::HostMove`] only for a host that owns no shard.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -151,6 +153,10 @@ pub enum Command {
     /// action of the release stays in flight while it owns the shard. An abandoned canary stays its release's canary,
     /// so the release admits no further action in the zone; a `Start` or `Rollback` of another release id proceeds.
     Abandon { id: ExitOperation },
+    /// Records the controller's move of `host` outside the gate ([`Gate::host_moves`]).
+    HostMove { host: Host },
+    /// Ends the move of `host` outside the gate and returns `Accepted`.
+    HostMoved { host: Host },
 }
 
 /// A command's decision. A replayed `Handoff` answers `Admitted` with the action its first effect admitted, which
@@ -307,10 +313,14 @@ pub enum Reason {
     Halted,
     /// The gate holds [`MAX_HOSTS`] handoff receipts, its bound; a handoff under a new id waits for a rebuilt gate.
     Receipts,
+    /// A `Handoff`'s target is under a move outside the gate ([`Command::HostMove`]).
+    HostMove,
+    /// The host named in a `HostMove` owns a shard.
+    Owns,
 }
 
 impl Reason {
-    pub const COUNT: usize = 36;
+    pub const COUNT: usize = 38;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Rebuilding,
         Self::NoWave,
@@ -348,6 +358,8 @@ impl Reason {
         Self::ResumedTwice,
         Self::Halted,
         Self::Receipts,
+        Self::HostMove,
+        Self::Owns,
     ];
 
     /// The reason's place in [`Reason::ALL`]. The exhaustive match binds one of [`Reason::COUNT`] positions per
@@ -390,6 +402,8 @@ impl Reason {
             resumed_twice,
             halted,
             receipts,
+            host_move,
+            owns,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::Rebuilding => rebuilding,
@@ -428,6 +442,8 @@ impl Reason {
             Self::ResumedTwice => resumed_twice,
             Self::Halted => halted,
             Self::Receipts => receipts,
+            Self::HostMove => host_move,
+            Self::Owns => owns,
         }
     }
 
@@ -838,6 +854,9 @@ pub struct Gate {
     halt: Option<Reason>,
     held_us: Option<u64>,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
+    /// For each host under a move outside the gate, the time of the last tick whose whole store reads named
+    /// other hosts the owner of every shard.
+    moves: BTreeMap<Host, u64>,
 }
 
 impl Gate {
@@ -850,6 +869,7 @@ impl Gate {
             halt: None,
             held_us: None,
             owners: BTreeMap::new(),
+            moves: BTreeMap::new(),
         }
     }
 
@@ -880,6 +900,12 @@ impl Gate {
             Ok((actions, restored)) => {
                 for (shard, before) in restored {
                     self.owners.insert(shard, before);
+                }
+                for admitted in &actions[self.actions.len()..] {
+                    self.moves.remove(&admitted.action.host);
+                    if let Some(to) = target(&admitted.action) {
+                        self.moves.remove(&to);
+                    }
                 }
                 self.actions = actions;
                 self.rebuilt = true;
@@ -1022,11 +1048,18 @@ impl Gate {
         self.halt
     }
 
+    /// The hosts under a move outside the gate, ascending, each with the time of the last tick that read the zone's
+    /// store whole ([`Inputs::store`]) and every shard record naming another host owner.
+    pub fn host_moves(&self) -> impl Iterator<Item = (Host, u64)> + '_ {
+        self.moves.iter().map(|(&host, &read_us)| (host, read_us))
+    }
+
     /// Grades the actions, latches a halt input, takes `commands` in order, latches again when it took any (a halt
     /// input that a `Resume` left standing, or one a `Start` made active), then admits at most one wave action or
     /// retry.
     pub fn tick(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
         let mut admitted = Vec::new();
+        self.read_moves(observation);
         self.grade_all(observation);
         self.latch(observation);
         let commanded = !commands.is_empty();
@@ -1079,6 +1112,24 @@ impl Gate {
                 false
             }
         }
+    }
+
+    /// Ends the move of each host that the view reads as a shard's owner or has stopped listing. A tick whose
+    /// store reads are whole stamps each move left standing.
+    fn read_moves(&mut self, observation: &Observation<'_>) {
+        if self.moves.is_empty() {
+            return;
+        }
+        for record in observation.records() {
+            self.moves.remove(&record.owner);
+        }
+        let whole = observation.inputs.store;
+        self.moves.retain(|&host, read_us| {
+            if whole {
+                *read_us = observation.now_us;
+            }
+            observation.host(host).is_some()
+        });
     }
 
     /// Keeps each listed shard's last read owner and tenure: a tick that reads the record replaces it, an unread
@@ -1382,7 +1433,58 @@ impl Gate {
                 }
                 Decision::Accepted
             }
+            Command::HostMove { host } => self.host_move(host, observation),
+            Command::HostMoved { host } => {
+                self.moves.remove(&host);
+                Decision::Accepted
+            }
         }
+    }
+
+    /// A repeat for a host whose move stands returns `Accepted` before `open` runs, so a halt or a hold that began
+    /// after the move was recorded leaves the repeat's answer equal to the first.
+    fn host_move(&mut self, host: Host, observation: &Observation<'_>) -> Decision {
+        if self.moves.contains_key(&host) {
+            return Decision::Accepted;
+        }
+        if let Err(reason) = self.open(observation) {
+            return Decision::Refused(reason);
+        }
+        let Some(fact) = observation.host(host) else {
+            return Decision::Refused(Reason::Unknown);
+        };
+        if observation.owned(host).next().is_some() {
+            return Decision::Refused(Reason::Owns);
+        }
+        let occupied =
+            (self.unreleased()).any(|action| action.host == host || target(action) == Some(host));
+        let arriving = (observation.hosts.iter())
+            .filter_map(|fact| fact.report)
+            .flat_map(|report| &report.entries)
+            .filter(|entry| entry.exit.as_ref().is_some_and(active))
+            .filter_map(|entry| observation.shard(entry.shard)?.record)
+            .any(|record| record.standby == Some(host));
+        if occupied || fact.report.is_some_and(exiting) || arriving {
+            return Decision::Refused(Reason::Busy);
+        }
+        self.moves.insert(host, observation.now_us);
+        Decision::Accepted
+    }
+
+    fn open(&self, observation: &Observation<'_>) -> Result<(), Reason> {
+        if !self.rebuilt {
+            return Err(Reason::Rebuilding);
+        }
+        if self.halt.is_some() {
+            return Err(Reason::Halted);
+        }
+        if let Some(reason) = self.hold(observation) {
+            return Err(reason);
+        }
+        let standing = self
+            .action_halt(observation)
+            .or_else(|| self.halt_input(observation));
+        standing.map_or(Ok(()), Err)
     }
 
     fn start(
@@ -1548,21 +1650,7 @@ impl Gate {
         (shard, generation, attempts): (Shard, ShardGeneration, u32),
         observation: &Observation<'_>,
     ) -> Result<Action, Reason> {
-        if !self.rebuilt {
-            return Err(Reason::Rebuilding);
-        }
-        if self.halt.is_some() {
-            return Err(Reason::Halted);
-        }
-        if let Some(reason) = self.hold(observation) {
-            return Err(reason);
-        }
-        if let Some(reason) = self
-            .action_halt(observation)
-            .or_else(|| self.halt_input(observation))
-        {
-            return Err(reason);
-        }
+        self.open(observation)?;
         let record = observation.shard(shard).and_then(|fact| fact.record);
         let Some(record) =
             record.filter(|record| record.generation == generation && record.attempts == attempts)
@@ -1572,6 +1660,9 @@ impl Gate {
         let Some(target) = record.standby else {
             return Err(Reason::NoStandby);
         };
+        if self.moves.contains_key(&target) {
+            return Err(Reason::HostMove);
+        }
         let action = Action {
             id,
             host: record.owner,
