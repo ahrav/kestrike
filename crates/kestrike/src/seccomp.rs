@@ -32,6 +32,9 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 /// allows that call too; a filter that reports it blocks the failed install
 /// at its end. Each listener install runs in a one-case child process.
 ///
+/// A caller's filter that reports the write to standard error blocks the
+/// failed install at that write.
+///
 /// # Panics
 ///
 /// When `flags` is neither 0 nor `SECCOMP_FILTER_FLAG_NEW_LISTENER`; when
