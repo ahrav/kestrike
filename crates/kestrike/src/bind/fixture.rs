@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::fake_disk::Disks;
 use super::group::VIABLE;
 use super::host::{Fed, Host, Kernel, Started};
 use super::lock::{DEVICE_LOCKS, DeviceLock};
@@ -870,6 +871,8 @@ pub(super) struct FakeKernel {
     /// file's bytes in hexadecimal at that moment, or `-` when it is absent,
     /// and `run <command line>`.
     pub(super) journal: RefCell<Option<Journal>>,
+    /// The block devices: each namespace's soft block size and open files.
+    pub(super) disk: Disks,
 }
 
 /// Where a [`FakeKernel`] appends its log, and the record file each write
@@ -979,6 +982,7 @@ impl FakeKernel {
             during_run: RefCell::new(None),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
+            disk: Disks::new(host),
         }
     }
 }
@@ -1142,6 +1146,26 @@ impl Kernel for FakeKernel {
         self.group_status
             .borrow()
             .ok_or_else(|| io::Error::from_raw_os_error(libc::ENOTTY))
+    }
+
+    fn open_device(&self, node: &Path, claim: bool) -> io::Result<File> {
+        self.disk.open(node, claim)
+    }
+
+    fn device_geometry(&self, device: &File) -> io::Result<(u32, u64)> {
+        self.disk.geometry(device)
+    }
+
+    fn block_size(&self, device: &File) -> io::Result<u32> {
+        self.disk.size(device)
+    }
+
+    fn set_block_size(&self, device: &File, size: u32) -> io::Result<()> {
+        self.disk.set_size(device, size)
+    }
+
+    fn sync_device(&self, device: &File) -> io::Result<()> {
+        self.disk.sync(device)
     }
 
     /// A hop in `answers` answers the solicitation's ARP request, so its
@@ -1314,6 +1338,9 @@ impl FakeKernel {
                 let held = self.host.driver(value);
                 if named && held.as_deref() != dir.file_name().unwrap().to_str() {
                     return Err(io::Error::from_raw_os_error(libc::ENODEV));
+                }
+                if held.as_deref() == Some("nvme") {
+                    self.disk.unbound(value);
                 }
                 if held.as_deref() == Some("vfio-pci") {
                     let guarded = self.guarded(value);
