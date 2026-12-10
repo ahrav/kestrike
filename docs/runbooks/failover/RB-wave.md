@@ -269,12 +269,14 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   retained shard format 4 applied to the send's target and, where the rollout plan names a rollback release, step 1's stops for that rollback's artifact: a record or a format that cannot be read counts as a list that cannot be read, and that stop as a stop on a list.
   Where a list changed and `gate.state` reads `Idle` or `Done`, return to step 1. Where a list changed and it
   reads another state, as for the renewal of an authorization under a `Held` wave (step 4), do not return to step 1, whose invariant asks `Idle` or `Done`: read each changed list whole
-  with each build's declared format set, apply step 1's two history-list stops to the send's target under the hold
-  below, and where neither history-list stop holds go on to the last deployment check below and send behind
+  with each build's declared format set, apply step 1's two history-list stops and its stop on retained shard
+  format 4 to the send's target under the hold below and, where the rollout plan names a rollback release,
+  step 1's stops for that rollback's artifact, and where none of those stops holds go on to the last
+  deployment check below and send behind
   it, under the precondition that governs the send (this
   step's precondition). Example:
   a wave stands `Held` with `authorization`, and the first list shows a build it did not show at the last send.
-  Where that build declares writes of volume formats 2 to 3 alone, no stop holds: the read, then the last
+  Where that build declares writes of volume formats 2 to 3 alone and none of those stops holds: the read, then the last
   deployment check, then the `Start`
   under the renewed authorization. Where it declares writes of volume format 4 and volume format 4 lies outside
   the target's volume read range, or the list cannot be read: the read, then no `Start`, then the stop of the
