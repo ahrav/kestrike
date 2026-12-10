@@ -1025,8 +1025,9 @@ fn confirmed(
         return Held::Confirmed;
     };
     let read = match held(dir, name, (pending, line)) {
-        // The end's publication failed on another file at the name, so the line read there is that writer's.
-        Held::Confirmed if over.is_some() && state::replaced(&error) => Held::Other,
+        // The end's line read at the name is the owner's only where the publication's error says that the file it
+        // wrote stood there behind its rename; behind every other error the line is taken as another writer's.
+        Held::Confirmed if over.is_some() && !state::unsynced(&error) => Held::Other,
         read => read,
     };
     let cleared =
@@ -1319,13 +1320,17 @@ fn served(
     exit
 }
 
-/// `end_published` returns 0 when `ended` equals `Ended::Clean` and either the clean line's publication succeeds or,
-/// after a publication error that `state::replaced` reads false for, a call to `state::read` returns the clean line.
-/// Otherwise, `end_published` returns 1. Behind a failed publication of the clean line, an entry of other text at
-/// the end name stays as it is, and so does an entry that holds the clean line where the publication's error names
-/// another file there. Behind that refused clean line the failed end line is installed only where the name is
-/// absent, by a link that keeps an entry that arrives. A failed tenure and a refused pending line publish the failed
-/// line through `published`, which renames over the name and unlinks the name where that fails too.
+/// `end_published` returns 0 when `ended` equals `Ended::Clean` and either the clean line's publication succeeds or
+/// its error is the one `state::unsynced` reads true for, a failed directory sync behind a rename that left the
+/// owner's file at the end name, and a call to `state::read` then returns the clean line. Otherwise,
+/// `end_published` returns 1.
+///
+/// The owner replaces and unlinks no entry at the end name that it did not publish. An entry that stands there
+/// ahead of the pending line stays and the end reads 1. The failed end line, of a failed tenure and behind a
+/// refused pending or clean line, is installed by `state::lodged`, a link that keeps an entry at the name: the
+/// owner's pending line, which reads as status 1, and another writer's entry alike. Behind a refused clean line an
+/// entry that holds the clean line's bytes stays too, and confirms nothing where the error is any other than the
+/// unsynced one. The check for an entry ahead of the pending line and that line's rename are two steps.
 pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
     end_published_by(base, ordinal, ended, &mut state::publish)
 }
@@ -1339,9 +1344,7 @@ pub(crate) fn end_published_by(
     let (dir, name) = (&base.state, record_name("end", ordinal));
     let spare = end_record(base, ordinal, Ended::Failed);
     if ended == Ended::Failed {
-        if let Err(error) = published(dir, &name, (&spare, &spare), publish) {
-            told(format_args!("the end record: {:?}", error.kind()));
-        }
+        failed_lodged(dir, &name, &spare);
         return 1;
     }
     let pending = super::exercise::pending_end_record(base, ordinal);
@@ -1354,13 +1357,36 @@ pub(crate) fn end_published_by(
         }
     };
     let within = within(&held);
-    if let Err(error) = published(&within, &name, (&pending, &spare), publish) {
+    // The owner has published no end line yet, so an entry at the name is another writer's.
+    match std::fs::symlink_metadata(within.join(&name)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            told(format_args!("the end record: {:?}", error.kind()));
+            return 1;
+        }
+        Ok(_) => {
+            told(format_args!("{name} holds another entry, which stays"));
+            return 1;
+        }
+    }
+    if let Err(error) = publish(&within, &name, pending.as_bytes()) {
         told(format_args!("the end record: {:?}", error.kind()));
+        failed_lodged(&within, &name, &spare);
         return 1;
     }
     let line = end_record(base, ordinal, Ended::Clean);
     let read = confirmed(&within, &name, (&pending, &line, Some(&spare)), publish);
     i32::from(read != Held::Confirmed)
+}
+
+/// `failed_lodged` installs the failed end line `spare` at `dir/name` by `state::lodged`, so an entry that stands
+/// at the name stays as it is.
+fn failed_lodged(dir: &Path, name: &str, spare: &str) {
+    match state::lodged(dir, name, spare.as_bytes()) {
+        Ok(true) => {}
+        Ok(false) => told(format_args!("{name} holds an entry, which stays")),
+        Err(error) => told(format_args!("the end record: {:?}", error.kind())),
+    }
 }
 
 /// Under the lifecycle lock, `idle_with_room` repeats start's two preflight checks: no unit of the cycle is

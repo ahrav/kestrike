@@ -1057,7 +1057,8 @@ fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
 }
 
 #[test]
-fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed() {
+fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed_and_an_end_reads_failed()
+ {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let unsynced = || Err(std::io::Error::other("the directory's sync"));
@@ -1085,7 +1086,8 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
     };
     tenured(dir, &base, 2);
     assert_eq!(end_published_by(&base, 2, Ended::Clean, &mut always), 1);
-    assert_eq!(end_status(dir, 2, &base), Ok(None));
+    // The pending text stays at the name behind its refused publication, and reads as status 1.
+    assert_eq!(end_status(dir, 2, &base), Ok(Some(1)));
     let warm = opened(Opened::Warm);
     assert!(!open_published(&base, 2, &warm, &mut always));
     assert_eq!(super::exercise::opening(dir, 2, &base), Ok(None));
@@ -1117,36 +1119,26 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         pending_end_record(&base, 1),
         end_record(&base, 1, Ended::Clean),
     );
-    let compound = vec![
-        fail(sync),
-        pass(create),
-        fail(create),
-        fail(RecordStep::Unlink),
-    ];
-    let failed = end_record(&base, 1, Ended::Failed);
-    for (outcomes, exit, text, what) in [
+    for (outcomes, exit, text, created, what) in [
         (
             vec![fail(sync)],
             1,
-            &failed,
-            "the pending text's sync fails and its spare stands",
-        ),
-        (
-            compound,
-            1,
             &pending,
-            "the pending text, its spare and its removal fail",
+            1,
+            "the pending text's sync fails and the pending text stays",
         ),
         (
             vec![pass(rename), fail(rename)],
             1,
             &pending,
+            2,
             "the clean line's rename fails",
         ),
         (
             vec![pass(sync), fail(sync)],
             0,
             &clean,
+            2,
             "the clean line's sync fails",
         ),
     ] {
@@ -1183,8 +1175,8 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         );
         let creates = reached.iter().filter(|(step, _)| *step == create).count();
         assert_eq!(
-            creates, 2,
-            "{what}: the pending text and one other, so no clean line behind a failed pending text and no spare behind the clean line"
+            creates, created,
+            "{what}: the pending text and the clean line behind it, so no clean line behind a failed pending text and no line published over the name behind either"
         );
     }
 
@@ -1223,10 +1215,9 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
     }
 }
 
-/// Behind a refused clean line, an entry of other text at the end name is another writer's: it stays as it is, the owner publishes no failed line over it, and its end reads 1. The owner's own clean line read there confirms the end.
+/// Behind a refused clean line, an entry at the end name that the publication did not write is another writer's: it stays as it is, the owner publishes no failed line over it, and its end reads 1. An entry that holds the clean line's own bytes stays and confirms nothing.
 #[test]
-fn a_clean_end_whose_confirmation_fails_over_other_text_leaves_that_entry_and_keeps_its_own_clean_line()
- {
+fn a_clean_end_whose_confirmation_fails_over_another_entry_leaves_that_entry_whatever_it_holds() {
     let scratch = Scratch::new();
     let base = super::exercise_tests::base(scratch.path());
     let clean = end_record(&base, 2, Ended::Clean);
@@ -1241,7 +1232,13 @@ fn a_clean_end_whose_confirmation_fails_over_other_text_leaves_that_entry_and_ke
             &another,
             refused(),
         ),
-        ("the owner's own clean line", &clean, 0, &clean, Ok(Some(0))),
+        (
+            "the clean line's bytes in another file",
+            &clean,
+            1,
+            &clean,
+            Ok(Some(0)),
+        ),
     ] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
@@ -1443,7 +1440,7 @@ fn a_clean_end_whose_pending_record_is_disturbed_reaches_its_clean_line_and_its_
     }
 }
 
-/// A clean end whose final publication fails on another file at the end name takes no text of that file as its confirmation. The file stays by its inode and its bytes, the clean line's own bytes included, and the owner's end reads 1. A publication that fails with any other error is still confirmed by the clean line read at the name.
+/// A clean end whose final publication fails on another file at the end name takes no text of that file as its confirmation. The file stays by its inode and its bytes, the clean line's own bytes included, and the owner's end reads 1. A publication that fails with an error that names no file leaves the writer of the entry unknown, and the end reads 1 too.
 #[test]
 fn a_clean_end_takes_no_other_writer_s_file_at_the_end_name_as_its_confirmation() {
     use std::os::unix::fs::MetadataExt;
@@ -1474,13 +1471,139 @@ fn a_clean_end_takes_no_other_writer_s_file_at_the_end_name_as_its_confirmation(
             })
         };
         let ended = end_published_by(&base, 1, Ended::Clean, &mut replaced);
-        assert_eq!((ended, calls), (i32::from(another), 2), "{another}");
+        assert_eq!((ended, calls), (1, 2), "{another}");
         let stands = Some(identity(&dir.join(&name)));
         assert_eq!(stands, planted.get(), "{another}: by its inode");
         assert_eq!(state::read(dir, &name).unwrap(), Some(clean), "{another}");
         // The entry holds the clean line in both rows, so a reader of the name reads status 0 beside either exit.
         assert_eq!(end_status(dir, 1, &base), Ok(Some(0)), "{another}");
     }
+}
+
+/// A failed tenure installs its failed end line by a link, and a clean end whose pending line is refused installs it the same way: an entry that another writer put at the end name, ahead of the end or during the refused publication, stays by its inode and its bytes, the owner publishes no line over it and unlinks nothing, and its end reads 1. Where the name is absent the failed line is installed.
+#[test]
+fn a_failed_tenure_and_a_refused_pending_line_leave_another_writer_s_entry_at_the_end_name() {
+    use std::os::unix::fs::MetadataExt;
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Row {
+        FailedOverAnother,
+        FailedOverNone,
+        PendingOverAnother,
+        PendingRefusedTwice,
+        PendingRefusedOverNone,
+        CleanOverAnother,
+    }
+    let identity = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    for row in [
+        Row::FailedOverAnother,
+        Row::FailedOverNone,
+        Row::PendingOverAnother,
+        Row::PendingRefusedTwice,
+        Row::PendingRefusedOverNone,
+        Row::CleanOverAnother,
+    ] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        tenured(dir, &base, 1);
+        let name = record_name("end", 1);
+        let plant = |dir: &Path| {
+            super::owner_tests::put(&dir.join(&name), b"1\n").unwrap();
+            identity(&dir.join(&name))
+        };
+        let ahead = matches!(row, Row::FailedOverAnother | Row::CleanOverAnother);
+        let planted = std::cell::Cell::new(ahead.then(|| plant(dir)));
+        let mut calls = 0;
+        let mut refusing = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            match (row, calls) {
+                (Row::PendingOverAnother | Row::PendingRefusedTwice, 1) => {
+                    planted.set(Some(plant(dir)));
+                    Err(std::io::Error::other("the pending line"))
+                }
+                (Row::PendingRefusedOverNone, 1) => Err(std::io::Error::other("the pending line")),
+                (Row::PendingRefusedTwice, _) => Err(std::io::Error::other("the spare")),
+                _ => state::publish(dir, name, bytes),
+            }
+        };
+        let ended = match row {
+            Row::FailedOverAnother | Row::FailedOverNone => Ended::Failed,
+            _ => Ended::Clean,
+        };
+        let exit = end_published_by(&base, 1, ended, &mut refusing);
+        assert_eq!(exit, 1, "{row:?}");
+        let held = state::read(dir, &name).unwrap();
+        match planted.get() {
+            Some(another) => {
+                assert_eq!(held.as_deref(), Some("1\n"), "{row:?}: the other entry");
+                let stands = identity(&dir.join(&name));
+                assert_eq!(stands, another, "{row:?}: by its inode");
+            }
+            None => {
+                let failed = end_record(&base, 1, Ended::Failed);
+                assert_eq!(held, Some(failed), "{row:?}: the failed line is installed");
+                assert_eq!(end_status(dir, 1, &base), Ok(Some(1)), "{row:?}");
+            }
+        }
+        let wanted = match row {
+            Row::FailedOverAnother | Row::FailedOverNone | Row::CleanOverAnother => 0,
+            _ => 1,
+        };
+        assert_eq!(calls, wanted, "{row:?}: no publication over the name");
+    }
+}
+
+/// A clean end is confirmed by the owner's own file alone. A file of another writer that holds the clean line's bytes at the end name, behind a publication that failed ahead of its rename or with an error that names no file, stays by its inode and confirms nothing: the owner's end reads 1. The clean line that the owner's publication renamed to the name confirms the end where the directory's sync behind the rename failed.
+#[test]
+fn a_clean_end_is_confirmed_by_the_file_its_publication_wrote_and_by_no_other_file_of_those_bytes()
+{
+    use super::binding::{RecordStep, Scripted};
+    use std::os::unix::fs::MetadataExt;
+    let identity = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    for kind in [std::io::ErrorKind::Other, std::io::ErrorKind::NotFound] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        tenured(dir, &base, 1);
+        let name = record_name("end", 1);
+        let planted = std::cell::Cell::new(None);
+        let mut calls = 0;
+        let mut foreign = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            if calls != 2 {
+                return state::publish(dir, name, bytes);
+            }
+            let side = dir.join("side");
+            super::owner_tests::put(&side, bytes).unwrap();
+            std::fs::rename(&side, dir.join(name)).unwrap();
+            planted.set(Some(identity(&dir.join(name))));
+            Err(std::io::Error::new(kind, "ahead of the rename"))
+        };
+        let ended = end_published_by(&base, 1, Ended::Clean, &mut foreign);
+        assert_eq!((ended, calls), (1, 2), "{kind:?}: another writer's file");
+        let stands = Some(identity(&dir.join(&name)));
+        assert_eq!(stands, planted.get(), "{kind:?}: by its inode");
+        let clean = end_record(&base, 1, Ended::Clean);
+        assert_eq!(state::read(dir, &name).unwrap(), Some(clean), "{kind:?}");
+    }
+
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+    tenured(dir, &base, 1);
+    let sync = RecordStep::DirectorySync;
+    let unsynced = vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))];
+    let end = || end_published(&base, 1, Ended::Clean);
+    let (ended, reached) = super::owner_tests::scripted(unsynced, Box::new(|_| {}), end);
+    assert_eq!(ended, 0, "the owner's own unsynced clean line: {reached:?}");
+    let clean = end_record(&base, 1, Ended::Clean);
+    assert_eq!(
+        state::read(dir, &record_name("end", 1)).unwrap(),
+        Some(clean)
+    );
 }
 
 #[test]
@@ -4465,12 +4588,15 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
         let custody = (1, None, false);
         assert!(!yielded(dir, custody, unproven, lock, |_| Ok(()), hold));
         let base = base(dir);
-        tenured(dir, &base, 1);
         let unpublished = || Err(std::io::Error::other("a publication"));
         let mut refusing = |_: &Path, _: &str, _: &[u8]| unpublished();
-        for ended in [Ended::Failed, Ended::Clean] {
-            assert_eq!(end_published_by(&base, 1, ended, &mut refusing), 1);
+        // Each end has an ordinal of its own: an end leaves its line at the name, and a later end of that
+        // ordinal would find the entry and publish nothing.
+        for (ordinal, ended) in [(1, Ended::Failed), (2, Ended::Clean)] {
+            tenured(dir, &base, ordinal);
+            assert_eq!(end_published_by(&base, ordinal, ended, &mut refusing), 1);
         }
+        tenured(dir, &base, 3);
         let mut calls = 0;
         let mut unconfirmed = |dir: &Path, name: &str, bytes: &[u8]| {
             calls += 1;
@@ -4479,7 +4605,7 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
                 _ => unpublished(),
             }
         };
-        let ended = end_published_by(&base, 1, Ended::Clean, &mut unconfirmed);
+        let ended = end_published_by(&base, 3, Ended::Clean, &mut unconfirmed);
         assert_eq!((ended, calls), (1, 2), "the clean line's diagnostic");
         let warm = opened(Opened::Warm);
         for (kind, ordinal) in [("ready", 1), ("open", 2)] {
