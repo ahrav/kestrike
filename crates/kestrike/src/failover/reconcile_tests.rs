@@ -4,7 +4,7 @@ use crate::failover::attachments::Mismatch;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Epoch, Exhid, Incarnation, Key as ReservationKey};
 use crate::failover::loss::{
-    CreateError, Decision, Health, Phase, Provider, Receipt, Request, decide,
+    CreateError, Decision, Health, Phase, Provider, Receipt, Request, SettleError, decide,
 };
 use crate::failover::reconcile::{
     AttachRecorded, Detachable, Flip, Listing, OperatorRelease, ReconcileError, Reconciler,
@@ -6645,8 +6645,9 @@ fn an_open_receipt_is_issued_only_for_a_layout_the_provider_admits() {
     );
 }
 
-/// An issued receipt keeps its token under the floor check. Replaying the issued token lets the reconciler
-/// recover the volume the provider already holds for that token.
+/// An issued receipt keeps its token under the floor check. The provider refuses the layout, so the create step
+/// calls `Provider::settle`, which returns the volume the provider holds for that token, and the provider
+/// receives zero creates.
 #[test]
 fn an_issued_receipt_of_a_layout_the_created_rule_refuses_settles_its_token() {
     use crate::failover::records::prefix_floor;
@@ -6675,7 +6676,7 @@ fn an_issued_receipt_of_a_layout_the_created_rule_refuses_settles_its_token() {
         assert!(provider.admits(&refused).is_err(), "{units}");
         let made = create(&store, &mut provider).unwrap();
         assert_eq!(made.value().volume, volume, "{units}");
-        assert_eq!(provider.layouts, [(issued.token(), refused)], "{units}");
+        assert_eq!((provider.calls, provider.reads), (0, 1), "{units}");
         let created = Receipt {
             phase: Phase::Created(volume),
             ..issued.clone()
@@ -6683,7 +6684,7 @@ fn an_issued_receipt_of_a_layout_the_created_rule_refuses_settles_its_token() {
         assert_eq!(stored_receipt(&store), created, "{units}");
         let again = create(&store, &mut provider).unwrap();
         assert_eq!(again.value(), made.value(), "{units}");
-        assert_eq!(provider.calls, 1, "{units}");
+        assert_eq!((provider.calls, provider.reads), (0, 1), "{units}");
     }
 }
 
@@ -7069,6 +7070,10 @@ impl Provider for Latching {
     fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
         self.inner.admits(layout)
     }
+
+    fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        self.inner.settle(token, layout)
+    }
 }
 
 /// CORRELATED-HOLD over an issued attempt: a hold latches while the create is in flight, so the step's attempt raise
@@ -7148,6 +7153,10 @@ impl Provider for Finishing {
 
     fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
         self.inner.admits(layout)
+    }
+
+    fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        self.inner.settle(token, layout)
     }
 }
 

@@ -3,8 +3,6 @@
 
 use super::*;
 
-use crate::failover::loss::SettleError;
-
 /// A provider of volumes of `layout().units + 1` units that holds `created`. `layout()` leaves such a volume one
 /// payload unit, below `storage::PAYLOAD_UNIT_MIN`, so `admits` refuses it.
 fn narrow(created: Vec<(String, VolumeId)>) -> Provisioner {
