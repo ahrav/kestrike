@@ -870,14 +870,13 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
     }
 }
 
-fn signalled(start: &str, early: bool) -> (u8, Vec<u8>, Scratch, Vec<String>) {
-    let row = sleeper(start, 30);
-    let (scratch, top, model) = laid_out(&row);
-    let args: Vec<OsString> = texts(member(&row, "args"))
+fn signalled(row: &Value, early: bool) -> (u8, Vec<u8>, Scratch, Vec<String>) {
+    let (scratch, top, model) = laid_out(row);
+    let args: Vec<OsString> = texts(member(row, "args"))
         .iter()
         .map(|arg| OsString::from(arg.replace("{scratch}", scratch_text(&scratch))))
         .collect();
-    let environ = environ_of(&row, &scratch);
+    let environ = environ_of(row, &scratch);
     let interrupt = Interrupt::new();
     let setting = Setting {
         dispatch: &MADE_DISPATCH,
@@ -887,21 +886,30 @@ fn signalled(start: &str, early: bool) -> (u8, Vec<u8>, Scratch, Vec<String>) {
         interrupt: &interrupt,
     };
     let calls = RefCell::new(Vec::new());
-    let mut run = made_run(object(member(&row, "ends")), &model, &calls);
+    let mut run = made_run(object(member(row, "ends")), &model, &calls);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let started = scratch.0.join("started");
     if early {
         interrupt.record(libc::SIGINT);
+        let exit = command(&setting, &top.0, &args, &mut run, &mut out, &mut err);
+        return (exit, err, scratch, calls.take());
     }
+    let done = std::sync::atomic::AtomicBool::new(false);
     let exit = std::thread::scope(|scope| {
         scope.spawn(|| {
             let until = Instant::now() + Duration::from_secs(20);
-            while !early && !started.exists() && Instant::now() < until {
+            let ready = || fs::read_to_string(&started).is_ok_and(|id| id.ends_with('\n'));
+            while !done.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < until {
+                if ready() {
+                    interrupt.record(libc::SIGTERM);
+                    return;
+                }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            interrupt.record(libc::SIGTERM);
         });
-        command(&setting, &top.0, &args, &mut run, &mut out, &mut err)
+        let exit = command(&setting, &top.0, &args, &mut run, &mut out, &mut err);
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        exit
     });
     (exit, err, scratch, calls.take())
 }
@@ -910,12 +918,12 @@ fn signalled(start: &str, early: bool) -> (u8, Vec<u8>, Scratch, Vec<String>) {
 fn a_recorded_signal_ends_a_stalled_start_with_the_signal_s_exit_and_leaves_no_record() {
     for start in ["quint", "java", "rev-parse", "status"] {
         let began = Instant::now();
-        let (exit, err, scratch, calls) = signalled(start, false);
+        let (exit, err, scratch, calls) = signalled(&sleeper(start, 30), false);
+        assert_eq!((exit, err), (128 + 15, Vec::new()), "{start}");
         assert!(
             began.elapsed() < Duration::from_secs(20),
             "{start}: the signal ends the wait ahead of the stand-in's 30 seconds"
         );
-        assert_eq!((exit, err), (128 + 15, Vec::new()), "{start}");
         assert_eq!(calls, Vec::<String>::new(), "{start}: no case runs");
         let output = scratch.0.join("out");
         assert_eq!(
@@ -935,10 +943,13 @@ fn a_recorded_signal_ends_a_stalled_start_with_the_signal_s_exit_and_leaves_no_r
 
 #[test]
 fn a_signal_recorded_ahead_of_the_first_start_starts_no_program() {
-    let (exit, err, scratch, calls) = signalled("quint", true);
+    let absent = row("a-quint-path-that-names-nothing");
+    let unsignalled = ran_within(absent, START_BOUND);
+    assert_eq!(unsignalled.exit, 1);
+    assert!(masked(&unsignalled, &unsignalled.stderr).contains("did not start"));
+    let (exit, err, scratch, calls) = signalled(absent, true);
     assert_eq!((exit, err), (128 + 2, Vec::new()));
     assert_eq!(calls, Vec::<String>::new());
-    assert!(!scratch.0.join("started").exists());
     assert_eq!(fs::read_dir(scratch.0.join("out")).unwrap().count(), 0);
 }
 

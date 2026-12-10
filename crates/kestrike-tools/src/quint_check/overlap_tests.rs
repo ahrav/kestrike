@@ -248,6 +248,33 @@ fn the_scan_reads_each_form_of_a_recorder_and_a_witness_and_refuses_the_others()
 }
 
 #[test]
+fn a_recipe_steps_an_overlap_case_under_the_recipe_and_a_verify_needs_an_invariant() {
+    let quint = std::ffi::OsStr::new("quint");
+    let directory = Path::new("/evidence");
+    let directed = edit(named("overlap-L-H1"), |f| f.recipe = vec!["tick".into()]);
+    let argv = DISPATCH
+        .command(&directed, quint, directory, Some(9999), None)
+        .unwrap();
+    assert_eq!(argv[argv.len() - 2..], ["--step", "recipe"]);
+    let instance = &DISPATCH.inputs(&directed, &source()).unwrap()[1].1;
+    assert!(
+        instance.ends_with("  action recipe = any {\n    all { turn == 0, tick },\n  }\n}\n"),
+        "{instance}"
+    );
+    let bare = edit(named("overlap-L-H1"), |f| {
+        f.invariant = None;
+        f.temporal = Some("live".into());
+    });
+    assert_eq!(
+        DISPATCH
+            .command(&bare, quint, directory, Some(9999), None)
+            .unwrap_err()
+            .to_string(),
+        "overlap-L-H1: the overlap command needs an invariant"
+    );
+}
+
+#[test]
 fn an_instance_binds_every_constant_in_declaration_order() {
     let case = edit(named("overlap-L-H1"), |f| {
         let mut settings = Settings::default();
