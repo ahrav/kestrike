@@ -2225,6 +2225,8 @@ fn a_program_that_cannot_execute_fails_its_launch_and_leaves_no_child() {
         };
         let mut unsearched = Launch::of("sh");
         unsearched.env("PATH", "/kept-threads/no/such/directory:");
+        let mut overlong = Launch::of("sh");
+        overlong.env("PATH", format!("/{}", "d".repeat(4096)));
         let mut denied = Launch::of("passwd");
         denied.env("PATH", "/etc:/kept-threads/no/such/directory");
         for (launch, told) in [
@@ -2233,6 +2235,7 @@ fn a_program_that_cannot_execute_fails_its_launch_and_leaves_no_child() {
             (Launch::of("/"), libc::EACCES),
             (unsearched, libc::ENOENT),
             (denied, libc::EACCES),
+            (overlong, libc::ENAMETOOLONG),
         ] {
             let mut launch = launch;
             assert_eq!(refusal(&mut launch), os(told));

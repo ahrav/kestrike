@@ -43,6 +43,9 @@ const DEFAULT_PATH: &str = "/bin:/usr/bin";
 /// the shell's status for a command that could not run.
 const UNEXECUTED: libc::c_int = 127;
 
+/// The longest path, its NUL included, that the kernel takes.
+const PATH_MAX: usize = 4096;
+
 /// Each launch holds `CREATING` from its first pipe until it has closed
 /// its child's ends, so a child of another launch in this process inherits
 /// none of them.
@@ -307,23 +310,12 @@ unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t, mask: &libc::sigset_t
         ready = errno == 0;
     }
     if ready {
-        let mut denied = false;
-        for path in &stage.image.paths {
-            // SAFETY: `path` is NUL-terminated, and `argv` and `envp` are
-            // null-terminated arrays of NUL-terminated strings. All three
-            // live through the call.
-            unsafe { libc::execve(path.as_ptr(), stage.argv.as_ptr(), stage.envp.as_ptr()) };
-            errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
-            match errno {
-                libc::EACCES => denied = true,
-                errno if missed(errno) => {}
-                _ => break,
-            }
-        }
-        // An earlier `EACCES` takes precedence over a final miss.
-        if denied && missed(errno) {
-            errno = libc::EACCES;
-        }
+        errno = match &stage.image.search {
+            // SAFETY: `path` is a NUL-terminated string of the image, which
+            // lives through the call.
+            Search::Given(path) => unsafe { executed(stage, path.as_ptr()) },
+            Search::Searched { name, path } => searched(stage, name, path),
+        };
     }
     let report = errno.to_ne_bytes();
     // SAFETY: `report.as_ptr()` remains valid for reads of `report.len()`
@@ -331,6 +323,59 @@ unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t, mask: &libc::sigset_t
     unsafe {
         libc::write(stage.reports, report.as_ptr().cast(), report.len());
         libc::_exit(UNEXECUTED)
+    }
+}
+
+/// `executed` makes the child's `execve` of `path` and returns its error
+/// number.
+///
+/// # Safety
+///
+/// `path` is a NUL-terminated string that lives through the call.
+unsafe fn executed(stage: &Stage<'_>, path: *const libc::c_char) -> libc::c_int {
+    // SAFETY: the caller's contract covers `path`, and `argv` and `envp`
+    // are null-terminated arrays of NUL-terminated strings that live
+    // through the call.
+    unsafe { libc::execve(path, stage.argv.as_ptr(), stage.envp.as_ptr()) };
+    io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// `searched` joins `name` to each directory of `path` in turn, in a
+/// buffer of `PATH_MAX` bytes on the child's stack, and executes each
+/// candidate until an `execve` fails with an error after which glibc's
+/// `execvp` stops. An empty entry names the working directory. It returns
+/// the last error number, and `EACCES` where an earlier candidate gave
+/// it and the search ended at a miss. A candidate longer than the buffer
+/// ends the search with `ENAMETOOLONG`, which `execve` gives such a path.
+fn searched(stage: &Stage<'_>, name: &[u8], path: &[u8]) -> libc::c_int {
+    let mut buffer = [0_u8; PATH_MAX];
+    let (mut errno, mut denied) = (libc::ENOENT, false);
+    for dir in path.split(|byte| *byte == b':') {
+        let dir: &[u8] = if dir.is_empty() { b"." } else { dir };
+        let parts = dir.iter().chain(b"/").chain(name).chain(&[0]);
+        let wanted = dir.len().saturating_add(name.len()).saturating_add(2);
+        let mut written = 0_usize;
+        for (slot, byte) in buffer.iter_mut().zip(parts) {
+            *slot = *byte;
+            written += 1;
+        }
+        if written != wanted {
+            errno = libc::ENAMETOOLONG;
+            break;
+        }
+        // SAFETY: `buffer` holds the candidate and its NUL and lives
+        // through the call.
+        errno = unsafe { executed(stage, buffer.as_ptr().cast()) };
+        match errno {
+            libc::EACCES => denied = true,
+            errno if missed(errno) => {}
+            _ => break,
+        }
+    }
+    if denied && missed(errno) {
+        libc::EACCES
+    } else {
+        errno
     }
 }
 
@@ -478,7 +523,7 @@ impl Launched {
 }
 
 struct Image {
-    paths: Vec<CString>,
+    search: Search,
     args: Vec<CString>,
     env: Vec<CString>,
 }
@@ -496,7 +541,7 @@ impl Image {
             env.insert(key.clone(), value.clone());
         }
         let path = env.get(OsStr::new("PATH")).map(OsString::as_os_str);
-        let paths = candidates(&launch.program, path)?;
+        let search = Search::of(&launch.program, path)?;
         let args = std::iter::once(&launch.program)
             .chain(&launch.args)
             .map(|word| CString::new(word.as_bytes()))
@@ -505,35 +550,41 @@ impl Image {
             .iter()
             .map(|(key, value)| CString::new([key.as_bytes(), b"=", value.as_bytes()].concat()))
             .collect::<Result<_, _>>()?;
-        Ok(Self { paths, args, env })
+        Ok(Self { search, args, env })
     }
 }
 
-fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
-    let program = program.as_bytes();
-    if program.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the program's name is empty",
-        ));
-    }
-    if program.contains(&b'/') {
-        return Ok(vec![CString::new(program)?]);
-    }
-    // A searched name is one path component, so each candidate is at most
-    // a `PATH` entry, a slash and `NAME_MAX` bytes.
-    let component =
-        libc::c_int::try_from(program.len()).is_ok_and(|length| length <= libc::NAME_MAX);
-    if !component {
-        return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
-    }
-    let path = path.unwrap_or(OsStr::new(DEFAULT_PATH)).as_bytes();
-    path.split(|byte| *byte == b':')
-        .map(|dir| {
-            let dir = if dir.is_empty() { b".".as_slice() } else { dir };
-            Ok(CString::new([dir, b"/", program].concat())?)
+/// The program a child executes: the path a name with a slash gives, or a
+/// name without one, which the child joins to each `PATH` entry in turn.
+enum Search {
+    Given(CString),
+    Searched { name: Vec<u8>, path: Vec<u8> },
+}
+
+impl Search {
+    fn of(program: &OsStr, path: Option<&OsStr>) -> io::Result<Self> {
+        let program = program.as_bytes();
+        if program.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the program's name is empty",
+            ));
+        }
+        if program.contains(&b'/') {
+            return Ok(Self::Given(CString::new(program)?));
+        }
+        // A searched name is one path component.
+        let component =
+            libc::c_int::try_from(program.len()).is_ok_and(|length| length <= libc::NAME_MAX);
+        if !component {
+            return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
+        }
+        let path = path.unwrap_or(OsStr::new(DEFAULT_PATH)).as_bytes();
+        Ok(Self::Searched {
+            name: program.to_vec(),
+            path: path.to_vec(),
         })
-        .collect()
+    }
 }
 
 fn terminated(words: &[CString]) -> Vec<*const libc::c_char> {
