@@ -298,16 +298,22 @@ const READ_FLAGS: libc::c_int = libc::O_NONBLOCK | libc::O_NOCTTY;
 /// `open_model` resolves relative names beneath the held root and returns `Ok(None)` for absolute names.
 #[cfg(target_os = "linux")]
 pub(super) fn open_model(root: &Path, name: &Path) -> io::Result<Option<File>> {
+    if name.is_absolute() {
+        return Ok(None);
+    }
     let dir = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(root)?;
     let name = CString::new(name.as_os_str().as_bytes())?;
-    if name.to_bytes().starts_with(b"/") {
-        return Ok(None);
-    }
     match confined(&dir, &name, READ_FLAGS, 0) {
-        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => walk(&dir, root, &name),
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => walk(&dir, root, &name, true),
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            match walk(&dir, root, &name, false) {
+                Ok(None) => Ok(None),
+                _ => Err(error),
+            }
+        }
         result => result.map(Some),
     }
 }
@@ -317,16 +323,23 @@ const NO_LINKS: u64 = libc::RESOLVE_NO_SYMLINKS;
 
 /// `walk` strips the held root's spelling from an absolute target before resolving the suffix from the root.
 #[cfg(target_os = "linux")]
-fn walk(root: &File, spelling: &Path, name: &CStr) -> io::Result<Option<File>> {
+fn walk(root: &File, spelling: &Path, name: &CStr, data: bool) -> io::Result<Option<File>> {
     let mut route = Vec::new();
     let mut dir = None;
     let mut pending = Vec::new();
     let mut links = 40_u8;
+    let mut expanding = Vec::new();
     let mut require_dir = false;
     queue(&mut pending, name.to_bytes(), &mut require_dir);
     loop {
         let current = dir.as_ref().unwrap_or(root);
         let part = pending.pop().unwrap_or_else(|| b".".to_vec());
+        while expanding
+            .last()
+            .is_some_and(|(suffix, _)| *suffix > pending.len())
+        {
+            expanding.pop();
+        }
         if part == b".." {
             confined(current, c".", libc::O_PATH, NO_LINKS)?;
             if route.pop().is_none() {
@@ -339,6 +352,12 @@ fn walk(root: &File, spelling: &Path, name: &CStr) -> io::Result<Option<File>> {
         let probe = confined(current, &part, libc::O_PATH | libc::O_NOFOLLOW, NO_LINKS)?;
         let status = probe.metadata()?;
         if status.is_symlink() {
+            let parent = current.metadata()?;
+            let identity = (parent.dev(), parent.ino(), status.dev(), status.ino());
+            if expanding.iter().any(|(_, link)| *link == identity) {
+                return Ok(None);
+            }
+            expanding.push((pending.len(), identity));
             links = links
                 .checked_sub(1)
                 .ok_or_else(|| io::Error::from_raw_os_error(libc::ELOOP))?;
@@ -367,6 +386,9 @@ fn walk(root: &File, spelling: &Path, name: &CStr) -> io::Result<Option<File>> {
                 queue(&mut pending, &target, &mut require_dir);
             }
         } else if pending.is_empty() {
+            if !data {
+                return Err(io::Error::from_raw_os_error(libc::ELOOP));
+            }
             let dir = reopen(root, &route)?;
             let flags = READ_FLAGS | if require_dir { libc::O_DIRECTORY } else { 0 };
             let file = confined(dir.as_ref().unwrap_or(root), &part, flags, NO_LINKS)?;

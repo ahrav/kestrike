@@ -127,6 +127,13 @@ fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long()
         super::check(&root, &[case], &mut || false),
         super::Outcome::Refused(Vec::new())
     );
+    symlink("Cycle", named(&dir).join("Cycle")).unwrap();
+    symlink(tla.join("part/Cycle"), tla.join("Cycle.tla")).unwrap();
+    assert!(
+        super::registry::open_model(&root, std::path::Path::new("tla/Cycle.tla"))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

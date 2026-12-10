@@ -230,15 +230,6 @@ fn model_text(
     let file = match settled(stop, || registry::open_model(root, Path::new(file)))? {
         Ok(Some(file)) => file,
         Ok(None) => return Ok(None),
-        Err(error)
-            if error.raw_os_error() == Some(libc::ELOOP)
-                && matches!(
-                    crate::paths::walks_whole(root.join(file).as_os_str().as_encoded_bytes()),
-                    Ok(false)
-                ) =>
-        {
-            return Ok(None);
-        }
         Err(error) => return Err(unread_model(cited, &error.to_string())),
     };
     let bytes =
