@@ -49,6 +49,23 @@ pub(super) fn over(store: &Media) -> (SimDisk, SimControl) {
     sim_attached(CONFIG, Rc::clone(store), facts(BUFFER))
 }
 
+/// For 12,288-byte blocks, [`storage_at`] uses 18 × 4,096 bytes of metadata so the prefix spans exactly six blocks.
+pub(super) fn prefix_units_at(unit: u32) -> u64 {
+    if unit == 12_288 { 18 } else { 16 }
+}
+
+pub(super) fn storage_at(unit: u32) -> Storage<TestPlatform> {
+    if unit != 12_288 {
+        return plain(2);
+    }
+    let grown = prefix_units_at(unit) - 16;
+    storage_changed(2, |volume| {
+        volume.metadata_units += grown;
+        volume.raw_bytes += grown as usize * 4096;
+    })
+    .expect("valid")
+}
+
 /// [`over`] on a simulated disk of `capacity` bytes.
 pub(super) fn over_capacity(store: &Media, capacity: u64) -> (SimDisk, SimControl) {
     let config = SimConfig { capacity, ..CONFIG };

@@ -27,7 +27,7 @@ use super::super::recovery::{Area, JournalWords};
 use super::super::register::Registration;
 use super::clock::Clock;
 use super::config::{AttachError, TickConfig};
-use super::metadata::{Metadata, cells};
+use super::metadata::{Metadata, cells, root_area_len};
 use super::read::{
     Ahead, Aheads, Command, ControlRefusal, Extent, Grant, JoinedRefusal, KeyRead, KeyReadError,
     MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan, ReadStatus,
@@ -430,6 +430,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             area,
             storage.metadata_retries,
             cells(storage.metadata_commands),
+            authority.label,
         );
         metadata.warm_source =
             (authority.warm.take().zip(warm)).map(|(source, plan)| Box::new((*source, plan)));
@@ -671,6 +672,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             cells(storage.metadata_commands)
                 .saturating_mul(size_of::<Option<super::metadata::Command<'a>>>()),
             super::super::recovery::checkpoint::UNIT_LEN,
+            size_of::<super::metadata::Copies>(),
+            root_area_len(&area, authority.label),
             storage
                 .recovery
                 .input_bytes
