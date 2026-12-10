@@ -215,7 +215,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   and a color order, not one color.
 - **Action:** before any send, apply step 1's format comparison record check to the release this send carries.
   Confirm that the current deployment revision, listed hosts, reported digests and process builds match the
-  deployment evidence of RB-activation step 11: `TBD - BLOCKS EXECUTION`. If either check fails or cannot be
+  deployment evidence of RB-activation step 11: `TBD - BLOCKS EXECUTION`. Where they differ from that evidence,
+  as a reported digest does on each host a wave restarted after that evidence was read, repeat the deployment
+  and compatibility checks under that step's per-release entry: the deployment check passes where the
+  repeated checks pass and the current deployment matches their evidence. If either check fails or cannot be
   completed, take the end below; for a batch, withhold the whole batch. Then, before each send of a `Start`,
   the first included, read step 1's two lists again and apply its stops on those lists.
   Where a list changed and `gate.state` reads `Idle` or `Done`, return to step 1. Where a list changed and it
