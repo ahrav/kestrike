@@ -217,27 +217,48 @@ fn last_error(call: &str) -> String {
 }
 
 /// Asks the kernel to close every descriptor above [`REPORT_FD`], and
-/// returns whether it did. `close_range` needs Linux 5.9; on a refusal the
-/// thread's last error holds the reason.
+/// returns whether the call answered 0. `close_range` needs Linux 5.9; on
+/// another answer the thread's last error holds the reason.
 ///
 /// The variadic `syscall` wrapper reads each operand after the number as a
 /// machine word. The call passes six `c_long` words: the first descriptor,
 /// the largest descriptor number, flags of zero, and zero in the three
 /// slots the handler leaves unread, which an entry observer such as a
-/// seccomp filter still sees.
+/// seccomp filter still sees. The words stand in one array of six
+/// `c_long`, so a narrower operand or a missing word does not compile.
 ///
 /// # Safety
 ///
-/// The call closes each descriptor above `REPORT_FD` under any value that
-/// owns it. The process must neither use nor drop such a value afterwards.
+/// Where the handler runs, the call closes each descriptor above
+/// `REPORT_FD` in the calling task's descriptor table, under any value
+/// that owns or borrows it. The caller must then share that table with no
+/// other task, as a forked child shares none, and the process must
+/// afterwards neither use nor drop a value that owns such a descriptor,
+/// nor use a borrow of one.
 pub(super) unsafe fn close_above_report() -> bool {
-    let first = libc::c_long::from(REPORT_FD + 1);
-    let last = libc::c_long::from(libc::c_uint::MAX);
-    let zero: libc::c_long = 0;
+    let words: [libc::c_long; 6] = [
+        libc::c_long::from(REPORT_FD + 1),
+        libc::c_long::from(libc::c_uint::MAX),
+        0,
+        0,
+        0,
+        0,
+    ];
+    let [first, last, flags, fourth, fifth, sixth] = words;
     // SAFETY: `close_range` takes plain integers and touches no memory, and
     // each operand after the number is the `c_long` the wrapper reads. The
     // caller's contract covers the descriptors the call closes.
-    unsafe { libc::syscall(libc::SYS_close_range, first, last, zero, zero, zero, zero) == 0 }
+    unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            first,
+            last,
+            flags,
+            fourth,
+            fifth,
+            sixth,
+        ) == 0
+    }
 }
 
 /// Forks the process with a report pipe between parent and child, once it
@@ -255,8 +276,9 @@ pub(super) unsafe fn close_above_report() -> bool {
 ///
 /// The child closes or replaces descriptors that values it inherited still
 /// own, such as files, pipes and the reports of children forked before it.
-/// The child must neither use nor drop any such value, and must end through
-/// [`exit`] on every path, a panic included.
+/// The child must neither use nor drop any such value, nor use a borrow of
+/// its descriptor, and must end through [`exit`] on every path, a panic
+/// included.
 ///
 /// # Errors
 ///
@@ -307,8 +329,9 @@ pub(crate) unsafe fn spawn(deadline: Instant) -> Result<Spawned, String> {
             // memory, and closes any descriptor at `REPORT_FD` first, which the
             // caller's contract lets the child close.
             let moved = write == REPORT_FD || unsafe { libc::dup2(write, REPORT_FD) } == REPORT_FD;
-            // SAFETY: the caller's contract lets the child close every
-            // inherited descriptor above the report.
+            // SAFETY: `fork` gave the child a descriptor table of its own,
+            // and the caller's contract keeps the child from every owner
+            // and borrow of an inherited descriptor above the report.
             let closed = unsafe { close_above_report() };
             // SAFETY: `prctl` with `PR_SET_PDEATHSIG` takes plain integers;
             // `getppid` has no preconditions. A parent that died before the

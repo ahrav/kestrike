@@ -308,19 +308,36 @@ fn stop_record(error: &std::io::Error) -> Option<Stopped> {
         .copied()
 }
 
+/// The largest error number a filter's errno action carries: Linux lowers a
+/// larger value in the action's 16 data bits to it.
+const ERRNO_MAX: u32 = 4095;
+
+/// The filter action that answers a call with `errno`, where 0 makes the
+/// call return 0.
+///
+/// # Panics
+///
+/// If `errno` is negative or above [`ERRNO_MAX`]: such a value would answer
+/// with another error number or change the action's kind.
+fn errno_action(errno: libc::c_int) -> u32 {
+    let data = u32::try_from(errno)
+        .ok()
+        .filter(|data| *data <= ERRNO_MAX)
+        .unwrap_or_else(|| panic!("a filter's errno action carries 0 to {ERRNO_MAX}, not {errno}"));
+    libc::SECCOMP_RET_ERRNO | data
+}
+
 /// `refuse` makes each later invocation of the system call `call` on this
 /// thread fail with `errno`.
 pub(super) fn refuse(call: libc::c_long, errno: libc::c_int) {
-    let errno = u32::try_from(errno).expect("an errno");
-    filter(call, None, libc::SECCOMP_RET_ERRNO | errno);
+    filter(call, None, errno_action(errno));
 }
 
 /// `refuse_first` makes each later invocation of `call` on this thread
 /// fail with `errno` when the low 32 bits of its first argument equal
 /// `first`.
 fn refuse_first(call: libc::c_long, first: u32, errno: libc::c_int) {
-    let errno = u32::try_from(errno).expect("an errno");
-    filter(call, Some(first), libc::SECCOMP_RET_ERRNO | errno);
+    filter(call, Some(first), errno_action(errno));
 }
 
 /// `forbid` makes the next invocation of `call` on this thread end the
@@ -357,6 +374,23 @@ fn filter(call: libc::c_long, first: Option<u32>, action: u32) {
     crate::seccomp::install(&statements, 0);
 }
 
+/// A filter's errno action carries 0, which answers a call with success, and
+/// each error number up to 4095 in the action's data bits. A negative
+/// number, 4096 and a number with a bit of the action's kind set are each
+/// refused, so no filter answers with another number or another action.
+#[test]
+fn an_errno_action_carries_zero_to_4095_and_refuses_every_other_number() {
+    for errno in [0, MATCHED, UNMATCHED, 4095] {
+        let data = u32::try_from(errno).expect("a number of the range");
+        assert_eq!(errno_action(errno), libc::SECCOMP_RET_ERRNO | data);
+        assert_eq!(errno_action(errno) & libc::SECCOMP_RET_DATA, data);
+    }
+    for errno in [-1, 4096, 0x7fff_0000, libc::c_int::MAX] {
+        let refused = std::panic::catch_unwind(|| errno_action(errno));
+        assert!(refused.is_err(), "{errno:#x} was given {refused:?}");
+    }
+}
+
 /// Each production call meets an [`answer_words`] filter that tests the
 /// system call number and all six argument words for equality, and its
 /// match answer (errno [`MATCHED`], or 0 for `kcmp`) shows that every
@@ -390,9 +424,9 @@ fn thread_filters() -> u64 {
     crate::seccomp::filter_count(&status).expect("the filter count")
 }
 
-/// The `pidfd_open`, `pidfd_send_signal` and `getdents64` rows use
-/// `MATCHED` as the errno for an exact [`answer_words`] match. The `kcmp`
-/// row uses 0.
+/// The error number a caller of [`answer_words`] passes as its match
+/// answer to tell an exact match from [`UNMATCHED`]. The binder's `kcmp`
+/// row passes 0 in its place.
 pub(crate) const MATCHED: libc::c_int = libc::EDOM;
 
 /// The error number an [`answer_words`] filter gives a call of its number
@@ -405,7 +439,14 @@ const UNMATCHED: libc::c_int = libc::ERANGE;
 /// reports errno `matched`, where 0 makes the call return 0; on any other
 /// words it reports errno [`UNMATCHED`]. The filter returns
 /// `SECCOMP_RET_ALLOW` for other system call numbers. The install raises
-/// this thread's count of filters by one, or the row fails.
+/// this thread's count of filters by one, or the row fails. The count's
+/// second read of `/proc/thread-self/status` runs under the new filter, so
+/// `call` must be no system call that read makes, `openat` and `read` among
+/// them: the filter would answer it, and the count check would panic.
+///
+/// # Panics
+///
+/// As [`errno_action`] for `matched`, before any filter is installed.
 pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: libc::c_int) {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
@@ -418,8 +459,8 @@ pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: 
         jf: u8::try_from(jf).expect("a jump fits 8 bits"),
         ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k)
     };
-    let errno =
-        |errno: libc::c_int| libc::SECCOMP_RET_ERRNO | u32::try_from(errno).expect("an errno");
+    let answers = [errno_action(matched), errno_action(UNMATCHED)]
+        .map(|action| statement(libc::BPF_RET, action));
     // The arguments are the six 64-bit fields of `seccomp_data` from byte
     // 16, and a BPF load reads the 32 bits at its offset in native order.
     let halves: Vec<(u32, u32)> = (16_u32..)
@@ -444,11 +485,8 @@ pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: 
         let at = statements.len();
         statements.push(unless(half, unmatched_at - at - 1));
     }
-    statements.extend([
-        statement(libc::BPF_RET, errno(matched)),
-        statement(libc::BPF_RET, errno(UNMATCHED)),
-        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
-    ]);
+    statements.extend(answers);
+    statements.push(statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW));
     // A filter already in force can answer `seccomp` with 0 and leave the
     // thread's filters as they were, so the row reads its count around the
     // install.
@@ -477,9 +515,7 @@ unsafe fn assert_unmatched(call: libc::c_long, mut words: [tool::Word; 6]) {
     assert_eq!(error.raw_os_error(), Some(UNMATCHED), "{error}");
 }
 
-/// Runs `row` on a new thread named `name` and resumes its panic on the
-/// caller. A filter `row` installs ends with that thread.
-pub(crate) fn on_own_thread(name: &str, row: fn()) {
+fn on_own_thread(name: &str, row: fn()) {
     thread::Builder::new()
         .name(name.to_owned())
         .spawn(row)

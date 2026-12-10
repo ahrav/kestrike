@@ -10,7 +10,7 @@ use super::fork::{
     Boundary, Classified, REPORT_FD, Refusal, Report, Spawned, Verdict, close_above_report,
     collect, descriptors, eligible, exit, frame, spawn, unframe,
 };
-use crate::bind::tool_tests::{MATCHED, answer_words, on_own_thread};
+use crate::bind::tool_tests::{MATCHED, answer_words};
 
 /// Forks a child that runs `body` over its report and exits with the code
 /// it returns, 101 when it panics, and collects it within `wait`.
@@ -383,25 +383,24 @@ fn only_success_is_credited_and_every_class_is_named_apart() {
 /// descriptor number, and zero in the flags and in the three slots the
 /// handler leaves unread. The filter answers the call ahead of its handler
 /// with [`MATCHED`] for exactly those words and with another error for any
-/// other six, so the case closes no descriptor. A filter belongs to its
-/// installing thread, so the row runs on a thread of its own in a fresh
-/// process.
+/// other six, so the case closes no descriptor. The case runs in a fresh
+/// process of one test, so the filter, which stays on the case's thread,
+/// ends with that process.
 #[test]
 fn the_close_above_the_report_reaches_the_kernel_with_six_words_unused_ones_zero() {
     crate::exact_child::run(
         "sim::fork_tests::the_close_above_the_report_reaches_the_kernel_with_six_words_unused_ones_zero",
         Duration::from_secs(60),
         || {
-            on_own_thread("close_range", || {
-                answer_words(libc::SYS_close_range, [4, 0xffff_ffff, 0, 0, 0, 0], MATCHED);
-                // SAFETY: the filter answers every `close_range` of this
-                // thread ahead of its handler, so the call closes no
-                // descriptor.
-                let closed = unsafe { close_above_report() };
-                let error = std::io::Error::last_os_error();
-                assert!(!closed, "the filter answers the call with an error");
-                assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
-            });
+            answer_words(libc::SYS_close_range, [4, 0xffff_ffff, 0, 0, 0, 0], MATCHED);
+            // SAFETY: `answer_words` returns only once its filter is
+            // installed on this thread, and the filter answers every
+            // `close_range` of the thread ahead of its handler, so the
+            // call closes no descriptor.
+            let closed = unsafe { close_above_report() };
+            let error = std::io::Error::last_os_error();
+            assert!(!closed, "the filter answers the call with an error");
+            assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
         },
     );
 }
