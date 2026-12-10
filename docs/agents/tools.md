@@ -418,7 +418,10 @@ that made the tool `judge-kani` the one implementation of the Kani judge.
 The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner selects all 45
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
-projection. A case whose family is outside the run table makes the listing refuse with exit 2.
+projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
+null `module`, and `cases --case NAME`, with one pair for each case, prints the named cases alone with
+their input texts and modules. A case whose family is outside the run table makes each form refuse
+with exit 2, as do operands of another form, a name given twice and a name that no case holds.
 
 The listing test in `crates/kestrike-tools/tests/quint_cases.rs` compares each case in order with
 the frozen name and SHA-256 of its JSON. The family CLI tests replay recorded outputs and
@@ -428,6 +431,11 @@ checks the frozen writer blob ID and the row counts.
 The receipt verifier's `admit` starts `quint-check cases` from its own image once, through `bounded-start` under 300 seconds and 512 MiB, at
 the first Quint control or Quint model pointer it judges, and reads each control's outcome and each model's
 properties from the listing (`Runner` of `crates/kestrike-tools/src/verify_receipts/quint_cases.rs`).
+The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
+and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that
+list. For a Quint model pointer whose family lists a passing case it starts `quint-check cases` once more under the
+same bounds, with one `--case` pair for each passing case of that family, and reads the model's properties from those
+cases' texts (`Runner` of `crates/kestrike-tools/src/verify_receipts/quint_cases.rs`).
 
 Standbys and tenure share a pruner that refuses a second module-level declaration on an item's
 line. Local bindings stay in their enclosing declaration. The frozen standbys case records the
@@ -1530,7 +1538,7 @@ The tool `fis-controller` and its cases name Python in these places:
   interpreter.
 - The registry check: `judge` in `crates/kestrike-tools/src/fis_controller/judge.rs` calls the library's
   `judge_launch`. Once the manifest passes its checks, `registry_rows` of
-  `crates/kestrike-tools/src/hardware_host/registry.rs` checks the profiles in the controller's process
+  `crates/kestrike-tools/src/hardware_lane/registry.rs` checks the profiles in the controller's process
   through `load_inventory` and `load_registry` of `crates/kestrike-tools/src/selector/`. The controller
   reads its signal record at the judgment's entry and behind it; `--aws-seconds` bounds no step of the
   check, whose reads the selector's reader bounds. The receipt and the launch identity stay in the
