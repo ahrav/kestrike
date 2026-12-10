@@ -2167,12 +2167,8 @@ campaign_fuzz() {
   deadline 10m "$exe" --fuzz planted --artifacts "$EVIDENCE/campaign-control" -- \
     "$EVIDENCE/campaign-seeds/upload.input" > "$EVIDENCE/campaign-control.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  python3 - "$EVIDENCE/campaign-control.txt" "$code" <<'EOF' || fail "the wrong-byte control did not audit before it aborted nonzero"
-import sys
-text, code = open(sys.argv[1], errors="replace").read(), int(sys.argv[2])
-audit, crash = text.find("fuzz: audited and tore down planted: planted: complete violation"), text.find("deadly signal")
-sys.exit(0 if code != 0 and 0 <= audit < crash else 1)
-EOF
+  bash scripts/tool.sh fuzz-credit control "$EVIDENCE/campaign-control.txt" "$code" \
+    || fail "the wrong-byte control did not audit before it aborted nonzero"
   target_run campaign "$exe" "$CAMPAIGN_SECONDS" 65536
   target_seeds record "$exe"
   # A record input is a format byte, a mode byte and at most 64 four-byte
@@ -2222,28 +2218,8 @@ target_run() {
   grep -q "seed corpus: files: $seeds " "$EVIDENCE/$target.txt" \
     || fail "the $target run loaded other than the worker's $seeds seeds"
   runs=$(sed -n 's/^Done \([0-9]*\) runs in \([0-9]*\) second.*/\1 \2/p' "$EVIDENCE/$target.txt")
-  reason=$(python3 - "$EVIDENCE/fuzz.json" "$EVIDENCE/$target.txt" "$target" "$seeds" "${runs:-0 0}" 2>&1 <<'EOF'
-import json, re, sys
-path, log, target, seeds, runs = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5].split()
-lines = [line for line in open(log, errors="replace") if line.startswith(f"fuzz: {target} ")]
-if not lines:
-    sys.exit("it printed no counts line")
-line = lines[-1]
-counts = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", line)}
-# libFuzzer runs one empty input beside the seeds before it mutates.
-if int(runs[0]) <= seeds + 1 or counts.get("failure") != 0 or counts.get("executed", 0) <= seeds + 1:
-    sys.exit("it did not run past its seeds without a failure")
-if counts.get("nonseed_pass", 0) <= 0:
-    sys.exit("no generated input passed the oracle")
-record = json.load(open(path))
-result = {"seeds": seeds, "runs": int(runs[0]), "seconds": int(runs[1]), **counts}
-if target == "campaign":
-    record["campaign"] = result
-else:
-    record.setdefault("parsers", {})[target] = result
-json.dump(record, open(path, "w"))
-EOF
-  ) || fail "the $target run earned no credit: $reason"
+  reason=$(bash scripts/tool.sh fuzz-credit target "$EVIDENCE/fuzz.json" "$EVIDENCE/$target.txt" "$target" "$seeds" "${runs:-0 0}" 2>&1) \
+    || fail "the $target run earned no credit: $reason"
 }
 
 # The scan matches the demangler's output against the declared names
@@ -2306,23 +2282,7 @@ barriers() {
     --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" --extents "$EVIDENCE/extents.json" \
     2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
-  python3 - "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY'
-import json, sys
-path, summary, code = sys.argv[1], sys.argv[2], int(sys.argv[3])
-report = json.load(open(path))
-identity = report.get("identity") or {}
-ci = identity.get("ci") or {}
-lines = [f"### Barrier scan: {'credited' if report['credited'] else 'red'} (exit {code})",
-         f"- revision {identity.get('revision')}, run {ci.get('GITHUB_RUN_ID')} attempt {ci.get('GITHUB_RUN_ATTEMPT')}; "
-         "the scan gates rust-gate and credits no obligation record",
-         f"- `{report['executable']}` sha256 {report.get('sha256')}"]
-lines += [f"- {site['site']}: {site['verdict']}, `{site['symbol']}` at {site.get('address')} "
-          f"size {site.get('size')}, {len(site.get('barriers', []))} DMB words"
-          + (f"; {site['reason']}" if site.get("reason") else "")
-          + (f"; calls {', '.join(site['calls'])}" if site.get("calls") else "") for site in report.get("sites", [])]
-lines += [f"- refused: {report['reason']}"] if report.get("reason") else []
-open(summary, "a").write("\n".join(lines) + "\n")
-PY
+  bash scripts/tool.sh lane-summary barriers "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code"
   [ "$code" -eq 0 ] || fail "the barrier scan exited $code; see report.json"
 }
 
@@ -2372,21 +2332,7 @@ tag_compare() {
   bash scripts/tool.sh scan-tag-compare scan --executable "$exe" --evidence "$EVIDENCE" --objdump "$objdump" \
     --demangler "$DEMANGLER" 2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the inspection exited $code before writing report.json; see scan.txt"
-  python3 - "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY'
-import json, sys
-path, summary, code = sys.argv[1], sys.argv[2], int(sys.argv[3])
-report = json.load(open(path))
-identity = report.get("identity") or {}
-lines = [f"### Tag comparison inspection: {'credited' if report['credited'] else 'red'} (exit {code})",
-         f"- {report.get('machine')} `{identity.get('executable')}` sha256 {report.get('sha256')}, "
-         f"revision {identity.get('revision')}, LTO {identity.get('lto')}"]
-lines += [f"- {site['site']} (expects {site['expect']}): {site['verdict']}, `{site['symbol']}` at "
-          f"{site.get('address')} size {site.get('size')}, decision {site.get('decision')}"
-          + (f"; {site['reason']}" if site.get("reason") else "")
-          + (f"; calls {', '.join(site['calls'])}" if site.get("calls") else "") for site in report.get("sites", [])]
-lines += [f"- refused: {report['reason']}"] if report.get("reason") and not report.get("sites") else []
-open(summary, "a").write("\n".join(lines) + "\n")
-PY
+  bash scripts/tool.sh lane-summary tag-compare "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code"
   [ "$code" -eq 0 ] || fail "the inspection exited $code; see report.json"
 }
 
