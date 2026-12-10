@@ -16,7 +16,7 @@ A workload file holds figures alone, so this section states where each comes fro
 
 - Object sizes, metadata sizes and weights: the four records and the weights of the `request-weighted` workload in `scripts/hardware-profiles.json` (`qualification.workloads`), and its `large-object` record as the large object. That file marks the fleet's object geometry, object count and extent count as undeclared, so these sizes stand for a fleet whose geometry no record states.
 - Keys: uniform over the population. The cache holds no object in RAM, so a hit's device cost does not depend on a key's popularity except through a device's own cache; uniform keys take that cache out of the comparison and make the raw device's random reads the like-for-like figure.
-- `volume_gib` and `population_objects`: the span of the device a run uses, from its start, and a population that fills about 60 percent of it, so the steady phase's fills evict nothing. Every kind's workload file holds the `ebs` file's sizes, weights, `volume_gib`, `population_objects`, `concurrency`, `miss_share`, durations and seeds, so a row measured in seconds or in requests compares across kinds; the files differ in `kind`, `requests_per_second` and `raw_flush` alone.
+- `volume_gib` and `population_objects`: the span of the device a run uses, from its start, and a population that fills about 60 percent of it, so the steady phase's fills evict nothing. Every kind's workload file holds the `ebs` file's sizes, weights, `volume_gib`, `population_objects`, `concurrency`, `miss_share`, durations and seeds, so a row measured in seconds or in requests compares across kinds; the files differ in `kind`, `inputs`, `requests_per_second` and `raw_flush` alone.
 - `requests_per_second`: on `ebs`, half of the hit rate that pilot runs at the start commit read in the saturation phase, rounded down to a hundred. Half of what the path can do keeps queueing out of a latency.
 - A cell whose disk is a network volume with a burst bucket (the `st1` type): a run of any class starts only where the volume's burst balance, as the cloud reports it, reads 90 percent or more. The program that orders a run reads the balance and writes it into the run's log. The volume's speed on a full bucket is its burst rate, and on a drained bucket it is another disk.
 - The seeds: each seed gives a tape of its own. The generator mixes each draw's counter and combines it with the mixed seed ahead of a second mix, so the seed is a key and the tapes of two seeds share no run of rows. A tape of an earlier form of the generator, in which two seeds could give one sequence at an offset, is no input of a sealed run.
@@ -49,9 +49,9 @@ What each row measures, in one run of five phases on one seed:
 
 ## Inputs of a value
 
-All inputs are read from runs under the kind's first seal, in the order the run record holds them. A void run repeats and the run behind it takes its place. Exactly five runs of the class `baseline` are ordered on the `ebs` cell, all under that seal. A run of the cache at the start commit that is ordered ahead of the seal, to size the workload, carries no seal and the class `noise`, and enters no input.
+All inputs are read from runs under the kind's first seal, in the order the run record holds them. A void run repeats and the run behind it takes its place. Runs of the class `baseline` are ordered on the `ebs` cell, all under that seal, until five complete runs stand; a complete run prints a line for every row. A `baseline` run that ends with no verdict, or that prints no line for a row, is ordered again with its seed as a void run is, and after ten ordered `baseline` runs a row that holds fewer than five lines is a row with no baseline. A run of the cache at the start commit that is ordered ahead of the seal, to size the workload, carries no seal and the class `noise`, and enters no input.
 
-- **M**, the noise median of a row on a cell: the median of the row's values over the cell's first ten complete `noise` runs.
+- **M**, the noise median of a row on a cell: the median of the row's values over the cell's first ten complete `noise` runs. The median of an even count of values is the mean of its two middle values.
 - **F**, the noise floor of a row on a cell:
   - On a cell whose kind the start commit opens (`ebs`): the ten `noise` runs are runs of the sealed workload at the start commit, five of one build and five of a second build of the same source made in another directory. F is the largest distance of a value from M. Where F exceeds 0.10 × M, ten more `noise` runs of the same two builds are taken, and M and F are computed over all twenty. For a row whose M is 0 the test reads F against the row's least F of the section "Rounding" in place of 0.10 × M: ten more runs are taken where F exceeds that least value.
 - **B**, the baseline of a row on the `ebs` cell: the median of the row's values over the first five complete `baseline` runs.
@@ -78,7 +78,7 @@ None of this changes a target value or a row's state. A row is judged at the fin
 
 ## A row with no baseline
 
-Where the start commit's build cannot produce a row's value on the `ebs` cell (a phase that the build cannot run, or a `first-recovered-hit` whose baseline median is the span's length), the row is left out of every kind's targets file, except `first-recovered-hit`, whose value is then 15.0 s on every kind with F = 0. The report names each row left out and the phase that could not run.
+Where the start commit's build cannot produce a row's value on the `ebs` cell (a phase that the build cannot run, or a `first-recovered-hit` whose baseline median is the span's length, or a row that holds fewer than five lines after ten ordered `baseline` runs), the row is left out of every kind's targets file, except `first-recovered-hit`, whose value is then 15.0 s on every kind with F = 0. The report names each row left out and the phase that could not run.
 
 ## Which runs are ordered
 
