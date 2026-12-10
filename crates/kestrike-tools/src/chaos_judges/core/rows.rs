@@ -3,8 +3,9 @@
 
 use crate::json::{Integer, Object, Text};
 use crate::text::{strip_str, text};
+use crate::tools::chaos_validate_contract::fallible;
 
-use super::values::{Count, held, member, named, natural, object, shown, string, whole};
+use super::values::{Count, fault, held, member, named, natural, object, shown, string, whole};
 use super::{INVALID, Verdict};
 
 pub const COUNT_PREFIX: &str = "count_";
@@ -70,29 +71,49 @@ pub fn minimum_under(row: &Object, group: &str, key: &Text) -> Result<Count, Ver
 /// `scenario_profiles` returns `INVALID` if `load.reference` is not a string or any name fails
 /// [`is_name`].
 pub fn scenario_profiles(scenario: &Object) -> Result<Vec<String>, Verdict> {
-    let listed = string(member(held(scenario, "load"), "reference"))
-        .map(|reference| reference.partition(b';').0);
-    let names: Option<Vec<String>> = listed.as_ref().and_then(Text::to_str).map(|listed| {
-        let stripped = |name| strip_str(name).to_owned();
-        listed.split(',').map(stripped).collect()
+    let listed = string(member(held(scenario, "load"), "reference")).and_then(|reference| {
+        let bytes = reference.as_bytes().split(|&byte| byte == b';').next()?;
+        std::str::from_utf8(bytes).ok()
     });
-    names
-        .filter(|names| names.iter().all(|name| is_name(name)))
-        .ok_or_else(|| {
-            let id = named(held(scenario, "id"));
-            let rule = ": load.reference names no profile set before its first `;`";
-            Verdict::new(INVALID, text!(id, rule))
-        })
+    if let Some(listed) = listed {
+        let names = listed.split(',').map(strip_str);
+        if names.clone().all(is_name) {
+            let mut profiles = Vec::new();
+            for name in names {
+                push_name(&mut profiles, name)?;
+            }
+            return Ok(profiles);
+        }
+    }
+    let id = named(held(scenario, "id"));
+    let rule = ": load.reference names no profile set before its first `;`";
+    Err(Verdict::new(INVALID, text!(id, rule)))
+}
+
+pub(super) fn push_name(names: &mut Vec<String>, name: &str) -> Result<(), Verdict> {
+    let mut copy = String::new();
+    fallible(|| {
+        names.try_reserve(1)?;
+        copy.try_reserve_exact(name.len())
+    })
+    .map_err(|_| fault("MemoryError: "))?;
+    copy.push_str(name);
+    names.push(copy);
+    Ok(())
 }
 
 pub fn distinct(profiles: &[String]) -> Vec<String> {
-    let mut kept: Vec<String> = Vec::new();
+    try_distinct(profiles).expect("space for the profile list")
+}
+
+pub fn try_distinct(profiles: &[String]) -> Result<Vec<String>, Verdict> {
+    let mut kept = Vec::new();
     for profile in profiles {
         if !kept.contains(profile) {
-            kept.push(profile.clone());
+            push_name(&mut kept, profile)?;
         }
     }
-    kept
+    Ok(kept)
 }
 
 /// `scenario_counts` maps each load parameter `count_<key>` to its value under `<key>`, in the row's

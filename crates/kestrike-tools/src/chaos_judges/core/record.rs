@@ -8,13 +8,14 @@ use crate::json::{Integer, Object, Text, Value};
 use crate::text::text;
 
 use super::evidence::Evidence;
-use super::rows::{is_digest, is_name};
+use super::rows::{is_digest, is_name, push_name};
 use super::values::{
     cut, equals, fault, held, is_text, member, named, object, quoted, shown, string, whole,
 };
 use super::{
     INCOMPLETE, INVALID, Verdict, WALL_CLOCK_KEYS, row_digest, same, stamp, without_wall_clock,
 };
+use crate::tools::chaos_validate_contract::fallible;
 
 fn invalid(detail: Text) -> Verdict {
     Verdict::new(INVALID, detail)
@@ -81,12 +82,17 @@ pub fn recorded_exit(evidence: &Evidence) -> Result<u8, Verdict> {
 
 impl Evidence {
     pub fn profiles(&self) -> Vec<String> {
-        let listed = match self.header("profiles") {
-            Value::Array(listed) => listed.as_slice(),
-            _ => &[],
-        };
-        let name = |profile| string(profile).and_then(Text::to_str).map(str::to_owned);
-        listed.iter().filter_map(name).collect()
+        self.try_profiles().expect("space for the profile list")
+    }
+
+    pub fn try_profiles(&self) -> Result<Vec<String>, Verdict> {
+        let mut names = Vec::new();
+        if let Value::Array(listed) = self.header("profiles") {
+            for name in listed.iter().filter_map(string).filter_map(Text::to_str) {
+                push_name(&mut names, name)?;
+            }
+        }
+        Ok(names)
     }
 
     pub fn live(&self) -> bool {
@@ -94,7 +100,17 @@ impl Evidence {
     }
 
     pub fn defect(&self) -> Text {
-        string(self.header("defect")).cloned().unwrap_or_default()
+        self.try_defect().expect("space for the defect name")
+    }
+
+    pub fn try_defect(&self) -> Result<Text, Verdict> {
+        let mut defect = Text::new();
+        if let Some(name) = string(self.header("defect")) {
+            fallible(|| defect.try_reserve(name.as_bytes().len()))
+                .map_err(|_| fault("MemoryError: "))?;
+            defect.push_text(name);
+        }
+        Ok(defect)
     }
 
     /// `check` holds the run record to its form, to a run that ended by itself, to the scenario row as
@@ -158,7 +174,7 @@ impl Evidence {
         if let Some((missing, _)) = fields.iter().find(|(_, present)| !present) {
             return Err(invalid(text!("run.json lacks its ", *missing)));
         }
-        let defect = self.defect();
+        let defect = self.try_defect()?;
         if self.live() != defect.is_empty() {
             let rule = "; a live run names no defect and a control names one";
             let mode = named(mode);
@@ -321,16 +337,16 @@ impl Evidence {
             exits.1
         );
         let read = self.json("findings.json", INVALID, &reason)?;
-        let listed = match held(&read, "findings") {
-            Value::Array(rows) => rows.iter().map(object).collect::<Option<Vec<&Object>>>(),
+        let rows = match held(&read, "findings") {
+            Value::Array(rows) if rows.iter().all(|row| object(row).is_some()) => Some(rows),
             _ => None,
         };
-        let Some(rows) = listed else {
+        let Some(rows) = rows else {
             let detail = "findings.json holds no list of findings";
             return Err(Verdict::new(INVALID, detail));
         };
-        let mut seen = BTreeSet::new();
-        for row in rows.iter().copied() {
+        let mut seen = std::collections::HashSet::new();
+        for row in rows.iter().filter_map(object) {
             let Some(id) = string(held(row, "id")).filter(|id| !id.is_empty()) else {
                 let detail = "findings.json holds a finding without its id";
                 return Err(Verdict::new(INVALID, detail));
@@ -361,13 +377,16 @@ impl Evidence {
                     rule
                 )));
             };
-            if !seen.insert((form, id.clone())) {
+            fallible(|| seen.try_reserve(1)).map_err(|_| fault("MemoryError: "))?;
+            if !seen.insert((form, id)) {
                 let detail = text!("findings.json holds two ", form, " findings ", quoted);
                 return Err(invalid(detail));
             }
         }
-        let owned = |row: &Object| Value::Object(row.clone());
-        Ok(rows.into_iter().map(owned).collect())
+        let mut found = Vec::new();
+        fallible(|| found.try_reserve_exact(rows.len())).map_err(|_| fault("MemoryError: "))?;
+        found.extend(rows.iter().cloned());
+        Ok(found)
     }
 
     /// # Errors
@@ -382,7 +401,7 @@ impl Evidence {
                 by_profile.insert(profile.to_owned(), record.clone());
             }
         }
-        let swept: BTreeSet<String> = self.profiles().into_iter().collect();
+        let swept: BTreeSet<String> = self.try_profiles()?.into_iter().collect();
         if by_profile.len() != records.len() || !by_profile.keys().eq(swept.iter()) {
             let detail = "history.jsonl does not hold one line for each swept profile";
             return Err(Verdict::new(INVALID, detail));
