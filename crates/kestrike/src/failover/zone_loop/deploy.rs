@@ -80,11 +80,12 @@ use std::num::NonZeroU32;
 
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
+use crate::failover::records::Host;
 use crate::failover::report::HostReport;
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
-    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Observation as View, Reason,
-    RebuildError, ShardFact, State, TickOutcome,
+    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, MoveId, Observation as View,
+    Reason, RebuildError, ShardFact, State, TickOutcome,
 };
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
@@ -207,7 +208,8 @@ impl Deploy {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Opens the deploy phase with a fresh gate; admission waits for [`ZoneLoop::rebuild_deploy`] to take the
-    /// controller's action log.
+    /// controller's action log and its standing moves outside the gate. A reopened phase carries no move of the
+    /// earlier gate: the controller's record is their one source ([`Gate::rebuild`]).
     ///
     /// ```compile_fail,E0599
     /// # use kestrike::failover::reconcile::StandbyGate;
@@ -258,13 +260,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Ok(())
     }
 
+    /// [`Gate::rebuild`] on the open phase's gate, over the controller's action log and its standing moves outside
+    /// the gate. `None` while the phase is closed.
     pub fn rebuild_deploy(
         &mut self,
         log: Vec<Action>,
+        moves: Vec<(Host, MoveId)>,
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
-        Some(deploy.gate.rebuild(log, now_us))
+        Some(deploy.gate.rebuild(log, moves, now_us))
     }
 
     /// # Errors

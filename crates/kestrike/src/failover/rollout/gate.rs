@@ -14,7 +14,7 @@
 //!   ([`Reason::Receipts`]) and a replay still answers its first action.
 //! - SERIAL: the caps hold for one gate per zone. A second gate counts another gate's action only once a report
 //!   shows its exit, so one controller per zone serializes admissions, and a successor gate rebuilds from the complete
-//!   action log before it takes commands.
+//!   action log and the controller's standing moves before it takes commands.
 //! - OUTSIDE: the gate refuses a `Handoff` whose target is under a move outside the gate ([`Gate::host_moves`]),
 //!   and accepts a [`Command::HostMove`] only for a host that owns no shard. A move stands under the [`MoveId`] of
 //!   its `HostMove`, and only a `HostMoved` of that identity ends it. Until then the host counts in the flight and
@@ -839,8 +839,11 @@ pub enum RebuildError {
     /// Two unreleased rows of one shard name different predecessors: another owner host or another `(g, E)`.
     Predecessor(Shard),
     /// The log holds more rows than [`MAX_HOSTS`], or its new rows would leave the gate more unverified actions than
-    /// that: one per zone host, which no gate's flight reaches.
+    /// that: one per zone host, which no gate's flight reaches. The same bound holds for the listed moves.
     Length,
+    /// The controller's moves name the host under two identities, or under another identity than the move of the
+    /// host that stands in the gate.
+    Move(Host),
 }
 
 /// A staged rebuild: the accounting, and the shard of each row restored unverified with its admitted owner and
@@ -871,8 +874,8 @@ pub struct TickOutcome {
 
 /// The gate of one zone.
 ///
-/// A new gate admits nothing until [`Gate::rebuild`] takes the controller's action log. The module's CAPS, APART,
-/// POSITIVE-RELEASE, PER-TICK and SERIAL rules hold for it.
+/// A new gate admits nothing until [`Gate::rebuild`] takes the controller's action log and its standing moves.
+/// The module's CAPS, APART, POSITIVE-RELEASE, PER-TICK, SERIAL and OUTSIDE rules hold for it.
 #[derive(Debug, Clone)]
 pub struct Gate {
     bounds: Bounds,
@@ -938,20 +941,33 @@ impl Gate {
     /// observation window, the progress bound and the spacing restart on this gate's clock; across repeated restarts
     /// on clocks that read ahead, the progress halt can come later than one bound after the first admission.
     ///
+    /// `moves` holds each move outside the gate that the controller counts as standing, by host and identity. The
+    /// controller's record is the one source of the moves a new gate holds, so the gate decides every command behind
+    /// them: a `Handoff` queued ahead of the rebuild meets the restored move. A restored move stands lapsed
+    /// ([`Moving::read_us`]), since this gate read no ownership for it. A listed move that stands in the gate under
+    /// the same identity keeps its evidence, and one whose `HostMoved` the gate decided stays ended.
+    ///
     /// # Errors
     ///
     /// The first malformed or conflicting row, a row without its admission report, two rows of one shard with
-    /// different predecessors, or a new row past one unverified action per zone host; the gate then admits nothing
-    /// until a rebuild succeeds.
+    /// different predecessors, a new row past one unverified action per zone host, or a listed move that conflicts
+    /// with another listed move or with the standing move of its host; the gate then admits nothing until a rebuild
+    /// succeeds.
     pub fn rebuild(
         &mut self,
         log: impl IntoIterator<Item = Action>,
+        moves: impl IntoIterator<Item = (Host, MoveId)>,
         now_us: u64,
     ) -> Result<(), RebuildError> {
-        match self.staged(log, now_us) {
-            Ok((actions, restored)) => {
+        let staged = (self.staged(log, now_us))
+            .and_then(|rows| self.staged_moves(moves).map(|moves| (rows, moves)));
+        match staged {
+            Ok(((actions, restored), moves)) => {
                 for (shard, before) in restored {
                     self.owners.insert(shard, before);
+                }
+                for (host, id) in moves {
+                    self.moves.insert(host, Move { id, read_us: None });
                 }
                 let restored = actions[self.actions.len()..].iter();
                 for admitted in restored.filter(|row| row.progress == Progress::Unverified) {
@@ -971,6 +987,31 @@ impl Gate {
                 Err(error)
             }
         }
+    }
+
+    /// The listed moves the gate does not hold yet, each to stand lapsed. A listed move that repeats the standing
+    /// move of its host, an earlier listed one, or the host's last ended move restores nothing.
+    fn staged_moves(
+        &self,
+        moves: impl IntoIterator<Item = (Host, MoveId)>,
+    ) -> Result<BTreeMap<Host, MoveId>, RebuildError> {
+        let mut restored = BTreeMap::new();
+        for (row, (host, id)) in moves.into_iter().enumerate() {
+            if row >= MAX_HOSTS {
+                return Err(RebuildError::Length);
+            }
+            let standing =
+                (self.moves.get(&host).map(|held| held.id)).or(restored.get(&host).copied());
+            match standing {
+                Some(held) if held != id => return Err(RebuildError::Move(host)),
+                Some(_) => {}
+                None if self.ended.get(&host) == Some(&id) => {}
+                None => {
+                    restored.insert(host, id);
+                }
+            }
+        }
+        Ok(restored)
     }
 
     fn staged(

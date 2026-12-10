@@ -118,7 +118,7 @@ fn a_host_move_is_refused_while_a_restored_action_holds_its_host() {
     assert_eq!(row.host, host(4));
     let mut world = ownerless();
     let mut gate = Gate::new(bounds());
-    gate.rebuild([row], world.now_us).unwrap();
+    gate.rebuild([row], [], world.now_us).unwrap();
     let held = tick(&mut gate, &mut world, vec![host_move(4)]);
     assert_eq!(held.decisions, [Decision::Refused(Reason::Busy)]);
     assert_eq!(moves(&gate), []);
@@ -401,7 +401,7 @@ fn a_host_move_waits_out_the_rebuild_the_zone_holds_a_standing_halt_input_and_a_
     assert_eq!(moves(&unrebuilt), []);
     let row = logged(&world, 3, 1);
     let mut halted = Gate::new(bounds());
-    halted.rebuild([row], world.now_us).unwrap();
+    halted.rebuild([row], [], world.now_us).unwrap();
     world.later(10_001);
     let latched = tick(&mut halted, &mut world, Vec::new());
     assert_eq!(
@@ -658,17 +658,25 @@ fn a_rebuild_lapses_the_move_of_each_host_a_restored_row_holds_or_targets_and_ho
         let mut gate = gate_with(2, 2);
         tick(&mut gate, &mut world, vec![host_move(3), host_move(4)]);
         assert_eq!(moves(&gate), [(3, stamp), (4, stamp)], "{name}");
-        assert_eq!(gate.rebuild(log.clone(), world.now_us), Ok(()), "{name}");
+        assert_eq!(
+            gate.rebuild(log.clone(), [], world.now_us),
+            Ok(()),
+            "{name}"
+        );
         assert_eq!(moves(&gate), left, "{name}");
         let again = tick(&mut gate, &mut world, vec![host_move(3), host_move(4)]);
         assert_eq!(again.decisions, [Decision::Accepted; 2], "{name}");
-        assert_eq!(gate.rebuild(log.clone(), world.now_us), Ok(()), "{name}");
+        assert_eq!(
+            gate.rebuild(log.clone(), [], world.now_us),
+            Ok(()),
+            "{name}"
+        );
         assert_eq!(moves(&gate), left, "{name}");
         assert_eq!(gate.unreleased().count(), log.len(), "{name}");
     }
     let mut gate = gate_with(2, 2);
     tick(&mut gate, &mut world, vec![host_move(4)]);
-    assert_eq!(gate.rebuild([transfer], world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([transfer], [], world.now_us), Ok(()));
     let view = world.observation();
     assert_eq!(gate.deliverable(transfer.id, &view), Err(Reason::Busy));
     tick(&mut gate, &mut world, vec![host_moved(4)]);
@@ -676,12 +684,93 @@ fn a_rebuild_lapses_the_move_of_each_host_a_restored_row_holds_or_targets_and_ho
     assert_eq!(gate.deliverable(transfer.id, &view), Ok(()));
 }
 
+/// A first gate accepts host 4's move, and a successor rebuilds from an empty action log and the controller's
+/// moves. The successor decides nothing before its rebuild and holds the move from it, lapsed: the shard 5
+/// handoff, whose record names host 4 standby, is refused on the successor's first tick, the host counts in its
+/// flight, and whole reads leave the move without a stamp. The `HostMoved` ends the move and admits the handoff.
+#[test]
+fn a_rebuilt_gate_holds_the_controller_s_standing_moves_before_it_decides_a_command() {
+    let mut world = ownerless();
+    let mut earlier = gate();
+    let recorded = tick(&mut earlier, &mut world, vec![host_move(4)]);
+    assert_eq!(recorded.decisions, [Decision::Accepted]);
+    let logged: Vec<(Host, MoveId)> = (earlier.host_moves())
+        .map(|held| (held.host, held.id))
+        .collect();
+    assert_eq!(logged, [(host(4), first(4))]);
+    world.later(1);
+    let mut gate = Gate::new(bounds());
+    let command = handoff(&world, 5, 7);
+    let waiting = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(waiting.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    assert_eq!(gate.rebuild([], logged.clone(), world.now_us), Ok(()));
+    assert_eq!(moves(&gate), [(4, None)]);
+    world.later(1);
+    let command = handoff(&world, 5, 8);
+    let refused = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(refused.decisions, [Decision::Refused(Reason::HostMove)]);
+    assert_eq!(refused.admitted, []);
+    assert_eq!(gate.flight(&world.observation()).hosts, [host(4)]);
+    assert_eq!(moves(&gate), [(4, None)]);
+    assert_eq!(gate.rebuild([], logged, world.now_us), Ok(()));
+    world.later(1);
+    let command = handoff(&world, 5, 9);
+    let ended = tick(&mut gate, &mut world, vec![host_moved(4), command]);
+    assert!(matches!(
+        ended.decisions[..],
+        [Decision::Accepted, Decision::Admitted(_)]
+    ));
+    assert_eq!(admitted_pairs(&ended), [(1, 5)]);
+    assert_eq!(moves(&gate), []);
+}
+
+/// A rebuild restores no move over a conflict: a host listed under two identities, or under another identity than
+/// its standing move, refuses the rebuild and leaves the gate unrebuilt with the moves it held. A listed move that
+/// stands in the gate keeps its stamp, one whose `HostMoved` the gate decided stays ended, and a list past
+/// `MAX_HOSTS` rows is refused.
+#[test]
+fn a_rebuild_refuses_conflicting_moves_and_restores_each_listed_move_once() {
+    let mut world = ownerless();
+    world.records.remove(&shard(3));
+    let mut gate = gate_with(2, 2);
+    let (a, b) = (first(4), MoveId::new([9; 16]));
+    tick(&mut gate, &mut world, vec![host_move(4)]);
+    assert_eq!(moves(&gate), [(4, Some(1_000))]);
+    let now_us = world.now_us;
+    let twice = [(host(3), a), (host(3), b)];
+    assert_eq!(
+        gate.rebuild([], twice, now_us),
+        Err(RebuildError::Move(host(3)))
+    );
+    let other = [(host(4), b)];
+    assert_eq!(
+        gate.rebuild([], other, now_us),
+        Err(RebuildError::Move(host(4)))
+    );
+    assert_eq!(moves(&gate), [(4, Some(1_000))]);
+    let unrebuilt = tick(&mut gate, &mut world, vec![host_move(3)]);
+    assert_eq!(unrebuilt.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    let listed = [(host(4), a), (host(3), b), (host(3), b)];
+    assert_eq!(gate.rebuild([], listed, now_us), Ok(()));
+    assert_eq!(moves(&gate), [(3, None), (4, Some(1_000))]);
+    world.later(1);
+    let ended = tick(&mut gate, &mut world, vec![host_moved_as(3, b)]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    assert_eq!(gate.rebuild([], listed, world.now_us), Ok(()));
+    assert_eq!(moves(&gate), [(4, Some(1_001))]);
+    let long = (0..=crate::failover::zone_loop::directory::MAX_HOSTS).map(|_| (host(4), a));
+    assert_eq!(
+        gate.rebuild([], long, world.now_us),
+        Err(RebuildError::Length)
+    );
+}
+
 #[test]
 fn a_rebuild_that_restores_a_row_its_released_retry_replaced_keeps_the_move_of_its_host() {
     let (mut world, parent, retry) = retried();
     assert_eq!((parent.host, retry.host), (host(1), host(1)));
     let mut gate = gate_with(2, 2);
-    gate.rebuild([retry], world.now_us).unwrap();
+    gate.rebuild([retry], [], world.now_us).unwrap();
     world.records.remove(&shard(1));
     world.records.remove(&shard(5));
     world.later(1);
@@ -689,7 +778,7 @@ fn a_rebuild_that_restores_a_row_its_released_retry_replaced_keeps_the_move_of_i
     let recorded = tick(&mut gate, &mut world, commands);
     assert_eq!(recorded.decisions, [Decision::Accepted, Decision::Accepted]);
     assert_eq!(moves(&gate), [(1, Some(world.now_us))]);
-    assert_eq!(gate.rebuild([parent], world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([parent], [], world.now_us), Ok(()));
     assert_eq!(gate.unreleased().count(), 0);
     assert_eq!(moves(&gate), [(1, Some(world.now_us))]);
     world.later(1);

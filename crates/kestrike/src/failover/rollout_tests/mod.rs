@@ -382,7 +382,7 @@ pub(crate) fn start(color: Color, release: Release) -> Command {
 
 pub(crate) fn gate() -> Gate {
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], 0).unwrap();
+    gate.rebuild([], [], 0).unwrap();
     gate
 }
 

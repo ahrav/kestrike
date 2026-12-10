@@ -252,7 +252,16 @@ impl Zone {
     }
 
     fn rebuild(&mut self, log: Vec<crate::failover::rollout::Action>) {
-        let rebuilt = self.fixture.zone.rebuild_deploy(log, self.now_us);
+        let rebuilt = self
+            .fixture
+            .zone
+            .rebuild_deploy(log, Vec::new(), self.now_us);
+        assert_eq!(rebuilt, Some(Ok(())));
+    }
+
+    /// Rebuilds the open phase's gate from an empty action log and the controller's standing `moves`.
+    fn restore(&mut self, moves: Vec<(crate::failover::records::Host, MoveId)>) {
+        let rebuilt = (self.fixture.zone).rebuild_deploy(Vec::new(), moves, self.now_us);
         assert_eq!(rebuilt, Some(Ok(())));
     }
 
@@ -926,6 +935,47 @@ fn a_reopened_phase_keeps_the_queued_commands_and_a_resend_past_the_progress_bou
     assert_eq!(zone.unreleased(), 1);
 }
 
+/// The controller's record holds one standing move, of the shard's standby host. A `Handoff` onto that host waits
+/// in the queue while the phase is reopened. The reopened phase's gate takes the move with its rebuild and decides
+/// the queued `Handoff` behind it: refused `HostMove`, with no action admitted and no request sent. The `HostMoved`
+/// of the move's identity ends it, and the next `Handoff` is admitted and sent.
+#[test]
+fn a_reopened_phase_decides_a_queued_handoff_behind_the_controller_s_standing_moves() {
+    let mut zone = Zone::new();
+    let target = host(TARGET);
+    let id = MoveId::new([7; 16]);
+    zone.open(100);
+    zone.restore(vec![(target, id)]);
+    zone.step();
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.open(200);
+    zone.restore(vec![(target, id)]);
+    zone.step();
+    let answered = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(answered.decisions, [Decision::Refused(Reason::HostMove)]);
+    assert_eq!(answered.admitted, []);
+    let standing: Vec<_> = (zone.fixture.zone.gate().unwrap().host_moves())
+        .map(|held| (held.host, held.id, held.read_us))
+        .collect();
+    assert_eq!(standing, [(target, id, None)]);
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (0, 0));
+    let ended = Command::HostMoved { host: target, id };
+    zone.fixture.zone.command(ended).unwrap();
+    zone.fixture.zone.command(zone.handoff(8)).unwrap();
+    zone.step();
+    let freed = zone.fixture.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(
+            freed.decisions[..],
+            [Decision::Accepted, Decision::Admitted(_)]
+        ),
+        "{freed:?}"
+    );
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 1));
+}
+
 #[test]
 fn an_unread_tick_publishes_no_decisions_and_a_long_outage_raises_the_hold_alarm() {
     let mut zone = Zone::new();
@@ -1406,7 +1456,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
         retry: 0,
     };
     assert_eq!(
-        cell.zone.rebuild_deploy(vec![row], cell.now_us),
+        cell.zone.rebuild_deploy(vec![row], Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     let designated = |survey: &Survey| {
@@ -1456,7 +1506,8 @@ fn a_survey_plans_no_designation_of_a_host_under_a_move_for_an_owner_in_flight()
     let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     let planned = cell.planned(|step| matches!(step, Step::Designate { .. }));
@@ -1532,7 +1583,8 @@ fn shared_candidate() -> Actuated {
     let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     for _ in 0..3 {
@@ -1771,7 +1823,8 @@ fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_sl
     let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     for _ in 0..6 {
@@ -1872,7 +1925,8 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
     let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     let operation = ExitOperation::new([7; 16]).unwrap();
@@ -2112,7 +2166,8 @@ fn a_designation_the_loop_plans_this_tick_refuses_a_handoff_of_its_shard() {
     let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     let survey = cell.planned(|step| matches!(step, Step::Designate { .. }));
@@ -2779,7 +2834,8 @@ fn lost_under_a_wave() -> Actuated {
     let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     for _ in 0..3 {
@@ -2818,7 +2874,8 @@ fn lost_under_a_transfer() -> Actuated {
     let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     for _ in 0..3 {
