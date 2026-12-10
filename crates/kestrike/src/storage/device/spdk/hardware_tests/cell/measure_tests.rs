@@ -1182,6 +1182,7 @@ fn the_identity_line_differs_in_each_of_run_cycle_byte_count_serial_and_namespac
         state: scratch.path().to_path_buf(),
         limit_s: 600,
         wc_manifest: "/etc/kestrike/wc.json".into(),
+        launch: None,
     };
     assert_eq!(inputs, whole);
     let line = identity(&inputs, "vol0abc", "nvme1n1");

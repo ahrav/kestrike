@@ -27,6 +27,7 @@ use super::exercise::{
     record_name, start_record,
 };
 use super::exercise_tests::base;
+use super::inputs::Launch;
 use super::ledger::{Book, Header, LEDGER};
 use super::ledger_tests::{Faulty, Metered, behind_a_bad_row, thread_reads};
 use super::measure::{Device, Standing};
@@ -88,9 +89,23 @@ fn vars(state: &std::path::Path) -> HashMap<String, String> {
         ("WORKLOAD", "/etc/kestrike/workload.json"),
         ("SEED", "7"),
     ];
+    let launch = launch_at(state).map(|launch| launch.passed());
     (pairs.iter())
         .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), (*value).to_owned()))
+        .chain(launch.into_iter().flatten())
         .collect()
+}
+
+const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
+
+/// The launch a `start` that held the directory at `state` would hand its owner, with the fixed identifier `LAUNCH`, or `None` where no directory stands there.
+pub(crate) fn launch_at(state: &std::path::Path) -> Option<Launch> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(state).ok()?;
+    Some(Launch {
+        id: LAUNCH.to_owned(),
+        state: (meta.dev(), meta.ino()),
+    })
 }
 
 /// `ceased` measures the cleanup window from the call to `ceased`.
@@ -1702,6 +1717,133 @@ fn the_owner_s_input_check_on_low_cpus() {
     let lock = OwnerLock::acquire(&state).unwrap();
     drop(entered(&base, 1, lock).unwrap());
     assert_eq!(owner(&vars), (2, 0), "an ordinal whose owner has run");
+}
+
+/// The owner takes its launch from the two variables its start sets. With neither, with one alone, with a malformed identifier or directory identity, and with the identity of another directory than the one at its state path, it refuses ahead of its serve and writes no record. That holds too where the directory start held was moved aside and another with the same records stands at the path. With the identity of the directory at its path it serves, and its open record and its ready record state the launch's identifier.
+#[test]
+fn the_owner_enters_the_state_directory_its_start_holds_and_states_its_launch_in_its_records() {
+    on_low_cpus(the_owner_s_launch_on_low_cpus)
+}
+
+fn the_owner_s_launch_on_low_cpus() {
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    let state = scratch.path().join("state");
+    let base = {
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        super::inputs::Reader(&var).base().unwrap()
+    };
+    let recorded = |state: &Path| {
+        let identity = super::record::identity(&base, "vol-held", "nvme1n1");
+        state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+        let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
+        state::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+    };
+    recorded(&state);
+    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let owner = |vars: &HashMap<String, String>| {
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let mut served = 0;
+        let caller = (euid(), (0, &host));
+        let exit = owner_as(&var, caller, |exercise, ordinal, (_, loaded), _| {
+            served += 1;
+            let cold = opened(Opened::Cold);
+            assert!(open_published(
+                &exercise.base,
+                ordinal,
+                &cold,
+                &mut state::publish
+            ));
+            readied(&exercise.base, ordinal, loaded).unwrap();
+            0
+        });
+        (exit, served)
+    };
+    let names = || {
+        let entries = std::fs::read_dir(&state).unwrap();
+        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = names();
+    let (launch, held) = ("KESTRIKE_CELL_LAUNCH", "KESTRIKE_CELL_STATE_ID");
+    let identity = vars[held].clone();
+    let (device, inode) = identity.split_once(':').unwrap();
+    let elsewhere = launch_at(scratch.path()).unwrap().passed()[1].1.clone();
+    let rows: [(&str, Option<&str>, Option<&str>); 10] = [
+        ("no launch", None, None),
+        ("an identifier alone", Some(LAUNCH), None),
+        ("a directory identity alone", None, Some(&identity)),
+        (
+            "an identifier of 31 digits",
+            Some(&LAUNCH[1..]),
+            Some(&identity),
+        ),
+        (
+            "an identifier in capitals",
+            Some("0123456789ABCDEF0123456789ABCDEF"),
+            Some(&identity),
+        ),
+        ("an identity of one number", Some(LAUNCH), Some(device)),
+        (
+            "an identity with a sign",
+            Some(LAUNCH),
+            Some(&format!("+{identity}")),
+        ),
+        (
+            "an identity with a leading zero",
+            Some(LAUNCH),
+            Some(&format!("0{identity}")),
+        ),
+        (
+            "an identity that is no number",
+            Some(LAUNCH),
+            Some(&format!("{device}:x{inode}")),
+        ),
+        (
+            "the identity of another directory",
+            Some(LAUNCH),
+            Some(&elsewhere),
+        ),
+    ];
+    for (what, id, at) in rows {
+        let mut given = vars.clone();
+        for (name, value) in [(launch, id), (held, at)] {
+            match value {
+                Some(value) => given.insert(name.to_owned(), value.to_owned()),
+                None => given.remove(name),
+            };
+        }
+        assert_eq!(owner(&given), (2, 0), "{what}");
+        assert_eq!(names(), before, "{what}: the refused owner wrote nothing");
+    }
+    let aside = scratch.path().join("aside");
+    std::fs::rename(&state, &aside).unwrap();
+    super::owner_tests::private(&state);
+    recorded(&state);
+    assert_eq!(owner(&vars), (2, 0), "another directory at the path");
+    assert_eq!(names(), before, "the refused owner wrote nothing");
+    std::fs::remove_dir_all(&state).unwrap();
+    std::fs::rename(&aside, &state).unwrap();
+
+    assert_eq!(owner(&vars), (0, 1), "the directory start holds");
+    let member = format!("\"launch\":\"{LAUNCH}\"");
+    for kind in ["open", "ready"] {
+        let text = state::read(&state, &record_name(kind, 1)).unwrap();
+        let text = text.unwrap_or_else(|| panic!("no {kind} record"));
+        assert_eq!(text.matches(&member).count(), 1, "{kind}: {text}");
+    }
+    let launched = super::inputs::Base {
+        launch: launch_at(&state),
+        ..base.clone()
+    };
+    let digest = ready_digest(&state, 1, &launched);
+    assert_eq!(digest, Ok(Some(loaded_digest())), "the launch's own reader");
 }
 
 #[test]
@@ -7964,6 +8106,24 @@ fn start_locks_the_state_directory_it_opened() {
     );
     assert_eq!(launched.matches("lifecycle(").count(), 1, "{launched}");
     assert!(!launched.contains("settled("), "{launched}");
+    let pinned = concat!(
+        "    let launched = Base {\n",
+        "        state: pinned(&held),\n",
+        "        launch: Some(launch),\n",
+        "        ..base.clone()\n",
+        "    };\n",
+        "    let (base, dir) = (&launched, launched.state.as_path());\n",
+    );
+    let rebound = launched
+        .find(pinned)
+        .expect("the base of the held directory");
+    assert!(held < rebound && rebound < locked, "{launched}");
+    let made = launched.find("let launch = match launch_of(&held) {");
+    assert!(made.is_some_and(|made| held < made && made < rebound));
+    let configured = "let (base, dir) = (&exercise.base, exercise.base.state.as_path());";
+    let stated = launched.find(configured).expect("the configured base");
+    assert!(stated < held, "{launched}");
+    assert_eq!(launched.matches("exercise.base").count(), 2, "{launched}");
 }
 
 #[test]
@@ -9464,7 +9624,7 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let behind = &submitted[submitted.find("letran=units.run(&words);").unwrap()..];
     let ends = "letErr(unopened)=write_open(opened)else{returnOk(());};";
     let unwinding = concat!(
-        "letceasing=ceasing(ran.as_ref().err(),||units.shows(&unit,dir,ordinal));",
+        "letceasing=ceasing(ran.as_ref().err(),||{units.shows(&unit,&Reader(var).path(\"\")?,ordinal)});",
         "letunwound=unwound(ceasing,(units,base,ordinal),&mut||clock(),release);",
         "Err(unopened.into_iter().chain(unwound.err()).collect())",
     );
@@ -9604,18 +9764,29 @@ fn launched_on<'h>(
     launch: &'h dyn Fn() -> Result<(), Unlaunched>,
     clock: &dyn Fn() -> Option<u64>,
 ) -> (i32, Recording<'h>) {
+    let (unopened, units) = launched_under(bound, steps, launch, clock, |base| base);
+    (exit_told(unopened), units)
+}
+
+/// `launched_under` submits the bound's unit under the base that `rebased` makes of the bound's own, and returns what `submit_bound` returned.
+fn launched_under<'h>(
+    bound: &Bound,
+    steps: &Steps,
+    launch: &'h dyn Fn() -> Result<(), Unlaunched>,
+    clock: &dyn Fn() -> Option<u64>,
+    rebased: impl FnOnce(super::inputs::Base) -> super::inputs::Base,
+) -> (Result<(), Vec<String>>, Recording<'h>) {
     use super::commands::submit_bound;
     let (base, binding) = admitted_on(bound);
+    let base = rebased(base);
     let vars = vars(&bound.state);
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let binder = paired(bound, steps);
     let mut units = Recording::new(launch);
     let snapshot = loaded_digest();
     let given = (&base, 1, EXECUTABLE, snapshot.as_str());
-    let exit = exit_told(submit_bound(
-        &var, &binder, given, &binding, &mut units, clock,
-    ));
-    (exit, units)
+    let unopened = submit_bound(&var, &binder, given, &binding, &mut units, clock);
+    (unopened, units)
 }
 
 fn options(units: &Recording<'_>) -> Vec<String> {
@@ -9684,7 +9855,16 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     let named = |name: &str| ahead.iter().filter(|word| word.starts_with(name)).count();
     assert_eq!(named("--unit="), 1, "{ahead:?}");
     assert_eq!(count(&format!("--unit={LAUNCHED}")), 1, "{ahead:?}");
+    // A base of no launch hands the unit no launch, so the starter's own two variables stay with the starter.
+    let handed = launch_at(&bound.state)
+        .unwrap()
+        .passed()
+        .map(|(name, _)| name);
+    for name in &handed {
+        assert_eq!(named(&format!("--setenv={name}=")), 0, "{ahead:?}");
+    }
     let starter = vars(&bound.state).into_iter();
+    let starter = starter.filter(|(name, _)| !handed.contains(name));
     let ordinal = ("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
     let paired = PAIRED.map(|(name, value)| (name.to_owned(), value.to_owned()));
     for (name, value) in starter.chain([ordinal]).chain(paired) {
@@ -10212,6 +10392,80 @@ fn start_opens_where_its_owner_confirms_the_workload_start_read() {
         "{line}"
     );
     assert!(!err.contains("loaded another workload"), "{err}");
+}
+
+/// A start makes a fresh launch from the directory it holds, hands its unit the launch's two variables, and waits on the records of that directory. Where the held directory is moved aside behind the launch and another stands at the path with an open and a ready record of this very launch, a start whose base spells the held directory reads no record of the replacement and ends with no open record, and the owner's entry at the path refuses the replacement by the handed identity. A base that spells the configured path reads the replacement's records, which is the reading the held directory excludes. With the records in the held directory the start opens.
+#[test]
+fn a_start_hands_its_unit_its_launch_and_waits_on_the_directory_it_holds() {
+    use super::commands::{entered_state, launch_of, pinned};
+    use super::inputs::Base;
+    let _quiet = super::binding::spawn_quiet();
+    for (held_base, swapped) in [(true, true), (false, true), (true, false)] {
+        let bound = Bound::on("nvme");
+        std::fs::set_permissions(&bound.state, Permissions::from_mode(0o700)).unwrap();
+        let held = state_held(&bound.state, euid()).unwrap();
+        let launch = launch_of(&held).unwrap();
+        assert!(Launch::formed(&launch.id), "{launch:?}");
+        let standing = launch_at(&bound.state).map(|launch| launch.state);
+        assert_eq!(
+            Some(launch.state),
+            standing,
+            "the held directory's identity"
+        );
+        let again = launch_of(&held).unwrap();
+        assert_ne!(again.id, launch.id, "a fresh identifier for each launch");
+        let state = match held_base {
+            true => pinned(&held),
+            false => bound.state.clone(),
+        };
+        let rebased = |plain: Base| Base {
+            state,
+            launch: Some(launch.clone()),
+            ..plain
+        };
+        let aside = bound.state.with_file_name("aside");
+        let owner = || {
+            if swapped {
+                std::fs::rename(&bound.state, &aside).unwrap();
+                super::owner_tests::private(&bound.state);
+            }
+            let at_path = Base {
+                launch: Some(launch.clone()),
+                ..base(&bound.state)
+            };
+            let open = open_record(&at_path, 1, &opened(Opened::Warm));
+            state::publish(&bound.state, &record_name("open", 1), open.as_bytes()).unwrap();
+            let ready = ready_record(&at_path, 1, &loaded_digest());
+            state::publish(&bound.state, &record_name("ready", 1), ready.as_bytes()).unwrap();
+            Ok(())
+        };
+        let now = std::cell::Cell::new(0);
+        let clock = || stepped(&now);
+        let steps = Steps::default();
+        let (unopened, units) = launched_under(&bound, &steps, &owner, &clock, rebased);
+        let ahead = options(&units);
+        for (name, value) in launch.passed() {
+            let handed = format!("--setenv={name}={value}");
+            let count = ahead.iter().filter(|word| **word == handed).count();
+            assert_eq!(count, 1, "{ahead:?}");
+        }
+        match (held_base, swapped) {
+            (true, true) => {
+                let reasons = unopened.expect_err("a start read the replaced directory");
+                assert_eq!(reasons[0], "the unit ended with no open record");
+                let shown = [(LAUNCHED.to_owned(), bound.state.clone(), 1)];
+                assert_eq!(units.shown, shown, "the unit is shown by the stated path");
+                let refused = entered_state(&bound.state, euid(), &launch).unwrap_err();
+                assert!(refused.starts_with("KESTRIKE_CELL_STATE_ID: "), "{refused}");
+                assert!(entered_state(&aside, euid(), &launch).is_ok());
+            }
+            (false, true) | (true, false) => {
+                assert_eq!(unopened, Ok(()), "{held_base} {swapped}");
+                assert!(entered_state(&bound.state, euid(), &launch).is_ok() != swapped);
+            }
+            (false, false) => unreachable!("no such row"),
+        }
+    }
 }
 
 fn released_steps(steps: &std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>) -> Vec<&'static str> {

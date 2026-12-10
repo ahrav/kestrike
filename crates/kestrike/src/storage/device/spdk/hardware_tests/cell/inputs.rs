@@ -268,6 +268,37 @@ pub(crate) struct Base {
     pub(crate) state: PathBuf,
     pub(crate) limit_s: u64,
     pub(crate) wc_manifest: PathBuf,
+    /// The launch this command belongs to: `start` makes one for the owner it launches, and the owner reads it
+    /// from its environment with [`Reader::launch`]. `None` for a command of no launch, which reads the records
+    /// of any launch.
+    pub(crate) launch: Option<Launch>,
+}
+
+/// A launch as `start` hands it to its owner. The owner writes `id` into its open and ready records, and `start`
+/// admits those records under this `id` alone. `state` is the device and inode of the state directory `start`
+/// holds, which the owner compares with the directory it opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Launch {
+    pub(crate) id: String,
+    pub(crate) state: (u64, u64),
+}
+
+impl Launch {
+    /// An identifier is 32 lowercase hexadecimal digits.
+    pub(crate) fn formed(id: &str) -> bool {
+        let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+        id.len() == 32 && id.bytes().all(hex)
+    }
+
+    /// The two variables `start` sets for its owner: `LAUNCH` with the identifier and `STATE_ID` with the state
+    /// directory's device and inode as `<device>:<inode>`.
+    pub(crate) fn passed(&self) -> [(String, String); 2] {
+        let (device, inode) = self.state;
+        [
+            (Reader::name("LAUNCH"), self.id.clone()),
+            (Reader::name("STATE_ID"), format!("{device}:{inode}")),
+        ]
+    }
 }
 
 impl Reader<'_> {
@@ -280,7 +311,33 @@ impl Reader<'_> {
             state: self.path("STATE")?,
             limit_s: self.limit_s()?,
             wc_manifest: self.path("WC_MANIFEST")?,
+            launch: None,
         })
+    }
+
+    /// `launch` reads the pair [`Launch::passed`] writes, and `None` where neither variable is set.
+    ///
+    /// # Errors
+    ///
+    /// The name of the variable that is malformed, or of the one that is missing beside the other.
+    pub(crate) fn launch(&self) -> Result<Option<Launch>, String> {
+        let number = |text: &str| {
+            let plain = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+            (plain.then(|| text.parse::<u64>().ok()).flatten())
+                .filter(|number| number.to_string() == text)
+        };
+        match (self.set("LAUNCH")?, self.set("STATE_ID")?) {
+            (None, None) => Ok(None),
+            (Some(id), Some(state)) => {
+                Self::held("LAUNCH", Launch::formed(&id))?;
+                let state = (state.split_once(':'))
+                    .and_then(|(device, inode)| Some((number(device)?, number(inode)?)));
+                let state = state.ok_or_else(|| Self::name("STATE_ID"))?;
+                Ok(Some(Launch { id, state }))
+            }
+            (None, Some(_)) => Err(Self::name("LAUNCH")),
+            (Some(_), None) => Err(Self::name("STATE_ID")),
+        }
     }
 
     pub(crate) fn name(short: &str) -> String {
@@ -352,6 +409,7 @@ impl Inputs {
             state: self.state.clone(),
             limit_s: self.limit_s,
             wc_manifest: self.wc_manifest.clone(),
+            launch: None,
         }
     }
 
@@ -368,6 +426,7 @@ impl Inputs {
             state,
             limit_s,
             wc_manifest,
+            launch: _,
         } = reader.base()?;
         let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
         let commit = reader.text("COMMIT")?;

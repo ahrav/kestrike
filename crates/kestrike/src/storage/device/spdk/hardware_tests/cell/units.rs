@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
 use super::exercise::{ending, entered, last_start, opening, ordinals, record_name, started};
-use super::inputs::{Base, Reader};
+use super::inputs::{Base, Launch, Reader};
 use super::measure::{clock_us, inside};
 use super::owner::{FORM, Opened};
 use super::rules::Opening;
@@ -113,21 +113,33 @@ pub(crate) fn ready_name(ordinal: u64) -> String {
 }
 
 pub(crate) fn ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
-    format!("{}\n", ready_value(base, ordinal, workload_sha256))
+    let launch = base.launch.as_ref().map(|launch| launch.id.as_str());
+    format!("{}\n", ready_value(base, ordinal, workload_sha256, launch))
 }
 
 pub(crate) fn pending_ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
-    super::exercise::pending(ready_value(base, ordinal, workload_sha256))
+    let launch = base.launch.as_ref().map(|launch| launch.id.as_str());
+    super::exercise::pending(ready_value(base, ordinal, workload_sha256, launch))
 }
 
-fn ready_value(base: &Base, ordinal: u64, workload_sha256: &str) -> serde_json::Value {
-    serde_json::json!({
+/// The ready record's value. It holds the member `launch` where the writer belongs to a launch.
+fn ready_value(
+    base: &Base,
+    ordinal: u64,
+    workload_sha256: &str,
+    launch: Option<&str>,
+) -> serde_json::Value {
+    let mut value = serde_json::json!({
         "form": FORM,
         "run": base.run,
         "cycle": base.cycle,
         "ordinal": ordinal,
         "workload_sha256": workload_sha256,
-    })
+    });
+    if let Some(launch) = launch {
+        value["launch"] = launch.into();
+    }
+    value
 }
 
 /// `ready_digest` returns the workload digest of the confirmed ready record for `ordinal`, and `Ok(None)` where the
@@ -161,15 +173,34 @@ pub(crate) fn ready_state(
     let digest = value["workload_sha256"].as_str().unwrap_or("");
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     let formed = digest.len() == 64 && digest.bytes().all(hex);
-    if formed && ready_record(base, ordinal, digest) == text {
-        return Ok(Some((digest.to_owned(), true)));
+    // A record's launch is the well-formed identifier it states, or none where it has no such member.
+    let launch = match value.get("launch") {
+        None => Some(None),
+        Some(stated) => (stated.as_str()).filter(|id| Launch::formed(id)).map(Some),
+    };
+    let stated = launch.filter(|_| formed).map(|launch| {
+        let ready = ready_value(base, ordinal, digest, launch);
+        (
+            format!("{ready}\n"),
+            super::exercise::pending(ready),
+            launch,
+        )
+    });
+    let (confirmed, launch) = match stated {
+        Some((line, _, launch)) if line == text => (true, launch),
+        Some((_, pending, launch)) if pending == text => (false, launch),
+        _ => {
+            return Err(format!(
+                "{name} is no ready record of this run, cycle and ordinal"
+            ));
+        }
+    };
+    match &base.launch {
+        Some(own) if launch != Some(own.id.as_str()) => {
+            Err(format!("{name} is no ready record of this launch"))
+        }
+        _ => Ok(Some((digest.to_owned(), confirmed))),
     }
-    if formed && pending_ready_record(base, ordinal, digest) == text {
-        return Ok(Some((digest.to_owned(), false)));
-    }
-    Err(format!(
-        "{name} is no ready record of this run, cycle and ordinal"
-    ))
 }
 
 fn cycle_unit<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {

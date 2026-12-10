@@ -64,6 +64,16 @@ Required variables:
                              the bound still clears its custody mark and hands the device back.
                              stop accepts control characters in the state path for recovery; other commands refuse them.
                              Commands other than stop refuse Unicode noncharacters in the state path.
+                             start opens the state directory once and, from its lifecycle lock on, reads
+                             and writes its records in that directory, whatever the path names later.
+                             It hands its owner two more variables: KESTRIKE_CELL_LAUNCH, 32 hexadecimal
+                             digits drawn for this start, and KESTRIKE_CELL_STATE_ID, the device and
+                             inode of that directory. The owner refuses its entry unless the directory
+                             at its state path has that identity, reads and writes its records in the
+                             directory it opened there, and states the identifier as the member launch
+                             of its open record and its ready record. start's wait refuses a ready or
+                             an open record of another launch or of none; fill, check and stop read the
+                             records of any launch.
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
@@ -520,6 +530,9 @@ pub(crate) fn open_record(base: &Base, ordinal: u64, record: &OpenRecord) -> Str
     value["run"] = base.run.clone().into();
     value["cycle"] = base.cycle.into();
     value["ordinal"] = ordinal.into();
+    if let Some(launch) = &base.launch {
+        value["launch"] = launch.id.clone().into();
+    }
     format!("{value}\n")
 }
 
@@ -620,6 +633,12 @@ pub(crate) fn opening(
     let Some(value) = held(dir, "open", ordinal, base)? else {
         return Ok(None);
     };
+    if let Some(launch) = &base.launch
+        && value.get("launch").and_then(Value::as_str) != Some(&launch.id)
+    {
+        let name = record_name("open", ordinal);
+        return Err(format!("{name} is no open record of this launch"));
+    }
     let line = format!("{value}\n");
     let opening = Opening::parse(&line)
         .ok_or_else(|| format!("{}'s fields do not parse", record_name("open", ordinal)))?;

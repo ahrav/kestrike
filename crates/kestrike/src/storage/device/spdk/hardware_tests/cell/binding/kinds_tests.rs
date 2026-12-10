@@ -1083,6 +1083,8 @@ impl Cycle {
         let named = |short: &str| Reader::name(short);
         vars.insert(named("WORKLOAD"), path.to_str().unwrap().to_owned());
         vars.insert(named("ORDINAL"), "1".to_owned());
+        let launch = super::super::super::commands_tests::launch_at(&state);
+        vars.extend(launch.expect("the state directory stands").passed());
         vars.extend(
             pairs
                 .iter()

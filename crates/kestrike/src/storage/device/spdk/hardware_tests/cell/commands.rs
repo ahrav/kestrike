@@ -15,7 +15,7 @@ use super::exercise::{
     in_host_time, last_start, last_start_of_all, open_record, opening, record_name, serial_held,
     serial_named, serve, start_reading, start_record, started, successor_pattern, tenure_record,
 };
-use super::inputs::{Base, Reader};
+use super::inputs::{Base, Launch, Reader};
 use super::ledger::{
     BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, MAX_LEDGER, Unread, streamed,
 };
@@ -1276,12 +1276,16 @@ pub(crate) fn owner_by(
     kind: Kind<'_>,
     serve: impl FnOnce(&Exercise, (u64, (&str, &str), &Shape), &dyn Owner) -> i32,
 ) -> i32 {
-    commanded(var, (owner, caller), |exercise| {
+    commanded(var, (owner, caller), |mut exercise| {
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
+            exercise.base.launch = Reader(var).launch()?;
             super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
             let workload = admitted_workload(&exercise)?;
             let (word, _, mut shape) = exercise.kinded(&workload)?;
             let binder = kind(binder(&exercise.base), Some(&word))?;
+            let launch = (exercise.base.launch.as_ref()).ok_or_else(|| Reader::name("LAUNCH"))?;
+            let held = entered_state(&exercise.base.state, owner, launch)?;
+            exercise.base.state = pinned(&held);
             let serial = identity_serial(&exercise.base.state, &exercise.base)?;
             let serial = serial_named(serial, binder.recorded_serial()?)?;
             started(&exercise.base.state, ordinal, &exercise.base)?;
@@ -1289,10 +1293,10 @@ pub(crate) fn owner_by(
             let pair = cpus()?;
             startable(&pair)?;
             shape.cpus = Some(pair);
-            Ok((ordinal, shape, (serial, sha256_of(&workload)), binder))
+            Ok((ordinal, shape, (serial, sha256_of(&workload)), binder, held))
         });
         match read {
-            Ok((ordinal, shape, (serial, loaded), binder)) => {
+            Ok((ordinal, shape, (serial, loaded), binder, _held)) => {
                 serve(&exercise, (ordinal, (&serial, &loaded), &shape), &*binder)
             }
             Err(reason) => usage(&reason),
@@ -1487,9 +1491,54 @@ pub(crate) fn state_held(dir: &Path, owner: u32) -> Result<std::fs::File, String
     Ok(held)
 }
 
+/// `launch_of` makes the launch of one `start`: an identifier of 16 bytes from the kernel's random source, and the
+/// device and inode of `held`, the state directory that `start` locks.
+pub(crate) fn launch_of(held: &std::fs::File) -> Result<Launch, String> {
+    use std::io::Read;
+    let unread = |error: std::io::Error| format!("the launch identifier: {:?}", error.kind());
+    let mut drawn = [0u8; 16];
+    let mut source = std::fs::File::open("/dev/urandom").map_err(unread)?;
+    source.read_exact(&mut drawn).map_err(unread)?;
+    let meta = held.metadata().map_err(unread)?;
+    Ok(Launch {
+        id: super::tools::hex(&drawn),
+        state: (meta.dev(), meta.ino()),
+    })
+}
+
+/// `entered_state` opens the owner's state directory once, as [`state_held`] does, and returns it where it is the
+/// directory of `launch`: the device and inode that the launching `start` read from the directory it locks.
+///
+/// # Errors
+///
+/// The refusal of [`state_held`], and `KESTRIKE_CELL_STATE_ID` where the directory at the path is another one.
+pub(crate) fn entered_state(
+    dir: &Path,
+    owner: u32,
+    launch: &Launch,
+) -> Result<std::fs::File, String> {
+    let held = state_held(dir, owner)?;
+    let meta = held.metadata();
+    match meta.map(|meta| (meta.dev(), meta.ino()) == launch.state) {
+        Ok(true) => Ok(held),
+        Ok(false) => Err(format!(
+            "{}: the state directory is not the one start holds",
+            Reader::name("STATE_ID")
+        )),
+        Err(error) => Err(format!("{}: {:?}", Reader::name("STATE"), error.kind())),
+    }
+}
+
 pub(crate) fn within(held: &std::fs::File) -> std::path::PathBuf {
     use std::os::fd::AsRawFd;
     Path::new("/proc/thread-self/fd").join(held.as_raw_fd().to_string())
+}
+
+/// `pinned` spells the directory that `held` names as a state path: [`within`] closed by `.`, so the path's last
+/// name is the directory itself and an open that follows no final link takes it. A command that sets its base's
+/// state path to it reads and writes its records in that directory, whatever its configured path names later.
+pub(crate) fn pinned(held: &std::fs::File) -> std::path::PathBuf {
+    within(held).join(".")
 }
 
 pub(crate) fn held_beside(dir: &Path, (name, line): (&str, &str)) -> Result<std::fs::File, String> {
@@ -1673,6 +1722,16 @@ pub(crate) fn launched(
         Ok(held) => held,
         Err(reason) => return usage(&reason),
     };
+    let launch = match launch_of(&held) {
+        Ok(launch) => launch,
+        Err(reason) => return failed(&reason),
+    };
+    let launched = Base {
+        state: pinned(&held),
+        launch: Some(launch),
+        ..base.clone()
+    };
+    let (base, dir) = (&launched, launched.state.as_path());
     let cycle = match lifecycle(&within(&held)) {
         Ok(cycle) => cycle,
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1773,6 +1832,7 @@ pub(crate) fn submitted(
 ) -> Result<(), Vec<String>> {
     let dir = base.state.as_path();
     let mut env = unit_env(var, ordinal);
+    env.extend(base.launch.iter().flat_map(Launch::passed));
     env.extend(binder.passed());
     if no_iommu_allowed() {
         env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
@@ -1790,7 +1850,10 @@ pub(crate) fn submitted(
     let Err(unopened) = write_open(opened) else {
         return Ok(());
     };
-    let ceasing = ceasing(ran.as_ref().err(), || units.shows(&unit, dir, ordinal));
+    // The unit's environment states the path `var` holds, where `base.state` may spell a held descriptor.
+    let ceasing = ceasing(ran.as_ref().err(), || {
+        units.shows(&unit, &Reader(var).path("STATE")?, ordinal)
+    });
     let unwound = unwound(ceasing, (units, base, ordinal), &mut || clock(), release);
     Err(unopened.into_iter().chain(unwound.err()).collect())
 }

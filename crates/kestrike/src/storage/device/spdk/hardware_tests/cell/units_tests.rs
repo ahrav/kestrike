@@ -639,6 +639,55 @@ fn the_pinned_record_lines_read_back() {
     assert_eq!(ready_digest(dir, 1, &base), Ok(Some(digest)));
 }
 
+/// A start's wait admits the ready record and the open record of its own launch alone. A ready record of another launch, or one of no launch, ends the wait with an error that names the ready record, and so does an open record of another launch or of none beside a ready record of the launch. A reader of no launch reads the records of every launch.
+#[test]
+fn a_start_s_wait_admits_the_ready_and_open_records_of_its_own_launch_alone() {
+    use super::inputs::{Base, Launch};
+    let launched = |id: &str, base: &Base| Base {
+        launch: Some(Launch {
+            id: id.repeat(32),
+            state: (1, 2),
+        }),
+        ..base.clone()
+    };
+    let ready = "cell-ready.1 is no ready record of this launch";
+    let open = "cell-open.1 is no open record of this launch";
+    for (ready_of, open_of, refused) in [
+        (Some("a"), Some("a"), None),
+        (Some("b"), Some("a"), Some(ready)),
+        (None, Some("a"), Some(ready)),
+        (Some("a"), Some("b"), Some(open)),
+        (Some("a"), None, Some(open)),
+    ] {
+        let scratch = Scratch::new();
+        let (dir, plain) = (scratch.path(), base(scratch.path()));
+        let own = launched("a", &plain);
+        let of = |id: Option<&str>| id.map_or(plain.clone(), |id| launched(id, &plain));
+        let opened = open_record(&of(open_of), 1, &record(Opened::Cold));
+        publish(dir, "open", 1, &opened);
+        publish(dir, "ready", 1, &ready_record(&of(ready_of), 1, SNAPSHOT));
+        let stated = |id: Option<&str>| id.map(|id| format!("\"launch\":\"{}\"", id.repeat(32)));
+        let holds = |line: &str, id: Option<&str>| match stated(id) {
+            Some(member) => line.contains(&member),
+            None => !line.contains("\"launch\""),
+        };
+        assert!(holds(&opened, open_of), "{opened}");
+        let at = (dir, &own, 1);
+        let waited = awaited(at, SNAPSHOT, &mut Fake::default(), (&mut clock(), u64::MAX));
+        match refused {
+            None => {
+                let (found, line) = waited.unwrap().expect("the open record of the launch");
+                assert_eq!((found.open, line), (Opened::Cold, opened.clone()));
+            }
+            Some(why) => assert_eq!(waited, Err(why.to_owned()), "{ready_of:?} {open_of:?}"),
+        }
+        let digest = ready_digest(dir, 1, &plain);
+        assert_eq!(digest, Ok(Some(SNAPSHOT.to_owned())), "{ready_of:?}");
+        let read = opening(dir, 1, &plain).map(|read| read.map(|(_, line)| line));
+        assert_eq!(read, Ok(Some(opened)), "{open_of:?}");
+    }
+}
+
 #[test]
 fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     let scratch = Scratch::new();
