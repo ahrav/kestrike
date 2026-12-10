@@ -1090,12 +1090,12 @@ const LAUNCHER: &str = "#!/bin/sh\nexec \"$TOOLS_BINARY\" \"$TOOLS_TOP\" \"$@\"\
 /// the hook to the rule.
 const CHECKS_LAUNCHER: &str = "#!/bin/sh\nif [ \"$1\" = no-python ]; then cat > /dev/null; exit 0; fi\nexec \"$TOOLS_BINARY\" \"$TOOLS_TOP\" \"$@\"\n";
 
-/// The launcher's stand-in that writes its standard input to `tool.input` in the repository and then,
-/// started as `pre-push-checks`, the last tool the hook starts, makes the file `FAULT_AFTER` names,
-/// where the variable is set.
+/// The launcher's stand-in that writes its standard input to `tool.input.<tool>` in the repository, by
+/// the tool's name, and then, started as the tool `FAULT_BEHIND` names, makes the file `FAULT_AFTER`
+/// names.
 const DRAINER: &str = r#"#!/bin/sh
-cat > "$(dirname -- "$0")/../tool.input" || exit 99
-if [ "$1" = pre-push-checks ] && [ -n "${FAULT_AFTER-}" ]; then : > "$FAULT_AFTER"; fi
+cat > "$(dirname -- "$0")/../tool.input.$1" || exit 99
+if [ "$1" = "${FAULT_BEHIND-}" ]; then : > "$FAULT_AFTER"; fi
 "#;
 
 /// The shell text by which a stand-in writes a record of its start to the file `$record`: the values of
@@ -1904,10 +1904,11 @@ fn pre_push_reads_past_a_time_limit_of_its_environment_and_passes_on_no_partial_
 
 /// A writer of the ref lines that fails otherwise than on a broken pipe fails the push, though its
 /// reader reads to the end of its input and exits 0. The startup file's trap ends the writer with
-/// SIGKILL, for exit 137, or turns its `printf` off, for exit 1 with the hook's sentence; it acts on the
-/// launcher's writer or, once the launcher has read its input whole, on the global hook's. The reader of
-/// a failed writer gets no byte, and after a failed first writer the global hook does not start. With no
-/// fault named the same arrangement exits 0 with every byte at both readers.
+/// SIGKILL, for exit 137, or turns its `printf` off, for exit 1 with the hook's sentence. It acts on
+/// the writer of the first tool, `no-python`, or, once the tool the row names has read its input
+/// whole, on the writer of the next reader: `pre-push-checks` behind `no-python`, and the global hook
+/// behind `pre-push-checks`. The reader of a failed writer gets no byte, and no later reader starts.
+/// With no fault named the same arrangement exits 0 with every byte at the three readers.
 #[test]
 fn pre_push_fails_when_the_writer_of_the_ref_lines_fails_and_its_reader_exits_0() {
     let repo = Repo::new("pre-push-writer");
@@ -1917,28 +1918,57 @@ fn pre_push_fails_when_the_writer_of_the_ref_lines_fails_and_its_reader_exits_0(
     let startup = repo.path.join("faults.env");
     fs::write(&startup, FAULTS).expect("the startup file is written");
     let marker = repo.path.join("launcher.read");
-    for (fault, second, code) in [
-        (Some("kill"), false, 137),
-        (Some("kill"), true, 137),
-        (Some("disable"), false, 1),
-        (Some("disable"), true, 1),
-        (None, false, 0),
+    let readers = [
+        repo.path.join("tool.input.no-python"),
+        repo.path.join("tool.input.pre-push-checks"),
+        hooks.join("guard.input"),
+    ];
+    let whole = Some(input.clone().into_bytes());
+    let (none, unstarted) = (Some(Vec::new()), None);
+    for (fault, behind, code, read) in [
+        (Some("kill"), None, 137, [&none, &unstarted, &unstarted]),
+        (
+            Some("kill"),
+            Some("no-python"),
+            137,
+            [&whole, &none, &unstarted],
+        ),
+        (
+            Some("kill"),
+            Some("pre-push-checks"),
+            137,
+            [&whole, &whole, &none],
+        ),
+        (Some("disable"), None, 1, [&none, &unstarted, &unstarted]),
+        (
+            Some("disable"),
+            Some("no-python"),
+            1,
+            [&whole, &none, &unstarted],
+        ),
+        (
+            Some("disable"),
+            Some("pre-push-checks"),
+            1,
+            [&whole, &whole, &none],
+        ),
+        (None, None, 0, [&whole, &whole, &whole]),
     ] {
-        Repo::forget(&[
-            repo.path.join("tool.input"),
-            hooks.join("guard.input"),
-            marker.clone(),
-        ]);
+        let mut forgotten = readers.to_vec();
+        forgotten.push(marker.clone());
+        Repo::forget(&forgotten);
         let mut command = repo.hook_with(&checked, DRAINER);
         command.env("BASH_ENV", &startup).env("GUARD_EXIT", "0");
         if let Some(fault) = fault {
             command.env("FAULT", fault);
         }
-        if second {
-            command.env("FAULT_AFTER", &marker);
+        if let Some(behind) = behind {
+            command
+                .env("FAULT_AFTER", &marker)
+                .env("FAULT_BEHIND", behind);
         }
         let done = fed(&mut command, &input);
-        let row = format!("fault {fault:?}, at the global hook's writer {second}: {done}");
+        let row = format!("fault {fault:?}, behind the reader {behind:?}: {done}");
         assert_eq!(done.code, Some(code), "{row}");
         if fault == Some("disable") {
             assert!(
@@ -1947,17 +1977,8 @@ fn pre_push_fails_when_the_writer_of_the_ref_lines_fails_and_its_reader_exits_0(
                 "{row}"
             );
         }
-        let whole = input.as_bytes();
-        let (tool, guard): (&[u8], Option<&[u8]>) = match (fault, second) {
-            (None, _) => (whole, Some(whole)),
-            (Some(_), false) => (b"", None),
-            (Some(_), true) => (whole, Some(b"")),
-        };
-        assert_eq!(bytes(repo.path.join("tool.input")), tool, "{row}");
-        let guarded = hooks.join("guard.input");
-        assert_eq!(guarded.exists(), guard.is_some(), "{row}");
-        if let Some(guard) = guard {
-            assert_eq!(bytes(guarded), guard, "{row}");
+        for (reader, read) in readers.iter().zip(read) {
+            assert_eq!(&fs::read(reader).ok(), read, "{row}: {reader:?}");
         }
     }
 }

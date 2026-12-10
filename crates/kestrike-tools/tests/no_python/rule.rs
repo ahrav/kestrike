@@ -15,6 +15,10 @@ fn a_line_starts_an_interpreter_where_it_holds_the_word() {
         "run: python -m pip install x",
         "/usr/bin/python2.7 a",
         "a | python3",
+        "see a python.",
+        "tool --python",
+        "(python)",
+        "x=\"python3\"",
     ] {
         assert!(starts(line.as_bytes()), "{line:?}");
     }
@@ -29,6 +33,12 @@ fn a_line_starts_an_interpreter_where_it_holds_the_word() {
         "cpython3 x",
         "my.python x",
         "x_python3",
+        "python.org",
+        ".python-version",
+        "python3-devel",
+        "my-python",
+        "python3x",
+        "PYTHON3 x",
     ] {
         assert!(!starts(line.as_bytes()), "{line:?}");
     }

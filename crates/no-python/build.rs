@@ -53,7 +53,10 @@ fn main() -> ExitCode {
 /// `judged` returns the faults of the index of the checkout two directories above the package,
 /// and tells Cargo to watch that index file.
 fn judged() -> Result<Vec<String>, String> {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Cargo names the package's directory to each run of the script, so a script built for
+    // one checkout reads the checkout it runs for.
+    let package = std::env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR is not set")?;
+    let top = Path::new(&package).join("../..");
     let start = |args: &[&str], piped: bool| -> io::Result<Child> {
         let mut git = Command::new("git");
         git.args(args)

@@ -248,13 +248,17 @@ fn the_hooks_refuse_each_change_and_the_pre_push_hook_starts_no_later_check_behi
 }
 
 /// `built_in` runs `cargo check --workspace` in `directory` with a target directory under the
-/// repository's scratch directory, and returns its exit code and its standard error.
+/// repository's scratch directory, and returns its exit code and its standard error. The
+/// environment names a repository and an index that do not stand, which the build script's Git
+/// children must not read.
 fn built_in(repo: &Repo, directory: &Path) -> (Option<i32>, String) {
     let mut cargo = repo.command(env!("CARGO"));
     cargo
         .current_dir(directory)
         .args(["check", "--workspace", "--offline", "--quiet"])
         .env("CARGO_TARGET_DIR", repo.temp.join("target"))
+        .env("GIT_DIR", repo.temp.join("absent.git"))
+        .env("GIT_INDEX_FILE", repo.temp.join("absent.index"))
         .env_remove("CARGO_BUILD_BUILD_DIR");
     let run = finished(spawn_with_input(&mut cargo, ""));
     (run.code, run.stderr)
@@ -831,4 +835,34 @@ fn a_reply_of_git_of_another_form_has_no_verdict() {
     let run = answered(&repo, &["--staged"], "ls-files", b"", 0);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(run.stderr.lines().count(), LEFT.len(), "{}", run.stderr);
+}
+
+/// The command line names one tree: the help exits 0 on standard output, and a command line
+/// with no mode, with two, with an unknown option or with a value on a flag is refused with
+/// exit 2, the usage line and the refusal.
+#[test]
+fn the_command_line_names_exactly_one_mode() {
+    let repo = passing("no-python-command");
+    let usage = "usage: no-python [-h] (--staged | --pushed | --commit COMMIT)\n";
+    let help = tool(&repo, &["--help"], "");
+    assert_eq!((help.code, help.stderr.as_str()), (Some(0), ""));
+    assert!(help.stdout.starts_with(usage) && help.stdout.contains(LEFT_PATH));
+    let one = "exactly one of --staged, --pushed and --commit is required";
+    let rows: [(&[&str], &str); 6] = [
+        (&[], one),
+        (&["--staged", "--pushed"], one),
+        (&["--staged", "--commit", "HEAD"], one),
+        (&["--tree"], "unrecognized arguments: --tree"),
+        (&["--staged=1"], "ignored explicit argument '1'"),
+        (&["--commit"], "expected one argument"),
+    ];
+    for (args, refusal) in rows {
+        let run = tool(&repo, args, "");
+        assert_eq!((run.code, run.stdout.as_str()), (Some(2), ""), "{args:?}");
+        assert!(
+            run.stderr.starts_with(usage) && run.stderr.contains(refusal),
+            "{args:?}: {}",
+            run.stderr
+        );
+    }
 }
