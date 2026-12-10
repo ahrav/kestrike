@@ -319,7 +319,7 @@ const ERRNO_MAX: u32 = 4095;
 ///
 /// If `errno` is negative or above [`ERRNO_MAX`]: such a value would answer
 /// with another error number or change the action's kind.
-fn errno_action(errno: libc::c_int) -> u32 {
+pub(crate) fn errno_action(errno: libc::c_int) -> u32 {
     let data = u32::try_from(errno)
         .ok()
         .filter(|data| *data <= ERRNO_MAX)
