@@ -1,8 +1,6 @@
 //! These self-test cases call the hook's functions directly.
 
 use std::fs;
-#[cfg(target_os = "linux")]
-use std::io::ErrorKind;
 use std::path::Path;
 
 use kestrike_tools::hook::{
@@ -461,25 +459,54 @@ fn fleet_bound_paths() -> Vec<String> {
     paths
 }
 
-/// `owning_paths` returns `scripts/<key>.py` for each key of `OWNING.judges` whose file exists.
+/// `owning_paths` returns, for each judge of `OWNING.judges`, its script's path, its module's
+/// directory and every entry below that directory.
 #[cfg(target_os = "linux")]
 fn owning_paths() -> Vec<String> {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut owning: Vec<String> = Vec::new();
-    for (key, _) in OWNING.judges {
-        let path = format!("scripts/{key}.py");
-        let held = match fs::metadata(top.join(&path)) {
-            Ok(status) if status.is_file() => true,
-            Err(error) if error.kind() == ErrorKind::NotFound => false,
-            other => panic!("{path} is a file or absent, not {other:?}"),
-        };
-        if held {
-            owning.push(path);
-        }
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut owning = Vec::new();
+    for (key, module) in OWNING.judges {
+        let directory = format!("crates/kestrike-tools/src/{module}");
+        let mut entries = Vec::new();
+        entries_below(&sources.join(module), &directory, &mut entries);
+        assert!(
+            entries.contains(&format!("{directory}/mod.rs")),
+            "{directory} holds the judge's module"
+        );
+        owning.push(format!("scripts/{key}.py"));
+        owning.push(directory);
+        owning.append(&mut entries);
     }
-    // An absent script adds no path, so the exact count is what fails when a held script drops out.
-    assert_eq!(owning.len(), 0, "{owning:?}");
+    assert!(!owning.is_empty(), "OWNING.judges names a judge");
+    owning.sort_unstable();
+    let listed = owning.len();
+    owning.dedup();
+    assert_eq!(
+        owning.len(),
+        listed,
+        "a path stands for one judge: {owning:?}"
+    );
     owning
+}
+
+#[cfg(target_os = "linux")]
+fn entries_below(directory: &Path, prefix: &str, found: &mut Vec<String>) {
+    let entries = fs::read_dir(directory).unwrap_or_else(|error| panic!("{prefix}: {error}"));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|error| panic!("{prefix}: {error}"));
+        let name = entry
+            .file_name()
+            .into_string()
+            .unwrap_or_else(|name| panic!("{prefix}: {name:?}"));
+        let path = format!("{prefix}/{name}");
+        let kind = entry
+            .file_type()
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        if kind.is_dir() {
+            entries_below(&entry.path(), &path, found);
+        }
+        found.push(path);
+    }
 }
 
 /// `OWNING` is Linux-only, so `owning_paths` returns an empty vector on other targets.

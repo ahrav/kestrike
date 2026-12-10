@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 
 use super::{FactsError, Kernel, device_identities, host_facts, read, word};
 use crate::cpuinfo::cpu_model;
-use crate::hardware_host::registry::tests::recording;
+use crate::hardware_host::registry::recording;
 use crate::hardware_host::within::{fifo, partner, released};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;

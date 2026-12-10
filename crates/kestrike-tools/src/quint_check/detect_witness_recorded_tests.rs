@@ -1,19 +1,24 @@
 //! The recording of the detect witness writer at the freeze commit holds the committed witness
 //! traces: one row a trace, in the declaration's order, each with the SHA-256 of the trace with its
 //! Quint creation date taken out.
+//!
+//! Each trace holds the SHA-256 of the model it was written from, so the digests hold only while
+//! `quint/detect.qnt` is the blob the recording names. Under another model the cases print a notice
+//! and pass over the digests; the rows' names and the listing of the fixtures hold under any model.
 
 use std::fs;
-use std::io;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::bytes::Regex;
 
 use super::case_tests::{array, text};
 use super::dispatch::DETECT_WITNESS_REPLAY;
+use super::recorded_tests::other_blob;
 use super::{DISPATCH, sweep_tests};
 use crate::json::{self, Value};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;
 
 const DOCUMENT: &str = include_str!("detect_witness_fixtures_recorded.json");
@@ -42,7 +47,10 @@ fn digest(name: &str, bytes: &[u8]) -> Result<String, String> {
     Ok(hexdigest(&CREATED.replace(bytes, &b""[..])))
 }
 
-fn held(document: &str, fixtures: &Path) -> Result<usize, String> {
+/// `held` checks the recording's head, its rows' names against the declared traces and against the
+/// listing of `fixtures`, and each trace's digest against its row. Where `model` is another blob
+/// than the recorded one it prints a notice and passes over the digests.
+fn held(document: &str, fixtures: &Path, model: &Path) -> Result<usize, String> {
     let Ok(Value::Object(document)) = json::parse_unique(document) else {
         return Err("the recording is no JSON object".into());
     };
@@ -89,14 +97,7 @@ fn held(document: &str, fixtures: &Path) -> Result<usize, String> {
     if recorded != names {
         return Err(format!("the rows name {recorded:?}"));
     }
-    let mut files: Vec<_> = fs::read_dir(fixtures)
-        .and_then(|entries| {
-            entries
-                .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
-                .collect::<io::Result<Vec<String>>>()
-        })
-        .map_err(|error| format!("{}: {error}", fixtures.display()))?;
-    files.sort();
+    let files = names_in(fixtures);
     let mut wanted: Vec<_> = names
         .iter()
         .map(|name| format!("{name}.itf.json"))
@@ -105,10 +106,23 @@ fn held(document: &str, fixtures: &Path) -> Result<usize, String> {
     if files != wanted {
         return Err(format!("the fixtures hold {files:?}"));
     }
+    let recorded = sweep_tests::frozen_blob(MODEL_PATH);
+    let other = other_blob(model, recorded);
+    if let Some(tree) = &other {
+        writeln!(
+            std::io::stderr(),
+            "{MODEL_PATH} is blob {tree}, recorded {recorded}: passed over are the digests of the \
+             witness traces"
+        )
+        .unwrap();
+    }
     for row in rows {
         let [name, id] = array(row) else {
             return Err("a row holds other than a name and a digest".into());
         };
+        if other.is_some() {
+            continue;
+        }
         let path = fixtures.join(format!("{}.itf.json", text(name)));
         let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         if digest(text(name), &bytes)? != text(id) {
@@ -121,9 +135,17 @@ fn held(document: &str, fixtures: &Path) -> Result<usize, String> {
     Ok(rows.len())
 }
 
-fn fixtures() -> std::path::PathBuf {
+fn fixtures() -> PathBuf {
     top().join("crates/kestrike/src/failover/detect_witness_fixtures")
 }
+
+fn model() -> PathBuf {
+    top().join(MODEL_PATH)
+}
+
+/// Whether the tree's model is the blob the recording names, under which the digests hold.
+static RECORDED_MODEL: LazyLock<bool> =
+    LazyLock::new(|| other_blob(&model(), sweep_tests::frozen_blob(MODEL_PATH)).is_none());
 
 fn copied(change: impl FnOnce(&Path)) -> Scratch {
     let scratch = Scratch::new("detect-witness-recorded");
@@ -137,7 +159,7 @@ fn copied(change: impl FnOnce(&Path)) -> Scratch {
 
 #[test]
 fn the_recording_holds_each_committed_witness_trace() {
-    assert_eq!(held(DOCUMENT, &fixtures()), Ok(32));
+    assert_eq!(held(DOCUMENT, &fixtures(), &model()), Ok(32));
 }
 
 #[test]
@@ -145,7 +167,7 @@ fn another_commit_writer_or_interpreter_is_refused() {
     let refused = |from: &str, to: &str| {
         let changed = DOCUMENT.replacen(from, to, 1);
         assert_ne!(changed, DOCUMENT, "{from}");
-        held(&changed, &fixtures()).unwrap_err()
+        held(&changed, &fixtures(), &model()).unwrap_err()
     };
     let other = "the head names another commit or interpreter";
     assert_eq!(refused(COMMIT, &"0".repeat(40)), other);
@@ -169,7 +191,7 @@ fn a_missing_row_no_row_a_missing_trace_and_a_changed_trace_are_refused() {
     let removed = rows.remove(0);
     let short = json::text(&Value::Object(document.clone()));
     assert!(
-        held(&short, &fixtures())
+        held(&short, &fixtures(), &model())
             .unwrap_err()
             .starts_with("the rows name ")
     );
@@ -179,14 +201,14 @@ fn a_missing_row_no_row_a_missing_trace_and_a_changed_trace_are_refused() {
     rows.clear();
     let none = json::text(&Value::Object(document));
     assert_eq!(
-        held(&none, &fixtures()),
+        held(&none, &fixtures(), &model()),
         Err("the recording holds no trace".into())
     );
 
     let name = text(&array(&removed)[0]).to_owned();
     let missing = copied(|dir| fs::remove_file(dir.join(format!("{name}.itf.json"))).unwrap());
     assert!(
-        held(DOCUMENT, &missing.0)
+        held(DOCUMENT, &missing.0, &model())
             .unwrap_err()
             .starts_with("the fixtures hold ")
     );
@@ -197,8 +219,48 @@ fn a_missing_row_no_row_a_missing_trace_and_a_changed_trace_are_refused() {
         bytes.insert(last, b' ');
         fs::write(path, bytes).unwrap();
     });
-    assert_eq!(
-        held(DOCUMENT, &changed.0),
-        Err(format!("{name}: the trace differs from the recording"))
+    if *RECORDED_MODEL {
+        assert_eq!(
+            held(DOCUMENT, &changed.0, &model()),
+            Err(format!("{name}: the trace differs from the recording"))
+        );
+    }
+}
+
+/// Under a model that is another blob than the recorded one, a trace that differs from its row is
+/// passed over, and a missing trace and a missing row are still refused.
+#[test]
+fn another_model_passes_over_the_digests_and_keeps_the_names_and_the_listing() {
+    let scratch = Scratch::new("detect-witness-model");
+    let edited = scratch.0.join("detect.qnt");
+    let mut source = fs::read(model()).unwrap();
+    source.extend_from_slice(b"// edited\n");
+    fs::write(&edited, source).unwrap();
+    let Ok(Value::Object(mut document)) = json::parse_unique(DOCUMENT) else {
+        panic!("the recording is an object");
+    };
+    let Some(Value::Array(rows)) = document.get_mut("traces") else {
+        panic!("the recording holds traces");
+    };
+    let name = text(&array(&rows.remove(0))[0]).to_owned();
+    let short = json::text(&Value::Object(document));
+    let changed = copied(|dir| {
+        let path = dir.join(format!("{name}.itf.json"));
+        let mut bytes = fs::read(&path).unwrap();
+        let last = bytes.iter().rposition(|byte| *byte == b']').unwrap();
+        bytes.insert(last, b' ');
+        fs::write(path, bytes).unwrap();
+    });
+    assert_eq!(held(DOCUMENT, &changed.0, &edited), Ok(32));
+    let missing = copied(|dir| fs::remove_file(dir.join(format!("{name}.itf.json"))).unwrap());
+    assert!(
+        held(DOCUMENT, &missing.0, &edited)
+            .unwrap_err()
+            .starts_with("the fixtures hold ")
+    );
+    assert!(
+        held(&short, &fixtures(), &edited)
+            .unwrap_err()
+            .starts_with("the rows name ")
     );
 }
