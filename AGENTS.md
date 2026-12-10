@@ -98,6 +98,10 @@ block device.
   `cargo test -p kestrike-tools --lib -- chaos_`, the cases of the chaos
   libraries, which hold the judges' copies of the supervisor's tables to those
   four files. For each pushed ref the hook compares validator findings and failing chaos case names with the ref’s base (the origin/main merge base for a new ref), refusing new failures and incomplete comparisons; the cases run on Linux alone.
+  The real launcher needs `rustup` and the pinned toolchain. The separate Linux integration case
+  `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
+  in `--test tools` starts the built harness with a stand-in `rustup` and needs a user service manager
+  that grants `systemd-run --user --scope -p Delegate=yes`.
   With `git config --local core.hooksPath .githooks`, the pre-push hook runs
   each of them on the pushed tips that need it; no CI job runs them. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).

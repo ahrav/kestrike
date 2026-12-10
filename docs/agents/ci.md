@@ -120,7 +120,11 @@ Pull requests and pushes to `main` run, in dependency order:
    service manager that gives `systemd-run --user --scope -p Delegate=yes`:
    the case
    `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
-   fails with `systemd-run`'s reason where no delegated scope opens.
+   starts the built harness through a copy of the launcher with stand-ins for
+   `rustup`, Cargo and rustc. It fails with `systemd-run`'s reason where no
+   delegated scope opens. A real launcher build needs `rustup` and the workflow's
+   pinned toolchain. The Linux pre-push judges row runs the library cases
+   (`--lib -- chaos_`); this delegated-scope case runs in `--test tools`.
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
