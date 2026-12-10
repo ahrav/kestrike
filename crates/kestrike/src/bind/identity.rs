@@ -689,7 +689,7 @@ impl Host {
             uncovered()?;
             image.begin();
         }
-        let checked = (|| -> Result<Box<(File, Box<Path>)>, IdentityError> {
+        let checked = (|| -> Result<(File, Box<Path>), IdentityError> {
             // A gadget LUN, an RNBD export, a heartbeat region, a Xen backend
             // and an NVMe target namespace or passthrough each hold the device
             // inside the kernel with no descriptor and no exclusive claim. A use
