@@ -30,6 +30,8 @@ mod supervise;
 use std::fmt;
 
 pub use self::attempt::attempt;
+#[cfg(test)]
+pub(crate) use self::attempt::summaries;
 pub use self::build::build;
 pub use self::command::{Process, TOOL, reproduce, run};
 pub use self::finish::{STREAM_FAILED, finish};
