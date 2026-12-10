@@ -681,3 +681,77 @@ fn a_receipt_naming_a_record_of_the_locked_directory_is_refused_behind_a_re_poin
     assert_eq!(absent, names("assignment"));
     assert_eq!(created, Some(std::io::ErrorKind::NotFound));
 }
+
+/// The state directory's path is re-pointed behind the owner lock at a stand-in that holds records of its own, as
+/// a directory at the path and as a link to it. A receipt addressed through the path names a record of the
+/// stand-in, which the held directory's guards do not list. The soak refuses it ahead of the truncation and the
+/// create: the stand-in's records keep their bytes, an absent reserved name gets no file, and a receipt outside
+/// the state directory keeps its bytes too. With the path stable, that receipt opens.
+#[test]
+fn a_receipt_addressed_through_a_re_pointed_state_path_is_refused_and_the_stand_in_keeps_its_records()
+ {
+    for row in ["a stand-in directory", "a link to a stand-in"] {
+        let state = state("receipt-stand-in");
+        fs::write(state.join("authority"), b"the locked record").unwrap();
+        let lock = OwnerLock::acquire(&state).unwrap();
+        let outside = state.with_extension("receipt");
+        let stable = open_receipt(&outside, &lock).map(drop);
+        fs::write(&outside, b"a receipt outside").unwrap();
+        let (aside, stand_in) = (
+            state.with_extension("aside"),
+            state.with_extension("stand-in"),
+        );
+        fs::create_dir(&stand_in).unwrap();
+        fs::write(stand_in.join("authority"), b"the stand-in's record").unwrap();
+        fs::write(stand_in.join("mappings"), b"the stand-in's mappings").unwrap();
+        fs::rename(&state, &aside).unwrap();
+        if row == "a link to a stand-in" {
+            std::os::unix::fs::symlink(&stand_in, &state).unwrap();
+        } else {
+            fs::rename(&stand_in, &state).unwrap();
+        }
+
+        let refused = ["authority", "mappings", "assignment"]
+            .map(|name| open_receipt(&state.join(name), &lock).err());
+        let beside = open_receipt(&outside, &lock).err();
+
+        let kept = ["authority", "mappings"].map(|name| fs::read(state.join(name)).unwrap());
+        let created = lookup(&state.join("assignment"));
+        let (locked, receipt) = (
+            fs::read(aside.join("authority")).unwrap(),
+            fs::read(&outside).unwrap(),
+        );
+        drop(lock);
+        if row == "a link to a stand-in" {
+            fs::remove_file(&state).unwrap();
+            fs::remove_dir_all(&stand_in).unwrap();
+        } else {
+            fs::remove_dir_all(&state).unwrap();
+        }
+        fs::rename(&aside, &state).unwrap();
+        fs::remove_file(&outside).unwrap();
+        remove(&state);
+        let other = Some(
+            "receipt: the state directory's path names another directory than the locked one"
+                .to_owned(),
+        );
+        assert_eq!(stable, Ok(()), "{row}: the control, with the path stable");
+        assert_eq!(
+            refused,
+            [other.clone(), other.clone(), other.clone()],
+            "{row}"
+        );
+        assert_eq!(beside, other, "{row}");
+        assert_eq!(
+            kept,
+            [
+                b"the stand-in's record".to_vec(),
+                b"the stand-in's mappings".to_vec()
+            ],
+            "{row}"
+        );
+        assert_eq!(created, Some(std::io::ErrorKind::NotFound), "{row}");
+        assert_eq!(locked, b"the locked record", "{row}");
+        assert_eq!(receipt, b"a receipt outside", "{row}");
+    }
+}

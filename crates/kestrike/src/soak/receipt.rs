@@ -3,6 +3,9 @@
 //! - RECEIPT-NOT-A-RECORD: the soak refuses a receipt that aliases the mappings, an authority file, a retained
 //!   refusal record, a single-reach hold file, their staging files or a soak-store entry before it truncates or
 //!   writes the receipt.
+//! - STATE-PATH-AT-THE-OPEN: the soak refuses a receipt, ahead of its create or truncation, where the state
+//!   directory's path names another directory than the one the owner lock holds, so a receipt addressed through
+//!   the path is compared with the records it can reach.
 //! - CREATED-ONLY-REMOVAL: [`Entry`] anchors cleanup to the opened creation directory even if a directory link in
 //!   the receipt path changes.
 
@@ -20,13 +23,15 @@ use crate::bind::{
     REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
 };
 
-/// `open_receipt` resolves every state-record lookup through the directory `state` holds.
+/// `open_receipt` resolves every state-record lookup through the directory `state` holds. Behind those lookups,
+/// and ahead of the create of an absent receipt and of the truncation of an existing one, it requires the state
+/// directory's path to name the held directory at that read.
 ///
 /// # Errors
 ///
 /// Returns an error if the receipt names a block device, cannot be opened or created, aliases a state record, or
-/// fails metadata inspection or truncation. State-directory read errors also propagate. Cleanup failures are
-/// appended to the original error.
+/// fails metadata inspection or truncation, and if the state directory's path names another directory than the
+/// held one. State-directory read errors also propagate. Cleanup failures are appended to the original error.
 pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
     let block = "KESTRIKE_SOAK_RECEIPT names a block device";
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
@@ -40,6 +45,7 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
             if let Some(record) = entry.record(state)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
+            still_named(state)?;
             let file = entry
                 .open(libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
                 .map_err(|_| cannot())?;
@@ -54,7 +60,8 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
             if own.file_type().is_block_device() {
                 return Err(block.to_owned());
             }
-            alias(state, &own).map(|()| own)
+            alias(state, &own)?;
+            still_named(state).map(|()| own)
         });
     let own = match checked {
         Ok(own) => own,
@@ -229,6 +236,22 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<(), String> {
                 name.to_string_lossy()
             ));
         }
+    }
+    Ok(())
+}
+
+/// The guards above compare a receipt with the records of the directory the lock holds. `still_named` requires the
+/// state directory's path, read without following a final link, to name that directory, so a receipt addressed
+/// through the path is judged against the records it could reach. The answer describes the path at this read.
+fn still_named(state: &OwnerLock) -> Result<(), String> {
+    let named = std::fs::symlink_metadata(state.state_dir())
+        .and_then(|named| state.directory().is(&named))
+        .map_err(state_lookup)?;
+    if !named {
+        return Err(
+            "receipt: the state directory's path names another directory than the locked one"
+                .to_owned(),
+        );
     }
     Ok(())
 }
