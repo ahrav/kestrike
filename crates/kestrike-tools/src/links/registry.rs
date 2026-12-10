@@ -352,8 +352,13 @@ fn walk(root: &File, spelling: &Path, name: &CStr, data: bool) -> io::Result<Opt
         let probe = confined(current, &part, libc::O_PATH | libc::O_NOFOLLOW, NO_LINKS)?;
         let status = probe.metadata()?;
         if status.is_symlink() {
-            let parent = current.metadata()?;
-            let identity = (parent.dev(), parent.ino(), status.dev(), status.ino());
+            let identity = (
+                route
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>(),
+                part,
+            );
             if expanding.iter().any(|(_, link)| *link == identity) {
                 return Ok(None);
             }
