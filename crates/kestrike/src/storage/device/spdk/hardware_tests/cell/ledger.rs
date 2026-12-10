@@ -2,7 +2,7 @@
 //!
 //! `Book::create` syncs the serialized header in an unnamed `O_TMPFILE`, links that inode at the ledger's name, and writes the header's line feed after `state::sync_directory` succeeds. The line feed makes the header a whole row. `Book::append` requires each line to pass `admissible`, refuses a session below the last line's, and limits the resulting ledger to `MAX_LEDGER` bytes.
 //!
-//! `single` requires the descriptor's inode to have exactly one link at the time of the check. `standing` looks up the entry at the ledger's name, `dir.join(LEDGER)`, without following a link, then requires `single` and that entry to be the descriptor's inode. On every open, `Book::open` calls `standing` after row validation and again after its rereads, before the cut, the last whole row's rewrite, and both syncs. `Book::create` calls `single` and `state::installed` before writing the header's line feed. `Book::room` and `Book::append` call `standing` before a row write; failure of either check leaves the book usable.
+//! `single` requires the descriptor's inode to have exactly one link at the time of the check. `standing` looks up the entry at the ledger's name, `dir.join(LEDGER)`, without following a link, then requires `single`, that entry to be the descriptor's inode, and that entry's link count to be one. On every open, `Book::open` calls `standing` after row validation and again after its rereads, before the cut, the last whole row's rewrite, and both syncs. `Book::create` calls `single` and `state::installed` before writing the header's line feed. `Book::room` and `Book::append` call `standing` before a row write; failure of either check leaves the book usable.
 
 use std::ffi::CString;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -390,7 +390,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Under `BOUNDS`, `streamed` validates complete UTF-8 rows against `expected` and requires a line-feed-terminated header. If the first row exceeds the row bound, `open` reports `NO_HEADER` at the block that crosses the bound. After validation, `open` calls `standing` on the locked descriptor and `dir.join(LEDGER)`, compares the file length with `Streamed::taken`, rereads the last whole row, rereads the bytes behind it, and calls `standing` again. A file length other than `Streamed::taken` yields `MOVED`. So does a reread of the bytes behind the last whole row that reaches the end of the file before `Streamed::taken` or finds a line feed. A digest mismatch against `Streamed::digest` yields `CHANGED`. Errors through these checks leave the file's bytes intact. A write or sync error can follow a successful cut.
+    /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Under `BOUNDS`, `streamed` validates complete UTF-8 rows against `expected` and requires a line-feed-terminated header. If the first row exceeds the row bound, `open` reports `NO_HEADER` at the block that crosses the bound. After validation, `open` calls `standing` on the locked descriptor and `dir.join(LEDGER)`, compares the file length in the metadata `standing` returns with `Streamed::taken`, rereads the last whole row, rereads the bytes behind it, and calls `standing` and compares the length again. A file length other than `Streamed::taken` at either comparison yields `MOVED`. So does a reread of the bytes behind the last whole row that reaches the end of the file before `Streamed::taken` or finds a line feed. A digest mismatch against `Streamed::digest` yields `CHANGED`. Errors through these checks leave the file's bytes intact. A write or sync error can follow a successful cut.
     pub(crate) fn open(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if expected.form != FORM {
@@ -419,7 +419,6 @@ impl Book {
         if let Some(scanned) = SCANNED.take() {
             scanned();
         }
-        standing(&file, &name)?;
         let Streamed {
             ledger,
             taken,
@@ -427,7 +426,7 @@ impl Book {
             last,
             digest,
         } = read;
-        if file.metadata().map_err(failed)?.len() != taken {
+        if standing(&file, &name)?.len() != taken {
             return Err(MOVED.to_owned());
         }
         reread(&file, last, whole, &mut row).map_err(failed)?;
@@ -441,7 +440,9 @@ impl Book {
         if let Some(reread) = REREAD.take() {
             reread();
         }
-        standing(&file, &name)?;
+        if standing(&file, &name)?.len() != taken {
+            return Err(MOVED.to_owned());
+        }
         if whole != taken {
             cut(&file, whole).map_err(failed)?;
         }
@@ -458,7 +459,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// Before writing, `append` rejects `Op::Get`, lines that fail `admissible`, sessions below the last row's session, and rows that would exceed `MAX_LEDGER`. It returns `LINKED` if the descriptor's inode has a link count other than one, `RENAMED` if the entry at the ledger's name is another inode or none, or `the ledger: <kind>` if a metadata read fails. Each refusal leaves the book usable. After a write or sync failure, `append` attempts to truncate the file to its last synced length and sync it. If both operations succeed, `append` returns the original I/O error kind. If either fails, the error reports that the unsynced line may stand. After either recovery outcome, every later `append` on the same book fails before writing.
+    /// Before writing, `append` rejects `Op::Get`, lines that fail `admissible`, sessions below the last row's session, and rows that would exceed `MAX_LEDGER`. It returns `LINKED` if the descriptor's inode has a link count other than one or the lookup of the ledger's name reads that inode with a link count other than one, `RENAMED` if the entry at the ledger's name is another inode or none, or `the ledger: <kind>` if a metadata read fails. Each refusal leaves the book usable. After a write or sync failure, `append` attempts to truncate the file to its last synced length and sync it. If both operations succeed, `append` returns the original I/O error kind. If either fails, the error reports that the unsynced line may stand. After either recovery outcome, every later `append` on the same book fails before writing.
     pub(crate) fn append(
         &mut self,
         op: Op,
@@ -620,8 +621,8 @@ fn single(file: &File) -> Result<std::fs::Metadata, String> {
     }
 }
 
-/// `standing` returns `LINKED` if `file` has a link count other than one when `single` samples its metadata after the `name` lookup.
-fn standing(file: &File, name: &Path) -> Result<(), String> {
+/// `standing` returns the metadata that `single` samples from `file` after the `name` lookup. It returns `LINKED` if that sample, or the lookup's entry for the same inode, has a link count other than one.
+fn standing(file: &File, name: &Path) -> Result<std::fs::Metadata, String> {
     let entry = std::fs::symlink_metadata(name);
     #[cfg(test)]
     if let Some(looked) = LOOKED.take() {
@@ -629,8 +630,11 @@ fn standing(file: &File, name: &Path) -> Result<(), String> {
     }
     let held = single(file)?;
     match entry {
-        Ok(entry) if (entry.dev(), entry.ino()) == (held.dev(), held.ino()) => Ok(()),
-        Ok(_) => Err(RENAMED.to_owned()),
+        Ok(entry) if (entry.dev(), entry.ino()) != (held.dev(), held.ino()) => {
+            Err(RENAMED.to_owned())
+        }
+        Ok(entry) if entry.nlink() != 1 => Err(LINKED.to_owned()),
+        Ok(_) => Ok(held),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Err(RENAMED.to_owned()),
         Err(error) => Err(format!("the ledger: {:?}", error.kind())),
     }
