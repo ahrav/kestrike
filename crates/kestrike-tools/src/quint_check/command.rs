@@ -20,7 +20,7 @@ use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
 use crate::judge_quint::{CI_RUN, HOST_RUN};
 use crate::paths;
-use crate::process::{self, Interrupt, Interrupted};
+use crate::process::{self, Interrupt, Interrupted, Overlong};
 use crate::python;
 use crate::stream::Unbuffered;
 use crate::temp_dir::{TempDirError, make_temp_dir};
@@ -551,7 +551,9 @@ fn probe(
 ) -> Result<String, Stop> {
     let launch = &mut |set: &mut dyn FnMut(&mut Command) -> io::Result<()>| match streams {
         Streams::Git => crate::git::spawned(setting.environ, program, set),
-        Streams::Apart | Streams::Joined => process::spawned(program, setting.environ, set),
+        Streams::Apart | Streams::Joined => {
+            process::spawned(program, setting.environ, Overlong::Refused, set)
+        }
     };
     probed(setting, err, program, args, streams, launch)
 }

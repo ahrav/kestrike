@@ -1494,14 +1494,19 @@ fn the_named_roots_are_tried_in_their_order_with_dot_dot_read_by_its_text() {
 
 fn sleeping() -> Child {
     let environ: Environ = Vec::new();
-    process::spawned(OsStr::new("/bin/sleep"), &environ, &mut |command| {
-        command
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        Ok(())
-    })
+    process::spawned(
+        OsStr::new("/bin/sleep"),
+        &environ,
+        process::Overlong::Refused,
+        &mut |command| {
+            command
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            Ok(())
+        },
+    )
     .unwrap()
 }
 

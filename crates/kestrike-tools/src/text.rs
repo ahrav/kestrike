@@ -220,7 +220,6 @@ impl Text {
     /// `push_range` panics in every build if `range` starts or ends inside a code point of `text`,
     /// reaches past its end, or starts behind its own end. Each code point starts with an ASCII byte
     /// or a multibyte leading byte.
-    #[cfg(target_os = "linux")]
     pub(crate) fn push_range(&mut self, text: &Text, range: Range<usize>) {
         let between = |at: usize| text.0.get(at).is_none_or(|byte| byte & 0xc0 != 0x80);
         assert!(

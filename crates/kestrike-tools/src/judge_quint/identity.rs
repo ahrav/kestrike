@@ -52,7 +52,7 @@ use crate::guest_binder::VERSION_LIMIT;
 use crate::install_digest::{InstallDigest, install_digest};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::{join, parent_os, parts_os, pure_bytes};
-use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld, spawned};
+use crate::process::{Interrupt, Overlong, captured_within, refuse_ignored_sigchld, spawned};
 use crate::python::str_of;
 use crate::text::{self, Text, text};
 
@@ -413,7 +413,7 @@ fn first_line(text: &str) -> &str {
 fn output(tool: &OsStr, flag: &str, environ: &Environ, limit: Duration) -> Result<String, Error> {
     openable(Path::new(tool))?;
     refuse_ignored_sigchld().map_err(tool_failure)?;
-    let child = spawned(tool, environ, &mut |command| {
+    let child = spawned(tool, environ, Overlong::Refused, &mut |command| {
         command
             .arg(flag)
             .stdin(Stdio::null())

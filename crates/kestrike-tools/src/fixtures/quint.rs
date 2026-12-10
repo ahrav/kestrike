@@ -143,10 +143,15 @@ fn start(
                 crate::process::exec_last(&mut command, crate::process::Environment::Cleared)?;
                 command.spawn()
             } else {
-                crate::process::spawned(program, &environ, &mut |command| {
-                    configure(command);
-                    Ok(())
-                })
+                crate::process::spawned(
+                    program,
+                    &environ,
+                    crate::process::Overlong::Skipped,
+                    &mut |command| {
+                        configure(command);
+                        Ok(())
+                    },
+                )
             }
         });
     #[cfg(not(target_os = "linux"))]

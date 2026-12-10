@@ -6448,7 +6448,8 @@ fn the_detection_reads_the_version_the_link_and_the_command_s_working_directory(
 /// linkage or 2.34 with static linkage, when neither row sets a working directory, the settings
 /// see the bare program and then each candidate's path, and under 2.29, which admits a working
 /// directory, the candidates alone. The injected version and linkage select the branch; the
-/// host's C library starts the child.
+/// host's C library starts the child. A row that takes the search by one candidate each runs
+/// where `host_spawns` holds for its working directory.
 #[test]
 fn a_command_the_detection_turns_away_starts_on_the_hook_path_and_no_shell_runs_its_file() {
     use std::ffi::{OsStr, OsString};
@@ -6476,12 +6477,16 @@ fn a_command_the_detection_turns_away_starts_on_the_hook_path_and_no_shell_runs_
         (c"2.29", false, true, false, false),
     ] {
         let row = format!("{version:?} {linked} {directed}");
+        if !hook && !host_spawns(directed) {
+            continue;
+        }
         let spawns = |command: &Command| super::spawnable(version, linked, command);
         let started = |name: &str| {
             let mut seen: Vec<OsString> = Vec::new();
             let child = super::started_by(
                 OsStr::new(name),
                 &environ,
+                super::Overlong::Refused,
                 &mut |command| {
                     seen.push(command.get_program().to_owned());
                     command
@@ -6539,7 +6544,8 @@ fn a_command_the_detection_turns_away_starts_on_the_hook_path_and_no_shell_runs_
 #[cfg(target_env = "musl")]
 #[test]
 fn a_child_without_a_path_is_searched_along_musl_s_default_under_musl() {
-    let listed = super::candidates(std::ffi::OsStr::new("t"), None).expect("the list is built");
+    let listed = super::candidates(std::ffi::OsStr::new("t"), None, super::Overlong::Refused)
+        .expect("the list is built");
     let listed: Vec<&[u8]> = listed
         .iter()
         .map(|candidate| candidate.as_bytes())
@@ -6553,11 +6559,15 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     let list = |program: &str, path: Option<&[u8]>| -> Vec<String> {
-        super::candidates(OsStr::new(program), path.map(OsStr::from_bytes))
-            .expect("the candidates are built")
-            .into_iter()
-            .map(|candidate| candidate.into_string().expect("a candidate is UTF-8"))
-            .collect()
+        super::candidates(
+            OsStr::new(program),
+            path.map(OsStr::from_bytes),
+            super::Overlong::Refused,
+        )
+        .expect("the candidates are built")
+        .into_iter()
+        .map(|candidate| candidate.into_string().expect("a candidate is UTF-8"))
+        .collect()
     };
     assert_eq!(list("a/b", Some(b"/x")), ["a/b"]);
     assert_eq!(list("", Some(b"/x")), [""]);
@@ -6575,16 +6585,24 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
             format!("./{name}")
         ]
     );
-    let over = super::candidates(OsStr::new(&format!("{name}n")), Some(OsStr::new("/x::")))
-        .expect_err("a searched name past NAME_MAX is refused in the parent");
+    let over = super::candidates(
+        OsStr::new(&format!("{name}n")),
+        Some(OsStr::new("/x::")),
+        super::Overlong::Refused,
+    )
+    .expect_err("a searched name past NAME_MAX is refused in the parent");
     assert_eq!(over.raw_os_error(), Some(libc::ENAMETOOLONG));
     assert_eq!(
         list(&format!("{name}n/"), Some(b"/x")),
         [format!("{name}n/")]
     );
     let refused = |path: &str| {
-        let refused = super::candidates(OsStr::new("t"), Some(OsStr::new(path)))
-            .expect_err("an overlong entry ahead of the last is refused");
+        let refused = super::candidates(
+            OsStr::new("t"),
+            Some(OsStr::new(path)),
+            super::Overlong::Refused,
+        )
+        .expect_err("an overlong entry ahead of the last is refused");
         assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(refused.to_string(), super::OVERLONG);
     };
@@ -6843,7 +6861,12 @@ fn the_image_holds_its_texts_behind_null_ended_arrays() {
     };
     let mut unchanged = Command::new("/bin/sh");
     unchanged.args(["-c", "exit 0"]);
-    let image = super::Image::of(&unchanged, super::Environment::Inherited).expect("an image");
+    let image = super::Image::of(
+        &unchanged,
+        super::Environment::Inherited,
+        super::Overlong::Refused,
+    )
+    .expect("an image");
     assert!(
         image.envp.is_none(),
         "an unchanged command keeps the inherited block"
@@ -6854,7 +6877,12 @@ fn the_image_holds_its_texts_behind_null_ended_arrays() {
     );
     let mut changed = Command::new("/bin/sh");
     changed.env("KESTRIKE_TOOLS_LAST_HOOK_CASE", "1");
-    let image = super::Image::of(&changed, super::Environment::Inherited).expect("an image");
+    let image = super::Image::of(
+        &changed,
+        super::Environment::Inherited,
+        super::Overlong::Refused,
+    )
+    .expect("an image");
     let rebuilt = pointed(
         image
             .envp
@@ -6864,7 +6892,12 @@ fn the_image_holds_its_texts_behind_null_ended_arrays() {
     assert!(rebuilt.contains(&b"KESTRIKE_TOOLS_LAST_HOOK_CASE=1".to_vec()));
     let mut cleared = Command::new("/bin/sh");
     cleared.env_clear().env("B", "2").env("A", "1");
-    let image = super::Image::of(&cleared, super::Environment::Cleared).expect("an image");
+    let image = super::Image::of(
+        &cleared,
+        super::Environment::Cleared,
+        super::Overlong::Refused,
+    )
+    .expect("an image");
     assert_eq!(
         pointed(
             image
@@ -6881,7 +6914,7 @@ fn the_search_path_is_the_path_of_the_child_s_environment() {
     use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStrExt;
     let listed = |command: &Command, environment| -> Vec<OsString> {
-        super::Image::of(command, environment)
+        super::Image::of(command, environment, super::Overlong::Refused)
             .expect("the image is built")
             .candidates
             .iter()
@@ -6889,7 +6922,7 @@ fn the_search_path_is_the_path_of_the_child_s_environment() {
             .collect()
     };
     let along = |path: &OsStr| -> Vec<OsString> {
-        super::candidates(OsStr::new("t"), Some(path))
+        super::candidates(OsStr::new("t"), Some(path), super::Overlong::Refused)
             .expect("the candidates are built")
             .iter()
             .map(|candidate| OsStr::from_bytes(candidate.as_bytes()).to_owned())
@@ -7145,4 +7178,399 @@ fn an_earlier_hook_takes_effect_in_the_program_the_last_hook_starts() {
     let error = output_of(&mut argument).expect_err("the start refuses a NUL byte in an argument");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(error.to_string(), "nul byte found in provided data");
+}
+
+/// `searched` starts `program` through `started_by` along `path` under `overlong`, in `directory`
+/// where the caller gives one: by the library's start of each candidate where `spawns` holds, and
+/// behind the hook of `exec_last` where it does not. It returns the output of a child that exits
+/// within a minute, or the start's error. The second result lists each command's program in the
+/// order the settings ran.
+fn searched(
+    program: &str,
+    path: &std::ffi::OsStr,
+    overlong: super::Overlong,
+    spawns: bool,
+    directory: Option<&Path>,
+) -> (
+    std::io::Result<std::process::Output>,
+    Vec<std::ffi::OsString>,
+) {
+    use std::process::Stdio;
+    let environ = vec![(std::ffi::OsString::from("PATH"), path.to_owned())];
+    let mut seen = Vec::new();
+    let child = super::started_by(
+        std::ffi::OsStr::new(program),
+        &environ,
+        overlong,
+        &mut |command| {
+            seen.push(command.get_program().to_owned());
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Some(directory) = directory {
+                command.current_dir(directory);
+            }
+            Ok(())
+        },
+        &|_| spawns,
+    );
+    let done = child.and_then(|child| {
+        super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
+            .expect("the case records no signal")?
+            .ok_or_else(|| std::io::Error::other("the child outlived its minute"))
+    });
+    (done, seen)
+}
+
+/// `host_spawns` holds where this host's C library and linkage start a command named by a path
+/// through `posix_spawn` and hand a file the kernel refuses with `ENOEXEC` to no shell, with a
+/// working directory where `directed` holds: the answer of the detection `spawned` uses. A static
+/// link that linker arguments alone select reads as dynamic. A case makes the start by one
+/// candidate each where `host_spawns` holds alone: `spawned` makes that start on no other host,
+/// and a C library that hands such a file to `/bin/sh` would run the text of a row that expects
+/// `ENOEXEC`.
+fn host_spawns(directed: bool) -> bool {
+    let mut command = Command::new("/bin/true");
+    if directed {
+        command.current_dir("/");
+    }
+    super::host_spawns(&command)
+}
+
+/// `backends` lists the answers a case hands `started_by` as its detection: `false`, the hook
+/// path, on every host, and `true`, the start by one candidate each, where [`host_spawns`]
+/// holds for the case's working directory, so that start is the library's `posix_spawn`.
+fn backends(directed: bool) -> Vec<bool> {
+    let mut backends = vec![false];
+    if host_spawns(directed) {
+        backends.push(true);
+    }
+    backends
+}
+
+/// `joined` is the search path of `entries`, a colon between each two.
+fn joined(entries: &[&std::ffi::OsStr]) -> std::ffi::OsString {
+    entries.join(std::ffi::OsStr::new(":"))
+}
+
+/// `ON_PATH` prints the path the kernel started the stand-in by, a line feed and the stand-in's
+/// `PATH`.
+const ON_PATH: &str = "#!/bin/sh\nprintf '%s\\n%s' \"$0\" \"$PATH\"\n";
+
+/// The stand-in of each entry prints the path the kernel started it by, so a row's output names
+/// the entry whose program ran, and then its `PATH`, which is the one the row gave, overlong
+/// entries included. Under the skip each row starts the program of the first entry
+/// below `PATH_MAX` bytes that holds one, with an overlong entry ahead of it, behind it, on both
+/// sides and at the end of the path. Under the refusal the same rows return the fixed words
+/// ahead of the settings wherever an overlong entry stands ahead of the last, and the row whose
+/// one overlong entry is the last starts its program.
+#[test]
+fn the_skip_starts_the_first_program_around_overlong_entries_the_refusal_turns_away() {
+    use std::ffi::OsStr;
+    let scratch = crate::paths::tests::Scratch::new("skip-order");
+    let (one, two) = (scratch.0.join("one"), scratch.0.join("two"));
+    for entry in [&one, &two] {
+        private_dir(entry);
+        crate::fixtures::tests::script(&entry.join("tool"), ON_PATH);
+    }
+    let missing = scratch.0.join("missing");
+    let long = "e".repeat(libc::PATH_MAX as usize);
+    let (one, two, missing, long) = (
+        one.as_os_str(),
+        two.as_os_str(),
+        missing.as_os_str(),
+        OsStr::new(&long),
+    );
+    let rows: [(&[&OsStr], &OsStr, &[&OsStr], bool); 5] = [
+        (&[one, long, two], one, &[one], true),
+        (&[long, two, one], two, &[two], true),
+        (&[missing, long, one, long], one, &[missing, one], true),
+        (&[long, long, two], two, &[two], true),
+        (&[missing, two, long], two, &[missing, two], false),
+    ];
+    for (entries, held, tried, refused) in rows {
+        let path = joined(entries);
+        let named = Path::new(held).join("tool");
+        let printed = [
+            named.as_os_str().as_encoded_bytes(),
+            b"\n",
+            path.as_encoded_bytes(),
+        ]
+        .concat();
+        for spawns in backends(false) {
+            let row = format!("{entries:?} {spawns}").replace(&*long.to_string_lossy(), "LONG");
+            let given: Vec<std::ffi::OsString> = if spawns {
+                tried
+                    .iter()
+                    .map(|entry| Path::new(entry).join("tool").into_os_string())
+                    .collect()
+            } else {
+                vec!["tool".into()]
+            };
+            let (done, seen) = searched("tool", &path, super::Overlong::Skipped, spawns, None);
+            let done = done.unwrap_or_else(|error| panic!("{row}: the skip starts: {error}"));
+            assert!(done.status.success(), "{row}: {:?}", done.status);
+            let ran = done.stdout.split(|&byte| byte == b'\n').next();
+            assert!(
+                done.stdout == printed,
+                "{row}: the program {:?} ran where {named:?} stands first, or the child's PATH is \
+                 another than the one given",
+                String::from_utf8_lossy(ran.unwrap_or_default())
+            );
+            assert_eq!(seen, given, "{row}: the other backend made the start");
+            let (kept, seen) = searched("tool", &path, super::Overlong::Refused, spawns, None);
+            if refused {
+                let error = kept.expect_err("the refusal turns the path away");
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{row}");
+                assert_eq!(error.to_string(), super::OVERLONG, "{row}");
+                assert!(
+                    seen.is_empty(),
+                    "{row}: the settings ran for a refused path"
+                );
+            } else {
+                let kept = kept.unwrap_or_else(|error| panic!("{row}: {error}"));
+                assert!(kept.status.success(), "{row}: {:?}", kept.status);
+                assert!(kept.stdout == printed, "{row}");
+                assert_eq!(seen, given, "{row}: the other backend made the kept start");
+            }
+        }
+    }
+}
+
+/// The skip takes an entry by its own length: one of `PATH_MAX` bytes and one a byte longer are
+/// passed over, and the program of the entry behind starts. An entry of `PATH_MAX - 1` bytes
+/// gives its candidate, which the kernel answers with `ENAMETOOLONG`, an error that ends the
+/// search at that candidate: the settings ran, and the program of the entry behind stays
+/// unstarted. The last row holds an entry and a name of `PATH_MAX - 1` bytes together, the
+/// longest candidate the kernel starts, behind a skipped entry. Each row compares the programs
+/// the settings ran on: the candidate tried on the start by one candidate each, the bare name on
+/// the hook path.
+#[test]
+fn the_skip_takes_an_entry_of_path_max_bytes_and_tries_one_a_byte_shorter() {
+    use std::ffi::OsStr;
+    let scratch = crate::paths::tests::Scratch::new("skip-bound");
+    let name = "tool-of-skips";
+    crate::fixtures::tests::script(&scratch.0.join(name), NAMED);
+    let bound = libc::PATH_MAX as usize;
+    let named = scratch.0.join(name);
+    for (length, skipped) in [(bound - 1, false), (bound, true), (bound + 1, true)] {
+        let entry = "e".repeat(length);
+        let path = joined(&[OsStr::new(&entry), scratch.0.as_os_str()]);
+        for spawns in backends(false) {
+            let row = format!("{length} {spawns}");
+            let (done, calls) = searched(name, &path, super::Overlong::Skipped, spawns, None);
+            let tried = if skipped {
+                named.clone()
+            } else {
+                Path::new(&entry).join(name)
+            };
+            let given = if spawns {
+                tried.into_os_string()
+            } else {
+                name.into()
+            };
+            if skipped {
+                let done = done.unwrap_or_else(|error| panic!("{row}: {error}"));
+                assert!(done.status.success(), "{row}: {:?}", done.status);
+                assert_eq!(done.stdout, named.as_os_str().as_encoded_bytes(), "{row}");
+            } else {
+                let error = done.expect_err("the kernel refuses the candidate's length");
+                assert_eq!(error.raw_os_error(), Some(libc::ENAMETOOLONG), "{row}");
+            }
+            assert_eq!(calls, [given], "{row}: the other backend made the start");
+        }
+    }
+    let fits = "./".repeat((bound - 1 - name.len()) / 2);
+    assert_eq!(fits.len() + name.len(), bound - 1);
+    let long = "e".repeat(bound);
+    let path = joined(&[OsStr::new(&long), OsStr::new(&fits)]);
+    for spawns in backends(true) {
+        let (done, calls) = searched(
+            name,
+            &path,
+            super::Overlong::Skipped,
+            spawns,
+            Some(&scratch.0),
+        );
+        let done = done.unwrap_or_else(|error| panic!("{spawns}: {error}"));
+        assert!(done.status.success(), "{spawns}: {:?}", done.status);
+        assert_eq!(
+            String::from_utf8_lossy(&done.stdout),
+            format!("{fits}{name}"),
+            "{spawns}"
+        );
+        let given = if spawns {
+            format!("{fits}{name}")
+        } else {
+            name.to_owned()
+        };
+        assert_eq!(
+            calls,
+            [std::ffi::OsString::from(given)],
+            "{spawns}: the other backend made the start"
+        );
+    }
+}
+
+/// A search path of overlong entries alone fails with `ENAMETOOLONG` under the skip, ahead of the
+/// settings, so the start builds no command and reaches no child: the program that stands in
+/// the test's own directory and in the directory the settings would name leaves no marker. The
+/// refusal answers the one-entry path with `ENOENT` behind one call of the settings, on the bare
+/// name, and a longer one with its fixed words.
+#[test]
+fn a_search_path_of_overlong_entries_alone_fails_with_enametoolong_under_the_skip() {
+    use std::ffi::OsStr;
+    let scratch = crate::paths::tests::Scratch::new("skip-all");
+    crate::fixtures::tests::script(&scratch.0.join("tool-of-the-skip"), LATER);
+    let long = "e".repeat(libc::PATH_MAX as usize);
+    let longer = format!("{long}e");
+    let (long, longer) = (OsStr::new(&long), OsStr::new(&longer));
+    let rows: [&[&OsStr]; 4] = [&[long], &[long, long], &[longer, long, longer], &[longer]];
+    for entries in rows {
+        let path = joined(entries);
+        for spawns in backends(true) {
+            let row = format!("{} {spawns}", entries.len());
+            let directory = Some(scratch.0.as_path());
+            let skip = super::Overlong::Skipped;
+            let (done, calls) = searched("tool-of-the-skip", &path, skip, spawns, directory);
+            let error = done.expect_err("no entry is left to search");
+            assert_eq!(error.raw_os_error(), Some(libc::ENAMETOOLONG), "{row}");
+            assert!(calls.is_empty(), "{row}: the settings ran");
+            let kept = super::Overlong::Refused;
+            let (done, calls) = searched("tool-of-the-skip", &path, kept, spawns, directory);
+            let error = done.expect_err("the refusal starts nothing either");
+            if entries.len() == 1 {
+                assert_eq!(error.raw_os_error(), Some(libc::ENOENT), "{row}");
+                assert_eq!(calls, ["tool-of-the-skip"], "{row}");
+            } else {
+                assert_eq!(error.to_string(), super::OVERLONG, "{row}");
+                assert!(calls.is_empty(), "{row}");
+            }
+            assert!(!stands(&scratch.0.join("later")), "{row}: a program ran");
+        }
+    }
+    let empty = joined(&[long, OsStr::new("")]);
+    for spawns in backends(true) {
+        let directory = Some(scratch.0.as_path());
+        let skip = super::Overlong::Skipped;
+        let (done, _) = searched("tool-of-the-skip", &empty, skip, spawns, directory);
+        let done = done.expect("the empty entry behind the skipped one names the directory");
+        assert!(done.status.success(), "{spawns}: {:?}", done.status);
+        assert!(stands(&scratch.0.join("later")), "{spawns}");
+        std::fs::remove_file(scratch.0.join("later")).expect("the marker is removed");
+    }
+}
+
+/// The entries a skip leaves are searched by the rule of every search. A missing candidate and a
+/// denied one pass the search on, and a search that runs out reports the denial or the last
+/// error. An executable text file with no `#!` line ends the search with `ENOEXEC`: its text,
+/// which a shell would run, writes no marker, and the program of the entry behind it stays
+/// unstarted.
+#[test]
+fn the_entries_a_skip_leaves_end_at_a_refused_file_and_pass_a_missing_or_denied_one() {
+    use std::ffi::OsStr;
+    let long = "e".repeat(libc::PATH_MAX as usize);
+    let long = OsStr::new(&long);
+    for spawns in backends(false) {
+        let scratch = crate::paths::tests::Scratch::new("skip-rule");
+        let (text, plain, later) = (
+            scratch.0.join("text"),
+            scratch.0.join("plain"),
+            scratch.0.join("later"),
+        );
+        for entry in [&text, &plain, &later] {
+            private_dir(entry);
+        }
+        let missing = scratch.0.join("missing");
+        crate::fixtures::tests::script(&text.join("tool"), REFUSED);
+        std::fs::write(plain.join("tool"), "plain\n").expect("the file is written");
+        crate::fixtures::tests::script(&later.join("tool"), LATER);
+        let (text, plain, later, missing) = (
+            text.as_os_str(),
+            plain.as_os_str(),
+            later.as_os_str(),
+            missing.as_os_str(),
+        );
+        let search = |entries: &[&OsStr]| {
+            let path = joined(entries);
+            let (done, _) = searched("tool", &path, super::Overlong::Skipped, spawns, None);
+            done.map_err(|error| error.raw_os_error())
+        };
+        let ran = || stands(&Path::new(later).join("later"));
+        let refused = search(&[long, missing, long, text, long, later]);
+        assert_eq!(refused.err(), Some(Some(libc::ENOEXEC)), "{spawns}");
+        assert!(
+            !stands(&Path::new(text).join("ran")),
+            "a shell ran the text"
+        );
+        assert!(!ran(), "{spawns}: the search went on behind the refusal");
+        let denied = search(&[long, plain, long, missing, long]);
+        assert_eq!(denied.err(), Some(Some(libc::EACCES)), "{spawns}");
+        let absent = search(&[long, missing, long]);
+        assert_eq!(absent.err(), Some(Some(libc::ENOENT)), "{spawns}");
+        let done = search(&[long, missing, plain, long, later, text]);
+        let done = done.unwrap_or_else(|code| panic!("{spawns}: the later program: {code:?}"));
+        assert!(done.status.success(), "{spawns}: {:?}", done.status);
+        assert!(ran(), "{spawns}: the program behind the passed entries ran");
+        assert!(!stands(&Path::new(text).join("ran")), "{spawns}");
+    }
+}
+
+/// Under the skip the list holds the candidate of each entry below `PATH_MAX` bytes, in the
+/// path's order, and no candidate for an entry at or past the bound, wherever it stands. A path
+/// with no shorter entry returns `ENAMETOOLONG`. The bound counts bytes: an entry of `PATH_MAX`
+/// bytes in fewer characters is left out, and one a byte shorter is kept. A program that holds a `/` is its own one
+/// candidate under either rule, and a searched name past `NAME_MAX` bytes is refused first.
+#[test]
+fn the_skip_lists_the_candidates_of_the_entries_below_path_max_bytes_in_order() {
+    use std::ffi::OsStr;
+    let list = |program: &str, path: &str| -> Result<Vec<String>, Option<i32>> {
+        super::candidates(
+            OsStr::new(program),
+            Some(OsStr::new(path)),
+            super::Overlong::Skipped,
+        )
+        .map(|listed| {
+            listed
+                .into_iter()
+                .map(|candidate| candidate.into_string().expect("a candidate is UTF-8"))
+                .collect()
+        })
+        .map_err(|error| error.raw_os_error())
+    };
+    let listed = |path: &str, expected: &[&str]| {
+        let expected: Vec<String> = expected.iter().map(|&one| one.to_owned()).collect();
+        assert_eq!(list("t", path), Ok(expected), "{} bytes", path.len());
+    };
+    let long = "e".repeat(libc::PATH_MAX as usize);
+    let short = &long[1..];
+    let closed = format!("{short}/");
+    listed(&format!("{long}:/x"), &["/x/t"]);
+    listed(&format!("/x:{long}:/y"), &["/x/t", "/y/t"]);
+    listed(&format!("/x:{long}"), &["/x/t"]);
+    listed(&format!("{long}:/x:{long}e:/y:{long}"), &["/x/t", "/y/t"]);
+    listed(&format!("{closed}:/x"), &["/x/t"]);
+    listed(&format!("{long}:"), &["./t"]);
+    listed(&format!(":{long}"), &["./t"]);
+    listed("", &["./t"]);
+    listed("/x::/a/", &["/x/t", "./t", "/a/t"]);
+    listed(&format!("{short}:/x"), &[&format!("{short}/t"), "/x/t"]);
+    let wide = "\u{e9}".repeat(libc::PATH_MAX as usize / 2);
+    let narrower = format!("{}e", &wide[2..]);
+    assert_eq!(
+        (wide.len(), narrower.len()),
+        (libc::PATH_MAX as usize, libc::PATH_MAX as usize - 1)
+    );
+    assert!(wide.chars().count() < libc::PATH_MAX as usize);
+    listed(
+        &format!("{wide}:/x:{narrower}"),
+        &["/x/t", &format!("{narrower}/t")],
+    );
+    for alone in [long.clone(), format!("{long}:{long}e"), closed] {
+        assert_eq!(list("t", &alone), Err(Some(libc::ENAMETOOLONG)));
+    }
+    assert_eq!(list("a/t", &long), Ok(vec!["a/t".to_owned()]));
+    let name = "n".repeat(libc::NAME_MAX as usize + 1);
+    assert_eq!(list(&name, "/x"), Err(Some(libc::ENAMETOOLONG)));
 }
