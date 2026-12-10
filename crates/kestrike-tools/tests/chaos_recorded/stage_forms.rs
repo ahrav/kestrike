@@ -16,6 +16,7 @@ use super::{CASES, NAME, TEMPLATE, listed, row};
 const PREFIX: &str = "cluster-stale-read.ks-cluster-link-faults.0001-sound.";
 
 const FORMS: &[(&str, &[&str])] = &[
+    ("address-space-244000", &["address-space-250000"]),
     (
         "judge-2/case-limit-256000.json",
         &[
