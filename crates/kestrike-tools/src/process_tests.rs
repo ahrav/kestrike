@@ -2537,6 +2537,85 @@ fn a_capture_whose_readers_did_not_start_reaps_the_child_and_then_reads_the_reco
     }
 }
 
+const UNSTARTED_ROLE: &str = "KESTRIKE_PROCESS_UNSTARTED_ROLE";
+
+/// `process_limited` sets the soft `RLIMIT_NPROC` to zero for `body` and restores the saved limit
+/// when `body` returns normally.
+fn process_limited<T>(body: impl FnOnce() -> T) -> T {
+    let mut found = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to a live local.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &raw mut found) };
+    assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+    let set = |limit: libc::rlimit| {
+        // SAFETY: `setrlimit` reads one `rlimit` through the pointer, which refers to a live local.
+        let set = unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &raw const limit) };
+        assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    };
+    set(libc::rlimit {
+        rlim_cur: 0,
+        ..found
+    });
+    let result = body();
+    set(found);
+    result
+}
+
+/// The test reruns in a separate process to isolate the change to `RLIMIT_NPROC`.
+/// When the limit binds, the capture's first reader thread fails to start with `EAGAIN` while the
+/// child runs.
+/// The capture reaps the child before returning. A recorded signal takes precedence over `EAGAIN`
+/// as the outer `Err(Interrupted(signal))`.
+/// The kernel enforces the limit on unprivileged users only. If a thread starts under the limit,
+/// the test reports that the limit did not bind and returns before checking the capture result.
+#[test]
+fn a_reader_thread_refused_by_the_process_limit_ends_the_capture_by_the_record() {
+    let name = "a_reader_thread_refused_by_the_process_limit_ends_the_capture_by_the_record";
+    if started_again(UNSTARTED_ROLE).is_none() {
+        let launcher = Command::new(std::env::current_exe().expect("the test executable"));
+        return crate::restart::rerun(launcher, module_path!(), name, UNSTARTED_ROLE);
+    }
+    for signal in [None, Some(libc::SIGTERM)] {
+        let scratch = crate::paths::tests::Scratch::new("bounded-unstarted");
+        let marker = scratch.0.join("marker");
+        let script =
+            format!("{NAME}name $$ > \"$m.tmp\" && /bin/mv \"$m.tmp\" \"$m\"; exec /bin/sleep 600");
+        let mut held = shell(&script, &marker);
+        published(&marker);
+        let (child, _) = guarded(&mut held, &marker);
+        let interrupt = Interrupt::new();
+        if let Some(signal) = signal {
+            interrupt.record(signal);
+        }
+        let captured = process_limited(|| {
+            let probe = std::thread::Builder::new().spawn(|| ());
+            match probe {
+                Ok(started) => {
+                    started.join().expect("the probe thread ends");
+                    None
+                }
+                Err(_) => Some(super::captured_from(held.child(), WAIT, &interrupt)),
+            }
+        });
+        let Some(captured) = captured else {
+            println!("the process limit did not bind: no reader start failed");
+            return;
+        };
+        assert!(
+            child.reaped(),
+            "{signal:?}: the child {child:?} is reaped before the return"
+        );
+        match (signal, captured) {
+            (None, Ok(Err(error))) => assert_eq!(error.raw_os_error(), Some(libc::EAGAIN)),
+            (Some(signal), Err(stop)) => assert_eq!(stop, Interrupted(signal)),
+            (signal, captured) => panic!("{signal:?}: {captured:?}"),
+        }
+        drop(held);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shown {
     Finished,
