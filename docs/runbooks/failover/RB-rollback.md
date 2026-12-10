@@ -125,13 +125,13 @@ generations only rise across it.
   range the earlier artifact's set declares, as it does for a set that reads `0x8004` alone, a device the zone
   retains may hold a `0x8005` root that build wrote, which the artifact does not decode: the procedure ends here
   the same way.
-  Then read the stored shard records: list every `shard#` key of `{store_table}` to its last page, as
+  Then read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)) and the shard record of every shard row ([reading a store record](README.md#reading-a-store-record)). Then read the stored shard records: list every `shard#` key of `{store_table}` to its last page, as
   [RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 lists the table's keys, read each record the listing
   names ([reading a store record](README.md#reading-a-store-record)), the record of a shard that the
   directory or `status.json` omits among them, and note each record's format. A listing that fails or stops
   short of its last page counts as a record that cannot be read. A shard of the directory with no stored
   record is no unread record where a strongly consistent read shows no item under its key and the standby
-  census holds no slot for the shard: record that absence. For such a shard, a missing record under a census slot and a census that cannot be read count as a record that cannot be read.
+  census holds no slot for the shard: record that absence. For such a shard, a missing record under a census slot and a census that cannot be read count as a record that cannot be read. The read of a shard's census slot: `TBD - BLOCKS EXECUTION` (no production command decodes a store record).
   The stop on retained shard format 4: where a retained shard record is stored in format 4,
   as every record of `Instance` or `Attached` reach is, and shard format 4 lies outside the shard record read
   range the earlier artifact's set declares, as it does for a set that reads shard formats 2 to 3, the artifact
@@ -423,8 +423,7 @@ generations only rise across it.
   of the wave: its move to the earlier artifact is the controller's act outside the gate
   (`TBD - BLOCKS EXECUTION`), and that act reads neither list. Ahead of each such move read both lists of step 1
   again and apply its two history-list stops to the earlier artifact, with the hold of step 2's action standing from
-  before that read until the move has ended; where a list cannot be read, a stop holds or the hold is not shown
-  to stand, the host is not moved. That read takes in every stored shard record in the same way.
+  before that read until the move has ended; where a list cannot be read, a stop holds or the hold is not shown to stand, the host is not moved. A hold shown to have ended as step 2's action states counts as standing for that read and that move: the move is withheld, and the wave stopped, only at a hold that is neither shown to stand nor shown to have ended so. That read takes in every stored shard record in the same way.
   Behind that read and under the same hold, each such move has four more
   preconditions, taken in this order: step 1's format comparison record check passes for this rollback's
   release; the host's report is fresh and the record holds a verified set for the digest the host reports now
@@ -450,9 +449,9 @@ generations only rise across it.
   the installed color and has not read `Done`, the host takes the gate's path: the shard is a candidate of
   the wave, which restarts the host once its checks pass. Where the host's color is recorded done, also
   while a later color of the release is installed, it stays done (`Started::done`) and the gate proposes no
-  restart for a host of that color (`Gate::advance`, `Gate::candidates`): record the host and the shard it gained and escalate to `{escalation_owner}`. The read of the installed color and of the colors recorded done is `TBD - BLOCKS EXECUTION`: the `gate` field of `status.json` holds `state` and `reason` alone. A `Rollback` for a later color of the release waits for that
+  restart for a host of that color (`Gate::advance`, `Gate::candidates`): record the host and the shard it gained and escalate to `{escalation_owner}`. The read of the installed color, of the colors recorded done and of the colors still to run is `TBD - BLOCKS EXECUTION`: the `gate` field of `status.json` holds `state` and `reason` alone. A `Rollback` for a later color of the release waits for that
   escalation's answer. A restart in place moves that shard's owner to the earlier artifact only through a
-  `Rollback` of another release id under step 2. Where the shard's record names an enrolled standby whose host runs the earlier artifact or belongs to a color whose wave of the release is still to run, a handoff of the shard by [RB-handoff](RB-handoff.md), under that runbook's own checks, is the escalation owner's other path, and a send for a later color waits until that transfer has settled onto that standby. The condition is read on the transfer's target, which the gate takes from the record's standby at the tick that admits the handoff (`Gate::handoff`), and RB-handoff step 2 marks a handoff that must reach a named standby `TBD - BLOCKS EXECUTION`, a mark this path carries: read the admitted action's target, and where it is another standby than the one read here, the path ends there and the escalation stands, with that target recorded. Where the admitted handoff ends with no transfer, at a refusal, an `Abandon` or an outcome unresolved at RB-handoff's bound, the path ends there the same way, with the shard and the action's state recorded.
+  `Rollback` of another release id under step 2. Where the shard's record names an enrolled standby whose host runs the earlier artifact or belongs to a color whose wave of the release is still to run, a handoff of the shard by [RB-handoff](RB-handoff.md), under that runbook's own checks, is the escalation owner's other path, and a send for a later color waits until that transfer has settled onto that standby. The read of the build that the standby's host runs, and that its supervisor would start, for the process that takes the shard: `TBD - BLOCKS EXECUTION`. The condition is read on the transfer's target, which the gate takes from the record's standby at the tick that admits the handoff (`Gate::handoff`), and RB-handoff step 2 marks a handoff that must reach a named standby `TBD - BLOCKS EXECUTION`, a mark this path carries: read the admitted action's target, and where it is another standby than the one read here, the path ends there and the escalation stands, with that target recorded. Where the admitted handoff ends with no transfer, at a refusal, an `Abandon` or an outcome unresolved at RB-handoff's bound, the path ends there the same way, with the shard and the action's state recorded.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.
 - **Timeout:** as that runbook.
 - **Deviation:** as that runbook.
