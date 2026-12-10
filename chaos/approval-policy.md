@@ -86,7 +86,9 @@ request's branch and a new archive built from it.
   to undo, and one recommendation. The loop names the stop in its log and continues
   with the next scenario. Set at: this contract's proposal, listed for the owner.
 - **Review.** Each pull request opens as a draft and passes its review lanes before
-  the owner reads it. The owner merges. Set at: #297, "Landing and Review Policy".
+  the owner reads it. It is marked ready and merged as the first item of "Stops for
+  the owner" states. Set at: #297, "Landing and Review Policy"; that item, for who
+  marks it ready and who merges it.
 - **Findings.** Every broken invariant is reported in the form of
   `docs/agents/simulation.md`, "Report format", with the class, the agreed property
   and its citation. A result that breaks no agreed property is reported under its
