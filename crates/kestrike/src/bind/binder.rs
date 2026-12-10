@@ -922,7 +922,7 @@ impl<K: Kernel> Binder<K> {
             {
                 continue;
             }
-            let ahead = held.entry_metadata(name, false);
+            let ahead = held.link_metadata(name);
             #[cfg(test)]
             super::replay_control::act_ahead_of("consultRead");
             let mappings = match Mappings::read_in(&held, name) {
@@ -935,7 +935,7 @@ impl<K: Kernel> Binder<K> {
                     }
                     #[cfg(test)]
                     super::replay_control::act_ahead_of("confirmAbsent");
-                    match held.entry_metadata(name, false) {
+                    match held.link_metadata(name) {
                         lookup if absent(&lookup) => None,
                         Err(lookup) => return Err(io(lookup)),
                         Ok(_) => return Err(changed()),

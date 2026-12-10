@@ -27,7 +27,7 @@ fn a_name_that_is_no_single_component_is_refused_and_touches_no_entry() {
         let kind = |result: std::io::Result<()>| result.map_err(|error| error.kind());
         seen.push((
             kind(held.entry(name, libc::O_RDONLY, 0).map(drop)),
-            kind(held.entry_metadata(name, true).map(drop)),
+            kind(held.target_metadata(name).map(drop)),
             kind(held.unlink(name)),
             kind(held.rename(OsStr::new("record"), name)),
             kind(held.rename(name, OsStr::new("record"))),
@@ -55,10 +55,7 @@ fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
     fs::write(held_at.join("record"), b"the stand-in's record").unwrap();
 
     let names = held.names().unwrap();
-    let length = held
-        .entry_metadata(OsStr::new("record"), false)
-        .unwrap()
-        .len();
+    let length = held.link_metadata(OsStr::new("record")).unwrap().len();
     held.rename(OsStr::new("record"), OsStr::new("moved"))
         .unwrap();
     let moved = fs::read(aside.join("moved")).unwrap();

@@ -402,13 +402,13 @@ impl Mappings {
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
         let (directory, name) = HeldDirectory::containing(path)?;
         let file = Self::installed_in(&directory, name, bytes)?;
-        Self::synced(step(RecordStep::DirectoryOpen, || {
-            directory.into_readable()
+        Self::synced(step(RecordStep::DirectoryOpen, move || {
+            directory.readable()
         }))?;
         Ok(file)
     }
 
-    /// The rename follows [`HeldDirectory::linked`]'s match of the staging name to the file this call wrote and
+    /// The rename follows [`HeldDirectory::links`]'s match of the staging name to the file this call wrote and
     /// synced. If the staging name refers to a different file between that match and the rename, the rename
     /// installs that file at `name`, and the returned handle then differs from the entry at `name`.
     fn installed_in(directory: &HeldDirectory, name: &OsStr, bytes: &[u8]) -> io::Result<File> {
@@ -422,7 +422,12 @@ impl Mappings {
         })?;
         StepWriter(&file).write_all(bytes)?;
         step(RecordStep::FileSync, || file.sync_all())?;
-        directory.linked(&staging, &file)?;
+        if !directory.links(&staging, &file)? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the staging name links another file than the one written",
+            ));
+        }
         step(RecordStep::Rename, || directory.rename(&staging, name))?;
         Ok(file)
     }
@@ -435,8 +440,8 @@ impl Mappings {
     pub(crate) fn discard(path: &Path) -> io::Result<()> {
         let (directory, name) = HeldDirectory::containing(path)?;
         step(RecordStep::Unlink, || directory.unlink(name))?;
-        Self::synced(step(RecordStep::DirectoryOpen, || {
-            directory.into_readable()
+        Self::synced(step(RecordStep::DirectoryOpen, move || {
+            directory.readable()
         }))
     }
 

@@ -126,11 +126,9 @@ impl OwnerLock {
             state_dir
         };
         let state_dir = fs::canonicalize(state_dir)?;
-        let directory = HeldDirectory::open_unlinked(&state_dir)?;
+        let directory = HeldDirectory::open_nofollow(&state_dir)?;
         let file = lock_file(&state_dir.join(LOCK_NAME), 0o666)?;
-        let entry = directory.entry_metadata(OsStr::new(LOCK_NAME), false)?;
-        let locked = file.metadata()?;
-        if (entry.dev(), entry.ino()) != (locked.dev(), locked.ino()) {
+        if !directory.links(OsStr::new(LOCK_NAME), &file)? {
             return Err(io::Error::other(
                 "the state directory changed while its lock was taken",
             ));

@@ -195,7 +195,7 @@ fn store(state: &HeldDirectory) -> io::Result<Option<HeldDirectory>> {
 fn alias(state: &OwnerLock, own: &Metadata) -> Result<(), String> {
     let shown = state.state_dir();
     let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr| match directory
-        .entry_metadata(name, true)
+        .target_metadata(name)
     {
         Ok(record) => Ok((record.dev(), record.ino()) == (own.dev(), own.ino())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
