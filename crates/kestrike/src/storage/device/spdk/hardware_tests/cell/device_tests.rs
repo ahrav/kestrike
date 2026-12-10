@@ -457,8 +457,9 @@ fn a_build_scratch_holds_an_empty_private_directory_of_its_user_opened_with_no_l
     };
     let (empty, holding) = (made("empty", 0o700), made("holding", 0o700));
     let (open, group) = (made("open", 0o750), made("group", 0o2700));
-    if std::fs::metadata(&group).unwrap().mode() & 0o7000 != 0o2000 {
-        eprintln!("not run: this host clears the set-group-ID bit of a new directory");
+    let inherits = std::fs::metadata(&group).unwrap().mode() & 0o7000 == 0o2000;
+    if !inherits {
+        eprintln!("not run: the set-group-ID row; this host clears the bit of a new directory");
     }
     put(&holding.join("entry"), b"kept").unwrap();
     let link = aside.path().join("link");
@@ -487,7 +488,8 @@ fn a_build_scratch_holds_an_empty_private_directory_of_its_user_opened_with_no_l
         kept && open.is_dir() && link.is_symlink(),
         "the refused entries"
     );
-    for admitted in [&empty, &group] {
+    let admitted = [Some(&empty), inherits.then_some(&group)];
+    for admitted in admitted.into_iter().flatten() {
         let held = BuildScratch::held(admitted.clone(), real, euid()).map(drop);
         assert_eq!(held, Ok(()), "{admitted:?}");
         assert!(absent(admitted), "the admitted directory behind its drop");
