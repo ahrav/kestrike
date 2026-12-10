@@ -620,7 +620,7 @@ pub(crate) fn provenance() -> Provenance {
         shape: None,
         cpus: cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap(),
         install_run: 1 << 20,
-        generator: serde_json::Value::Null,
+        generator: serde_json::json!({"compared_bytes": 9, "share_ppm": 7}),
         hugepages: None,
     }
 }
@@ -831,9 +831,9 @@ fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
         (0, [r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1, "members": {"warm_install_run": 1048576}}"#.to_owned()].as_slice())
     );
     assert_eq!(end.record["kernel_read"], "Uncategorized");
-    let null = Some(&serde_json::Value::Null);
+    let made = serde_json::json!({"compared_bytes": 9, "share_ppm": 7});
     let shares = (end.record.get("generator"), end.record.get("hugepages"));
-    assert_eq!(shares, (null, null));
+    assert_eq!(shares, (Some(&made), Some(&serde_json::Value::Null)));
     assert_eq!(
         (&end.record["exit"], &end.record["measures"]),
         (&0.into(), &1.into())
@@ -2814,6 +2814,70 @@ fn a_hugepage_share_refuses_an_arena_above_the_free_pages_of_the_node_it_binds_t
     assert_eq!(hugepaged(Some(share), &shape, counts), Ok(Some(figures)));
 }
 
+/// A run that reached its end with a `generator` of null states no measured share. It ends with exit 1 and the cut `generator: the share was not measured`, its judge does not start, and it keeps an earlier cut and the teardown's words as they are.
+#[test]
+fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_a_cut_of_its_own_behind_any_earlier_cut()
+ {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let unmeasured = Provenance {
+        generator: serde_json::Value::Null,
+        ..provenance()
+    };
+    let judged = std::cell::Cell::new(0);
+    let judge = || {
+        judged.set(judged.get() + 1);
+        Ok::<_, Unjudged>(Vec::new())
+    };
+    let ran = whole(&scratch);
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        released(),
+        judge,
+        unmeasured.clone(),
+    );
+    let named = "generator: the share was not measured";
+    assert_eq!((end.exit, &end.record["cut"]), (1, &named.into()));
+    assert_eq!((judged.get(), end.measures.len()), (0, 0));
+    assert!(end.record["generator"].is_null() && end.record["verdict"].is_null());
+    assert_eq!(end.record["kernel_read"], "ok");
+
+    let torn = Provenance {
+        teardown: Some("the arena stayed held".to_owned()),
+        ..unmeasured.clone()
+    };
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, torn);
+    let read = (&end.record["cut"], &end.record["teardown"]);
+    assert_eq!(read, (&named.into(), &"the arena stayed held".into()));
+    assert_eq!((end.exit, judged.get()), (1, 0));
+
+    let cut = Ran {
+        cut: Some(Cut::new("limit")),
+        ..whole(&scratch)
+    };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&cut),
+        released(),
+        judge,
+        unmeasured.clone(),
+    );
+    assert_eq!((end.exit, &end.record["cut"]), (1, &"limit".into()));
+    let unbound = Err("bind: Posture".to_owned());
+    let end = ended((&inputs, "made"), unbound, released(), judge, unmeasured);
+    assert_eq!((end.exit, &end.record["cut"]), (1, &"bind: Posture".into()));
+
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    assert_eq!(
+        (end.exit, &end.record["cut"]),
+        (0, &serde_json::Value::Null)
+    );
+    assert_eq!(judged.get(), 1);
+    let usage = USAGE.replace('\n', " ");
+    assert!(usage.contains("the cut `generator: the share was not measured`"));
+}
+
 const NONE_DRAINED: &str = r#""gets_reported_from_draining":{"load":{"hit":0,"other":0},"refill":{"hit":0,"other":0},"restart":{"hit":0,"other":0},"saturation":{"hit":0,"other":0},"steady":{"hit":0,"other":0}},"#;
 
 #[test]
@@ -2833,7 +2897,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let rustc = serde_json::Value::from(env!("KESTRIKE_RUSTC_VERSION"));
     let workload = digest();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":null,"#
+        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{{"compared_bytes":9,"share_ppm":7}},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900}]"#;
     let behind = format!(

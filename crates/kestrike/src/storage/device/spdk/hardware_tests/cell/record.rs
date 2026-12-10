@@ -16,6 +16,7 @@ const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays b
 const LIMIT_NOTE: &str = "the command passed its limit and ended in process with exit 1; a run the controller ends at its limit \
                           on a host with no IOMMU is a killed owner, and the host is rebooted before the next bind";
 pub(crate) const JUDGE_LATE: &str = "the judge ended past the limit";
+pub(crate) const UNMEASURED: &str = "generator: the share was not measured";
 
 const TEXT_LIMIT: usize = 256;
 
@@ -104,7 +105,7 @@ pub(crate) struct Ended {
     pub(crate) record: Value,
 }
 
-/// Exit 0 with the judge's lines needs every phase run, a clean teardown, a release, an unreached limit and a judge that returned `Ok`.
+/// Exit 0 with the judge's lines needs every phase run, a measured generator share, a clean teardown, a release, an unreached limit and a judge that returned `Ok`. A run with no other cut and a `generator` of null is cut as [`UNMEASURED`].
 pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
@@ -116,6 +117,8 @@ pub(crate) fn ended(
         Err(refused) => Some(refused.clone()),
         Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit())).map(|cut| cut.what),
     };
+    let unmeasured = || (provenance.generator.is_null()).then(|| UNMEASURED.to_owned());
+    let cut = cut.or_else(unmeasured);
     let ran = ran.ok();
     let whole = ran.filter(|ran| cut.is_none() && ran.samples.whole());
     let verdict = match (whole, &released) {

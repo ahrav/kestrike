@@ -187,7 +187,9 @@ inside the saturation that could not keep its hits' keys), the reading ahead of 
 the pattern's bytes were not made, a reading of the compare failed or stands at or past the limit, the second
 reading is not above
 the first, the compare found other bytes or covered fewer than 67108864, the hit bytes reach the largest 64-bit
-count, or the compared bytes or the share pass it.
+count, or the compared bytes or the share pass it. A null generator is no measured share: a run that reached
+its end with one ends with exit 1 and the cut `generator: the share was not measured`, and a run cut earlier
+keeps its own cut.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
@@ -207,10 +209,10 @@ drained. RECORD counts such gets under gets_reported_from_draining for each of t
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
 that ended in error that way counts under other and cuts nothing.
-Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced, or
+Exit 0: every phase ran, the generator's share was measured and the judge exited 0. Exit 1: the identity record stood linked and unsynced, or
 linked with the entry at its name unread
 (the cut identity-unsynced in both), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
-or the tape was refused, a phase was cut,
+or the tape was refused, a phase was cut, the generator is null,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
