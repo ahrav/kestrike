@@ -2043,6 +2043,31 @@ fn a_launch_refuses_words_the_kernel_cannot_take_and_creates_nothing() {
     }
 }
 
+fn os(errno: i32) -> (io::ErrorKind, Option<i32>) {
+    (io::Error::from_raw_os_error(errno).kind(), Some(errno))
+}
+
+const CREATION_BLOCK: usize = size_of::<[u64; 8]>();
+
+#[test]
+fn a_launch_refuses_a_searched_name_longer_than_a_file_name_before_its_creation() {
+    let id = "child::tests::a_launch_refuses_a_searched_name_longer_than_a_file_name_before_its_creation";
+    run(id, DEADLINE, || {
+        let block = u32::try_from(CREATION_BLOCK).unwrap();
+        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered_where(libc::SYS_clone3, 1, block, refused);
+        let longest = usize::try_from(libc::NAME_MAX).unwrap();
+        let mut named = Launch::of("k".repeat(longest));
+        assert_eq!(
+            refusal(&mut named),
+            os(libc::EPERM),
+            "premise: a launch reaches its creation"
+        );
+        let mut longer = Launch::of("k".repeat(longest + 1));
+        assert_eq!(refusal(&mut longer), os(libc::ENAMETOOLONG));
+    });
+}
+
 fn output_of(launch: &mut Launch) -> String {
     let mut launched = launch
         .spawn()
@@ -2345,7 +2370,7 @@ fn a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id(
         let stalled = control("stall");
         let (pid, held) = (stalled.id(), descriptor(&stalled).as_raw_fd());
         let before = (open_descriptors(), signals_sent());
-        let block = u32::try_from(size_of::<[u64; 8]>()).unwrap();
+        let block = u32::try_from(CREATION_BLOCK).unwrap();
         let mut filter = comparison(
             libc::SYS_clone3,
             1,

@@ -377,6 +377,13 @@ fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>>
     if program.contains(&b'/') {
         return Ok(vec![CString::new(program)?]);
     }
+    // A searched name is one path component, so each candidate is at most
+    // a `PATH` entry, a slash and `NAME_MAX` bytes.
+    let component =
+        libc::c_int::try_from(program.len()).is_ok_and(|length| length <= libc::NAME_MAX);
+    if !component {
+        return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
+    }
     let path = path.unwrap_or(OsStr::new(DEFAULT_PATH)).as_bytes();
     path.split(|byte| *byte == b':')
         .map(|dir| {
