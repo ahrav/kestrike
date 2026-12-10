@@ -28,8 +28,7 @@ use crate::exact_child;
 /// The check's result is no wider with the path of the claimed node beside
 /// the claim than with the claim alone, so a refusal moves the same bytes
 /// as a check that returns the claim alone. A `PathBuf` in the result
-/// fails this, 40 bytes against 32; a boxed path passes it with the pair
-/// boxed or unboxed, so the case holds the width and not the box.
+/// fails this, 40 bytes against 32; a boxed path passes it.
 #[test]
 fn the_check_s_result_is_no_wider_for_the_claimed_node_s_path() {
     fn width_of<T>(_: fn(&Host, &str, bool) -> T) -> usize {

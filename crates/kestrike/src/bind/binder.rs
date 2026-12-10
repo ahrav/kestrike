@@ -524,11 +524,10 @@ impl<K: Kernel> Binder<K> {
         closing: bool,
     ) -> Result<(Controller, DeviceState, File, Box<Path>), BindError> {
         let controller = self.host.resolve(device).map_err(BindError::Identity)?;
-        let claimed = self
+        let (claim, node) = self
             .host
             .check_unused_through(&controller.namespace, closing)
             .map_err(BindError::Identity)?;
-        let (claim, node) = *claimed;
         self.vfio_ready(&controller.bdf, posture)?;
         let original = self
             .original_state(&controller.bdf)

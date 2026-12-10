@@ -617,7 +617,7 @@ impl Host {
     /// processes' start ticks or the kernel's symbol table for the check.
     pub fn check_unused(&self, namespace: &str) -> Result<File, IdentityError> {
         self.check_unused_through(namespace, true)
-            .map(|claimed| claimed.0)
+            .map(|(claim, _)| claim)
     }
 
     /// [`check_unused`](Self::check_unused) when `closing`. Otherwise the
@@ -629,15 +629,7 @@ impl Host {
     ///
     /// Returns the claim with the path of the node it was opened at, so a
     /// caller that opens the node again names it without building the path
-    /// a second time. The two are boxed together, at the cost of one
-    /// request of the heap on a success and none on a refusal: a success
-    /// is then one pointer, and a caller that converts a refusal copies
-    /// the result by the instructions it takes for a result that holds
-    /// the claim alone. The width does not need that box: with the path
-    /// alone boxed the result is as wide, 32 bytes, with its tag in the
-    /// first word and the pair behind it. In an aarch64 build of this
-    /// crate `Binder::preflight`'s conversion of a refusal then stores
-    /// that first word as two halves and takes one instruction more.
+    /// a second time.
     ///
     /// # Errors
     ///
@@ -650,7 +642,7 @@ impl Host {
         &self,
         namespace: &str,
         closing: bool,
-    ) -> Result<Box<(File, Box<Path>)>, IdentityError> {
+    ) -> Result<(File, Box<Path>), IdentityError> {
         let block = self.sys.join("block").join(namespace);
         let mounts = self
             .mount_table()
@@ -934,8 +926,7 @@ impl Host {
             // blocking the open; the descriptor check below refuses it.
             // The capacity is the path's own length where `dev` ends in no
             // separator, so the path takes one request of the heap and its
-            // boxing none; the box of the pair is the second, where
-            // `Path::join` made two for the path alone.
+            // boxing none, where `Path::join` made two.
             let mut node = PathBuf::with_capacity(self.dev.as_os_str().len() + 1 + namespace.len());
             node.push(&self.dev);
             node.push(namespace);
@@ -956,7 +947,7 @@ impl Host {
             if !claimed {
                 return Err(IdentityError::Substituted(namespace.to_owned()));
             }
-            Ok(Box::new((claim, node.into_boxed_path())))
+            Ok((claim, node.into_boxed_path()))
         })();
         // A step between the two layout readings that refused did so after
         // the first reading, so the first reading's refusal comes first.
