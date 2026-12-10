@@ -127,8 +127,13 @@ fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long()
     );
     symlink(".", root.join("same")).unwrap();
     symlink(root.join("same/same/Model.tla"), tla.join("Twice.tla")).unwrap();
-    let twice = super::registry::open_model(&root, std::path::Path::new("tla/Twice.tla")).unwrap().unwrap();
-    assert_eq!(super::registry::model_bytes(twice).unwrap(), b"---- MODULE Fixture ----\nA == TRUE\nNext == A\n====\n");
+    let twice = super::registry::open_model(&root, std::path::Path::new("tla/Twice.tla"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        super::registry::model_bytes(twice).unwrap(),
+        b"---- MODULE Fixture ----\nA == TRUE\nNext == A\n====\n"
+    );
     symlink("Cycle", named(&dir).join("Cycle")).unwrap();
     symlink(tla.join("part/Cycle"), tla.join("Cycle.tla")).unwrap();
     assert!(
@@ -214,7 +219,10 @@ fn relative_and_absolute_model_hops_share_the_forty_link_limit() {
     symlink("hop40", root.join("hop41")).unwrap();
     let opened = |name: &str| super::registry::open_model(&root, Path::new(name));
     assert!(opened("hop40").unwrap().is_some());
-    assert_eq!(opened("hop41").unwrap_err().raw_os_error(), Some(libc::ELOOP));
+    assert_eq!(
+        opened("hop41").unwrap_err().raw_os_error(),
+        Some(libc::ELOOP)
+    );
     symlink(root.join("hop39"), root.join("absolute40")).unwrap();
     symlink(root.join("hop40"), root.join("absolute41")).unwrap();
     assert!(

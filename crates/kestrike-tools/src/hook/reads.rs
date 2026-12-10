@@ -555,14 +555,20 @@ pub(super) fn sources(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>
 }
 
 fn registry_parents() -> impl Iterator<Item = &'static str> {
-    LINKS_REGISTRY.match_indices('/').map(|(at, _)| &LINKS_REGISTRY[..at])
+    LINKS_REGISTRY
+        .match_indices('/')
+        .map(|(at, _)| &LINKS_REGISTRY[..at])
 }
 
 pub(super) fn holds_links_registry(reads: Reads<'_>, commit: &Text) -> Result<bool, Failure> {
-    let paths: Vec<_> = std::iter::once(LINKS_REGISTRY).chain(registry_parents()).collect();
+    let paths: Vec<_> = std::iter::once(LINKS_REGISTRY)
+        .chain(registry_parents())
+        .collect();
     let found = entries(reads, commit, &paths)?;
-    Ok(matches!(found[0], Some(Entry::Blob | Entry::Link | Entry::Tree))
-        || found[1..].contains(&Some(Entry::Link)))
+    Ok(
+        matches!(found[0], Some(Entry::Blob | Entry::Link | Entry::Tree))
+            || found[1..].contains(&Some(Entry::Link)),
+    )
 }
 
 /// `links` uses dependencies from `commit` and their checkout attribute paths for exact selection.
@@ -572,13 +578,23 @@ pub(super) fn links(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, 
         if !parents.is_empty() && entries(reads, commit, &parents)?.contains(&Some(Entry::Link)) {
             return Ok(None);
         }
-        return Ok(Some(std::iter::once(LINKS_REGISTRY).chain(parents).collect()));
+        return Ok(Some(
+            std::iter::once(LINKS_REGISTRY).chain(parents).collect(),
+        ));
     };
-    let Some(mut members) = link_inputs(&bytes) else { return Ok(None) };
-    let Some(paths) = members.paths() else { return Ok(None) };
-    let size = paths.iter().try_fold(0_usize, |size, path| size.checked_add(LITERAL.len() + path.len()));
+    let Some(mut members) = link_inputs(&bytes) else {
+        return Ok(None);
+    };
+    let Some(paths) = members.paths() else {
+        return Ok(None);
+    };
+    let size = paths.iter().try_fold(0_usize, |size, path| {
+        size.checked_add(LITERAL.len() + path.len())
+    });
     if size.is_none_or(|size| size > LISTED)
-        || entries(reads, commit, &paths)?.iter().any(|entry| *entry != Some(Entry::Blob))
+        || entries(reads, commit, &paths)?
+            .iter()
+            .any(|entry| *entry != Some(Entry::Blob))
     {
         return Ok(None);
     }
