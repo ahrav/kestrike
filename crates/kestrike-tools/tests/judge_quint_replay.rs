@@ -4,9 +4,9 @@
 //!
 //! `judge_quint_replay_recorded.json` holds one row for each recorded start: the word, its arguments
 //! and environment, the files of a fresh directory, the exit status, both streams and every file the
-//! start made or changed. Each replay case makes the row's directory, starts
-//! `bash scripts/tool.sh judge-quint` there and compares the exit status, stdout, stderr, and new or
-//! modified files with the recording. The document's header names the commit and the blob the rows
+//! start made or changed. Each replay case makes the row's directory, runs `judge-quint` through
+//! Cargo's `kestrike-tools` binary and compares the exit status, streams and file changes with the
+//! recording. The document's header names the commit and the blob the rows
 //! were recorded from and states each normalization; this module applies those normalizations to
 //! the replay output.
 //!
@@ -91,10 +91,6 @@ const RUN_VARIABLES: [&str; 4] = [
     "QUINT_HOST_RUN",
 ];
 
-/// `KEPT` names the variables of the test process that reach the launcher: `PATH` holds rustup,
-/// Cargo, Python and Git, `HOME`, `RUSTUP_HOME` and `CARGO_HOME` place the toolchains and Cargo's
-/// registry, `RUSTUP_TOOLCHAIN` names the toolchain, `CARGO_BUILD_JOBS` caps the build's jobs and
-/// `TMPDIR` names the directory of scratch files.
 const KEPT: [&str; 7] = [
     "PATH",
     "HOME",
@@ -105,8 +101,6 @@ const KEPT: [&str; 7] = [
     "TMPDIR",
 ];
 
-/// `WITHIN` bounds one start through the launcher, which builds the binary under `target/tools`
-/// when the checkout requires a fresh build.
 const WITHIN: Duration = Duration::from_secs(1800);
 
 /// `STARTS` caps the starts one case runs at one time, where the host has that many processors.
@@ -483,20 +477,19 @@ fn models() -> &'static str {
     })
 }
 
-/// `launcher` returns `bash <script> <tool>` with the variables of [`KEPT`] alone, started in the
-/// checkout's top with the script named from there, or in `directory` with the script's whole path.
-fn launcher(tool: &str, directory: Option<&Path>) -> Command {
-    let mut command = Command::new("bash");
-    match directory {
-        Some(directory) => command
-            .arg(top().join("scripts/tool.sh"))
-            .current_dir(directory),
-        None => command.arg("scripts/tool.sh").current_dir(top()),
-    };
-    command.arg(tool).env_clear().envs(
-        KEPT.iter()
-            .filter_map(|name| Some((name, std::env::var_os(name)?))),
-    );
+/// Passes the checkout as the CLI's first argument even when the working directory is a fixture.
+fn tool_command(tool: &str, directory: Option<&Path>) -> Command {
+    let top = top();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"));
+    command
+        .arg(top)
+        .arg(tool)
+        .current_dir(directory.unwrap_or(top))
+        .env_clear()
+        .envs(
+            KEPT.iter()
+                .filter_map(|name| Some((name, std::env::var_os(name)?))),
+        );
     command
 }
 
@@ -511,7 +504,7 @@ struct Inputs {
 fn inputs() -> &'static HashMap<String, Inputs> {
     static INPUTS: OnceLock<HashMap<String, Inputs>> = OnceLock::new();
     INPUTS.get_or_init(|| {
-        let mut command = launcher("quint-check", None);
+        let mut command = tool_command("quint-check", None);
         command.arg("cases");
         let ended = bounded(command, WITHIN);
         assert!(
@@ -1045,9 +1038,8 @@ impl Drop for Scratch {
     }
 }
 
-/// `started` makes a fresh directory with the row's files, starts
-/// `bash scripts/tool.sh judge-quint` with the row's arguments and environment, and returns what
-/// the start gave. The directory is removed when `started` returns.
+/// Runs `judge-quint` with the row's files, arguments and environment. Removes the row's scratch
+/// directory after capturing the result.
 fn started(row: &Row, document: &Document) -> Given {
     let fixture = &document.fixture;
     let root = scratch_root()
@@ -1058,7 +1050,7 @@ fn started(row: &Row, document: &Document) -> Given {
     let scratch = made.0.as_path();
     materialized(scratch, &document.files[&row.name], fixture);
     let before = snapshot(scratch);
-    let mut command = launcher("judge-quint", (!row.at_top).then_some(scratch));
+    let mut command = tool_command("judge-quint", (!row.at_top).then_some(scratch));
     for argument in &row.arguments {
         command.arg(argument.replace("<scratch>", scratch.to_str().expect("a UTF-8 path")));
     }
