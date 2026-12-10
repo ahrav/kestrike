@@ -22,18 +22,31 @@
 //! through `/proc/self/exe`. Each wait goes through that descriptor with
 //! `waitid`, and `signal` sends each `SIGKILL` through it with
 //! `pidfd_send_signal`, so a `SIGKILL` to a child the kernel has released
-//! fails with `ESRCH`. If the launch or the first wait for the child
-//! fails, `start` returns the error and drops the child's handle, and a
-//! child that is still running continues unsupervised. A value that fails
-//! the check stays as it is: the supervisor neither owns nor closes it and
-//! sends no signal.
-//! A child can remain running after a wait error.
+//! fails with `ESRCH`. The launch owns that descriptor once a wait through
+//! it has found a process and the created child has reported its own
+//! thread ID through the launch's report pipe; a descriptor number that
+//! fails either check stays open and unowned, and the supervisor sends no
+//! signal through it. A launch whose child executes nothing inside 60
+//! seconds kills and reaps it, and keeps it in the module's list of
+//! unreaped children where the kernel refuses the kill. If the launch or
+//! the first wait for the child fails, `start` returns the error and drops
+//! the child's handle, and a child that is still running continues
+//! unsupervised. A child can remain running after a wait error.
+//!
+//! A start needs Linux 5.4 and a seccomp policy that admits `clone3`. The
+//! default profiles of Docker and containerd answer `clone3` with `ENOSYS`
+//! for a process without `CAP_SYS_ADMIN`, and every start fails there with
+//! that error.
 //!
 //! A child's launch starts through a [`Start`]: `Launch::spawn` itself,
 //! or a caller's function that holds what its crate needs held across the
-//! spawn. Until the child executes it shares the parent's open files, so a
-//! crate whose tests hold locks on files starts its children through a
-//! function that waits until no test holds one.
+//! spawn. Until the child executes it shares the parent's open files and
+//! maps the parent's private memory copy-on-write, so a start's cost grows
+//! with the memory the parent has mapped, and a page the parent writes in
+//! that window is copied. A crate whose tests hold locks on files starts
+//! its children through a function that waits until no test holds one,
+//! and a process starts no child while a device or a direct read writes
+//! private memory of it that is not advised `MADV_DONTFORK`.
 //!
 //! The two threads that read a child's pipes end when the pipes close,
 //! which a process the child started can put off for as long as it lives.
@@ -60,8 +73,10 @@ mod launch;
 pub use launch::{Launch, Launched, signals_sent};
 
 /// The supervisor calls a `Start` with the child's finished [`Launch`]. A
-/// crate-specific `Start` holds the crate's resources across its call of
-/// [`Launch::spawn`].
+/// crate-specific `Start` holds the crate's resources across one call of
+/// [`Launch::spawn`] and returns that call's result. An `Ok` return hands
+/// the child's cleanup to the supervisor; a [`Launched`] that the `Start`
+/// drops instead neither kills nor reaps its child.
 pub type Start = fn(&mut Launch) -> io::Result<Launched>;
 
 /// The environment variable that names the one test ID whose body a child
@@ -345,7 +360,12 @@ impl ExactChild {
         let pid = launched.id();
         let settled = launched
             .try_wait()
-            .map_err(|error| setup_error("make the first wait for", pid, &error))?
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("make the first wait for child {pid}: {error}"),
+                )
+            })?
             .is_some();
         let (stdout, stderr) = launched.pipes();
         let mut supervised = Self {
@@ -535,10 +555,6 @@ impl Drop for ExactChild {
     fn drop(&mut self) {
         self.kill_and_reap();
     }
-}
-
-fn setup_error(step: &str, pid: u32, error: &io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("{step} child {pid}: {error}"))
 }
 
 /// The lines of one of a child's pipes, and the thread that reads them.

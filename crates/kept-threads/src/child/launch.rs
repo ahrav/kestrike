@@ -1,3 +1,9 @@
+//! Starts a program in a child process that the caller creates itself with
+//! `clone3`, and holds the child through the process descriptor that call
+//! writes. [`Launch`] gathers the program's command, [`Launch::spawn`]
+//! creates and executes the child, and [`Launched`] waits for and signals
+//! it through its descriptor alone.
+//!
 //! A process ID can name another process once the kernel has released its
 //! first holder, and a seccomp filter can return a value of its choosing
 //! in place of executing a call that opens a descriptor. A filter can
@@ -20,16 +26,21 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::ptr;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+/// Bounds the wait of [`Launch::spawn`] for its child to execute the
+/// program or report its setup's error.
 const SETUP: Duration = Duration::from_secs(60);
 
+/// The directories a search for a slashless program name tries when the
+/// child's environment holds no `PATH`, as glibc's `execvp` does.
 const DEFAULT_PATH: &str = "/bin:/usr/bin";
 
+/// The exit status of a child whose setup failed before its program ran,
+/// the shell's status for a command that could not run.
 const UNEXECUTED: libc::c_int = 127;
 
 /// Each launch holds `CREATING` from its first pipe until it has closed
@@ -38,9 +49,14 @@ const UNEXECUTED: libc::c_int = 127;
 static CREATING: Mutex<()> = Mutex::new(());
 
 thread_local! {
+    /// The `SIGKILL` sends that [`send`] attempted on this thread.
     static SIGNALS: Cell<u64> = const { Cell::new(0) };
 }
 
+/// The count of `SIGKILL` sends that this thread attempted through a
+/// child's process descriptor, failed sends included: a supervisor's kill
+/// and cleanup, and a launch's kill of a child that executed nothing
+/// inside its bound.
 pub fn signals_sent() -> u64 {
     SIGNALS.with(Cell::get)
 }
@@ -85,6 +101,8 @@ struct Stage<'i> {
     reports: RawFd,
 }
 
+/// The first layout of the kernel's `clone_args`, 64 bytes, whose size
+/// `clone3` takes to select the fields it reads. `clone3` needs Linux 5.3.
 #[repr(C)]
 struct Creation {
     flags: u64,
@@ -160,8 +178,10 @@ fn create(stage: &Stage<'_>) -> io::Result<(u32, RawFd)> {
     // `creation.child_tid` held as an integer.
     let in_child = unsafe { ptr::read_volatile(&raw const in_child) };
     if created == 0 && in_child != 0 {
-        // SAFETY: the kernel writes `in_child` in a created child alone,
-        // and a created child holds one thread.
+        // SAFETY: a zero result beside a written `in_child` is the return
+        // in a created child, whose one thread runs `executes`; the kernel
+        // writes `in_child` in that child alone. A responder that returns
+        // 0 and writes the word also satisfies the check.
         unsafe { executes(stage, in_child, &saved) }
     }
     // SAFETY: `pthread_sigmask` reads `saved`, which the call above wrote
@@ -181,9 +201,8 @@ fn create(stage: &Stage<'_>) -> io::Result<(u32, RawFd)> {
     // SAFETY: `in_parent` is a live, initialized `c_int`. The volatile
     // read checks for a kernel write through `creation.parent_tid`.
     let in_parent = unsafe { ptr::read_volatile(&raw const in_parent) };
-    let pid = libc::pid_t::try_from(created).ok();
-    let pid = pid.filter(|pid| *pid > 0 && *pid == in_parent && descriptor >= 0);
-    let Some(pid) = pid.and_then(|pid| u32::try_from(pid).ok()) else {
+    let written = created > 0 && created == libc::c_long::from(in_parent) && descriptor >= 0;
+    let Some(pid) = u32::try_from(in_parent).ok().filter(|_| written) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -273,11 +292,8 @@ unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t, mask: &libc::sigset_t
             && placed(stage.output, libc::STDOUT_FILENO)
             && placed(stage.error, libc::STDERR_FILENO)
     };
-    let dir = stage.image.dir.as_ref();
-    // SAFETY: `dir` is a NUL-terminated string that lives through the call.
-    let entered = placed && dir.is_none_or(|dir| unsafe { libc::chdir(dir.as_ptr()) } == 0);
     let mut errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    let mut ready = entered;
+    let mut ready = placed;
     if ready {
         // SAFETY: the child's thread is its process's only thread, and the
         // mask it inherits from `create` blocks all blockable signals.
@@ -327,11 +343,13 @@ fn missed(errno: libc::c_int) -> bool {
     )
 }
 
+/// A program and the command a child runs it with: its arguments, the
+/// variables added to the caller's environment, its standard input and
+/// its search of `PATH`.
 pub struct Launch {
     program: OsString,
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
-    dir: Option<PathBuf>,
     stdin: Option<OwnedFd>,
 }
 
@@ -341,7 +359,6 @@ impl Launch {
             program: program.into(),
             args: Vec::new(),
             env: Vec::new(),
-            dir: None,
             stdin: None,
         }
     }
@@ -356,11 +373,6 @@ impl Launch {
         self
     }
 
-    pub fn current_dir(&mut self, dir: impl AsRef<Path>) -> &mut Self {
-        self.dir = Some(dir.as_ref().to_owned());
-        self
-    }
-
     /// Makes `input` the standard input of the child of the next
     /// [`Self::spawn`].
     pub fn stdin(&mut self, input: impl Into<OwnedFd>) -> &mut Self {
@@ -368,6 +380,19 @@ impl Launch {
         self
     }
 
+    /// Creates a child that executes the program and returns it once the
+    /// child has executed, waiting at most 60 seconds.
+    ///
+    /// # Errors
+    ///
+    /// The error of a word the kernel cannot take, of a pipe or of the
+    /// creation, which leave no child; `InvalidData` or `TimedOut` where
+    /// the creation's child reported no thread ID, which leaves the
+    /// creation's descriptor open and unowned; the error number of the
+    /// child's failed setup, behind which the launch reaps the child; and
+    /// `TimedOut` where the child executed nothing inside the bound,
+    /// behind which it kills and reaps the child, or keeps it in the
+    /// module's list where the kernel refuses the kill.
     pub fn spawn(&mut self) -> io::Result<Launched> {
         self.spawn_within(SETUP)
     }
@@ -457,7 +482,6 @@ struct Image {
     paths: Vec<CString>,
     args: Vec<CString>,
     env: Vec<CString>,
-    dir: Option<CString>,
 }
 
 impl Image {
@@ -482,16 +506,7 @@ impl Image {
             .iter()
             .map(|(key, value)| CString::new([key.as_bytes(), b"=", value.as_bytes()].concat()))
             .collect::<Result<_, _>>()?;
-        let dir = launch.dir.as_ref();
-        let dir = dir
-            .map(|dir| CString::new(dir.as_os_str().as_bytes()))
-            .transpose()?;
-        Ok(Self {
-            paths,
-            args,
-            env,
-            dir,
-        })
+        Ok(Self { paths, args, env })
     }
 }
 
@@ -673,6 +688,9 @@ fn confirmed(
     Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
 }
 
+/// A child that [`Launch::spawn`] created, with its process descriptor and
+/// the read ends of its output pipes. Dropping it closes the descriptor
+/// and the pipes and neither signals nor reaps the child.
 pub struct Launched {
     pid: u32,
     descriptor: OwnedFd,
@@ -682,6 +700,8 @@ pub struct Launched {
 }
 
 impl Launched {
+    /// The child's process ID, which can name another process once the
+    /// kernel has released the child.
     pub fn id(&self) -> u32 {
         self.pid
     }
@@ -841,7 +861,10 @@ pub(super) struct Written {
 }
 
 impl Written {
-    /// A traced child's stop can also produce a `SIGCHLD` record.
+    /// The wait status of an exit record, in the layout `waitpid` gives:
+    /// the exit code in the second byte, or the ending signal in the low
+    /// seven bits with the core flag at `0x80`. `None` for a record that
+    /// is no exit, such as a running child's or a traced child's stop.
     pub(super) fn exit(self) -> Option<ExitStatus> {
         let status = match self.code {
             libc::CLD_EXITED => (self.status & 0xff) << 8,

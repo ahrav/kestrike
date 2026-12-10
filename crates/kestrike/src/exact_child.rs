@@ -19,7 +19,7 @@ use kept_threads::child::{Launch, Launched};
 
 use crate::bind::fixture::spawn_quiet;
 
-/// Spawns `command` while no fixture or lock-holding test membership
+/// Spawns `launch` while no fixture or lock-holding test membership
 /// lives.
 fn quiet(launch: &mut Launch) -> io::Result<Launched> {
     let quiet = spawn_quiet();

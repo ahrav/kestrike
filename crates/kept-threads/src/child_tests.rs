@@ -10,7 +10,6 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -43,30 +42,6 @@ fn a_control_child() {
         Ok("release") => released(None),
         Ok("chatter") => released(Some(Duration::from_millis(1))),
         Ok("prompted") => prompted(),
-        Ok("bears") => {
-            let mut borne = Command::new("cat")
-                .stdout(Stdio::null())
-                .spawn()
-                .expect("premise: `cat` starts");
-            report(&format!("bore {}", borne.id()));
-            let start = Instant::now();
-            let ended = loop {
-                let polled = borne
-                    .try_wait()
-                    .expect("premise: the child waits for `cat`");
-                if let Some(ended) = polled {
-                    break ended;
-                }
-                if start.elapsed() >= STRAY {
-                    let _ = borne.kill();
-                    let _ = borne.wait();
-                    std::process::exit(6);
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            };
-            assert!(ended.success(), "premise: `cat` ends at its input's end");
-            report("passing");
-        }
         Ok("panic") => panic!("the control child's test fails"),
         Ok("stall") => {
             report("stalling");
@@ -2248,8 +2223,6 @@ fn a_program_that_cannot_execute_fails_its_launch_and_leaves_no_child() {
             let error = io::Error::from_raw_os_error(errno);
             (error.kind(), Some(errno))
         };
-        let mut elsewhere = Launch::of("true");
-        elsewhere.current_dir("/kept-threads/no/such/directory");
         let mut unsearched = Launch::of("sh");
         unsearched.env("PATH", "/kept-threads/no/such/directory:");
         let mut denied = Launch::of("passwd");
@@ -2258,7 +2231,6 @@ fn a_program_that_cannot_execute_fails_its_launch_and_leaves_no_child() {
             (Launch::of("/kept-threads/no/such/program"), libc::ENOENT),
             (Launch::of("kept-threads-no-such-program"), libc::ENOENT),
             (Launch::of("/"), libc::EACCES),
-            (elsewhere, libc::ENOENT),
             (unsearched, libc::ENOENT),
             (denied, libc::EACCES),
         ] {
@@ -2289,8 +2261,17 @@ fn a_launchs_search_passes_a_candidate_on_a_device_error() {
     });
 }
 
+/// The filter ends the process at a launch's `clone3`, so a row that
+/// reached its creation would end the case.
 #[test]
 fn a_launch_refuses_words_the_kernel_cannot_take_and_creates_nothing() {
+    let id = "child::tests::a_launch_refuses_words_the_kernel_cannot_take_and_creates_nothing";
+    run(id, DEADLINE, refuses_words_the_kernel_cannot_take);
+}
+
+fn refuses_words_the_kernel_cannot_take() {
+    let block = u32::try_from(CREATION_BLOCK).unwrap();
+    answered_where(libc::SYS_clone3, 1, block, libc::SECCOMP_RET_KILL_PROCESS);
     let invalid = (io::ErrorKind::InvalidInput, None);
     let mut named = Launch::of("true");
     named.env("A=B", "value");
@@ -2300,8 +2281,6 @@ fn a_launch_refuses_words_the_kernel_cannot_take_and_creates_nothing() {
     valued.env("KEY", "a\0b");
     let mut argued = Launch::of("true");
     argued.args(["a\0b"]);
-    let mut placed = Launch::of("true");
-    placed.current_dir("a\0b");
     for launch in [
         Launch::of(""),
         Launch::of("a\0b"),
@@ -2309,7 +2288,6 @@ fn a_launch_refuses_words_the_kernel_cannot_take_and_creates_nothing() {
         unnamed,
         valued,
         argued,
-        placed,
     ] {
         let mut launch = launch;
         assert_eq!(refusal(&mut launch), invalid);
@@ -2359,21 +2337,45 @@ fn output_of(launch: &mut Launch) -> String {
 }
 
 #[test]
-fn a_launch_runs_a_searched_program_in_its_directory_with_its_variables_and_input() {
-    let script = "pwd; printf '%s\\n' \"$KEPT_THREADS_CASE\"; cat; echo end";
+fn a_launch_runs_a_searched_program_with_its_variables_and_input() {
+    let script = "printf '%s\\n' \"$KEPT_THREADS_CASE\"; cat; echo end";
     let mut launch = Launch::of("sh");
     launch.args(["-c", script]);
     launch
         .env("KEPT_THREADS_CASE", "first")
-        .env("KEPT_THREADS_CASE", "second")
-        .current_dir("/");
-    assert_eq!(output_of(&mut launch), "/\nsecond\nend\n");
+        .env("KEPT_THREADS_CASE", "second");
+    assert_eq!(output_of(&mut launch), "second\nend\n");
     let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
     write.write_all(b"given\n").unwrap();
     drop(write);
     launch.stdin(read);
-    assert_eq!(output_of(&mut launch), "/\nsecond\ngiven\nend\n");
-    assert_eq!(output_of(&mut launch), "/\nsecond\nend\n");
+    assert_eq!(output_of(&mut launch), "second\ngiven\nend\n");
+    assert_eq!(output_of(&mut launch), "second\nend\n");
+}
+
+/// The case's process holds the marker in its environment, which the
+/// launch adds to no command, and ignores `SIGPIPE`, as the standard
+/// library's runtime sets it. The launched shell prints the inherited
+/// marker, and a `SIGPIPE` it sends itself ends it.
+#[test]
+fn a_launch_passes_the_callers_environment_and_the_pipe_signals_default() {
+    let id = "child::tests::a_launch_passes_the_callers_environment_and_the_pipe_signals_default";
+    run(id, DEADLINE, || {
+        let mut launch = Launch::of("sh");
+        launch.args(["-c", "printf '%s\\n' \"$EXACT_CHILD\"; kill -PIPE $$"]);
+        let mut launched = launch.spawn().expect("premise: `sh` starts");
+        let (stdout, _stderr) = launched.pipes();
+        let mut text = String::new();
+        stdout
+            .expect("a launched child holds its output pipe")
+            .read_to_string(&mut text)
+            .expect("premise: the case reads the child's output");
+        let status = launched.wait().expect("premise: the case waits for `sh`");
+        assert_eq!(
+            (text.as_str(), status.signal()),
+            (format!("{id}\n").as_str(), Some(libc::SIGPIPE))
+        );
+    });
 }
 
 fn closed(descriptor: RawFd) -> bool {
@@ -2410,6 +2412,42 @@ fn a_launchs_pipes_take_no_standard_descriptors_number() {
         let outcome = child.finish(Instant::now() + DEADLINE);
         assert!(credited(CONTROL, &outcome), "{outcome:?}");
         assert!(closed(libc::STDIN_FILENO), "a start left 0 open");
+
+        // SAFETY: `fcntl` takes its arguments by value and returns a new
+        // descriptor above 2 that duplicates descriptor 2.
+        let saved = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_DUPFD_CLOEXEC, 3) };
+        assert!(
+            saved > libc::STDERR_FILENO,
+            "premise: the case keeps its standard error"
+        );
+        // SAFETY: `saved` is the new descriptor of the call above, and
+        // this value alone owns it.
+        let saved = unsafe { OwnedFd::from_raw_fd(saved) };
+        // SAFETY: `close` takes a descriptor number by value. No value of
+        // the case owns descriptor 2, which `saved` duplicates.
+        let freed = unsafe { libc::close(libc::STDERR_FILENO) };
+        let mut standard = Vec::new();
+        let made = piped(&mut standard).map(|(read, write)| (read.as_raw_fd(), write.as_raw_fd()));
+        let held = !closed(libc::STDERR_FILENO);
+        drop(standard);
+        let left = closed(libc::STDERR_FILENO);
+        // SAFETY: `dup2` takes both descriptors by value and makes 2 a
+        // duplicate of `saved`, which stays open across the call.
+        let restored = unsafe { libc::dup2(saved.as_raw_fd(), libc::STDERR_FILENO) };
+        assert_eq!(
+            (freed, restored),
+            (0, libc::STDERR_FILENO),
+            "premise: the case frees and restores 2"
+        );
+        let made = made.expect("premise: the case makes a pipe");
+        assert!(
+            made.0 > libc::STDERR_FILENO && made.1 > libc::STDERR_FILENO,
+            "{made:?}"
+        );
+        assert!(
+            held && left,
+            "the pipe's making held 2 {held}, then left it closed {left}"
+        );
     });
 }
 
