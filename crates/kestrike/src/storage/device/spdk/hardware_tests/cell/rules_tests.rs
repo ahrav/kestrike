@@ -1485,6 +1485,11 @@ fn rule_6_decides_each_clause_and_a_cover_split_across_the_two_ledgers() {
 
     let missing = Scene {
         peer: None,
+        boundary: Some(observed(
+            &ledger_of(Vec::new()),
+            (session(3, 2), session(3, 6)),
+            false,
+        )),
         ..successor
     };
     assert_eq!(six(&missing, &misses()), Err(Six::Peer));
@@ -2057,8 +2062,17 @@ fn a_mark_past_the_former_ledgers_last_line_is_refused_ahead_of_rule_6() {
     };
     assert_eq!(
         alone.judged(&misses()),
+        Err(mark.to_owned()),
+        "a lone successor holds no former ledger for the boundary's mark"
+    );
+    let unmarked = Scene {
+        boundary: Some(observed(&empty, (session(3, 2), session(3, 6)), false)),
+        ..alone
+    };
+    assert_eq!(
+        unmarked.judged(&misses()),
         Ok(Some("6")),
-        "a lone successor holds no former ledger"
+        "a lone successor under a boundary that marks no line reaches rule 6"
     );
 }
 
@@ -3418,7 +3432,7 @@ fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
             answers: &answers,
             event,
             peer: peer.and_then(|peer| beside(peer, &former)),
-            boundary: Some(observed(&former, pair, false)),
+            boundary: Some(observed(peer.map_or(&own, |_| &former), pair, false)),
         };
         (case.history(), case.successor(), case.verdict())
     };
@@ -3496,6 +3510,12 @@ fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
         for pair in [
             (session(0, 2), named.1),
             (named.0, session(u64::from(u32::MAX), 6)),
+            (session(3, 0), named.1),
+            (session(3, 1), named.1),
+            (named.0, session(3, 7)),
+            (named.0, session(3, 0xFFFF_FFFE)),
+            (session(3, 9), named.1),
+            (named.1, session(3, 0)),
         ] {
             let refused = Err(untenured.to_owned());
             assert_eq!(judged(&after, peer, pair), refused, "{what}: {pair:?}");
@@ -3507,6 +3527,39 @@ fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
         let admitted = read(&after, peer, unrelated, Event::Plain);
         assert_eq!(admitted.0, Ok(()), "{what}, with no event, an ordered pair");
     }
+    let untenured = Err("the takeover boundary names a session no tenure activated".to_owned());
+    for pair in [
+        (session(3, 1), named.1),
+        (named.0, session(3, 7)),
+        (session(3, 9), named.1),
+        (named.1, session(3, 0)),
+    ] {
+        assert_eq!(
+            judged(&after, Some(&before), pair),
+            untenured,
+            "two accepted opens under distinct sessions, ahead of the pair's refusal: {pair:?}"
+        );
+    }
+    let marked = Case {
+        pattern: &based,
+        ledger: &own,
+        open: &after,
+        clean: false,
+        answers: &answers,
+        event: Event::Successor,
+        peer: None,
+        boundary: Some(observed(&former, named, false)),
+    };
+    let mark = "the takeover boundary marks a line the former's ledger does not hold";
+    assert_eq!(
+        (marked.history(), marked.successor(), marked.verdict()),
+        (
+            Err(mark.to_owned()),
+            Err(mark.to_owned()),
+            Err(mark.to_owned())
+        ),
+        "a lone successor under a boundary that marks a line"
+    );
     let closed = opening(Opened::Refused, session(3, 6));
     let own_refused = judged(&closed, Some(&before), unrelated);
     assert_eq!(
@@ -3540,6 +3593,11 @@ fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
         ordered(&off, at(unrelated, None, &[])),
         Err("the peer ledger's lines are not a pattern's".to_owned()),
         "the peer block refuses ahead of the pair"
+    );
+    assert_eq!(
+        ordered(&off, at((session(3, 1), named.1), None, &[])),
+        Err("the peer ledger's lines are not a pattern's".to_owned()),
+        "the peer block refuses ahead of a session no tenure activated"
     );
     let stray = (named.0, session(3, 10));
     assert_eq!(

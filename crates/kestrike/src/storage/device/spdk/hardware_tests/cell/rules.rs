@@ -245,6 +245,8 @@ impl<'t> Takeover<'t> {
 /// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
 ///
 /// `here` identifies the former owner: `true` selects the case's own cell; `false` selects the peer. `former` and `successor` record the two tenures' open records' `session` values at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after exclusion.
+///
+/// `Some(last_seq)` requires the case to hold the former owner's ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Boundary<'b> {
     here: bool,
@@ -593,7 +595,10 @@ impl Case<'_> {
                 true => Some(self.ledger),
                 false => self.peer.map(|peer| peer.ledger),
             };
-            former.is_some_and(|former| !boundary.held(former))
+            match former {
+                Some(former) => !boundary.held(former),
+                None => boundary.last_seq.is_some(),
+            }
         });
         if unheld {
             return Err(
