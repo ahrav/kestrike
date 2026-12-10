@@ -776,14 +776,48 @@ fn entries(dir: &Path) -> Entries {
     fs::read_dir(dir).unwrap().map(read).collect()
 }
 
+/// `aside` appends `.aside` to the raw bytes of `dir`, preserving non-UTF-8 names.
+fn aside(dir: &Path) -> PathBuf {
+    let mut aside = dir.as_os_str().to_owned();
+    aside.push(".aside");
+    PathBuf::from(aside)
+}
+
 /// Renames the directory `dir` to the same path with `.aside` appended and makes a directory of mode `mode` under
 /// its name. Returns the path the directory moved to.
 fn set_aside(dir: &Path, mode: u32) -> PathBuf {
-    let aside = PathBuf::from(format!("{}.aside", dir.display()));
+    let aside = aside(dir);
     fs::rename(dir, &aside).unwrap();
     DirBuilder::new().mode(mode).create(dir).unwrap();
     fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
     aside
+}
+
+/// `identity` returns the device and inode of the directory at `path`; a rename of the directory keeps both.
+fn identity(path: &Path) -> (u64, u64) {
+    let meta = fs::symlink_metadata(path).unwrap();
+    assert!(meta.is_dir(), "{path:?} is a directory");
+    (meta.dev(), meta.ino())
+}
+
+/// `sync_fault` targets `EIO` at syncs matching the device and inode captured from `path` at call time.
+fn sync_fault(path: &Path) -> crate::bind::record_step::Scripted {
+    let (device, inode) = identity(path);
+    crate::bind::record_step::Scripted::ErrnoOn {
+        errno: libc::EIO,
+        device,
+        inode,
+    }
+}
+
+#[test]
+fn the_aside_path_keeps_every_byte_of_a_name_that_is_no_utf8_text() {
+    use std::os::unix::ffi::OsStrExt;
+    let named = Path::new(std::ffi::OsStr::from_bytes(b"/state/so\xffak"));
+    assert_eq!(
+        aside(named).as_os_str().as_bytes(),
+        b"/state/so\xffak.aside"
+    );
 }
 
 /// Removes the directory `dir` with the files in it.
@@ -904,10 +938,25 @@ fn a_store_directory_replaced_behind_its_check_redirects_no_open() {
     );
     // The reload and both raises write the open file in place: the bump raises a mark the table holds, and the
     // shard create brings one new mark, which finds a free slot.
+    let marks = |bytes: &[u8]| {
+        let stood = Watermark::decode(bytes).expect("the watermark decodes");
+        [SHARD, SHARD + 1].map(|shard| {
+            let mark = stood.shard_mark(Shard::new(shard).unwrap());
+            mark.map(|(version, value)| (version.get(), value))
+        })
+    };
     assert_eq!(
-        (held["watermark"].0, held["watermark"].2 != marked),
-        (mark.metadata().unwrap().ino(), true),
-        "the watermark is the file that stood before the run, with the run's marks in it"
+        marks(&marked),
+        [Some((3, (1, 2))), None],
+        "premise: ahead of the run the watermark holds shard 1's mark of the second bump and none of shard 2"
+    );
+    assert_eq!(
+        (held["watermark"].0, marks(&held["watermark"].2)),
+        (
+            mark.metadata().unwrap().ino(),
+            [Some((4, (1, 3))), Some((1, (1, 3)))]
+        ),
+        "the watermark is the file that stood before the run, raised to the run's bump and the created shard"
     );
     drop(lock);
     replaced.remove(&state);
@@ -1080,7 +1129,7 @@ fn a_state_directory_replaced_behind_the_rule_refuses_on_the_opened_directory() 
         move || drop(set_aside(&named, 0o750)),
         || store_dir(&lock).map(drop),
     );
-    let aside = PathBuf::from(format!("{}.aside", state.display()));
+    let aside = aside(&state);
     let refused = refused.unwrap_err();
     assert!(
         refused.ends_with("the opened directory differs"),
@@ -1102,28 +1151,51 @@ fn a_state_directory_replaced_behind_the_rule_refuses_on_the_opened_directory() 
 /// opened while the directory under the name is neither opened nor changed.
 #[test]
 fn a_state_directory_replaced_behind_its_open_receives_no_store_directory() {
-    let state = state("admit-state");
-    let lock = lock(&state);
-    let watch = std::rc::Rc::new(std::cell::Cell::new(None));
-    let (named, placed) = (state.clone(), watch.clone());
-    let replace = move || {
-        drop(set_aside(&named, 0o700));
-        placed.set(Some(Watch::of(&named)));
-    };
-    let held = behind_step(Admission::State, replace, || store_dir(&lock).map(drop));
-    let aside = PathBuf::from(format!("{}.aside", state.display()));
-    let mut watch = watch.take().expect("the replacement's watch");
-    assert_eq!(
-        (held, watch.touched(), entries(&state)),
-        (Ok(()), BTreeSet::new(), Entries::new()),
-        "nothing reaches the directory under the name"
-    );
-    let made = fs::symlink_metadata(aside.join(STORE_DIR)).unwrap();
-    assert!(made.is_dir() && made.mode() & 0o777 == 0o700);
-    fs::remove_dir(&state).unwrap();
-    fs::rename(&aside, &state).unwrap();
-    drop(lock);
-    remove(&state);
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+    for (case, faulted) in [("admit-state", false), ("admit-state-sync", true)] {
+        let state = state(case);
+        let lock = lock(&state);
+        let fault = sync_fault(&state);
+        let watch = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (named, placed) = (state.clone(), watch.clone());
+        let replace = move || {
+            drop(set_aside(&named, 0o700));
+            placed.set(Some(Watch::of(&named)));
+        };
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::from_iter(faulted.then_some((RecordStep::DirectorySync, fault))),
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let held = behind_step(Admission::State, replace, || store_dir(&lock).map(drop));
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        let aside = aside(&state);
+        let mut watch = watch.take().expect("the replacement's watch");
+        let refusal = "soak store: Input/output error (os error 5)".to_owned();
+        assert_eq!(
+            (held, watch.touched(), entries(&state)),
+            (
+                if faulted { Err(refusal) } else { Ok(()) },
+                BTreeSet::new(),
+                Entries::new()
+            ),
+            "{case}: nothing reaches the directory under the name"
+        );
+        assert_eq!(
+            reached,
+            [
+                (RecordStep::DirectoryOpen, None),
+                (RecordStep::DirectorySync, faulted.then_some(fault))
+            ],
+            "{case}: one directory is synced, and the fault for the opened directory answers its sync"
+        );
+        let made = fs::symlink_metadata(aside.join(STORE_DIR)).unwrap();
+        assert!(made.is_dir() && made.mode() & 0o777 == 0o700, "{case}");
+        fs::remove_dir(&state).unwrap();
+        fs::rename(&aside, &state).unwrap();
+        drop(lock);
+        remove(&state);
+    }
 }
 
 /// `store_dir` judges the store directory it opened and not the directory under its name. A store directory open
@@ -1137,14 +1209,29 @@ fn a_store_directory_replaced_behind_its_open_is_judged_as_opened() {
         let store = state.join(STORE_DIR);
         store_dir(&lock).map(drop).unwrap();
         fs::set_permissions(&store, fs::Permissions::from_mode(opened)).unwrap();
+        let checked = identity(&store);
         let named = store.clone();
         let judged = behind_step(
             Admission::Store,
             move || drop(set_aside(&named, placed)),
-            || store_dir(&lock).map(drop),
+            || {
+                store_dir(&lock).map(|(dir, _)| {
+                    let meta = dir.0.metadata().unwrap();
+                    (meta.dev(), meta.ino())
+                })
+            },
+        );
+        assert_ne!(
+            identity(&store),
+            checked,
+            "{case}: premise: another directory stands under the name"
         );
         match opened {
-            0o700 => assert_eq!(judged, Ok(()), "{case}"),
+            0o700 => assert_eq!(
+                judged,
+                Ok(checked),
+                "{case}: the returned directory is the one whose mode was checked"
+            ),
             _ => {
                 let refused = judged.unwrap_err();
                 assert!(
@@ -1154,7 +1241,7 @@ fn a_store_directory_replaced_behind_its_open_is_judged_as_opened() {
             }
         }
         fs::remove_dir(&store).unwrap();
-        fs::rename(PathBuf::from(format!("{}.aside", store.display())), &store).unwrap();
+        fs::rename(aside(&store), &store).unwrap();
         drop(lock);
         remove(&state);
     }
@@ -1164,10 +1251,10 @@ fn a_store_directory_replaced_behind_its_open_is_judged_as_opened() {
 /// step the run reaches, its error is the run's refusal, and the store directory holds no entry.
 #[test]
 fn a_failed_sync_of_the_state_directory_refuses_ahead_of_any_record() {
-    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
     let state = state("sync");
     let mut lock = lock(&state);
-    let failed = Scripted::Errno(libc::EIO);
+    let failed = sync_fault(&state);
     SCRIPT.set(Some(Script {
         outcomes: vec![(RecordStep::DirectorySync, failed)],
         reached: Vec::new(),
@@ -1200,10 +1287,28 @@ fn a_failed_sync_of_the_state_directory_refuses_ahead_of_any_record() {
 #[test]
 fn a_failed_sync_behind_a_publication_refuses_and_leaves_the_published_entry() {
     use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
-    for (passed, published, refusal) in [
-        (1, vec!["watermark"], "soak watermark: "),
-        (2, vec!["watermark"], "soak watermark: "),
-        (3, vec!["page-1-0", "watermark"], "soak store: "),
+    let eio = "Input/output error (os error 5)";
+    let renamed = (RecordStep::Rename, None);
+    let synced = (RecordStep::DirectorySync, Some(Scripted::Pass));
+    for (passed, ahead, published, refusal) in [
+        (
+            1,
+            renamed,
+            vec!["watermark"],
+            format!("soak watermark: {eio}"),
+        ),
+        (
+            2,
+            synced,
+            vec!["watermark"],
+            format!("soak watermark: {eio}; {RESTORE}"),
+        ),
+        (
+            3,
+            renamed,
+            vec!["page-1-0", "watermark"],
+            "soak store: Unknown".to_owned(),
+        ),
     ] {
         let state = state(&format!("sync-{passed}"));
         let mut lock = lock(&state);
@@ -1215,10 +1320,19 @@ fn a_failed_sync_behind_a_publication_refuses_and_leaves_the_published_entry() {
             observe: Box::new(|_| {}),
         }));
         let refused = volume_session(&mut lock, "vol-0a").map(|session| session.get());
-        let left = SCRIPT.take().expect("the script this case set").outcomes;
-        assert_eq!(left, [], "premise: the run reached each scripted sync");
-        let refused = refused.unwrap_err();
-        assert!(refused.starts_with(refusal), "{passed}: {refused}");
+        let script = SCRIPT.take().expect("the script this case set");
+        assert_eq!(
+            script.outcomes,
+            [],
+            "premise: the run reached each scripted sync"
+        );
+        let faulted = (RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)));
+        assert_eq!(
+            script.reached.last_chunk::<3>(),
+            Some(&[ahead, (RecordStep::DirectoryOpen, None), faulted]),
+            "{passed}: the faulted sync is the run's last step: a publication's follows its rename, the reload's the publication's passed sync"
+        );
+        assert_eq!(refused, Err(refusal), "{passed}");
         let standing = entries(&state.join(STORE_DIR));
         assert_eq!(
             standing.keys().map(|name| &**name).collect::<Vec<_>>(),
