@@ -83,6 +83,8 @@ The tools binary is copied once, ahead of the bind, into a memory file that the 
 write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's digest. Behind each tool's run
 the file that was opened for the copy is read again through that descriptor, under the limit: another length,
 other bytes or a failed read ends that step, and a file put at KESTRIKE_CELL_TOOLS behind the copy is not read.
+The targets file is read once, ahead of the bind, into a memory file that the kernel seals against every write.
+The judge reads that copy, and a file put at KESTRIKE_CELL_TARGETS behind the copy is not read.
 Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path in UTF-8 (a value that is not UTF-8 is refused
 by its variable's name, for this and each other KESTRIKE_CELL variable): a regular file of at most 1 MiB at none of
 the names this command keeps in the state directory, its last name no symbolic link, that holds one JSON object

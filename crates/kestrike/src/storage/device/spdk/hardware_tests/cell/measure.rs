@@ -23,8 +23,8 @@ use super::shape::Record;
 use super::state;
 use super::tape::Tape;
 use super::tools::{
-    Clock, MEASURES, TAPE, Tools, Unpinned, children_awaited, judged, limits_as_errors, sha256_of,
-    sha256_through, taped, until,
+    Clock, MEASURES, Pinned, TAPE, Tools, Unpinned, children_awaited, judged, limits_as_errors,
+    sha256_of, sha256_through, taped, until,
 };
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
@@ -1439,6 +1439,8 @@ pub(crate) struct Checked {
     pub(crate) cpus: Cpus,
     pub(crate) step: Option<Step>,
     pub(crate) hugepages: Option<serde_json::Value>,
+    /// The sealed copy of the targets file that `inputs.targets` names.
+    targets: Option<Pinned>,
     bytes: Vec<u8>,
     limit_us: u64,
 }
@@ -1532,9 +1534,19 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
     super::shape::dry_checked(&plan.shape)?;
     let tools = tools_of(&inputs)?;
-    if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_err()) {
-        return Err("KESTRIKE_CELL_TARGETS".to_owned());
-    }
+    let targets = match inputs.targets.as_deref() {
+        Some(targets) => {
+            let bytes = regular(targets).map_err(|_| "KESTRIKE_CELL_TARGETS")?;
+            let copied = |error: io::Error| format!("the targets copy: {:?}", error.kind());
+            Some(Pinned::of(&bytes).map_err(copied)?)
+        }
+        None => None,
+    };
+    // The judge is handed the sealed copy's path, so it reads the bytes this preflight read.
+    let inputs = Inputs {
+        targets: targets.as_ref().map(Pinned::path),
+        ..inputs
+    };
     let executable_sha256 = File::open("/proc/self/exe")
         .and_then(|file| sha256_through(&file))
         .map_err(|error| format!("the test executable: {:?}", error.kind()))?;
@@ -1554,6 +1566,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         cpus,
         step,
         hugepages,
+        targets,
         bytes,
         limit_us,
     })
@@ -1761,6 +1774,7 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
         cpus,
         mut step,
         hugepages,
+        targets: _targets,
         bytes,
         limit_us,
     } = match checked(var) {

@@ -817,6 +817,55 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
 }
 
+/// The preflight copies the targets file once into a sealed memory file and hands the judge that copy's path. A file written or renamed to the operator's path behind the preflight is not read: the path the judge is handed reads the preflight's bytes, a write through it is refused, and the judge's stand-in reads those bytes through the word behind `--targets`.
+#[test]
+fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_path_behind_it() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut candidate = variables(&state);
+    let at = |name: &str| scratch.path().join(name);
+    let (workload, targets) = (at("workload.json"), at("targets.json"));
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    let first = br#"{"the targets": "of the preflight"}"#;
+    std::fs::write(&targets, first).unwrap();
+    let given = [
+        ("WORKLOAD", &workload),
+        ("TARGETS", &targets),
+        ("TOP", &at("script")),
+    ];
+    for (name, path) in given {
+        let path = path.to_str().unwrap().to_owned();
+        candidate.insert(format!("KESTRIKE_CELL_{name}"), path);
+    }
+    candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    let read = on_low_cpus(|| checked(&|name| candidate.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
+    let handed = read.inputs.targets.clone().expect("a candidate's targets");
+    std::fs::write(&targets, b"written in place behind the preflight").unwrap();
+    assert_eq!(std::fs::read(&handed).unwrap(), first);
+    std::fs::write(at("other.json"), b"renamed over the path").unwrap();
+    std::fs::rename(at("other.json"), &targets).unwrap();
+    assert_eq!(std::fs::read(&handed).unwrap(), first);
+    let written = (std::fs::OpenOptions::new().write(true).open(&handed))
+        .and_then(|mut copy| copy.write_all(b"over the copy"));
+    assert!(written.is_err(), "the copy admits no write");
+    assert_eq!(std::fs::read(&handed).unwrap(), first);
+
+    std::fs::create_dir(&state).unwrap();
+    let seen = at("seen");
+    let copied = format!(
+        "while [ $# -gt 1 ]; do [ \"$1\" = --targets ] && cat \"$2\" > {}; shift; done",
+        seen.display()
+    );
+    stand_in(&read.inputs, &copied);
+    let samples = state.join("cell-samples");
+    let judging = (&read.inputs, &sh());
+    let lines = judged(judging, "made", &samples, (&mut clock(), u64::MAX));
+    assert_eq!(lines, Ok(Vec::new()));
+    assert_eq!(std::fs::read(&seen).unwrap(), first);
+}
+
 #[test]
 fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
     let scratch = Scratch::new();
