@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::fault::Fault;
-use super::quint_cases::{Passing, Runner};
+use super::quint_cases::{Listed, Passing, Runner};
 use super::rows::{repo_file, repo_relative};
 use super::source::{SOURCE_BYTES, bounded_text};
 use crate::classes::{SPACE, WORD, compiled, is_word};
@@ -268,12 +268,11 @@ fn quint_properties(file: &Path, text: &str, quint: &Runner) -> Result<HashSet<S
     let joins = file.file_name() == Some(OsStr::new("joins.qnt"));
     let code = quint_code(text);
     let mut found = HashSet::new();
-    for case in quint.cases()? {
-        let Some(passing) = &case.passing else {
-            continue;
-        };
-        let joined = joins && case.family == "join";
-        if !(case.family == stem || joined) || !unmutated(passing, source)? {
+    let reads =
+        |case: &&Listed| case.passes && (case.family == stem || (joins && case.family == "join"));
+    let chosen: Vec<&Listed> = quint.cases()?.iter().filter(reads).collect();
+    for (case, passing) in chosen.iter().zip(quint.passing(&chosen)?) {
+        if !unmutated(&passing, source)? {
             continue;
         }
         let scope = if case.family == "join" {
@@ -385,8 +384,9 @@ impl<'a> Models<'a> {
     ///
     /// `gap` returns a `Crash` [`Fault`] `<tla|quint>/check.py cannot list the properties of
     /// <file>: <error>` for an error of the TLA runner and for a join case whose module
-    /// `joins.qnt` does not declare, the fault of [`Runner::cases`], and each other [`Fault`]
-    /// of [`bounded_text`] and [`ownership::is_file`] outside the class `Unreadable`.
+    /// `joins.qnt` does not declare, the faults of [`Runner::cases`] and [`Runner::passing`], and
+    /// each other [`Fault`] of [`bounded_text`] and [`ownership::is_file`] outside the class
+    /// `Unreadable`.
     pub(super) fn gap(&mut self, model: &Value, name: &Text) -> Result<Option<Text>, Fault> {
         let quoted = python::repr_3_9(model);
         let Value::String(path) = model else {
