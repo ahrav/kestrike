@@ -944,6 +944,14 @@ fn a_gate_at_its_bound_of_moved_hosts_refuses_a_further_host_and_passes_a_host_w
     let mut gate = gate_with(2, 2);
     let ended = tick(&mut gate, &mut world, vec![host_move(4), host_moved(4)]);
     assert_eq!(ended.decisions, [Decision::Accepted; 2]);
+    let left = world.hosts.remove(&host(4)).unwrap();
+    world.later(1);
+    let unlisted = tick(&mut gate, &mut world, vec![host_moved(4)]);
+    assert_eq!(unlisted.decisions, [Decision::Accepted]);
+    world.later(1);
+    let copy = tick(&mut gate, &mut world, vec![host_moved(4)]);
+    assert_eq!(copy.decisions, [Decision::Accepted]);
+    world.hosts.insert(host(4), left);
     let far = |at: usize| (host(1_000 + at as u64), first(1));
     let filled = || (1..MAX_HOSTS).map(far);
     assert_eq!(gate.rebuild([], filled(), world.now_us), Ok(()));
@@ -956,13 +964,14 @@ fn a_gate_at_its_bound_of_moved_hosts_refuses_a_further_host_and_passes_a_host_w
     assert_eq!(gate.rebuild([], filled(), world.now_us), Ok(()));
     world.later(1);
     let next = MoveId::new([9; 16]);
-    let commands = vec![host_move(3), host_move_as(4, next)];
+    let commands = vec![host_move(3), host_move_as(4, next), host_move(4)];
     let full = tick(&mut gate, &mut world, commands);
     assert_eq!(
         full.decisions,
         [
             Decision::Refused(Reason::Receipts),
-            Decision::Refused(Reason::HostCap)
+            Decision::Refused(Reason::HostCap),
+            Decision::Refused(Reason::Unknown)
         ]
     );
     assert_eq!(gate.host_moves().count(), MAX_HOSTS - 1);
