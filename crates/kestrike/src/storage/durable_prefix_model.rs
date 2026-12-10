@@ -9,7 +9,7 @@
 //! At the end a return happened only after the block persisted. The kernel counts, outside the model, the executions in which service returned the slot, and asserts the count is nonzero. Negative control: with the store or the load `Relaxed`, a return can read the cell with no ordering after its write.
 //!
 //! Run with
-//! `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release durable_prefix_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release durable_prefix_model`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize as StdUsize, Ordering as StdOrdering};

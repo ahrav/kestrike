@@ -213,7 +213,8 @@ fn leader(marker: &Path) -> Held {
     command.args(&argv[1..]);
     super::lead_session(&mut command, crate::process::Environment::Inherited)
         .expect("the hooks register");
-    let child = Held(command.spawn().expect("the leader starts"));
+    crate::process::refuse_ignored_sigchld().expect("SIGCHLD leaves an ended child waitable");
+    let child = Held::new(command.spawn().expect("the leader starts"));
     wait_for(&marker.join("leader"));
     child
 }

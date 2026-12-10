@@ -160,14 +160,7 @@ fn a_run_whose_judging_scripts_differ_from_head_is_refused() {
     assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
     assert!(ran.stderr.contains("differ from HEAD"), "{}", ran.stderr);
     nothing_ran(&fixture, &ran);
-    for (index, unread) in [
-        "scripts/classify-atomics.py",
-        "scripts/judge-genmc.py",
-        "scripts/judge-rc11.py",
-    ]
-    .iter()
-    .enumerate()
-    {
+    for (index, unread) in ["scripts/judge-rc11.py"].iter().enumerate() {
         let mut changed = head_bytes(&fixture.repo, unread);
         changed.push(b'\n');
         replace_entry(&fixture.repo, unread, &changed);
@@ -316,6 +309,43 @@ fn a_run_under_a_variable_that_names_another_repository_is_refused() {
     assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
     assert!(ran.stderr.contains("differ from HEAD"), "{}", ran.stderr);
     restore_entry(&fixture.repo, lock);
+    let ran = started(&fixture, "restored", vec![]);
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+}
+
+/// `core.worktree` in the checkout's configuration names the clean second checkout, so the
+/// fixture's `git status --porcelain` prints nothing for the changed `Cargo.lock` of the checkout
+/// the run names. `run` passes `--work-tree=.` behind `-C` to its two Git calls of the `HEAD`
+/// check, which read the named checkout, and refuses the start. With the lock restored the run
+/// completes under the same setting.
+#[test]
+fn a_run_whose_cargo_lock_changed_behind_a_configured_work_tree_is_refused() {
+    let fixture = Fixture::new("differ-worktree");
+    fixture.commit();
+    git(
+        &fixture.base,
+        &["clone", "-q", "--shared", "repo", "second"],
+    );
+    let second = fixture.base.join("second");
+    let second = second.to_str().expect("UTF-8");
+    let lock = "Cargo.lock";
+    let recorded = head_bytes(&fixture.repo, lock);
+    let changed = [recorded.as_slice(), b"\n"].concat();
+    replace_entry(&fixture.repo, lock, &changed);
+    let shown = git(&fixture.repo, &["status", "--porcelain", "--", lock]);
+    assert_eq!(
+        shown, " M Cargo.lock\n",
+        "the status names the changed lock"
+    );
+    git(&fixture.repo, &["config", "core.worktree", second]);
+    let hidden = git(&fixture.repo, &["status", "--porcelain", "--", lock]);
+    assert_eq!(hidden, "", "the setting hides the changed lock");
+    let ran = started(&fixture, "redirected", vec![]);
+    assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
+    assert!(ran.stderr.contains("differ from HEAD"), "{}", ran.stderr);
+    assert!(!fixture.work("redirected").exists(), "a work directory");
+    nothing_ran(&fixture, &ran);
+    fs::write(fixture.repo.join(lock), &recorded).expect("written");
     let ran = started(&fixture, "restored", vec![]);
     assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
 }

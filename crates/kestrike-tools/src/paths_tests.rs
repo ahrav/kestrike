@@ -40,6 +40,26 @@ pub(crate) fn on_main_thread_stack(body: impl FnOnce() + Send + 'static) {
 /// that already exists is left as it is and the next name is tried.
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
+/// `held_beneath` counts this process's descriptors whose target lies at or under `root`, skipping a
+/// descriptor that closes between the listing and its lookup and one whose `read_link` fails with
+/// `ENAMETOOLONG`.
+#[cfg(target_os = "linux")]
+pub(crate) fn held_beneath(root: &Path) -> usize {
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .filter_map(|entry| {
+            let entry = entry.expect("the descriptors list");
+            match fs::read_link(entry.path()) {
+                Ok(target) => Some(target),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
+                Err(error) => panic!("{}: {error}", entry.path().display()),
+            }
+        })
+        .filter(|target| target.starts_with(root))
+        .count()
+}
+
 /// `root_id` returns the id under which this process reads the initial user namespace's root: the
 /// owner of the kernel's overflow file, which that root owns, or 0 where the file gives no status.
 /// In a user namespace that maps this user alone, the directories of root read as the overflow id,
@@ -87,6 +107,8 @@ impl Scratch {
         Self::under(&parent, label)
     }
 
+    /// `under` makes the directory in `parent` by [`private_dir`] and trusts `parent`: the caller
+    /// passes a directory in which only this user and root rename entries.
     pub(crate) fn under(parent: &Path, label: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
@@ -95,7 +117,7 @@ impl Scratch {
                 "kestrike-tools-{label}-{}-{at}",
                 std::process::id()
             ));
-            match DirBuilder::new().mode(0o700).create(&path) {
+            match private_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => panic!("{}: {error}", path.display()),
@@ -107,6 +129,29 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `private_dir` creates the directory `path` and then sets its mode to 0700 by `fchmodat` with
+/// `AT_SYMLINK_NOFOLLOW`, so `fchmodat` rejects a symlink at `path`. The second step restores owner
+/// bits that the umask cleared from the mode `mkdir` took.
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
+    DirBuilder::new().mode(0o700).create(path)?;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    // SAFETY: `name` keeps the NUL-terminated pathname valid until `fchmodat` returns.
+    let changed = unsafe {
+        libc::fchmodat(
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            0o700,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if changed == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 

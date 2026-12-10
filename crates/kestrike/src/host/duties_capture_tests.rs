@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::capture::{ADMIT_ARENA, Pass, STALE_EPOCH, Unit};
-use super::tests::{Filling, fill_bytes, fill_step, log_open, periods, records};
+use super::tests::{Filling, fill_bytes_until, fill_step, log_open, periods, records};
 use super::view_tests::{Events, Listing};
 use super::{CaptureRefusal, Duties, Open, Uncaptured};
 use crate::failover::fresh::tests as fresh_tests;
@@ -15,7 +15,8 @@ use crate::host::lane::tests::{Locked, bounds, landed, locked_client};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover_tests::own_holds;
 use crate::host::serve::loop_tests::{
-    Stage, TestOwner, staged_fresh, staged_fresh_on, staged_over, staged_over_on,
+    Rounds, Stage, TRUSTED, TestOwner, staged_fresh, staged_fresh_on, staged_over, staged_over_on,
+    staged_reading_on,
 };
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::serve::tests::{content, restart_short_of_live};
@@ -28,10 +29,11 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::Control;
-use crate::storage::owner_fixture::held_units;
 use crate::storage::owner_fixture::reserve_at;
+use crate::storage::owner_fixture::{Commit, Holders, held_pair, held_units, pair_verdicts};
 use crate::storage::owner_fixture::{residents, units_free};
 use crate::storage::page_coverage::Interval;
+use crate::storage::portable::recovery::Withheld;
 use crate::storage::portable::{Reading, Trust, Untrusted};
 use crate::storage::store::sim::Arm;
 use crate::storage::store::sim::{MemLog, Shared};
@@ -46,13 +48,16 @@ use crate::storage::warm_sim::{
     wide_storage,
 };
 use crate::storage::warm_sim::{
+    SuffixRecord, block_records_at, checkpoint_entries, expiry_of, range_records,
+};
+use crate::storage::warm_sim::{
     block_unit, live_only_insert, mark_drained, region, shard_store_with, suffix_block,
     tenure_replacing,
 };
 use crate::storage::{
-    CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD, EngineBudget,
-    FillPublishError, FillReserveError, IO_UNIT, LayoutError, LoadRefusal, MetadataOutcome,
-    Readiness, SlotIndex, SlotState, Storage,
+    AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD,
+    EngineBudget, ExtentLocator, FillPublishError, FillReserveError, IO_UNIT, LayoutError,
+    LoadRefusal, LookupError, MetadataOutcome, Readiness, SlotIndex, SlotState, Storage,
 };
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
@@ -164,29 +169,42 @@ fn served_after_restart_on(
     keys: &[u8],
 ) -> Vec<(u8, Fetched, Vec<u8>)> {
     staged_over_on(volume, registry, make, |mut stage| {
-        let mut gets: Vec<(u8, RequestId, Vec<u8>)> = Vec::new();
-        let mut done = Vec::new();
-        let served = stage.serve(
-            |rounds, _, stop| {
-                let active = rounds.client.borrow().state() == SessionState::Active;
-                if active && gets.len() == done.len() && done.len() < keys.len() {
-                    let n = keys[done.len()];
-                    gets.push((n, rounds.get(n), Vec::new()));
-                }
-                if let Some((n, id, bytes)) = gets.get_mut(done.len())
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
-                {
-                    done.push((*n, outcome, std::mem::take(bytes)));
-                }
-                if done.len() == keys.len() {
-                    stop.store(true, Ordering::Release);
-                }
-            },
-            |_: &mut TestOwner<'_>, _| {},
-        );
-        assert_eq!(served.exit, Exit::Stopped);
-        done
+        gets_over(&mut stage, keys, || ()).0
     })
+}
+
+/// GETs of `keys` in order, each sent once the client's session is active and the GET before it ended.
+struct GetRun<'k> {
+    keys: &'k [u8],
+    sent: Option<(u8, RequestId, Vec<u8>)>,
+    done: Vec<(u8, Fetched, Vec<u8>)>,
+}
+
+impl<'k> GetRun<'k> {
+    fn new(keys: &'k [u8]) -> Self {
+        Self {
+            keys,
+            sent: None,
+            done: Vec::with_capacity(keys.len()),
+        }
+    }
+
+    /// One round of the stage's script: sends the next GET or collects the one in flight, and reads true once every
+    /// GET ended.
+    fn turn(&mut self, rounds: &Rounds<'_>) -> bool {
+        let active = rounds.client.borrow().state() == SessionState::Active;
+        if active && self.sent.is_none() && self.done.len() < self.keys.len() {
+            let n = self.keys[self.done.len()];
+            self.sent = Some((n, rounds.get(n), Vec::new()));
+        }
+        if let Some((n, id, bytes)) = self.sent.as_mut()
+            && let Some(outcome) = rounds.fetched(*id, bytes)
+        {
+            self.done.push((*n, outcome, std::mem::take(bytes)));
+            self.sent = None;
+        }
+        self.done.len() == self.keys.len()
+    }
 }
 
 /// The kind of `pass` and of its unit command, for the per-turn transition check.
@@ -297,13 +315,14 @@ fn a_tenure_with_fills_publishes_a_checkpoint_and_a_restart_loads_the_cut_plus_t
     assert_eq!(served, expected);
 }
 
-/// What [`fill_then_publish`] saw: the FILL's outcome, its slot and the units its entry holds, the publications the
-/// volume made with no portable pair, the tenure's Publishes and those after the FILL, and the store, media and
-/// reservation table the tenure left.
+/// What [`fill_then_publish`] saw: the FILL's outcome, its slot, the units its entry holds and the portable pair its
+/// slot stores, the publications the volume made with no portable pair, the tenure's Publishes and those after the
+/// FILL, and the store, media and reservation table the tenure left.
 struct Filled {
     fill: Option<Result<(), FillPublishError>>,
     slot: Option<usize>,
     units: Option<(u64, u32)>,
+    pair: Option<(u64, u32)>,
     absent: u64,
     published: u64,
     published_after: u64,
@@ -321,14 +340,20 @@ enum Lands {
     /// pass is in flight, which releases that pass, so one pass may end abandoned before the cut that holds the FILL
     /// publishes.
     ColdCut,
-    /// In the certified suffix over the tenure's own checkpoint: the FILL goes out after the tenure's first
-    /// Publish, and the tenure stops once the suffix is idle with no Publish after the FILL.
+    /// In the suffix over the tenure's own checkpoint: the FILL goes out after the tenure's first
+    /// Publish, and the tenure stops once the suffix is idle with no Publish after the FILL. The INSERT's durable
+    /// block may stand at or above the certified end, where a load replays it all the same.
     Suffix,
     /// As `Suffix`, with an INVALIDATE of the FILL's key after it, so the suffix records the insert and its removal.
     SuffixThenRemoval,
-    /// In the certified suffix over the checkpoint the tenure loaded: the FILL goes out once the open reached
-    /// `Opened`, and the tenure stops once the suffix is idle, before any Publish.
+    /// In the suffix over the checkpoint the tenure loaded: the FILL goes out once the open reached
+    /// `Opened`, and the tenure stops once the suffix is idle, before any Publish. The INSERT's durable block may
+    /// stand at or above the certified end, where a load replays it all the same.
     SuffixOverLoaded,
+    /// After a successful FILL, `Certified` calls `flush_due(u64::MAX)` each turn to seal the open block, and the
+    /// tenure stops once the log is idle and its recorded certified end lies above its start and equals its durable
+    /// prefix. A refused FILL stops the tenure.
+    Certified,
     /// Nowhere: the FILL goes out once the open reached `Opened`, its payload reaches the device, and the tenure
     /// stops before the FILL publishes, as a crash between the payload write and the publication stops it. The
     /// suffix records no insert of the FILL, and no Publish follows it.
@@ -343,6 +368,16 @@ fn fill_then_publish(
     policy: CapturePolicy,
     lands: Lands,
 ) -> Filled {
+    fill_then_publish_until(stage, (n, payload, untrusted), u64::MAX, (policy, lands))
+}
+
+/// [`fill_then_publish`] whose FILL publishes with a live deadline of `expires_at_ticks` monotonic nanoseconds.
+fn fill_then_publish_until(
+    stage: &mut Stage<'_>,
+    (n, payload, untrusted): (u8, &[u8], bool),
+    expires_at_ticks: u64,
+    (policy, lands): (CapturePolicy, Lands),
+) -> Filled {
     let mut duties = capture_duties_under(stage, policy);
     let storage = stage.storage;
     let script = stage.clock.clone();
@@ -351,6 +386,14 @@ fn fill_then_publish(
     let mut written = false;
     let mut absent = 0;
     let ended = Cell::new(false);
+    let opened = matches!(
+        lands,
+        Lands::Cut
+            | Lands::ColdCut
+            | Lands::SuffixOverLoaded
+            | Lands::Certified
+            | Lands::Unpublished
+    );
     let (served, _) = stage.serve_until(
         |_, _, stop| {
             if ended.get() {
@@ -359,10 +402,6 @@ fn fill_then_publish(
         },
         |owner, now| {
             let exit = duties.turn(owner, now);
-            let opened = matches!(
-                lands,
-                Lands::Cut | Lands::ColdCut | Lands::SuffixOverLoaded | Lands::Unpublished
-            );
             let due = opened || published(&duties) >= 1;
             if duties.open == Open::Opened && due && fill.is_none() && !written {
                 if untrusted && filling.is_none() {
@@ -376,13 +415,22 @@ fn fill_then_publish(
                     && (filling.as_ref())
                         .is_some_and(|(fill, _)| owner.fill_progress(fill).is_ready());
                 if !written {
-                    fill = fill_bytes(owner, storage, &mut filling, n, payload);
+                    fill = fill_bytes_until(
+                        owner,
+                        storage,
+                        &mut filling,
+                        (n, payload),
+                        expires_at_ticks,
+                    );
                 }
                 published_at = published(&duties);
             }
             if lands == Lands::SuffixThenRemoval && fill.is_some() && removed.is_none() {
                 let mut budget = WorkBudget::new(1 << 20);
                 removed = Some(owner.invalidate(&object_key(n), 4, &mut budget).is_ok());
+            }
+            if lands == Lands::Certified && fill == Some(Ok(())) {
+                (storage.with_suffix(|log| log.flush_due(u64::MAX))).expect("a live suffix");
             }
             absent = owner.volume_report().clock.absent.total();
             let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
@@ -393,6 +441,15 @@ fn fill_then_publish(
                 Lands::Suffix | Lands::SuffixOverLoaded => true,
                 Lands::SuffixThenRemoval => removed.is_some(),
                 Lands::Unpublished => written,
+                Lands::Certified => {
+                    matches!(fill, Some(Err(_)))
+                        || (storage.with_suffix(|log| {
+                            let recorded = log.recorded();
+                            recorded.certified > recorded.start
+                                && recorded.certified == log.durable()
+                        }))
+                        .unwrap_or(false)
+                }
             };
             ended.set((fill.is_some() || written) && done && idle);
             exit
@@ -416,12 +473,15 @@ fn fill_then_publish(
         capture.abandoned,
         capture.refused
     );
-    let units = (removed.is_none() && (fill == Some(Ok(())) || written))
-        .then(|| held_units(storage, id.expect("the FILL reserved")));
+    let held = removed.is_none() && (fill == Some(Ok(())) || written);
+    let units = held.then(|| held_units(storage, id.expect("the FILL reserved")));
+    let pair = (held && fill.is_some())
+        .then(|| held_pair(storage, id.expect("the FILL reserved").slot_index()));
     Filled {
         fill,
         slot: id.map(|id| id.slot_index()),
         units,
+        pair,
         absent,
         published: published(&duties),
         published_after: published(&duties) - published_at,
@@ -432,13 +492,6 @@ fn fill_then_publish(
 
 /// The warm load's refusal of an entry the installer cannot restore.
 const UNRESTORABLE: MetadataOutcome = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
-
-/// The reading [`ScriptedClock::trusted`](crate::storage::portable::scripted::ScriptedClock::trusted) gives.
-const TRUSTED: Reading = Reading {
-    earliest: crate::storage::portable::scripted::TEST_EARLIEST,
-    latest: crate::storage::portable::scripted::TEST_EARLIEST + 2_000_000,
-    trust: Trust::Trusted,
-};
 
 /// The objects a restart over the warm fixture serves after object 9's FILL with `payload`, and the outcome each
 /// GET expects: objects 1 to 4 from the predecessor's cut and suffix, and object 9 when `nine` holds.
@@ -483,8 +536,9 @@ fn a_fill_with_no_portable_pair_in_the_cut_restarts_as_a_miss() {
     }
 }
 
-/// An insert with no portable pair in the tenure's certified suffix restarts as a miss: the FILL goes out after the
-/// tenure's first Publish and no Publish follows it, so only the suffix holds its insert. The restart replays the
+/// An insert with no portable pair in the tenure's suffix restarts as a miss: the FILL goes out after the
+/// tenure's first Publish and no Publish follows it, so only the suffix holds its insert. The INSERT's durable block
+/// may stand at or above the certified end, where a load replays it all the same. The restart replays the
 /// suffix, omits the entry, reaches `Live` and serves a miss for object 9 and its hits for objects 1 to 4.
 #[test]
 fn an_insert_with_no_portable_pair_in_the_suffix_restarts_as_a_miss() {
@@ -580,7 +634,8 @@ fn reuse_served() -> Vec<(u8, Fetched, Vec<u8>)> {
 /// 9 under an untrusted reading and publishes it in its cut; A's restart omits the entry and frees its units, and
 /// tenure B's FILL of object 10 takes them, in another slot. B's restart then serves object 10's bytes, a miss for
 /// object 9 and the hits for objects 1 to 4, both when it loads B's newer checkpoint and when it loads A's
-/// checkpoint, which still holds object 9's entry, with B's certified suffix replayed over it.
+/// checkpoint, which still holds object 9's entry, with B's suffix replayed over it. The INSERT's durable block may
+/// stand at or above the certified end, where a load replays it all the same.
 ///
 /// Control (planted: every load retains an entry whose pair is absent as a member that never expires): A's restart
 /// keeps object 9's entry and its units, so B's FILL takes other units and B's restart serves object 9, and the
@@ -695,9 +750,7 @@ fn held_after_restart(
             let served = stage.serve(
                 |rounds, _, stop| {
                     if held.is_none() && rounds.client.borrow().state() == SessionState::Active {
-                        let resident = storage.slot_state(SlotIndex(slot));
-                        let resident =
-                            resident.is_some_and(|(state, _)| state == SlotState::Resident);
+                        let resident = slot_resident(storage, slot);
                         held = Some((resident, units_free(storage, units), residents(storage)));
                         stop.store(true, Ordering::Release);
                     }
@@ -773,6 +826,519 @@ fn units_an_omitted_live_only_entry_freed_stay_free_when_a_crash_loses_the_later
             assert_eq!(held, (true, false, 5));
         }
     }
+}
+
+/// The earliest bound of [`TRUSTED`], the reading of tenure W's FILL.
+const T: u64 = crate::storage::portable::scripted::TEST_EARLIEST;
+
+/// Tenure A's reading, ten seconds past W's and as wide: its earliest bound lies past the deadline W's FILL stores.
+const LATER: Reading = Reading {
+    earliest: T + 10_000_000_000,
+    latest: T + 10_002_000_000,
+    trust: Trust::Trusted,
+};
+
+/// Tenure B's reading: LATER widened by 2 ms below, so its earliest bound lies 1 ms below the deadline W's FILL
+/// stores.
+const WIDER: Reading = Reading {
+    earliest: T + 9_998_000_000,
+    latest: T + 10_002_000_000,
+    trust: Trust::Trusted,
+};
+
+/// The live deadline of W's FILL in monotonic nanoseconds, at the ten-second boundary where the stored lifetime
+/// truncates to 9,999 ms.
+const LIVE_NS: u64 = 10_000_000_000;
+
+/// The monotonic sample of every read of the test platform's clock in these cases.
+const SAMPLE: Option<u64> = Some(1);
+
+/// The returned `SuffixRecord` represents the REMOVE that expiry writes for object 9's entry in W's named checkpoint.
+fn expiring_nine() -> (Filled, Option<NamedCheckpoint>, SuffixRecord) {
+    let (filled, entry, named) = staged_over(warm_volume_certified(0), |mut stage| {
+        let fill = (9, &content(9, 9)[..], false);
+        let filled = fill_then_publish_until(&mut stage, fill, LIVE_NS, (policy(), Lands::Cut));
+        assert_eq!(filled.fill, Some(Ok(())));
+        assert!(filled.published_after >= 2, "W's cut holds object 9");
+        let named = shard_record(&stage.store)
+            .checkpoint
+            .expect("W's record names a checkpoint");
+        let entries = checkpoint_entries(stage.storage, &stage.media, (shard(), named));
+        let entry = entries.into_iter().find(|entry| entry.key == object_key(9));
+        (filled, entry.expect("W's checkpoint holds object 9"), named)
+    });
+    assert_eq!(
+        filled.pair,
+        Some((T + 9_999_000_000, 9_999)),
+        "W's stored pair"
+    );
+    let extent = |bits: &u64| {
+        let locator = ExtentLocator::from_bits(*bits);
+        (locator.start_unit(), locator.len_units())
+    };
+    assert_eq!(
+        (
+            AllocationId::of_record_tag(entry.allocation).slot_index(),
+            entry.extents.iter().map(extent).collect::<Vec<_>>(),
+            (entry.deadline_ns, entry.lifetime_ms),
+        ),
+        (
+            filled.slot.unwrap(),
+            vec![filled.units.unwrap()],
+            filled.pair.unwrap()
+        ),
+        "object 9's entry in W's checkpoint"
+    );
+    (filled, Some(named), expiry_of(&entry))
+}
+
+/// The installed, omitted and superseded counts of `stage`'s warm load.
+fn load_counts(stage: &Stage<'_>) -> (u64, u64, u64) {
+    let warm = stage.owner.as_ref().unwrap().recovery_report().warm;
+    (warm.installed, warm.omitted, warm.slot_superseded)
+}
+
+fn slot_resident(storage: &Storage<TestPlatform>, slot: usize) -> bool {
+    let (state, _) = (storage.slot_state(SlotIndex(slot)))
+        .unwrap_or_else(|| panic!("slot {slot} cannot be read"));
+    state == SlotState::Resident
+}
+
+/// Tenure A's load under [`LATER`] omits W's entry of object 9, of slot `slot` over the run `run` with the
+/// stored pair `pair`: `Recovery::deadline` and `Recovery::retained` answer `Expired`, the slot is not
+/// resident, no slot holds the run and one free run holds it, the four objects of the fixture's cut are resident, and
+/// the load installed four entries and omitted one.
+fn omitted_at_a(stage: &Stage<'_>, (slot, run, pair): (usize, (u64, u32), (u64, u32))) {
+    let storage = stage.storage;
+    let expired = Err(Withheld::Expired);
+    assert_eq!(
+        pair_verdicts(storage, (&LATER, SAMPLE), pair),
+        [expired, expired]
+    );
+    let from = |earliest| Reading {
+        earliest,
+        latest: earliest + 2_000_000,
+        trust: Trust::Trusted,
+    };
+    assert_eq!(
+        pair_verdicts(storage, (&from(pair.0), SAMPLE), pair),
+        [expired, expired],
+        "a reading whose earliest bound is the deadline"
+    );
+    assert_eq!(
+        pair_verdicts(storage, (&from(pair.0 - 1), SAMPLE), pair),
+        [expired, Ok(0)],
+        "a reading whose earliest bound lies a nanosecond below the deadline"
+    );
+    let holders = Holders::of(storage);
+    assert!(
+        !slot_resident(storage, slot),
+        "object 9's slot {slot} at A's load"
+    );
+    assert_eq!(
+        holders.of_run(run),
+        Vec::<u32>::new(),
+        "the run {run:?} at A's load"
+    );
+    assert!(holders.free(run), "the run {run:?} at A's load");
+    assert!(
+        holders.conserved() && holders.extent_count() == 4,
+        "{holders:?}"
+    );
+    assert_eq!(residents(storage), 4);
+    assert_eq!(load_counts(stage), (4, 1, 0));
+}
+
+/// A fill over an expired, omitted entry's units supersedes the entry at a later load that alone would keep it.
+/// Tenure W FILLs object 9 with a live deadline of ten seconds, and its cut holds the entry with the stored pair
+/// `(T + 9.999 s, 9,999 ms)`. Its restart, tenure A, loads under a reading whose earliest bound lies past that
+/// deadline: `Recovery::retained` answers `Expired`, so the load omits the entry and leaves its run free. A FILLs
+/// object 10, which takes the run in another slot and lands in A's certified suffix, whose one certified block holds
+/// one record: the INSERT of object 10 under A's session with the run as its one extent. A publishes no checkpoint,
+/// so A's restart, tenure B, loads W's checkpoint again, with object 9's entry, under a reading whose earliest bound
+/// lies below the deadline: `Recovery::retained` keeps the pair at second 0. The replay supersedes the entry by the
+/// INSERT's claim on its units (`Patch::fate`), so B installs five entries, omits none, supersedes one and holds the
+/// run under object 10's slot alone; GET 10 returns object 10's bytes, GET 9 misses, objects 1 to 4 hit, and the
+/// tables hold five extents with every unit held or free once.
+///
+/// Controls, each a scratch change: the unit term of `Patch::fate` read false fails B's bring-up with
+/// `Unloadable(Overlap)`, and `ReplayPlant::DropInserts` set around B's load fails B's counts at `(5, 0, 0)`.
+#[test]
+fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alone_would_keep_it() {
+    let (w, named, _) = expiring_nine();
+    let (nine, run, pair) = (w.slot.unwrap(), w.units.unwrap(), w.pair.unwrap());
+    let a = staged_reading_on(w.volume, w.registry, LATER, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("A ended short of Live: {short:?}"));
+        omitted_at_a(&stage, (nine, run, pair));
+        let fill = (10, &content(10, 10)[..], false);
+        fill_then_publish(&mut stage, fill, policy_every(20_000_000), Lands::Certified)
+    });
+    assert_eq!((a.fill, a.absent, a.published), (Some(Ok(())), 0, 0));
+    let ten = a.slot.unwrap();
+    assert_ne!(ten, nine, "object 10's FILL holds another slot");
+    assert_eq!(a.units, Some(run), "object 10's FILL took the run");
+    let record = shard_record(&a.volume.0);
+    assert_eq!(
+        record.checkpoint, named,
+        "the record still names W's checkpoint"
+    );
+    let last = *record.ancestry.as_slice().last().expect("A's suffix");
+    assert_eq!(last.certified, last.start + 1, "{last:?}");
+    let certified = range_records(
+        &a.volume.1.borrow(),
+        last.session,
+        last.start..last.certified,
+    );
+    let [SuffixRecord::Insert(entry)] = &certified[..] else {
+        panic!("A's certified blocks hold {certified:?}");
+    };
+    let extent = |bits: &u64| {
+        let locator = ExtentLocator::from_bits(*bits);
+        (locator.start_unit(), locator.len_units())
+    };
+    assert_eq!(
+        (
+            entry.key,
+            entry.session,
+            AllocationId::of_record_tag(entry.allocation).slot_index()
+        ),
+        (object_key(10), last.session, ten)
+    );
+    assert_eq!(entry.extents.iter().map(extent).collect::<Vec<_>>(), [run]);
+    let served = staged_reading_on(a.volume, a.registry, WIDER, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("B ended short of Live: {short:?}"));
+        let storage = stage.storage;
+        let verdicts = pair_verdicts(storage, (&WIDER, SAMPLE), pair);
+        assert_eq!(verdicts, [Err(Withheld::Expired), Ok(0)]);
+        assert_eq!(load_counts(&stage), (5, 0, 1));
+        assert!(
+            !slot_resident(storage, nine),
+            "object 9's slot before the GETs"
+        );
+        assert_eq!(Holders::of(storage).of_run(run), [ten as u32]);
+        let (served, (nine_held, ten_held, count, holders)) =
+            gets_over(&mut stage, &[1, 2, 3, 4, 9, 10], || {
+                let held = |slot| slot_resident(storage, slot);
+                (
+                    held(nine),
+                    held(ten),
+                    residents(storage),
+                    Holders::of(storage),
+                )
+            });
+        assert!(!nine_held, "object 9's slot after the GETs");
+        assert!(ten_held, "object 10's slot after the GETs");
+        assert_eq!(count, 5, "the residents after the GETs");
+        assert_eq!(holders.of_run(run), [ten as u32], "{holders:?}");
+        assert!(
+            holders.conserved() && holders.extent_count() == 5,
+            "{holders:?}"
+        );
+        served
+    });
+    assert_eq!(served, reuse_served());
+}
+
+/// The outcome and the bytes of a GET of each of `keys` over `stage`, one GET at a time.
+fn gets_over<T>(
+    stage: &mut Stage<'_>,
+    keys: &[u8],
+    mut at_end: impl FnMut() -> T,
+) -> (Vec<(u8, Fetched, Vec<u8>)>, T) {
+    let mut gets = GetRun::new(keys);
+    let mut ended = None;
+    let served = stage.serve(
+        |rounds, _, stop| {
+            if ended.is_none() && gets.turn(rounds) {
+                ended = Some(at_end());
+                stop.store(true, Ordering::Release);
+            }
+        },
+        |_: &mut TestOwner<'_>, _| {},
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    (gets.done, ended.expect("every GET ended"))
+}
+
+/// What tenure B of [`an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_frees_its_run_once`]
+/// saw after its GETs: whether object 9's slot was resident and the tables then, the first expiry step's removal and
+/// the second's, holder snapshots around the second step, and on the following turn whether the slot was resident,
+/// the resident count and the tables, with what every service pass returned.
+struct Retired {
+    after_gets: (bool, Holders),
+    first: Option<Commit>,
+    uncertified: ((usize, usize, usize, usize), Holders),
+    second: Option<Commit>,
+    /// The suffix session and head LSN sampled before the first expiry step, with the durable prefix sampled when the
+    /// run first reads free and unheld.
+    removal: (u64, u64, Option<u64>),
+    /// `removal_records` holds the block records for `removal`'s session and head LSN when the sampled durable prefix
+    /// exceeds that LSN; otherwise the vector is empty.
+    removal_records: Vec<SuffixRecord>,
+    turns: u32,
+    before: Holders,
+    after: Holders,
+    last: (bool, usize, Holders),
+    serviced: usize,
+    reclaimed_bytes: usize,
+}
+
+/// Tenure B's GETs of objects 1 to 4 and 9 under capturing duties, then the retirement of object 9's entry in slot
+/// `nine` over `run`. After the GETs end and the open reaches `Opened`, one turn runs one expiry step and one service
+/// pass and reads the tables; each later turn seals
+/// the open block, runs one certification pass and one service pass and reads the tables, until the run reads free
+/// and unheld or 400 turns ran; then a second step runs, and one more turn with its own passes.
+fn retired_after_gets(
+    stage: &mut Stage<'_>,
+    nine: usize,
+    run: (u64, u32),
+) -> (Vec<(u8, Fetched, Vec<u8>)>, Retired) {
+    let mut duties = capture_duties_under(stage, policy_every(20_000_000));
+    let storage = stage.storage;
+    let media = stage.media.clone();
+    let mut gets = GetRun::new(&[1, 2, 3, 4, 9]);
+    let (got, ended) = (Cell::new(false), Cell::new(false));
+    let step = || {
+        let mut budget = WorkBudget::new(1 << 20);
+        (storage.expire_step(&mut budget))
+            .expect("an expiry step")
+            .commit
+    };
+    let returned = |holders: &Holders| holders.free(run) && holders.of_run(run).is_empty();
+    let (mut serviced, mut reclaimed_bytes) = (0, 0);
+    let mut pass = |certified: bool| {
+        if certified {
+            (storage.with_suffix(|log| log.flush_due(u64::MAX))).expect("a live suffix");
+            let certify = storage.certify(&mut WorkBudget::new(1 << 12));
+            assert!(certify.is_ok(), "a certification pass: {certify:?}");
+        }
+        let report = (storage.service(&mut WorkBudget::new(1 << 12))).expect("a service pass");
+        serviced += report.serviced;
+        reclaimed_bytes += report.reclaimed_bytes;
+        (
+            report.released,
+            report.serviced,
+            report.held,
+            report.awaiting_journal,
+        )
+    };
+    let (mut first, mut second, mut turns) = (None, None, 0);
+    let (mut opened_at, mut durable_at_return, mut uncertified) = (None, None, None);
+    let mut removal_unit = None;
+    let (mut after_gets, mut before, mut after, mut last) = (None, None, None, None);
+    let (served, _) = stage.serve_until(
+        |rounds, _, stop| {
+            if !got.get() && gets.turn(rounds) {
+                got.set(true);
+            }
+            if ended.get() {
+                stop.store(true, Ordering::Release);
+            }
+        },
+        |owner, now| {
+            let exit = duties.turn(owner, now);
+            if !got.get() || ended.get() {
+                return exit;
+            }
+            after_gets.get_or_insert_with(|| (slot_resident(storage, nine), Holders::of(storage)));
+            if first.is_none() {
+                if duties.open == Open::Opened {
+                    opened_at =
+                        (storage.with_suffix(|log| (log.recorded().session, log.head()))).ok();
+                    first = Some(step());
+                    uncertified = Some((pass(false), Holders::of(storage)));
+                }
+            } else if second.is_none() {
+                turns += 1;
+                pass(true);
+                let holders = Holders::of(storage);
+                let freed = returned(&holders);
+                if freed {
+                    durable_at_return = storage.with_suffix(|log| log.durable()).ok();
+                    removal_unit = opened_at.map(|(_, lsn)| {
+                        let at = block_unit(lsn) as usize * IO_UNIT;
+                        media.borrow()[at..at + IO_UNIT].to_vec()
+                    });
+                }
+                if freed || turns == 400 {
+                    before = Some(holders);
+                    second = Some(step());
+                    after = Some(Holders::of(storage));
+                }
+            } else {
+                pass(true);
+                last = Some((
+                    slot_resident(storage, nine),
+                    residents(storage),
+                    Holders::of(storage),
+                ));
+                ended.set(true);
+            }
+            exit
+        },
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    let (session, lsn) = opened_at.expect("the suffix log read at the first step");
+    let removal_records = match (durable_at_return, removal_unit) {
+        (Some(durable), Some(unit)) if durable > lsn => block_records_at(&unit, 0, session, lsn),
+        _ => Vec::new(),
+    };
+    let retired = Retired {
+        after_gets: after_gets.expect("the GETs ended"),
+        first: first.expect("the open reached Opened"),
+        uncertified: uncertified.expect("the open reached Opened"),
+        second: second.expect("the turns ended"),
+        removal: (session, lsn, durable_at_return),
+        removal_records,
+        turns,
+        before: before.expect("the turns ended"),
+        after: after.expect("the turns ended"),
+        last: last.expect("one more turn ran"),
+        serviced,
+        reclaimed_bytes,
+    };
+    (gets.done, retired)
+}
+
+/// An expired, omitted entry that a later load keeps reads expired, and its retirement frees its run once. Tenure W
+/// FILLs object 9 with a live deadline of ten seconds, and its restart, tenure A, omits the entry under a reading
+/// past the deadline and FILLs nothing. A's restart, tenure B, loads W's checkpoint again under a reading whose
+/// earliest bound lies below the deadline; no record supersedes the entry and `Recovery::retained` keeps its pair at
+/// second 0, which every sample reads expired. B installs five entries and holds the run under object 9's slot alone,
+/// GET 9 misses while the slot stays resident, and objects 1 to 4 hit. B runs capturing duties, so its suffix
+/// records the removal: one expiry step removes object 9. In that turn, before the first certification pass, a
+/// service pass releases zero anchors, returns zero obligations and counts one held slot, and object 9's slot alone
+/// holds the run. The pass reports zero slots awaiting the journal, so the anchor holds the slot. Later turns seal the
+/// open block, run
+/// `Storage::certify` and `Storage::service`, and return the run within 400 turns. A second step then removes nothing:
+/// the slot is not resident, the run is free and no slot holds it, four objects are resident, the tables hold four
+/// extents with every unit held or free once before and after the second step, and the service returned one
+/// obligation, the run's bytes.
+///
+/// Control, a scratch change: both `!expired` checks of the lookup read true, and GET 9 returns `Complete`.
+#[test]
+fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_frees_its_run_once()
+{
+    let (w, named, removal) = expiring_nine();
+    let (nine, run, pair) = (w.slot.unwrap(), w.units.unwrap(), w.pair.unwrap());
+    let a = staged_reading_on(w.volume, w.registry, LATER, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("A ended short of Live: {short:?}"));
+        omitted_at_a(&stage, (nine, run, pair));
+        let served = stage.serve(|_, _, stop| stop.store(true, Ordering::Release), |_, _| {});
+        assert_eq!(served.exit, Exit::Stopped);
+        (
+            (stage.store.clone(), stage.media.clone()),
+            stage.registry.clone(),
+        )
+    });
+    let record = shard_record(&a.0.0);
+    assert_eq!(
+        record.checkpoint, named,
+        "the record still names W's checkpoint"
+    );
+    let (served, looked_up, retired) = staged_reading_on(a.0, a.1, WIDER, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("B ended short of Live: {short:?}"));
+        let storage = stage.storage;
+        let verdicts = pair_verdicts(storage, (&WIDER, SAMPLE), pair);
+        assert_eq!(verdicts, [Err(Withheld::Expired), Ok(0)]);
+        assert_eq!(load_counts(&stage), (5, 0, 0));
+        assert!(
+            slot_resident(storage, nine),
+            "object 9's slot before the GETs"
+        );
+        assert_eq!(held_pair(storage, nine), pair, "B's restored pair");
+        let holders = Holders::of(storage);
+        assert_eq!(holders.of_run(run), [nine as u32]);
+        assert!(
+            holders.conserved() && holders.extent_count() == 5,
+            "{holders:?}"
+        );
+        let looked_up = (storage.register().expect("a registration"))
+            .lookup(&object_key(9), 2, &mut WorkBudget::new(1024))
+            .map(drop);
+        let (served, retired) = retired_after_gets(&mut stage, nine, run);
+        (served, looked_up, retired)
+    });
+    assert_eq!(served, served_after_the_fill(None));
+    assert_eq!(
+        looked_up,
+        Err(LookupError::Expired),
+        "B's lookup of object 9"
+    );
+    let (held, holders) = &retired.after_gets;
+    assert!(*held, "object 9's slot after the GETs");
+    assert_eq!(holders.of_run(run), [nine as u32]);
+    assert!(
+        holders.conserved() && holders.extent_count() == 5,
+        "{holders:?}"
+    );
+    assert!(
+        matches!(retired.first, Some(Commit::Evicted { victim, .. }) if victim.slot_index() == nine),
+        "the first expiry step removed object 9: {:?}",
+        retired.first
+    );
+    let (uncertified, holders) = &retired.uncertified;
+    assert_eq!(
+        *uncertified,
+        (0, 0, 1, 0),
+        "the service pass ahead of any certification, as (released, serviced, held, awaiting the journal): {holders:?}"
+    );
+    assert!(
+        !holders.free(run) && holders.of_run(run) == [nine as u32],
+        "{holders:?}"
+    );
+    for holders in [&retired.before, &retired.after] {
+        assert!(
+            holders.free(run) && holders.of_run(run).is_empty(),
+            "the run still reads held after {} turns: {holders:?}",
+            retired.turns
+        );
+        assert!(
+            holders.conserved() && holders.extent_count() == 4,
+            "{holders:?}"
+        );
+    }
+    let (_, lsn, durable) = retired.removal;
+    assert!(
+        durable.is_some_and(|durable| durable > lsn),
+        "the REMOVE's block at {lsn} was durable when the run returned: {durable:?}"
+    );
+    assert_eq!(
+        retired.removal_records,
+        [removal],
+        "the REMOVE of object 9's checkpoint identity is the block's one record"
+    );
+    assert_eq!(
+        retired.second, None,
+        "the second expiry step removed nothing"
+    );
+    let (held, residents, holders) = &retired.last;
+    assert_eq!(
+        (*held, *residents),
+        (false, 4),
+        "object 9's slot and the residents at the end"
+    );
+    assert!(
+        holders.conserved() && holders.free(run) && holders.of_run(run).is_empty(),
+        "{holders:?}"
+    );
+    assert_eq!(
+        (retired.serviced, retired.reclaimed_bytes),
+        (1, run.1 as usize * IO_UNIT)
+    );
+}
+
+/// The FILL's live deadline is the monotonic tick 1, which the test platform's sample has reached, so `publish_fill`
+/// returns `Expired`; the certified landing ends the tenure before block sealing.
+#[test]
+fn a_certified_landing_stops_on_a_refused_fill() {
+    let filled = staged_over(warm_volume_certified(0), |mut stage| {
+        let fill = (9, &content(9, 9)[..], false);
+        let lands = (policy_every(20_000_000), Lands::Certified);
+        fill_then_publish_until(&mut stage, fill, 1, lands)
+    });
+    assert_eq!(filled.fill, Some(Err(FillPublishError::Expired)));
+    assert_eq!((filled.units, filled.pair), (None, None));
 }
 
 /// A body one byte past one extent's payload, behind object 9's four metadata bytes.
@@ -2715,20 +3281,113 @@ fn a_busy_capture_at_the_reopen_s_placement_keeps_the_start_owed() {
 
 #[test]
 fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_and_no_unit_write() {
-    use crate::storage::device::{BlockWrite, Operation};
+    use crate::storage::device::BlockWrite;
+    let refused = unit_write_of(|named, duties| {
+        assert_eq!(duties.here().free_slot(), None);
+        let (_, sealed) = reserved_under(named, named.session, BlockWrite::Sealed);
+        sealed
+    });
+    assert_eq!(refused.writes, [], "no unit write reaches the device");
+    assert!(refused.finishing, "the pass ends");
+    assert_eq!(refused.abandoned, 1, "the pass ends abandoned");
+    assert!(
+        refused.free,
+        "the reservation is released and the slot is free"
+    );
+    assert_eq!(
+        refused.quarantined, [0u32; 0],
+        "no unit write exposed the slot"
+    );
+}
+
+struct UnitWritten {
+    step: (u8, Option<Unit>),
+    finishing: bool,
+    abandoned: u64,
+    free: bool,
+    quarantined: Vec<u32>,
+    /// `writes` records device ranges for accepted writes from the unit call through the stop round.
+    writes: Vec<crate::storage::device::DeviceRange>,
+}
+
+fn reserved_under(
+    named: NamedCheckpoint,
+    session: u64,
+    write: crate::storage::device::BlockWrite,
+) -> (PossiblyNamed, StagedCheckpoint) {
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session,
+        capture: named.capture,
+    };
+    let units = units_of(checkpoint, write);
+    assert_eq!(units.len(), 2, "unit 0 and one data unit");
+    let mut set = PossiblyNamed::new((shard(), session), layout(), None);
+    let staged = StagedCheckpoint::reserved_at(&mut set, checkpoint, named.slot, units);
+    assert_eq!(staged.block_write(), write, "premise");
+    (set, staged)
+}
+
+fn units_of(
+    checkpoint: Checkpoint,
+    write: crate::storage::device::BlockWrite,
+) -> Vec<Box<[u8; UNIT_LEN]>> {
     use crate::storage::{CaptureEntry, Crc32c, ExtentLocator};
+    let member = CaptureEntry {
+        allocation: 1,
+        session: checkpoint.session,
+        extents: vec![ExtentLocator::new(0, 1).unwrap().bits()],
+        ..CaptureEntry::default()
+    };
+    let mut scratch = PossiblyNamed::new((checkpoint.shard, checkpoint.session), layout(), None);
+    let mut encoded = StagedCheckpoint::new(
+        (Crc32c::detect(), write),
+        &mut scratch,
+        (checkpoint, std::slice::from_ref(&member)),
+        &EngineBudget::unlimited(),
+    )
+    .expect("one member encodes");
+    assert_eq!(encoded.block_write(), write);
+    encoded.take_units()
+}
+
+fn unit_write_of(
+    mut rebuild: impl FnMut(NamedCheckpoint, &mut CaptureDuties<'_>) -> StagedCheckpoint,
+) -> UnitWritten {
+    use crate::storage::device::sim::Captured;
+    use crate::storage::device::{BlockWrite, Operation};
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
         duties.step_at = u64::MAX;
         let writes = Cell::new(0);
+        let cleared = Cell::new(None::<usize>);
         let ended = Cell::new(None::<(usize, u32)>);
-        let mut refused = None;
+        let mut ranges = Vec::new();
+        let mut written = None;
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
                 writes.set(rounds.control.accepted(Operation::Write));
+                if cleared.get().is_none() {
+                    rounds.control.clear_capture();
+                    cleared.set(Some(writes.get()));
+                }
                 if let Some((before, rounds_left)) = ended.get() {
                     ended.set(Some((before, rounds_left.saturating_sub(1))));
                     if rounds_left == 0 {
+                        let capture = rounds.control.capture();
+                        assert!(!capture.overflow, "premise: the capture holds every write");
+                        let skipped = before - cleared.get().unwrap();
+                        ranges = (capture.events.iter())
+                            .filter_map(|event| match *event {
+                                Captured::Submitted {
+                                    operation: Operation::Write,
+                                    device,
+                                    ..
+                                } => Some(device),
+                                _ => None,
+                            })
+                            .skip(skipped)
+                            .collect();
                         stop.store(true, Ordering::Release);
                     }
                 }
@@ -2754,164 +3413,89 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
                     unreachable!("the pass writes unit 0")
                 };
                 assert!(!duties.stepping, "premise: no suffix step holds the set");
-                assert_eq!(staged.block_write(), BlockWrite::Atomic);
-                let named = staged.named();
-                let checkpoint = Checkpoint {
-                    shard: shard(),
-                    session: named.session,
-                    capture: named.capture,
-                };
-                let member = CaptureEntry {
-                    allocation: 1,
-                    session: named.session,
-                    extents: vec![ExtentLocator::new(0, 1).unwrap().bits()],
-                    ..CaptureEntry::default()
-                };
-                let mut scratch = PossiblyNamed::new((shard(), named.session), layout(), None);
-                let mut encoded = StagedCheckpoint::new(
-                    (Crc32c::detect(), BlockWrite::Sealed),
-                    &mut scratch,
-                    (checkpoint, std::slice::from_ref(&member)),
-                    &EngineBudget::unlimited(),
-                )
-                .expect("one member encodes under the sealed verdict");
-                assert_eq!(encoded.block_write(), BlockWrite::Sealed);
-                let units = encoded.take_units();
-                assert_eq!(units.len(), 2, "unit 0 and one data unit");
-                let mut other = PossiblyNamed::new((shard(), named.session), layout(), None);
-                let sealed =
-                    StagedCheckpoint::reserved_at(&mut other, checkpoint, named.slot, units);
-                assert_eq!(sealed.block_write(), BlockWrite::Sealed);
-                assert!(duties.here().admits(&sealed));
-                assert_eq!(duties.here().free_slot(), None);
-                let before = (writes.get(), duties.capture.as_ref().unwrap().abandoned);
-                let pass = duties.unit(owner, (counter, sealed), (Unit::Write(0), 0), now);
-                let capture = duties.capture.as_ref().unwrap();
-                refused = Some((
-                    step_of(&pass),
-                    capture.abandoned - before.1,
-                    duties.here().free_slot() == Some(named.slot),
-                    duties.here().quarantined().to_vec(),
-                    counter,
-                ));
-                duties.capture.as_mut().unwrap().pass = pass;
-                ended.set(Some((before.0, 8)));
-                exit
-            },
-        );
-        assert_eq!(served.exit, Exit::Stopped);
-        let (step, abandoned, free, quarantined, counter) =
-            refused.expect("a pass reached its first unit write");
-        let (before, _) = ended.get().unwrap();
-        assert_eq!(writes.get(), before, "no unit write reaches the device");
-        assert_eq!(step, step_of(&Pass::Finishing { counter }), "the pass ends");
-        assert_eq!(abandoned, 1, "the pass ends abandoned");
-        assert!(free, "the reservation is released and the slot is free");
-        assert_eq!(quarantined, [0u32; 0], "no unit write exposed the slot");
-    });
-}
-
-/// `unit_write_of` returns the pass step and abandonment count from `duties.unit`, plus the accepted device writes
-/// observed through the stop round. When `foreign` is true, the staged checkpoint uses session `owner.tenure().get() + 2`.
-fn unit_write_of(foreign: bool) -> ((u8, Option<Unit>), u64, usize) {
-    use crate::storage::device::{BlockWrite, Operation};
-    let mut result = None;
-    staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = capture_duties(&stage);
-        duties.step_at = u64::MAX;
-        let writes = Cell::new(0);
-        let ended = Cell::new(None::<(usize, u32)>);
-        let mut staged_unit = None;
-        let (served, _) = stage.serve_until(
-            |rounds, _, stop| {
-                writes.set(rounds.control.accepted(Operation::Write));
-                if let Some((before, rounds_left)) = ended.get() {
-                    ended.set(Some((before, rounds_left.saturating_sub(1))));
-                    if rounds_left == 0 {
-                        stop.store(true, Ordering::Release);
-                    }
-                }
-            },
-            |owner, now| {
-                if ended.get().is_some() {
-                    return None;
-                }
-                let exit = duties.turn(owner, now);
-                let capture = duties.capture.as_mut().unwrap();
-                let counter = match capture.pass {
-                    Pass::Writing {
-                        counter,
-                        unit: Unit::Write(0),
-                        retries: 0,
-                        ..
-                    } => counter,
-                    _ => return exit,
-                };
-                let Pass::Writing { mut staged, .. } =
-                    std::mem::replace(&mut capture.pass, Pass::Finishing { counter })
-                else {
-                    unreachable!("the pass writes unit 0")
-                };
-                assert!(!duties.stepping, "premise: no suffix step holds the set");
+                assert_eq!(staged.block_write(), BlockWrite::Atomic, "premise");
                 let named = staged.named();
                 assert_eq!(named.session, owner.tenure().get(), "premise");
-                if foreign {
-                    let session = named.session + 2;
-                    let checkpoint = Checkpoint {
-                        shard: shard(),
-                        session,
-                        capture: named.capture,
-                    };
-                    let units = staged.units().to_vec();
-                    let mut other = PossiblyNamed::new((shard(), session), layout(), None);
-                    staged =
-                        StagedCheckpoint::reserved_at(&mut other, checkpoint, named.slot, units);
-                    duties.returned(other);
-                }
-                assert_eq!(staged.block_write(), BlockWrite::Atomic, "premise");
+                let staged = rebuild(named, &mut duties);
                 assert!(
                     duties.here().admits(&staged),
                     "premise: the set reserved it"
                 );
                 let before = (writes.get(), duties.capture.as_ref().unwrap().abandoned);
                 let pass = duties.unit(owner, (counter, staged), (Unit::Write(0), 0), now);
-                let abandoned = duties.capture.as_ref().unwrap().abandoned - before.1;
-                staged_unit = Some((step_of(&pass), abandoned));
+                let capture = duties.capture.as_ref().unwrap();
+                written = Some(UnitWritten {
+                    step: step_of(&pass),
+                    finishing: matches!(pass, Pass::Finishing { counter: at, .. } if at == counter),
+                    abandoned: capture.abandoned - before.1,
+                    free: duties.here().free_slot() == Some(named.slot),
+                    quarantined: duties.here().quarantined().to_vec(),
+                    writes: Vec::new(),
+                });
                 duties.capture.as_mut().unwrap().pass = pass;
                 ended.set(Some((before.0, 8)));
                 exit
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        let (step, abandoned) = staged_unit.expect("a pass reached its first unit write");
-        let (before, _) = ended.get().unwrap();
-        result = Some((step, abandoned, writes.get() - before));
+        let written = written.expect("a pass reached its first unit write");
+        assert_eq!(
+            ranges.len(),
+            writes.get() - ended.get().unwrap().0,
+            "premise: the capture names every accepted write"
+        );
+        UnitWritten {
+            writes: ranges,
+            ..written
+        }
+    })
+}
+
+fn unit_zero_of(slot: u32) -> crate::storage::device::DeviceRange {
+    let prefix = layout()
+        .prefix_unit(slot, 0)
+        .expect("slot inside the layout");
+    let start = prefix * UNIT_LEN as u64;
+    crate::storage::device::DeviceRange::new(start, UNIT_LEN as u32).unwrap()
+}
+
+fn unit_write_under(session: impl Fn(u64) -> u64) -> (UnitWritten, u32) {
+    use crate::storage::device::BlockWrite;
+    let slot = Cell::new(None);
+    let written = unit_write_of(|named, duties| {
+        slot.set(Some(named.slot));
+        let (set, staged) = reserved_under(named, session(named.session), BlockWrite::Atomic);
+        duties.returned(set);
+        staged
     });
-    result.expect("the stage ran")
+    (written, slot.get().expect("the rebuild ran"))
 }
 
 #[test]
 fn a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write() {
-    let (step, abandoned, writes) = unit_write_of(true);
-    assert_eq!(step.0, 7, "the pass ends");
-    assert_eq!(abandoned, 1, "the pass ends abandoned");
-    assert_eq!(writes, 0, "no unit write reaches the device");
-    let (step, abandoned, writes) = unit_write_of(false);
+    let (refused, _) = unit_write_under(|own| own + 2);
+    assert!(refused.finishing, "the pass ends as it finishes");
+    assert_eq!(refused.abandoned, 1, "the pass ends abandoned");
+    assert_eq!(refused.writes, [], "no unit write reaches the device");
+    let (control, slot) = unit_write_under(|own| own);
     assert_eq!(
-        step,
+        control.step,
         (4, Some(Unit::Written(0))),
         "the control stages its unit"
     );
-    assert_eq!(abandoned, 0, "the control's pass goes on");
-    assert!(writes > 0, "the control's unit write reaches the device");
+    assert_eq!(control.abandoned, 0, "the control's pass goes on");
+    assert_eq!(
+        control.writes,
+        [unit_zero_of(slot)],
+        "the control's one write is unit 0 of its reserved slot"
+    );
 }
 
 /// `open_under` returns the final `duties.open`, `log_open(storage)`, and a per-turn trace of `duties.open` with the
 /// shard record's commit count. The trace starts on the first turn that leaves `duties.open` in `Open::Stopped` or `Open::Opened`.
 /// The run ends on the first turn at least `12 * VIEW_US` after the first turn.
 /// When `foreign` is true, `storage` publishes session `owner.tenure().get() + 2` before the first turn.
-fn open_under(foreign: bool, opens: &mut Vec<Opened>) -> (Open, bool, Vec<(Open, usize)>) {
-    let mut result = None;
+fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>) {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
         let (store, storage) = (stage.store.clone(), stage.storage);
@@ -2942,21 +3526,23 @@ fn open_under(foreign: bool, opens: &mut Vec<Opened>) -> (Open, bool, Vec<(Open,
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        opens.extend_from_slice(duties.lane.inline_mut().opens());
-        result = Some((duties.open, log_open(storage), settled));
-    });
-    result.expect("the stage ran")
+        let opens = duties.lane.inline_mut().opens();
+        if foreign {
+            assert_eq!(
+                opens,
+                [Err(WriteRefused::Tenure)],
+                "the lane runs one open, refused for its tenure"
+            );
+        } else {
+            assert_eq!(opens, [Ok(true)], "the control's lane runs one open");
+        }
+        (duties.open, log_open(storage), settled)
+    })
 }
 
 #[test]
 fn an_open_refused_for_its_tenure_stops_the_open_and_the_duty_submits_no_other() {
-    let mut opens = Vec::new();
-    let (open, log, settled) = open_under(true, &mut opens);
-    assert_eq!(
-        opens,
-        [Err(WriteRefused::Tenure)],
-        "the lane runs one open, refused for its tenure"
-    );
+    let (open, log, settled) = open_under(true);
     assert_eq!(open, Open::Stopped, "the refused open stops");
     assert!(!log, "the log stays closed");
     let stopped = settled.first().copied().expect("the open stopped");
@@ -2965,13 +3551,9 @@ fn an_open_refused_for_its_tenure_stops_the_open_and_the_duty_submits_no_other()
         settled.iter().all(|turn| *turn == stopped),
         "the open stays stopped and the record takes no write: {settled:?}"
     );
-    let mut opens = Vec::new();
-    let (open, log, _) = open_under(false, &mut opens);
-    assert_eq!(opens, [Ok(true)], "the control's lane runs one open");
+    let (open, log, _) = open_under(false);
     assert_eq!((open, log), (Open::Opened, true), "the control opens");
 }
-
-type Opened = Result<bool, WriteRefused>;
 
 /// Where the duty's next open comes from: a Confirm, its own Publish, or an open that returned the log closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

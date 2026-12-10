@@ -2,7 +2,8 @@
   "models": [
     {"path": "tla/Lifecycle.tla", "kinds": ["action"]},
     {"path": "tla/Identity.tla", "kinds": ["action"]},
-    {"path": "tla/Recovery.tla", "kinds": ["action"]}
+    {"path": "tla/Recovery.tla", "kinds": ["action"]},
+    {"path": "tla/Device.tla", "kinds": ["action"]}
   ],
   "rows": [
     {
@@ -228,7 +229,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "SBegin",
       "anchors": [
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "0092ecfbef3b3f3a9772fcd530c74db5394990efea40d0191794ffe0d5d21aeb"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn begin_fill(", "digest": "4d5fd90d2fe8f5be254e5d8470a373e6061282cad9226aaefbceedc64ceb1e45"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn begin_fill(", "digest": "0bdf8e30ade5237e749c6de6f2679cc291337b7900be5373d7af5d7f3e09b79e"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "68a928890e9be5c121ee00f9cea05e201356249fd3b7159f8c450253a934c4e7"}
       ],
@@ -238,7 +239,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "SFail",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Some(Stage::Ready(fill)) if put.consumed == put.fingerprint.manifest().count() =>", "digest": "f486c7977aa0bb36ca1cec36ccf799fa1967e75a865c13663c2407d2f766ab9f"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "900e90aae09db9499eaa38f62d7bbe35462ec10f039b4350b8c1504e70d28471"}
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "0708b5787275f6af5ea520a7be8ac5aa8443a3aa4a396feb0d40b8e7d8ee8b4e"}
       ],
       "note": "The successor is a PUT like any other: `apply_write` marks its write set failed at a failed terminal, and the progress pass's arm for a fully submitted fill fails it `DeviceError`."
     },
@@ -266,7 +267,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "DTerminal",
       "anchors": [
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "5332cde2d297b7636e0c7a4c1341625f1a68c0e79bae972c1e251b3bf7d3158e"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "900e90aae09db9499eaa38f62d7bbe35462ec10f039b4350b8c1504e70d28471"}
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "0708b5787275f6af5ea520a7be8ac5aa8443a3aa4a396feb0d40b8e7d8ee8b4e"}
       ],
       "note": "`apply` takes the token-map entry whose full command token equals the terminal's and routes the terminal to the owner the entry bound at submit: for a write, a write-set slot and a unit count. `apply_write` applies it to that set by slot, counting a written terminal under fill authority that no longer admits as failed, and failing the set on a failed write. A write set keeps its slot while any of its commands is outstanding, so a late terminal reaches no reused slot. The model's key, serial and range is one accepted command, whose serial is the code's write set; the code counts units, not ranges."
     },
@@ -577,7 +578,7 @@
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write(", "digest": "ffd45daa5bc1f36eba428a915d877fdcce40a9737f3e734426fd733880cdf88e"},
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "fn submit_command(", "digest": "47e78d2055be9f890fa30323219dc19b778bb2f6330dc53795defca6d4eb1bdb"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "5332cde2d297b7636e0c7a4c1341625f1a68c0e79bae972c1e251b3bf7d3158e"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "900e90aae09db9499eaa38f62d7bbe35462ec10f039b4350b8c1504e70d28471"}
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "0708b5787275f6af5ea520a7be8ac5aa8443a3aa4a396feb0d40b8e7d8ee8b4e"}
       ],
       "note": "`CommandTable::submit_write` hands the write through `submit_command` to the device, which performs the media effect, and `Volume::apply` routes its terminal to `apply_write`, which posts the completed units to the write set. The model lands a record as one whole unit with no failure; the code writes a record as several commands, counts units, fails a set on a failed terminal and counts a write only while its serving token admits fills."
     },
@@ -585,11 +586,11 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "PersistFence",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Persistence => \"qualified-persistence\","},
-        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "0405ec7402d0f17b0d843e7e58a60b7ea6646083983a652865308f45af934079"},
+        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "a286a8a4c7fe493c3917c79100acd4c6258c1c284d494097561684571c58a572"},
         {"path": "crates/kestrike/src/storage/device/profile.rs", "quote": "pub fn completion_is_durable(", "digest": "dd391de01715c51688123422f0157a31b5d3ce9f224ff7114b3db5ed899c1238"},
         {"path": "crates/kestrike/src/storage/recovery/persisted.rs", "quote": "pub(crate) fn of(terminal: &Terminal<'_>, recorded: &Recorded, area: &Area) -> Option<Self>", "digest": "728f0fe232599403585b8baae15efd0198d1802f58dac4b43f6a8464d8182af2"}
       ],
-      "note": "The code has no fence: under the qualified persistence profile a write's completion is its persistence. `completion_is_durable` decides from Identify evidence whether a device qualifies for that profile, `Persisted::of` turns a root write's `Written` terminal into persistence evidence, which `apply_metadata` records, the step the simulator's persistence point cuts at, and a record write persists at its completion in `apply_write`, cited on `Land`'s row. The device layer has no flush or FUA command. The model's fence, which makes every queued write durable at once, runs only under `Fence`, which the catalog does not credit."
+      "note": "The code has no fence: under the qualified persistence profile a write's completion is its persistence. `completion_is_durable` decides from Identify evidence whether a device qualifies for that profile, `Persisted::of` turns a root write's `Written` terminal into persistence evidence, which `apply_metadata` records, the step the simulator's persistence point cuts at, and a record write persists at its completion in `apply_write`, cited on `Land`'s row. `Persisted::of` admits the write through `Area::range`, which requires the profile to qualify the block under the `Atomic` verdict, the one `ebs` takes for every unit, and admits it by its bounds under `Sealed`, the verdict of `nvme` and `hdd` with a derived unit below 4096 bytes. The device layer has no flush or FUA command. The model's fence, which makes every queued write durable at once, runs only under `Fence`, which the catalog does not credit."
     },
     {
       "model": "tla/Recovery.tla", "kind": "action", "name": "Publish",
@@ -729,7 +730,7 @@
         {"path": "crates/kestrike/src/storage/readiness.rs", "quote": "pub(crate) fn next(state: State, event: Event) -> Result<State, ReadinessError>", "digest": "d480980607af89371e42d2a07efb95bd37f97a309b0b580362abdfdf7722de6c"},
         {"path": "crates/kestrike/src/storage/acquire.rs", "quote": "pub(super) fn reserve(", "digest": "1422579e3312a3fa5f33134f49e7cc8d66ecffcd9324f270c8b6f3ea2e12e28f"}
       ],
-      "note": "`patch` replays the suffixes, where each removal or replacement excludes its identity, `convert` omits the entries the fenced coverage excludes, the entries whose pair `Recovery::retained` judges `Expired` (a pair that only this load's reading or sample judges expired restores as a member that reads expired, with its units held), and the entries whose pair is `PortableExpiry::ABSENT`, a binding published live-only. The model has no expiry and binds both kinds of entry; their omission rests on the claim that every later load over the same checkpoint, or over a certified suffix holding the entry's INSERT, omits the entry again, so no load binds a root whose units `convert` freed, and `ReuseTwoProofs` holds for these entries by that claim, not by a checked statement (`host::duties::capture_tests::units_an_omitted_live_only_entry_freed_carry_a_later_fill_across_a_second_restart` and `host::duties::capture_tests::units_an_omitted_live_only_entry_freed_stay_free_when_a_crash_loses_the_later_fill_s_insert` test it for the absent pair). The claim binds every later loader: no later loader may restore an entry whose pair is `PortableExpiry::ABSENT`, for example by giving it a new lifetime, because checkpoints whose units were reused stay on the device and a later load can read them. The absent pair's omission is a pure function of the entry's stored bytes, and `convert` decides it before it asks the load's reading for any verdict on the entry (`storage::volume::warm::tests::an_absent_pair_is_omitted_at_either_of_two_clock_readings`). The warm publication worker (`publish`) stores each restored binding in the index through `publish_restored` and `publish_from`, reading the readiness word before each run of pairs and stopping once it reads other than `Loading` (`admits`). The code stores the restored bindings before `begin_replay`, where the model binds after replay reached the floor: `Lane::install` marks each restored slot with the recovered-origin marker, and `reserve` grants no new lease on a marked slot until readiness reads `Live`. `begin_replay` withholds a subscription of another feed or one resuming past zero, moves a matching one to `Live` when no binding was restored and otherwise to `Replaying`, and `complete_replay` moves `Replaying` to `Live` on the caller's report that replay reached the feed's tip, without checking a cursor; `readiness::next` is the table of these moves. Each of these stages is its own code step, where the model's `Recover` is one. The code's withheld state means fill admission withdrew; the model's `Withheld` means no label was bound. Where the model binds a label only to its one eligible root, the code supersedes by level, withholds conflicting entries or refuses the attempt."
+      "note": "`patch` replays the suffixes, where each removal or replacement excludes its identity, `convert` omits the entries the fenced coverage excludes, the entries whose pair `Recovery::retained` judges `Expired` (a pair that only this load's reading or sample judges expired restores as a member that reads expired, with its units held), and the entries whose pair is `PortableExpiry::ABSENT`, a binding published live-only. `patch` takes the area's block-write verdict and reads each block under it; a block at or above a suffix's certified end that passes the other encoding's checks ends the warm load `OtherEncoding` before any install, at `stage_warm`'s refusal check, which a load reaches once its slot decode finishes and the storage holds its index and pool; the load guard's refusal (`SlotLoad::verdict`), and then an unread unit of the slot or an unread suffix block, rank ahead of it. The model has no expiry and binds both kinds of entry. The omission of an entry whose pair is `PortableExpiry::ABSENT` rests on the claim that every later load over the same checkpoint, or over a certified suffix holding the entry's INSERT, omits the entry again, so no load binds a root whose entry `convert` omitted and whose units the hold left in the free complement it builds of the restored extents, and `ReuseTwoProofs` holds for these entries by that claim, not by a checked statement (`host::duties::capture_tests::units_an_omitted_live_only_entry_freed_carry_a_later_fill_across_a_second_restart` and `host::duties::capture_tests::units_an_omitted_live_only_entry_freed_stay_free_when_a_crash_loses_the_later_fill_s_insert` show two code histories of it, not a refinement between the model and the code). No later load judges alive an entry whose pair `Recovery::retained` judged `Expired`, but a later load whose reading's earliest bound, less the zero-span leap allowance (one second on a stepped scale, none on a smeared one), lies below the pair's deadline can restore it as a member that reads expired, with its units held; a reading widened at its latest bound alone restores nothing, and the omission writes no removal and frees no installed allocation. Two cases show the histories of an entry omitted as expired: in `host::duties::capture_tests::a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alone_would_keep_it` a recovery omits the entry as expired, no new checkpoint is published, and a later load of the same checkpoint replays an INSERT whose one extent is the entry's run, and that load supersedes the entry; in `host::duties::capture_tests::an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_frees_its_run_once` the later load of the same checkpoint replays no claim on the entry's key, slot or units, no fence covers the entry and the load's own reading retains its pair, and that load keeps the entry as the one holder of its units, a lookup of it returns expired and grants no lease, so a GET of it misses, and once the case has driven an expiry step, sealing, grace certification and return service its run is returned once. The two cases leave out a load that refuses, a removal of the entry's identity in the suffix, a later checkpoint that no longer holds the entry, a fenced key, a claim on its key or slot alone, and a reading that does not retain the pair. The claim covers the absent pair alone. The claim binds every later loader: no later loader may restore an entry whose pair is `PortableExpiry::ABSENT`, for example by giving it a new lifetime, because checkpoints whose units were reused stay on the device and a later load can read them. The absent pair's omission is a pure function of the entry's stored bytes, and `convert` decides it before it asks the load's reading for any verdict on the entry (`storage::volume::warm::tests::an_absent_pair_is_omitted_at_either_of_two_clock_readings`). The warm publication worker (`publish`) stores each restored binding in the index through `publish_restored` and `publish_from`, reading the readiness word before each run of pairs and stopping once it reads other than `Loading` (`admits`). The code stores the restored bindings before `begin_replay`, where the model binds after replay reached the floor: `Lane::install` marks each restored slot with the recovered-origin marker, and `reserve` grants no new lease on a marked slot until readiness reads `Live`. `begin_replay` withholds a subscription of another feed or one resuming past zero, moves a matching one to `Live` when no binding was restored and otherwise to `Replaying`, and `complete_replay` moves `Replaying` to `Live` on the caller's report that replay reached the feed's tip, without checking a cursor; `readiness::next` is the table of these moves. Each of these stages is its own code step, where the model's `Recover` is one. The code's withheld state means fill admission withdrew; the model's `Withheld` means no label was bound. Where the model binds a label only to its one eligible root, the code supersedes by level, withholds conflicting entries or refuses the attempt."
     },
     {
       "model": "tla/Recovery.tla", "kind": "action", "name": "Reuse",
@@ -744,6 +745,134 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "Finished",
       "abstraction": "the terminal stutter",
       "note": "`Finished` changes no variable and stands for no step of the code."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Attach",
+      "abstraction": "The attach of the device under the name is the driver's connect, whose controller reset ends every command of an earlier tenure; the model takes that reset as its premise, and the simulated disk carries it in the crate's tests. No label compare or successor write runs in this step.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Draw",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_pending(", "digest": "9337c6ef9974455ecd185e2bc5f1484366159c50fb99d483d9553f36d912762b"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "d01132ca59cf0a703d7053cb4e8a5c4ec781cddaf8df615d2870c5032f256f18"}
+      ],
+      "note": "`decide_under` returns the format decision for two invalid roots under no label or a pending one, and `label_pending` computes the record that holds the freshly drawn ID pending for the tenure's shard and `(g, owner, E)`, which `Client::label_pending` writes at the exact version of the witness of the tenure's last acknowledged write of the shard record. The model draws IDs in order from a finite pool; the code draws 16 random bytes."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Resume",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "d01132ca59cf0a703d7053cb4e8a5c4ec781cddaf8df615d2870c5032f256f18"}
+      ],
+      "note": "`decide_under` passes a pending label whose every valid root carries the label's ID on to the root decision, which resets over the generation's own interrupted enrollment where root validation and the session check pass. The code refuses `StaleSession` for such a root at or above the session, and a refusal of root validation comes first with its own code; sessions and root validation are outside the model."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Format",
+      "abstraction": "The enrollment's two RESET root writes are the volume's format, which takes the pending label's ID from the bring-up. The model writes one slot a step; no compare runs in this step.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Commit",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_committed(", "digest": "400c13d7886e68c3ad82bfce1f9d11b8edccd554d2a9adb1ea866c7dd342af6a"}
+      ],
+      "note": "`label_committed` computes the record whose label is committed under the pending ID for the tenure's shard and `(g, owner, E)`, and refuses any other label state; `Client::label_commit` writes it at the exact version of the witness the tenure holds (`Renewal::write_label` writes through its `enrolled` witness), after both RESET roots persist. A bring-up that wrote the pending label commits at the witness that write returned. A restart over a stored pending label, the model's `Resume` with no `Draw`, commits at the restarted tenure's own acknowledged witness."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Admit",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "d01132ca59cf0a703d7053cb4e8a5c4ec781cddaf8df615d2870c5032f256f18"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "473449880ffa8573ae2518661dbc93993fcf59e5befa64e6952e517c837dbacc"}
+      ],
+      "note": "`decide_under` hands a committed label whose every valid root carries the label's ID to the root decision, today's path; on a cold open that decision resets and serves no saved state where root validation and the session check pass, and refuses with their own codes (`StaleSession` among them) where they do not. `warm_gate_under` is the compare ahead of a warm load: past the refusals of `warm_gate`, which it returns first, it admits the load only under a committed label that every valid root carries, with at least one valid root."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "RefuseOther",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "d01132ca59cf0a703d7053cb4e8a5c4ec781cddaf8df615d2870c5032f256f18"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "473449880ffa8573ae2518661dbc93993fcf59e5befa64e6952e517c837dbacc"}
+      ],
+      "note": "`decide_under` returns `OtherDevice` for a valid root under no label and for a valid root of another ID under a pending or committed label; a refusal of root validation, such as `FormatMismatch`, comes first on the cold path and keeps its own code. `warm_gate_under`, the compare ahead of a warm load, first returns the refusals of `warm_gate` with their own codes (`ForeignFormat`, and `SlotUnreadable` for an unreadable slot beside a whole root of another version); past that gate it ends under no label or a pending one with root validation's refusal where validation has one (`SlotUnreadable`, `Unsupported` and `FormatMismatch` among them) and `OtherDevice` otherwise, and `OtherDevice` for a valid root of another ID under a committed label."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "RefuseBlank",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "d01132ca59cf0a703d7053cb4e8a5c4ec781cddaf8df615d2870c5032f256f18"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "473449880ffa8573ae2518661dbc93993fcf59e5befa64e6952e517c837dbacc"}
+      ],
+      "note": "`decide_under` returns `BlankDevice` for two invalid roots under a committed label. `warm_gate_under`, the compare ahead of a warm load, first returns the refusals of `warm_gate` with their own codes (`ForeignFormat` for a slot of another format beside no valid root among them); past that gate, under a committed label with no valid root, it ends with root validation's refusal where validation has one (`SlotUnreadable` for an unreadable slot among them) and `BlankDevice` otherwise."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Save",
+      "abstraction": "Saved state stands for the checkpoints and suffix blocks a serving tenure writes; the model tags it with the device and the generation and names no codec.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Serve",
+      "abstraction": "A serve stands for a hit or a warm load of saved state. The model records where and under which generation the state was written and reads no lookup or payload path.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Stop",
+      "abstraction": "The owner process ends at any step. The code has one exit rule for each cause, and the model needs only that the next attempt decides from the record and the roots.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "OldFormat",
+      "abstraction": "A superseded enrollment's late RESET root stands for a command the old tenure issued that lands behind the successor write, until the attach of its device resets the controller.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "OldSave",
+      "abstraction": "An old tenure's late save stands for a write the old tenure issued that lands behind the successor write.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "OldServe",
+      "abstraction": "The step is enabled only where the provider's statement is false: the old owner serves until its next record read. The code has no check that excludes it under an ended instance or a lost volume, and the model's invariants are claimed with the statement true.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Substitute",
+      "abstraction": "Another device takes the name: an instance store after a stop and start, or a replaced volume. The environment takes this step.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Return",
+      "abstraction": "The first device returns under the name. The environment takes this step.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Decide",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "02244a58303135b0ac430f26db1f7ecbb26cda9abde0c02ef0b8a755530da14a"},
+        {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub fn single_reach(", "digest": "a6a022de4ed2c2ff9e27100834c230741726d505b5571aed69241cb3968c1d17"},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "d7afc03ed87a63bedf073b1aec8edacb1852ef1a3f84665928f7c218e7d1b37c"}
+      ],
+      "note": "`Reconciler::supersede` reads the shard record and applies `single_reach` to it; a `Provision` is the model's read while a next generation exists (`flip::next_generation`), and the rule holds at the last one. The model lets a decider read at any time; the code decides only on one of three evidence forms, which is outside what the model checks; the lost-volume form provisions only where its judgement was made beside the record's generation, owner and attempts."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Succeed",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn superseded(", "digest": "2ed959356eefdc36689ba41d0f3f8f1be95ca971c6ff9748adfb1a8bce294e5a"},
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede(", "digest": "e58cb83d6d25b78f96cba95fc474730240bc26c8670ea41bfaf7cbe479d4230f"},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "d7afc03ed87a63bedf073b1aec8edacb1852ef1a3f84665928f7c218e7d1b37c"}
+      ],
+      "note": "`superseded` computes the record of the next generation, which `flip::next_generation` bounds, with the label, the binding, the checkpoint, the cut and the ancestry cleared, and `Client::supersede` writes it at the exact version of the decider's read. The model's record holds the generation, the label and the version; the cleared label stands for the saved-state names. The model leaves an owner that is at its open across `Succeed`, and that open can then draw under `g + 1` with no new attach; in the code such an open loses its bump or its exact-version label write and starts again. The states the carried open reaches are those a fresh attach of the same mount reaches behind the write, so the checked predicates read the same. Behind a successor write whose reply is unknown, `settle_successor` writes the read record back at the read's version; that write changes the store's version and no field of the record, and the model has no step for it: each step of the model that raises the version, `Draw`, `Commit` or `Succeed`, also changes the label or the generation, so the model check covers no interleaving with the write-back."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Lose",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "02244a58303135b0ac430f26db1f7ecbb26cda9abde0c02ef0b8a755530da14a"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn outrun(", "digest": "d48c002d801c6d0bae43449ef1a902297bd103fa043404a7d9860898d25cfe23"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn settle_successor(", "digest": "bc3e80e2194555d6c2e19d5a45d202ac26ed9d08c35589da29f8d752f9238e0c"}
+      ],
+      "note": "A successor write that fails its version condition returns `Refused(Condition)`, and `Reconciler::supersede` reads the record again and `outrun` applies the rule to the new read with no further write and no creation: it returns `Retained` where the rule retains, as on a successor's record or a bumped tenure's new binding, `Retry` where the rule still provisions and `Exhausted` where it holds. A successor write whose reply is unknown goes through `settle_successor`: its write-back of the read record at the read's version is a write the model has no step for, and a write-back that loses its condition over a record that is not the caller's successor ends in `outrun` as a lost write does. A write-back the store rejects or denies settles neither write, and the step returns the store's unknown. Where a write-back loses its condition and the shard read behind it returns no value, the step returns the store's unknown as well; every other error of that read is returned as it is."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Done",
+      "abstraction": "A stutter at the last generation, where the rule holds and an open that ended held stays held.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
     }
   ]
 }

@@ -103,3 +103,23 @@ fn the_lane_environment_sets_each_name_once() {
         .collect();
     assert_eq!(stable, [&OsString::from("1.99.0")]);
 }
+
+/// The lane builds at 16 codegen units, whatever count the inherited environment names: the one
+/// `CARGO_PROFILE_*` variable of the lane's environment is the lane's own.
+#[test]
+fn the_lane_environment_holds_the_lanes_codegen_units_alone() {
+    let environ: Vec<(OsString, OsString)> = [
+        ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1"),
+        ("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "false"),
+    ]
+    .iter()
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+    .collect();
+    let env = super::lane_env(&environ, std::path::Path::new("/w"), &Vec::new());
+    let profile: Vec<(&str, &str)> = env
+        .iter()
+        .filter_map(|(name, value)| Some((name.to_str()?, value.to_str()?)))
+        .filter(|(name, _)| name.starts_with("CARGO_PROFILE_"))
+        .collect();
+    assert_eq!(profile, [("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")]);
+}

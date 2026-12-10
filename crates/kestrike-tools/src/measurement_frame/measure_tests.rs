@@ -1248,12 +1248,13 @@ fn a_measure_opens_each_position_s_evidence_and_the_calibration_s_two_files_once
         policy,
     )
     .expect("the taken campaign is measured");
-    let mut opened = opens.opened();
-    opened.sort();
+    let opened = opens.counted();
     let runs = 4 * (2 * HORIZON + 3);
-    let mut expected: Vec<String> = (1..=runs).map(|run| format!("run-{run}")).collect();
-    expected.extend(["calibration-end".to_owned(), "calibration-start".to_owned()]);
-    expected.sort();
+    let expected: BTreeMap<String, usize> = (1..=runs)
+        .map(|run| format!("run-{run}"))
+        .chain(["calibration-end".to_owned(), "calibration-start".to_owned()])
+        .map(|name| (name, 1))
+        .collect();
     assert_eq!(opened, expected);
 }
 
@@ -1608,8 +1609,8 @@ fn a_file_two_positions_name_is_read_once_for_each_of_them() {
         let hosts = hosts(member(recorded, "hosts"));
         measure(&part, seed, &hosts, &frame, &statistics, &policy)
             .unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
-        let opened = opens.opened();
-        let count = |file: &str| opened.iter().filter(|opened| *opened == file).count();
+        let opened = opens.counted();
+        let count = |file: &str| opened.get(file).copied().unwrap_or(0);
         assert_eq!(count("run-49"), times, "{name}");
         assert_eq!(count("run-89"), 2 - times, "{name}");
     }

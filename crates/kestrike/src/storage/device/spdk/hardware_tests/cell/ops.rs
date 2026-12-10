@@ -105,6 +105,10 @@ pub(crate) trait Ops {
 
     fn poll(&mut self) {}
 
+    fn failed(&self) -> Option<String> {
+        None
+    }
+
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>);
 
     fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
@@ -683,6 +687,10 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
 
     fn poll(&mut self) {
         self.rig.step(self.volume, &mut self.events);
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.rig.read_failure()
     }
 
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {

@@ -1,197 +1,130 @@
-//! The tests run `judge` with a `PATH` that resolves `python3` to the stand-in.
+//! The cases run `judge` over a scratch checkout whose registry files admit or refuse the manifest.
 
-use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::Write;
-use std::os::unix::fs::FileTypeExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::fs;
+use std::path::PathBuf;
 
-use kestrike_tools::environ::Environ;
-use kestrike_tools::fis_controller::{Judged, Judgment, LINES, judge};
-use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
-use kestrike_tools::json::{Text, Value};
+use kestrike_tools::fis_controller::{Judged, Judgment, judge};
+use kestrike_tools::host_stop::{Delivered, Record};
+use kestrike_tools::json::{self, Object, Text, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::fis_support::stand_in::gone;
-use crate::fis_support::{Scratch, delivered, tree, value};
+use crate::fis_support::{Scratch, member, member_mut, value};
 
-const STAND_IN: &str = r#"#!/bin/sh
-state="${0%/*}"
-read -r mode < "$state/mode"
-printf '%s\n' "$$" > "$state/pid"
-for word in "$@"; do printf '%s\n' "$word"; done > "$state/words"
-case "$mode" in
-never) exec /usr/bin/sleep 30 ;;
-early) printf '[]'; exit 0 ;;
-held | held-fail | held-never)
-  while [ ! -e "$state/open" ]; do /usr/bin/sleep 0.01; done
-  case "$mode" in
-  held) printf '[]'; exit 0 ;;
-  held-fail) printf '[]'; exit 3 ;;
-  esac
-  exec /usr/bin/sleep 30 ;;
-esac
-/usr/bin/env > "$state/environment"
-/usr/bin/cat > "$state/input"
-case "$mode" in
-fail) /usr/bin/cat "$state/answer"; printf 'the lane broke\n' >&2; exit 3 ;;
-esac
-/usr/bin/cat "$state/answer"
-"#;
-
-pub(super) const IDENTITY: &str = r#"{"profile": "fis-read", "role": "owner", "episode": "e1", "revision": "abc", "mappings": null}"#;
+const IDENTITY: &str = r#"{"profile": "fis-read", "role": "owner", "episode": "e1", "revision": "abc", "mappings": null}"#;
 
 struct Bench {
     scratch: Scratch,
-    environ: Environ,
+    root: PathBuf,
+    manifest: PathBuf,
     identity: Value,
 }
 
-type Held = (Result<Judged, Interrupted>, File);
+fn fixture(name: &str) -> Value {
+    let recorded = value(include_str!(
+        "../../src/hardware_host/registry_recorded.json"
+    ));
+    member(&recorded, &["fixtures", name]).clone()
+}
 
-fn sleeps_30(cmdline: &[u8]) -> bool {
-    let Some(words) = cmdline.strip_suffix(b"\0") else {
-        return false;
+/// `case_ids` returns case IDs in document order across profiles, roles and cases.
+fn case_ids(manifest: &Value) -> Vec<Value> {
+    let mut ids = Vec::new();
+    let Value::Object(profiles) = member(manifest, &["profiles"]) else {
+        panic!("the manifest's profiles")
     };
-    let mut words = words.rsplit(|byte| *byte == 0);
-    words.next() == Some(&b"30"[..]) && words.next().is_some_and(|word| word.ends_with(b"sleep"))
-}
-
-#[test]
-fn the_last_sleep_is_told_by_its_last_two_words_whatever_names_the_program() {
-    let stand_in = b"/bin/sh\0/scratch/python3\0-I\0-c\0lines\0/manifests/hardware.json\0{}\0";
-    let rows: [(&[u8], bool); 9] = [
-        (b"/usr/bin/sleep\x0030\0", true),
-        (b"sleep\x0030\0", true),
-        (b"/usr/bin/coreutils\0--coreutils-prog=sleep\x0030\0", true),
-        (stand_in, false),
-        (b"/usr/bin/sleep\x000.01\0", false),
-        (b"/usr/bin/sleep\x00300\0", false),
-        (b"/bin/sh\0-c\0/usr/bin/sleep 30\0", false),
-        (b"/usr/bin/sleep\x0030", false),
-        (b"30\0", false),
-    ];
-    for (cmdline, asleep) in rows {
-        let shown = String::from_utf8_lossy(cmdline).replace('\0', " ");
-        assert_eq!(sleeps_30(cmdline), asleep, "{shown}");
+    for (_, profile) in profiles.iter() {
+        let Value::Object(roles) = member(profile, &["roles"]) else {
+            panic!("a profile's roles")
+        };
+        for (_, role) in roles.iter() {
+            let Value::Array(cases) = member(role, &["cases"]) else {
+                panic!("a role's cases")
+            };
+            ids.extend(cases.iter().map(|case| member(case, &["id"]).clone()));
+        }
     }
-}
-
-fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", r#"/bin/cat > "$1" && /bin/chmod 700 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the writer starts");
-    let mut input = writer.stdin.take().expect("the writer's input is piped");
-    input
-        .write_all(text.as_bytes())
-        .expect("the text reaches the writer");
-    drop(input);
-    let status = writer.wait().expect("the writer ends");
-    assert!(status.success(), "{} is written: {status}", path.display());
+    ids
 }
 
 impl Bench {
-    fn new(label: &str, mode: &str, answer: &str) -> Self {
+    /// `new` lays `<scratch>/root` with the inventory and catalog fixtures and the registry of
+    /// [`Bench::rows`], and writes `<scratch>/manifest.json` with empty `profiles` and `platforms`.
+    fn new(label: &str, rows: &[Value]) -> Self {
         let scratch = Scratch::new(label);
-        executable(&scratch.path().join("python3"), STAND_IN);
-        scratch.file("mode", format!("{mode}\n").as_bytes());
-        scratch.file("answer", answer.as_bytes());
-        let environ = vec![
-            (OsString::from("PATH"), scratch.path().into()),
-            (OsString::from("JUDGE_CASE"), OsString::from(label)),
-        ];
-        Self {
-            scratch,
-            environ,
-            identity: value(IDENTITY),
+        let root = scratch.path().join("root");
+        for directory in ["scripts", "verification"] {
+            fs::create_dir_all(root.join(directory)).expect("the scratch directory is made");
         }
+        let bench = Self {
+            manifest: scratch.file(
+                "manifest.json",
+                br#"{"version":1,"profiles":{},"platforms":{}}"#,
+            ),
+            root,
+            scratch,
+            identity: value(IDENTITY),
+        };
+        bench.lay("scripts/test-inventory.json", &fixture("inventory"));
+        bench.lay("verification/obligations.json", &fixture("catalog"));
+        bench.rows(rows);
+        bench
     }
 
-    fn judgment<'a>(&'a self, receipt: &'a [u8], limit: Duration) -> Judgment<'a> {
+    fn lay(&self, path: &str, document: &Value) {
+        fs::write(self.root.join(path), json::text(document)).expect("the file is written");
+    }
+
+    /// `rows` writes the registry fixture with its hardware-privileged rows removed and one such
+    /// row added for each distinct ID in `ids` that the retained rows leave uncovered.
+    fn rows(&self, ids: &[Value]) {
+        let mut registry = fixture("registry");
+        let Value::Array(rows) = member_mut(&mut registry, &["rows"]) else {
+            panic!("the registry's rows")
+        };
+        let class = value(r#""hardware-privileged""#);
+        rows.retain(|row| member(row, &["class"]) != &class);
+        for id in ids {
+            if rows.iter().any(|row| member(row, &["id"]) == id) {
+                continue;
+            }
+            let mut row = Object::new();
+            row.insert("cfg", value(r#""ordinary""#));
+            row.insert("target", value(r#""kestrike""#));
+            row.insert("id", id.clone());
+            row.insert("class", class.clone());
+            row.insert("cause", value(r#""needs the host's devices""#));
+            rows.push(Value::Object(row));
+        }
+        self.lay("scripts/test-registry.json", &registry);
+    }
+
+    fn judgment<'a>(&'a self, receipt: &'a [u8]) -> Judgment<'a> {
         Judgment {
-            top: Path::new("/checkout"),
-            hardware_manifest: Path::new("/manifests/hardware.json"),
+            top: &self.root,
+            hardware_manifest: &self.manifest,
             identity: &self.identity,
             receipt,
-            limit,
-            environ: &self.environ,
         }
     }
 
     fn judge(&self, receipt: &[u8]) -> Judged {
         let store = Delivered::new();
         let mut record = Record::new(&store);
-        judge(
-            &mut record,
-            &self.judgment(receipt, Duration::from_secs(30)),
-        )
-        .expect("an unarmed record raises nothing")
+        judge(&mut record, &self.judgment(receipt)).expect("an unarmed record raises nothing")
     }
 
     fn path(&self, name: &str) -> PathBuf {
         self.scratch.path().join(name)
     }
 
-    fn read(&self, name: &str) -> Vec<u8> {
-        fs::read(self.path(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
-    }
-
-    fn pid(&self) -> String {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            if let Ok(pid) = fs::read_to_string(self.path("pid"))
-                && pid.ends_with('\n')
-            {
-                return pid.trim().to_owned();
-            }
-            assert!(Instant::now() < deadline, "the stand-in wrote its id");
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn asleep(&self) {
-        let cmdline = format!("/proc/{}/cmdline", self.pid());
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !fs::read(&cmdline).is_ok_and(|words| sleeps_30(&words)) {
-            assert!(
-                Instant::now() < deadline,
-                "the stand-in reached its last sleep"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    /// `hold` opens a reader on the receipt pipe before releasing the stand-in; the pipe stays open
-    /// while the caller keeps the returned file.
-    fn hold(&self) -> File {
-        let input = format!("/proc/{}/fd/0", self.pid());
-        let held = File::open(&input).unwrap_or_else(|error| panic!("{input}: {error}"));
-        let kind = held
-            .metadata()
-            .expect("the opened input is read")
-            .file_type();
-        assert!(kind.is_fifo(), "{input} is the receipt's pipe: {kind:?}");
-        self.scratch.file("open", b"");
-        held
-    }
-
-    fn held(&self, record: &mut Record<'_>, receipt: &[u8], limit: Duration) -> Held {
-        thread::scope(|scope| {
-            let holder = scope.spawn(|| self.hold());
-            let judged = judge(record, &self.judgment(receipt, limit));
-            let pipe = holder.join().expect("the stand-in's input opens");
-            (judged, pipe)
-        })
+    /// `refusing` removes the inventory, so a judgment that reaches the registry check is unjudged
+    /// with the loader's refusal.
+    fn refusing(&self) {
+        fs::remove_file(self.root.join("scripts/test-inventory.json")).expect("the inventory goes");
     }
 }
+
+const REFUSED: &str = "the registry was refused: unreadable input ";
 
 fn unjudged(judged: Judged) -> String {
     match judged {
@@ -200,353 +133,314 @@ fn unjudged(judged: Judged) -> String {
     }
 }
 
-pub(super) fn reasons(reasons: &[&str]) -> Judged {
+fn reasons(reasons: &[&str]) -> Judged {
     Judged::Reasons(reasons.iter().map(|reason| Text::from(*reason)).collect())
 }
 
-fn pipe_capacity() -> usize {
-    let maps = fs::read_to_string("/proc/self/smaps").expect("the mappings read");
-    let kilobytes: usize = maps
-        .lines()
-        .find_map(|line| line.strip_prefix("KernelPageSize:"))
-        .and_then(|size| size.trim().strip_suffix("kB"))
-        .and_then(|size| size.trim().parse().ok())
-        .expect("the mappings name the page size");
-    16 * kilobytes * 1024
-}
-
-#[test]
-fn an_empty_list_credits_and_the_child_gets_the_words_the_environment_and_the_bytes() {
-    let bench = Bench::new("judge-credit", "answer", "[]");
-    let receipt = b"{\"hardware\": {\"credited\": true}}\n\xff".to_vec();
-    assert_eq!(bench.judge(&receipt), reasons(&[]));
-    assert_eq!(bench.read("input"), receipt);
-    let words = String::from_utf8(bench.read("words")).expect("UTF-8");
-    let expected = format!(
-        "-I\n-c\n{LINES}\n/checkout/scripts/hardware-lane.py\n/manifests/hardware.json\n{}\n",
-        r#"{"profile":"fis-read","role":"owner","episode":"e1","revision":"abc","mappings":null}"#
-    );
-    assert_eq!(words, expected);
-    let environment = String::from_utf8(bench.read("environment")).expect("UTF-8");
-    let mut names: Vec<&str> = environment
-        .lines()
-        .filter_map(|line| line.split('=').next())
-        .filter(|name| !["PWD", "SHLVL", "_", "OLDPWD"].contains(name))
-        .collect();
-    names.sort_unstable();
-    assert_eq!(names, ["JUDGE_CASE", "PATH"], "{environment}");
+/// `credited` writes the recorded manifest `plain` and admits its cases in the registry; it returns
+/// the manifest and the receipt of the recorded launch that the judgment credits.
+fn credited(bench: &mut Bench) -> (Value, Value) {
+    let recorded = value(include_str!("../../src/hardware_lane/judge_recorded.json"));
+    let Value::String(plain) = member(&recorded, &["manifests", "plain"]) else {
+        panic!("the recorded manifest text")
+    };
+    let plain = plain.to_str().expect("the manifest is UTF-8");
+    fs::write(&bench.manifest, plain).expect("the manifest is written whole");
+    bench.rows(&case_ids(&value(plain)));
+    let Value::Array(rows) = member(&recorded, &["judge_launch"]) else {
+        panic!("the recorded launches")
+    };
+    let name = value(r#""the launched identity""#);
+    let row = rows
+        .iter()
+        .find(|row| member(row, &["name"]) == &name)
+        .expect("the credited launch");
+    bench.identity = member(row, &["expected"]).clone();
+    let Value::String(name) = member(row, &["receipt_of"]) else {
+        panic!("the recorded receipt name")
+    };
+    let receipt = member(&recorded, &["receipts", name.to_str().expect("UTF-8")]);
+    (value(plain), receipt.clone())
 }
 
 #[test]
 fn a_list_of_texts_is_the_judge_s_reasons() {
-    let bench = Bench::new("judge-reasons", "answer", r#"["first \u00e9", "second"]"#);
-    assert_eq!(bench.judge(b"{}"), reasons(&["first \u{e9}", "second"]));
+    let bench = Bench::new("judge-reasons", &[]);
+    assert_eq!(
+        bench.judge(b"{}"),
+        reasons(&[
+            "the receipt names profile None, not the launched 'fis-read'",
+            "the receipt names role None, not the launched 'owner'",
+            "the receipt names episode None, not the launched 'e1'",
+            "the receipt names revision None, not the launched 'abc'",
+            "the receipt records mappings [], not the launched None",
+            "the manifest declares no profile 'fis-read'",
+        ])
+    );
 }
 
 #[test]
 fn the_lane_s_refusal_is_no_credit_and_carries_its_text() {
-    let bench = Bench::new("judge-raised", "answer", r#"{"raised": "no manifest"}"#);
-    assert_eq!(unjudged(bench.judge(b"{}")), "no manifest");
-}
-
-#[test]
-fn a_child_that_cannot_start_gives_no_answer() {
-    let scratch = Scratch::new("judge-absent");
-    let bench = Bench {
-        environ: vec![(OsString::from("PATH"), scratch.path().into())],
-        scratch,
-        identity: value(IDENTITY),
-    };
+    let bench = Bench::new("judge-raised", &[value(r#""h::unscheduled""#)]);
     assert_eq!(
         unjudged(bench.judge(b"{}")),
-        "no directory of PATH holds an executable python3"
-    );
-    let bench = Bench::new("judge-unstartable", "answer", "[]");
-    fs::remove_file(bench.path("python3")).expect("the stand-in is removed");
-    executable(&bench.path("python3"), "#!/nonexistent/interpreter\n");
-    let why = unjudged(bench.judge(b"{}"));
-    assert!(
-        why.starts_with("the hardware judge gave no answer: "),
-        "{why}"
-    );
-    assert!(!bench.path("pid").exists());
-}
-
-#[test]
-fn an_exit_other_than_0_gives_no_answer_whatever_the_child_wrote() {
-    let bench = Bench::new("judge-exit", "fail", "[]");
-    assert_eq!(
-        unjudged(bench.judge(b"{}")),
-        "the hardware judge exited 3: the lane broke"
+        "the profiles and the hardware-privileged registry rows differ: ['h::unscheduled']"
     );
 }
 
 #[test]
-fn an_answer_of_another_shape_gives_no_answer() {
-    for (at, answer) in [
-        r#"{"a": 1}"#,
-        "[1]",
-        r#"["reason", null]"#,
-        "not json",
-        r#"{"raised": 1}"#,
-        r#"{"raised": "x", "more": 1}"#,
-        "",
-        "null",
-        r#""[]""#,
-        "[] []",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let bench = Bench::new(&format!("judge-shape-{at}"), "answer", answer);
-        let why = unjudged(bench.judge(b"{}"));
-        assert!(
-            why.starts_with("the hardware judge answered neither its reasons nor its refusal: "),
-            "{answer}: {why}"
-        );
+fn an_empty_list_credits_and_a_receipt_that_is_no_json_ends_ahead_of_the_registry() {
+    let mut bench = Bench::new("judge-credit", &[]);
+    let (_, receipt) = credited(&mut bench);
+    let receipt = json::text(&receipt);
+    assert_eq!(bench.judge(receipt.as_bytes()), reasons(&[]));
+    bench.refusing();
+    assert!(unjudged(bench.judge(receipt.as_bytes())).starts_with(REFUSED));
+    let utf16: Vec<u8> = receipt.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for input in [utf16, [b"\xef\xbb\xbf", receipt.as_bytes()].concat()] {
+        assert!(unjudged(bench.judge(&input)).starts_with("the receipt is no JSON document: "));
     }
-    let bench = Bench::new("judge-bytes", "answer", "");
-    fs::write(bench.path("answer"), b"[\"\xff\"]").expect("the answer is written");
-    let why = unjudged(bench.judge(b"{}"));
-    assert!(
-        why.starts_with("the hardware judge gave no answer: "),
-        "{why}"
-    );
 }
 
 #[test]
-fn the_limit_kills_and_reaps_a_child_that_never_reads_with_the_write_unended() {
-    let pipe = pipe_capacity();
-    for (label, size, broken) in [("judge-limit", pipe + 1, true), ("judge-fits", 16, false)] {
-        let bench = Bench::new(label, "never", "[]");
-        let receipt = vec![b' '; size];
-        let store = Delivered::new();
-        let mut record = Record::new(&store);
-        let limit = Duration::from_millis(1500);
-        let begun = Instant::now();
-        let judged = judge(&mut record, &bench.judgment(&receipt, limit)).expect("no signal");
-        let took = begun.elapsed();
-        assert!(took >= limit, "{label}: {took:?}");
-        assert!(took < Duration::from_secs(20), "{label}: {took:?}");
-        let why = unjudged(judged);
-        assert!(
-            why.starts_with("the hardware judge gave no answer: timed out after 1.5s"),
-            "{label}: {why}"
-        );
+fn the_registry_fault_and_the_unreadable_launch_inputs_are_unjudged() {
+    let bench = Bench::new("judge-fault", &[]);
+    let deep = format!("{}{}", "[".repeat(300), "]".repeat(300));
+    fs::write(bench.root.join("scripts/test-inventory.json"), deep).expect("the inventory nests");
+    let why = unjudged(bench.judge(b"{}"));
+    assert!(why.starts_with("the registry's check failed: "), "{why}");
+    let mut bench = Bench::new("judge-identity", &[]);
+    bench.identity = Value::Null;
+    assert_eq!(
+        unjudged(bench.judge(b"{}")),
+        "the launched identity: null stands where an object is read by key"
+    );
+    bench.refusing();
+    assert!(unjudged(bench.judge(b"{}")).starts_with(REFUSED));
+    assert!(unjudged(bench.judge(b"{")).starts_with("the receipt is no JSON document: "));
+    for (input, offset) in [(b"\xff".as_slice(), 0), (b"{}\xff", 2)] {
         assert_eq!(
-            why.ends_with("; the receipt's write ended with: Broken pipe (os error 32)"),
-            broken,
-            "{label}: {why}"
+            unjudged(bench.judge(input)),
+            format!("the receipt is not UTF-8 from byte {offset}")
         );
-        assert!(gone(bench.pid().parse().expect("a process id")), "{label}");
-        assert!(!bench.path("input").exists(), "{label}");
     }
 }
 
-#[test]
-fn an_answer_from_a_child_that_left_the_receipt_unread_is_no_credit() {
-    let bench = Bench::new("judge-early", "early", "");
-    let receipt = vec![b' '; pipe_capacity() + 1];
-    let why = unjudged(bench.judge(&receipt));
-    assert_eq!(
-        why,
-        "the receipt's bytes did not reach the judge whole: the write ended with: Broken pipe (os error 32)"
-    );
+fn bound_to(receipt: &mut Value, bytes: &[u8]) {
+    *member_mut(receipt, &["hardware", "manifest_sha256"]) =
+        Value::String(Text::from(hexdigest(bytes)));
 }
 
 #[test]
-fn a_signal_while_the_child_runs_ends_the_judge_with_the_child_killed_and_reaped() {
-    let bench = Bench::new("judge-signal", "never", "[]");
-    let store = delivered();
-    let mut record = Record::new(store);
-    record.arm();
-    let ended = thread::scope(|scope| {
-        scope.spawn(|| {
-            bench.asleep();
-            store.deliver(Signal::Terminate);
-        });
-        judge(&mut record, &bench.judgment(b"{}", Duration::from_secs(25)))
-    });
-    assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
-    assert!(gone(bench.pid().parse().expect("a process id")));
-
-    for armed in [true, false] {
-        let bench = Bench::new("judge-stored", "answer", "[]");
-        let store = delivered();
-        store.deliver(Signal::Interrupt);
-        let mut record = Record::new(store);
-        if armed {
-            record.arm();
-        }
-        let ended = judge(&mut record, &bench.judgment(b"{}", Duration::from_secs(25)));
-        if armed {
-            assert_eq!(ended, Err(Interrupted(Signal::Interrupt)));
-            assert!(!bench.path("pid").exists());
+fn receipt_nesting_at_the_json_limit_still_reaches_judgment() {
+    let mut bench = Bench::new("judge-receipt-depth", &[]);
+    let (_, receipt) = credited(&mut bench);
+    let document = json::text(&receipt);
+    let members = document.strip_prefix('{').expect("a receipt object");
+    for depth in [1000, 1001] {
+        let arrays = depth - 1;
+        let document = format!(
+            "{{\"notes\":{}null{},{}",
+            "[".repeat(arrays),
+            "]".repeat(arrays),
+            members
+        );
+        let judged = bench.judge(document.as_bytes());
+        if depth == 1000 {
+            assert_eq!(judged, reasons(&[]));
         } else {
-            assert_eq!(ended, Ok(reasons(&[])));
-            assert!(bench.path("pid").exists());
+            let why = unjudged(judged);
+            assert!(
+                why.starts_with("the receipt is no JSON document: ")
+                    && why.contains(json::DEPTH_REASON),
+                "{why}"
+            );
         }
     }
 }
 
 #[test]
-fn an_answer_behind_a_write_that_has_not_ended_is_no_credit() {
-    let receipt = vec![b' '; pipe_capacity() + 1];
-    for (mode, expected) in [
-        (
-            "held",
-            "the receipt's bytes did not reach the judge whole: the write did not end",
-        ),
-        (
-            "held-fail",
-            "the hardware judge exited 3: ; the receipt's write did not end",
-        ),
-    ] {
-        let bench = Bench::new(&format!("judge-{mode}"), mode, "");
-        let (judged, pipe) = bench.held(&mut unarmed(), &receipt, Duration::from_secs(30));
-        assert_eq!(unjudged(judged.expect("no signal")), expected, "{mode}");
-        drop(pipe);
-    }
-    let bench = Bench::new("judge-held-fits", "held", "");
-    let (judged, pipe) = bench.held(&mut unarmed(), b"{}", Duration::from_secs(30));
-    assert_eq!(judged, Ok(reasons(&[])), "a write that ended");
-    drop(pipe);
-}
-
-#[test]
-fn the_limit_and_a_signal_end_a_judge_whose_receipt_s_write_cannot_end() {
-    let receipt = vec![b' '; pipe_capacity() + 1];
-    let bench = Bench::new("judge-held-limit", "held-never", "");
-    let begun = Instant::now();
-    let (judged, pipe) = bench.held(&mut unarmed(), &receipt, Duration::from_millis(1500));
-    let took = begun.elapsed();
-    assert!(
-        took >= Duration::from_millis(3500),
-        "one grace is spent: {took:?}"
-    );
-    assert!(
-        took < Duration::from_millis(5400),
-        "one grace and no more: {took:?}"
-    );
-    let why = unjudged(judged.expect("no signal"));
-    assert!(
-        why.starts_with("the hardware judge gave no answer: timed out after 1.5s"),
-        "{why}"
-    );
-    assert!(why.ends_with("; the receipt's write did not end"), "{why}");
-    assert!(gone(bench.pid().parse().expect("a process id")));
-    drop(pipe);
-
-    let bench = Bench::new("judge-held-signal", "held-never", "");
-    let store = delivered();
-    let mut record = Record::new(store);
-    record.arm();
-    let (ended, sent, pipe) = thread::scope(|scope| {
-        let holder = scope.spawn(|| {
-            let pipe = bench.hold();
-            bench.asleep();
-            store.deliver(Signal::Terminate);
-            (Instant::now(), pipe)
-        });
-        let limit = Duration::from_secs(25);
-        let ended = judge(&mut record, &bench.judgment(&receipt, limit));
-        let returned = Instant::now();
-        let (sent, pipe) = holder.join().expect("the stand-in's input opens");
-        (ended, returned.saturating_duration_since(sent), pipe)
-    });
-    assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
-    assert!(
-        sent < Duration::from_secs(2),
-        "the signal's return waits for no write: {sent:?}"
-    );
-    assert!(gone(bench.pid().parse().expect("a process id")));
-    drop(pipe);
-}
-
-#[test]
-fn an_answer_of_another_shape_is_quoted_to_200_characters() {
-    let answer = format!("'\u{e9}{}\nthe rest of the answer", "x".repeat(197));
-    let bench = Bench::new("judge-long-shape", "answer", &answer);
-    let expected = format!(
-        "the hardware judge answered neither its reasons nor its refusal: \"'\u{e9}{}\\n\"",
-        "x".repeat(197)
-    );
-    assert_eq!(unjudged(bench.judge(b"{}")), expected);
-}
-
-#[test]
-fn the_child_s_lines_are_the_ten_lines_and_name_three_names_the_lane_defines() {
-    assert_eq!(
-        hexdigest(LINES.as_bytes()),
-        "e1eb55d55e651ea47494020a90decf0b3422ed7709537c73968709e988b4a1cb"
-    );
-    let lane = fs::read_to_string(tree().join("scripts/hardware-lane.py")).expect("the lane reads");
-    for defined in ["def judge_launch(", "FAULTS = (", "Stop = "] {
-        assert!(
-            lane.lines().any(|line| line.starts_with(defined)),
-            "{defined}"
+fn wide_manifests_are_unjudged_even_when_the_receipt_names_their_bytes() {
+    let mut bench = Bench::new("judge-wide-manifest", &[]);
+    let (_, mut receipt) = credited(&mut bench);
+    assert_eq!(bench.judge(json::text(&receipt).as_bytes()), reasons(&[]));
+    bench.refusing();
+    assert!(unjudged(bench.judge(json::text(&receipt).as_bytes())).starts_with(REFUSED));
+    let plain = fs::read_to_string(&bench.manifest).expect("the manifest text");
+    let utf16 = [0xfeff]
+        .into_iter()
+        .chain(plain.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let utf32 = [0xfeff]
+        .into_iter()
+        .chain(plain.chars().map(u32::from))
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    for bytes in [utf16, utf32] {
+        fs::write(&bench.manifest, &bytes).expect("the wide manifest is written");
+        bound_to(&mut receipt, &bytes);
+        assert_eq!(
+            unjudged(bench.judge(json::text(&receipt).as_bytes())),
+            "malformed hardware manifest: the bytes are not UTF-8 from byte 0"
         );
-        let name = defined
-            .trim_start_matches("def ")
-            .trim_end_matches([' ', '=', '(']);
-        assert!(LINES.contains(&format!("lane.{name}")), "{name}");
     }
 }
 
 #[test]
-fn a_signal_in_the_wait_for_the_receipt_s_writer_ends_the_judge_at_once() {
-    let receipt = vec![b' '; pipe_capacity() + 1];
-    let bench = Bench::new("judge-grace-signal", "held-never", "");
-    let store = delivered();
-    let mut record = Record::new(store);
-    record.arm();
-    let (ended, sent, pipe) = thread::scope(|scope| {
-        let holder = scope.spawn(|| {
-            let pipe = bench.hold();
-            let pid = bench.pid().parse().expect("a process id");
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while !gone(pid) {
-                assert!(Instant::now() < deadline, "the limit ends the stand-in");
-                thread::sleep(Duration::from_millis(5));
-            }
-            thread::sleep(Duration::from_millis(300));
-            store.deliver(Signal::Terminate);
-            (Instant::now(), pipe)
-        });
-        let limit = Duration::from_millis(1500);
-        let ended = judge(&mut record, &bench.judgment(&receipt, limit));
-        let returned = Instant::now();
-        let (sent, pipe) = holder.join().expect("the stand-in's input opens");
-        (ended, returned.saturating_duration_since(sent), pipe)
-    });
-    assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
-    assert!(
-        sent < Duration::from_millis(1000),
-        "the signal ends the writer's wait: {sent:?}"
-    );
-    drop(pipe);
+fn a_lone_surrogate_in_a_summary_note_withholds_credit() {
+    let mut bench = Bench::new("judge-summary-note", &[]);
+    let (_, mut receipt) = credited(&mut bench);
+    let Value::Array(cases) = member_mut(&mut receipt, &["hardware", "cases"]) else {
+        panic!("cases")
+    };
+    let Value::Array(summary) = member_mut(&mut cases[0], &["summary"]) else {
+        panic!("summary")
+    };
+    let [Value::String(line)] = summary.as_mut_slice() else {
+        panic!("one summary line")
+    };
+    let mut noted = Text::from("note: A\n");
+    noted.push_text(line);
+    *line = noted;
+    let control = json::text(&receipt);
+    assert_eq!(control.matches("note: A").count(), 1);
+    assert_eq!(bench.judge(control.as_bytes()), reasons(&[]));
+    let unusual = control.replace("note: A", r"note: \ud800");
+    let Judged::Reasons(why) = bench.judge(unusual.as_bytes()) else {
+        panic!("a rejected receipt")
+    };
+    assert_eq!(why.len(), 1);
+    assert!(why[0].contains(&Text::from("exited 0 with")), "{why:?}");
 }
 
 #[test]
-fn a_judgment_s_debug_text_counts_the_environment_and_the_receipt() {
-    let bench = Bench::new("judge-debug", "answer", "[]");
-    let mut environ = bench.environ.clone();
-    environ.push((
-        OsString::from("AWS_SECRET_ACCESS_KEY"),
-        OsString::from("sentinel-secret"),
-    ));
-    let receipt = b"sentinel-receipt-bytes";
-    let judgment = Judgment {
-        environ: &environ,
-        ..bench.judgment(receipt, Duration::from_secs(1))
+fn a_conjunction_field_with_an_explicit_string_conversion_is_unjudged() {
+    let mut bench = Bench::new("judge-format-field", &[]);
+    let (mut manifest, mut receipt) = credited(&mut bench);
+    let mut event = json::Object::new();
+    for name in ["role", "episode", "profile"] {
+        event.insert(name, member(&bench.identity, &[name]).clone());
+    }
+    for (name, item) in [
+        ("kind", "\"observed\""),
+        ("ordinal", "1"),
+        ("name", "\"idle\""),
+        ("after", "{}"),
+        ("detail", "\"1\""),
+    ] {
+        event.insert(name, value(item));
+    }
+    let Value::Array(cases) = member_mut(&mut receipt, &["hardware", "cases"]) else {
+        panic!("cases")
     };
-    let shown = format!("{judgment:?}");
+    let Value::Object(case) = &mut cases[0] else {
+        panic!("a case")
+    };
+    case.insert("observed", Value::Array(vec![Value::Object(event)]));
+    for (field, conversion) in [
+        ("{KESTRIKE_IDLE_OBSERVATION_MS}", false),
+        ("{KESTRIKE_IDLE_OBSERVATION_MS!s}", true),
+    ] {
+        let entry = format!("owner:idle {field}");
+        let Value::Object(profile) = member_mut(&mut manifest, &["profiles", "spdk-volume-stop"])
+        else {
+            panic!("a profile")
+        };
+        profile.insert(
+            "conjunction",
+            Value::Array(vec![Value::Array(vec![Value::String(Text::from(
+                entry.as_str(),
+            ))])]),
+        );
+        let data = json::text(&manifest);
+        fs::write(&bench.manifest, &data).expect("the checked manifest is written");
+        bound_to(&mut receipt, data.as_bytes());
+        let judged = bench.judge(json::text(&receipt).as_bytes());
+        if conversion {
+            assert_eq!(
+                unjudged(judged),
+                format!("the conjunction entry {entry} formats a field with a conversion")
+            );
+        } else {
+            assert_eq!(judged, reasons(&[]));
+        }
+    }
+}
+
+#[test]
+fn a_refused_or_missing_manifest_stops_before_the_registry() {
+    let mut bench = Bench::new("judge-manifest", &[]);
+    let (_, receipt) = credited(&mut bench);
+    let receipt = json::text(&receipt);
+    assert_eq!(bench.judge(receipt.as_bytes()), reasons(&[]));
+    bench.refusing();
+    assert!(unjudged(bench.judge(receipt.as_bytes())).starts_with(REFUSED));
+    fs::write(&bench.manifest, b"\xff").expect("the manifest is replaced");
+    assert_eq!(
+        unjudged(bench.judge(receipt.as_bytes())),
+        "malformed hardware manifest: the bytes are not UTF-8 from byte 0"
+    );
+    fs::remove_file(&bench.manifest).expect("the manifest is removed");
+    assert_eq!(
+        unjudged(bench.judge(receipt.as_bytes())),
+        std::io::Error::from_raw_os_error(libc::ENOENT).to_string()
+    );
+    bench.manifest = bench.path(&"x".repeat(libc::PATH_MAX as usize + 1));
+    assert_eq!(
+        unjudged(bench.judge(receipt.as_bytes())),
+        std::io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string()
+    );
+}
+
+#[test]
+fn a_fifo_manifest_is_unjudged_before_the_registry_starts() {
+    use crate::fis_support::window::{role, window};
+    use std::process::Command;
+    let name = crate::case_id(
+        module_path!(),
+        "a_fifo_manifest_is_unjudged_before_the_registry_starts",
+    );
+    if role().is_none() {
+        let output = window(&name, "fifo", &[], &[]);
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+        return;
+    }
+    let mut bench = Bench::new("judge-fifo", &[]);
+    let (_, receipt) = credited(&mut bench);
+    let receipt = json::text(&receipt);
+    assert_eq!(bench.judge(receipt.as_bytes()), reasons(&[]));
+    let target = bench.manifest.clone();
+    bench.manifest = bench.path("manifest-link");
+    std::os::unix::fs::symlink(&target, &bench.manifest).unwrap();
+    assert_eq!(bench.judge(receipt.as_bytes()), reasons(&[]));
+    bench.refusing();
+    assert!(unjudged(bench.judge(receipt.as_bytes())).starts_with(REFUSED));
+    fs::remove_file(&target).expect("the manifest name is freed");
+    let made = Command::new("/usr/bin/mkfifo")
+        .args(["-m", "600", "--"])
+        .arg(&target)
+        .output()
+        .expect("mkfifo runs");
+    assert!(made.status.success(), "{made:?}");
+    let mut sentence = Text::from("the hardware manifest ");
+    sentence.push_text(&Text::from_os(bench.manifest.as_os_str()));
+    sentence.push_str(" is no regular file");
+    let expected = Judged::Unjudged(sentence);
+    assert_eq!(bench.judge(receipt.as_bytes()), expected);
+    bench.manifest.push(".");
+    assert_eq!(bench.judge(receipt.as_bytes()), expected);
+}
+
+#[test]
+fn a_judgment_s_debug_text_counts_the_receipt_s_bytes() {
+    let bench = Bench::new("judge-debug", &[]);
+    let receipt = b"sentinel-receipt-bytes";
+    let shown = format!("{:?}", bench.judgment(receipt));
     assert!(!shown.contains("sentinel"), "{shown}");
     assert!(!shown.contains("115, 101, 110"), "{shown}");
-    assert!(shown.contains("environ_variables: 3"), "{shown}");
     assert!(shown.contains("receipt_bytes: 22"), "{shown}");
-}
-
-pub(super) fn unarmed() -> Record<'static> {
-    Record::new(delivered())
 }

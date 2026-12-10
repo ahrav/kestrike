@@ -7,7 +7,7 @@
 //! Loom orders `SeqCst` operations across locations only through `SeqCst` fences, so the model places one after the odd store and one after the reader's sample; they stand for the two edges of the platform clock's serialization in the `os` module, the odd store performed before the publisher's counter read and the reader's counter read complete before its later loads, not for anything the memory model gives the clock read.
 //! The same limit bounds what the model shows: the edge controls show that each modeled edge is needed in loom's semantics, where a `SeqCst` store and a later `SeqCst` load in one thread are unordered across locations, and the fence after `Busy::begin` also stands in for the odd store's place in the total order, so the model does not distinguish a `SeqCst` odd store from a `Relaxed` one; the `sequence` and `publish` modules argue that store.
 //! The negative controls are matched on their own assertions: one samples before the odd store, two each drop one of those fences, and one stores the fingerprint after the pair, so a reader that sees the pair can read it unwritten.
-//! Run with `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release publication_model`.
+//! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release publication_model`.
 
 use std::sync::atomic::Ordering;
 

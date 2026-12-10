@@ -1,11 +1,16 @@
-//! These tests check `judge_profile` against the rows of `profile_recorded.json`, whose first member names
-//! the commit and the interpreter's release. The file holds a manifest, five sets of receipts the script
+//! These tests check `judge_profile` against the rows of `profile_recorded.json`. Its first member names
+//! the commit, the interpreter's release, the machine, the recording command, the blob ID of each loaded
+//! file and the recorder's program text. The file holds a manifest, five sets of receipts the script
 //! credits under it, and rows; each row names a set, the edits applied to the set's arguments, and the
-//! reasons the script returned or the class of the exception it raised.
+//! reasons the script returned or the class and message of the exception it raised.
+//!
+//! A change that departs by intent from a rule these rows decide retires those rows in the same pull
+//! request and names them there with the reason. The retired rows stay in the repository's history.
 
 use std::sync::LazyLock;
 
 use super::{ENVELOPE, judge_profile};
+use crate::hardware_lane::recorded::{fault_words, provenance};
 use crate::hardware_lane::{
     check_manifest, judge_order, recorded_defects, unmatched_acknowledgements,
 };
@@ -194,18 +199,19 @@ fn alone(ids: &[&str], sentence: &str) {
     }
 }
 
-/// `raised` returns the script's recorded exception class. It panics if `returned` is present or
-/// `raised` is missing, empty, or not a string.
-fn raised(row: &Object) -> &Text {
+fn raised(row: &Object) {
     assert!(row.get("returned").is_none(), "{row:?} records one outcome");
-    match row.get("raised") {
-        Some(Value::String(class)) if !class.is_empty() => class,
-        other => panic!("{row:?} records a class, not {other:?}"),
+    for key in ["raised", "message"] {
+        assert!(
+            matches!(row.get(key), Some(Value::String(said)) if !said.is_empty()),
+            "{row:?} records its {key}"
+        );
     }
 }
 
-/// `faulted` returns the fault text of row `id`. It panics where the row records no `raised` or the
-/// judgment returns reasons.
+/// `faulted` returns the fault text of row `id`. It panics where no row holds `id`, where the row's set
+/// and edits do not build the judgment's arguments, where the row records a `returned` or no nonempty
+/// `raised`, and where the judgment returns reasons.
 fn faulted(id: &str) -> String {
     let row = row(id);
     raised(row);
@@ -215,6 +221,9 @@ fn faulted(id: &str) -> String {
     }
 }
 
+/// A row that holds `stated` is counted and left to the case that names its difference. Each other row
+/// returns the recorded reasons, or a fault that ends with the words [`fault_words`] gives for the
+/// recorded class and message. The count of each kind is pinned, so a removed row fails the test.
 #[test]
 fn every_row_agrees_with_the_script() {
     let (mut returned, mut raised_count, mut stated) = (0, 0, 0);
@@ -224,17 +233,19 @@ fn every_row_agrees_with_the_script() {
             stated += 1;
             continue;
         }
-        match (recorded_reasons(row), row.get("returned"), judged(row)) {
-            (Some(recorded), _, Ok(reasons)) => {
+        match (recorded_reasons(row), judged(row)) {
+            (Some(recorded), Ok(reasons)) => {
                 assert!(row.get("raised").is_none(), "{id}");
                 assert_eq!(reasons, recorded, "{id}");
                 returned += 1;
             }
-            (None, None, Err(_)) => {
+            (None, Err(fault)) => {
                 raised(row);
+                let words = fault_words(row);
+                assert!(fault.to_string().ends_with(&words), "{id}: {fault}");
                 raised_count += 1;
             }
-            (recorded, _, result) => {
+            (recorded, result) => {
                 panic!(
                     "{id}: {result:?} against {recorded:?} or {:?}",
                     row.get("raised")
@@ -242,7 +253,7 @@ fn every_row_agrees_with_the_script() {
             }
         }
     }
-    assert_eq!((returned, raised_count, stated), (131, 43, 1));
+    assert_eq!((returned, raised_count, stated), (141, 51, 1));
 }
 
 #[test]
@@ -284,15 +295,7 @@ fn a_summary_line_with_a_lone_surrogate_is_an_evidence_defect_and_no_fault() {
 
 #[test]
 fn the_recorded_file_names_its_commit_and_interpreter() {
-    let recorded = object(at(&RECORDED, "recorded"));
-    let commit = text(at(recorded, "commit")).to_string();
-    assert_eq!(commit.len(), 40);
-    assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    assert_eq!(*text(at(recorded, "python")), "3.9.25");
-    assert_eq!(
-        RECORDED.iter().next().map(|(key, _)| key.to_string()),
-        Some("recorded".to_owned())
-    );
+    assert_eq!(provenance(&RECORDED, "profile_recorded.json", &[]), Ok(()));
 }
 
 #[test]
@@ -1026,19 +1029,27 @@ fn a_difference_is_found_at_the_first_section_that_differs() {
     )));
 }
 
-#[test]
-fn receipts_of_100_000_roles_group_in_the_cpu_time_of_one_lookup_a_receipt() {
-    let receipts: Vec<String> = (0..100_000)
+/// `receipts_of` returns `count` parsed receipts of the profile `plain`, the receipt at `at` under the
+/// role `r{at}` with the additional hardware members supplied by `more(at)`.
+fn receipts_of(count: usize, more: impl Fn(usize) -> String) -> Vec<Value> {
+    let envelope = json::line(&ENVELOPE);
+    let encoded: Vec<String> = (0..count)
         .map(|at| {
             format!(
-                r#"{{"envelope": {}, "hardware": {{"profile": "plain", "role": "r{at}"}}}}"#,
-                json::line(&ENVELOPE)
+                r#"{{"envelope": {envelope}, "hardware": {{"profile": "plain", "role": "r{at}"{}}}}}"#,
+                more(at)
             )
         })
         .collect();
-    let Value::Array(receipts) = value(&format!("[{}]", receipts.join(","))) else {
-        panic!("the receipts are an array");
-    };
+    match value(&format!("[{}]", encoded.join(","))) {
+        Value::Array(receipts) => receipts,
+        other => panic!("the receipts are an array, not {other:?}"),
+    }
+}
+
+#[test]
+fn receipts_of_100_000_roles_group_in_the_cpu_time_of_one_lookup_a_receipt() {
+    let receipts = receipts_of(100_000, |_| String::new());
     let mut reasons = Vec::new();
     let (by_role, spent) = crate::json::tests::with_cpu_time(|| {
         super::grouped(&Text::from("plain"), &receipts, &mut reasons).expect("the receipts group")
@@ -1192,6 +1203,10 @@ fn every_digest_is_compared_and_every_digest_s_kind_is_read() {
             format!("a recorded case's evidence `sha256`: an array {hashed}"),
         ),
         (
+            "fault 1646: an array digest behind two digests that differ",
+            format!("a recorded case's evidence `sha256`: an array {hashed}"),
+        ),
+        (
             "fault 1646: an array digest behind an entry without evidence",
             format!("a recorded case's evidence `sha256`: an array {hashed}"),
         ),
@@ -1295,56 +1310,98 @@ fn an_absent_member_reads_as_the_script_s_default() {
     }
 }
 
+/// The profile declares 100,000 roles `d0` to `d99999` and the receipts name 100,000 other roles.
+/// `judge_profile` checks each receipt role against the declared names and each declared name against
+/// the receipts' roles. A full scan compares 100,000 names per lookup, or 10,000,000,000 pairs per
+/// direction.
 #[test]
-fn receipts_of_100_000_roles_of_distinct_episodes_and_revisions_are_judged_in_linear_cpu_time() {
-    let receipts: Vec<String> = (0..100_000)
-        .map(|at| {
-            format!(
-                r#"{{"envelope": {}, "hardware": {{"profile": "plain", "role": "r{at}", "episode": "e{at}", "revision": "v{at:06}"}}}}"#,
-                json::line(&ENVELOPE)
-            )
-        })
-        .collect();
-    let Value::Array(receipts) = value(&format!("[{}]", receipts.join(","))) else {
-        panic!("the receipts are an array");
-    };
+fn receipts_of_100_000_undeclared_roles_beside_100_000_declared_roles_are_judged_in_five_seconds_of_cpu_time()
+ {
+    let receipts = receipts_of(100_000, |at| {
+        format!(r#", "episode": "e{at}", "revision": "v{at:06}""#)
+    });
+    let declared: Vec<String> = (0..100_000).map(|at| format!(r#""d{at}": {{}}"#)).collect();
+    let profile = value(&format!(r#"{{"roles": {{{}}}}}"#, declared.join(",")));
+    drop(declared);
     let manifest = object(at(&RECORDED, "manifest"));
-    let profile = at(object(at(manifest, "profiles")), "plain");
     let digest = text(at(&RECORDED, "manifest_sha256"));
     let revision = Text::from("v");
     let (reasons, spent) = crate::json::tests::with_cpu_time(|| {
         judge_profile(
             at(manifest, "platforms"),
             &Text::from("plain"),
-            profile,
+            &profile,
             &receipts,
             digest,
             Some(&revision),
         )
         .expect("the receipts are judged")
     });
-    assert!(spent < std::time::Duration::from_secs(2), "{spent:?}");
-    assert_eq!(reasons.len(), 100_005);
-    assert_eq!(reasons[0], "role r0 is not declared");
-    assert_eq!(reasons[99_999], "role r99999 is not declared");
-    assert_eq!(
-        reasons[100_000..100_004],
-        [
-            "role a has 0 receipts",
-            "role b has 0 receipts",
-            "the roles ran under different episodes",
-            "the roles ran under different revisions",
-        ]
-    );
-    let named = reasons[100_004].to_string();
-    assert!(
-        named.starts_with("the receipts name revision ['v000000', 'v000001', "),
-        "{}",
-        &named[..80]
-    );
-    assert!(
-        named.ends_with("'v099999'], not v"),
-        "{}",
-        &named[named.len() - 80..]
-    );
+    assert!(spent < std::time::Duration::from_secs(5), "{spent:?}");
+    let mut expected: Vec<String> = (0..100_000)
+        .map(|at| format!("role r{at} is not declared"))
+        .collect();
+    expected.extend((0..100_000).map(|at| format!("role d{at} has 0 receipts")));
+    expected.push("the roles ran under different episodes".to_owned());
+    expected.push("the roles ran under different revisions".to_owned());
+    let named = (0..100_000).map(|at| format!("'v{at:06}'"));
+    expected.push(format!(
+        "the receipts name revision [{}], not v",
+        named.collect::<Vec<_>>().join(", ")
+    ));
+    let differs = reasons
+        .iter()
+        .zip(&expected)
+        .position(|(reason, wanted)| *reason != wanted.as_str());
+    assert_eq!((reasons.len(), differs), (expected.len(), None));
+}
+
+/// Each row but the one of an episode and a revision holds two values whose faults the script raises
+/// as two classes, so the recorded class names the pass the script reads first. An episode and a
+/// revision are read in one pass and raise one class, so that row's recording leaves their order open.
+#[test]
+fn of_two_faults_the_one_the_judgment_reads_first_is_returned() {
+    let keyed = "stands where an object is read by key";
+    let hashed = "stands where a key or a set member is read";
+    for (id, class, fault) in [
+        (
+            "a receipt that is no object ahead of roles that are an integer",
+            "AttributeError",
+            format!("a receipt: an integer {keyed}"),
+        ),
+        (
+            "a declared case that is a string ahead of a recorded case that is an integer",
+            "TypeError",
+            format!("a declared case: a string {keyed}"),
+        ),
+        (
+            "an executable that is an integer ahead of observed events that are an integer",
+            "AttributeError",
+            format!("the receipt's `executable`: an integer {keyed}"),
+        ),
+        (
+            "observed events that are an integer ahead of a declared role that is an integer",
+            "TypeError",
+            "the `observed` of a case of role a: an integer stands where items are read".to_owned(),
+        ),
+        (
+            "a digest that is an array ahead of a declared role that is an integer",
+            "TypeError",
+            format!("a recorded case's evidence `sha256`: an array {hashed}"),
+        ),
+        (
+            "an episode that is an object ahead of a revision that is an array",
+            "TypeError",
+            format!("a section's `episode`: an object {hashed}"),
+        ),
+        (
+            "a revision that is an array ahead of a declared role that is an integer",
+            "TypeError",
+            format!("a section's `revision`: an array {hashed}"),
+        ),
+    ] {
+        let id = format!("two faults: {id}");
+        assert_eq!(*text(at(row(&id), "raised")), class, "{id}");
+        assert_eq!(faulted(&id), fault, "{id}");
+    }
 }

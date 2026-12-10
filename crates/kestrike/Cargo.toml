@@ -39,7 +39,7 @@ serde_json = "1.0"
 unit-test-attribute = { path = "../unit-test-attribute" }
 
 # The protocol model kernels. Run one with, for example,
-# `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release grace_model`
+# `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release grace_model`
 # (or `policy_model` for policy membership).
 [target.'cfg(loom)'.dev-dependencies]
 loom = "=0.7.2"
@@ -62,8 +62,15 @@ harness = false
 
 # The unit tests of the `net` module: the crate's module tree under
 # `cfg(test)` with the test harness, keeping the tests `net` hands to this
-# target and dropping the library target's, so that no one compiler holds
+# target and dropping every other target's, so that no one compiler holds
 # every unit test of the crate.
 [[test]]
 name = "net_unit"
 path = "src/net_unit.rs"
+
+# The unit tests of the `failover` module: the same tree under `cfg(test)`
+# with the test harness, keeping the tests `failover` hands to this target
+# and dropping every other target's.
+[[test]]
+name = "failover_unit"
+path = "src/failover_unit.rs"

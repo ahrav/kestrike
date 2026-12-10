@@ -25,6 +25,8 @@
 //! [`try_parse_unique`], [`try_indented_by_nonfinite`] and [`try_indented_in_order_by`] return a
 //! failed reservation as [`Unfit`]. Every other reader and writer of the module calls the same code
 //! and passes a failed reservation to [`std::alloc::handle_alloc_error`], which ends the process.
+//! A command that reports an [`Unfit`] builds its refusal line through the allocator, and a failed
+//! allocation there ends the process.
 
 use std::alloc::{Layout as Request, handle_alloc_error};
 use std::cmp::Ordering;
@@ -34,7 +36,7 @@ use std::fmt::{self, Write as _};
 use std::ops::Range;
 
 use crate::decimal::{Unfolded, spells_shortest, try_nearest_double};
-use crate::python::repr_float;
+use crate::python::{FLOAT_TEXT_BYTES, repr_float, with_float_text};
 pub use crate::text::Text;
 
 /// The deepest nesting of arrays and objects the reader takes.
@@ -328,7 +330,8 @@ impl std::error::Error for Error {}
 /// A failed reservation of the reader or a writer. `bytes` records the additional byte count, capped
 /// at `usize::MAX`. The allocator's request for a grown buffer can be larger. `Unfit::end` passes the
 /// allocation error handler a layout of `bytes` bytes with alignment 1 when `bytes <= isize::MAX as
-/// usize`; otherwise it passes the one-byte layout of `u8`.
+/// usize`; otherwise it passes the one-byte layout of `u8`. A writer also returns an `Unfit` of
+/// [`FLOAT_TEXT_BYTES`] bytes if a float's text exceeds that array. The text of every `f64` fits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unfit {
     bytes: usize,
@@ -1222,6 +1225,8 @@ pub fn indented_in_order_by(value: &Value, width: u8) -> String {
 /// # Errors
 ///
 /// The error stands for the text, or for its form of two spaces per level, that found no room.
+/// The writer also returns `Unfit` if a float's text exceeds [`FLOAT_TEXT_BYTES`] bytes. The text
+/// of every `f64` fits.
 pub fn try_indented_in_order_by(value: &Value, width: u8) -> Result<String, Unfit> {
     reindented(&written(value, Layout::IN_ORDER)?, width)
 }
@@ -1238,7 +1243,8 @@ pub fn indented_by_nonfinite(value: &Value, width: u8) -> String {
 /// # Errors
 ///
 /// The error stands for the text, for its form of two spaces per level, or for the list of an
-/// object's members in key order, that found no room.
+/// object's members in key order, that found no room. The writer also returns `Unfit` if a
+/// float's text exceeds [`FLOAT_TEXT_BYTES`] bytes. The text of every `f64` fits.
 pub fn try_indented_by_nonfinite(value: &Value, width: u8) -> Result<String, Unfit> {
     reindented(&written(value, Layout::SORTED_NONFINITE)?, width)
 }
@@ -1467,7 +1473,13 @@ fn write_primitive(value: &Value, out: &mut String, layout: Layout) -> Result<()
             }
             push(out, &integer.digits)?;
         }
-        Value::Float(value) if value.is_finite() => push(out, &repr_float(*value))?,
+        Value::Float(value) if value.is_finite() => {
+            // `with_float_text` fails where a float's text exceeds its array. The writer returns
+            // that failure as an `Unfit` of the array's capacity.
+            with_float_text(*value, |text| push(out, text)).map_err(|_| Unfit {
+                bytes: FLOAT_TEXT_BYTES,
+            })??;
+        }
         Value::Float(value) if layout.finite_only => {
             return Err(Unwritten::NonFinite(NonFinite(*value)));
         }

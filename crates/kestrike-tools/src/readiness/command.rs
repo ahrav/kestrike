@@ -58,9 +58,9 @@ pub const HIT_GATE: &str = "hit-gate";
 pub struct OwningKeys {
     /// Each pair holds a receipt key and the name of the module of [`crate::judges::NAMES`] that the
     /// key stands for, in that order.
-    pub judges: [(&'static str, &'static str); 7],
+    pub judges: [(&'static str, &'static str); 8],
     /// Each key names the file `scripts/<key>`.
-    pub scripts: [&'static str; 4],
+    pub scripts: [&'static str; 2],
     /// The game-day judge's key.
     pub tool: &'static str,
 }
@@ -73,15 +73,11 @@ pub const OWNING: OwningKeys = OwningKeys {
         (HIT_GATE, "hit_gate"),
         ("measurement-frame", "measurement_frame"),
         ("recovery-packages", "recovery_packages"),
+        ("reproduce-test", "test_run"),
         ("select-tests", "selector"),
         ("sizing-worksheet", "sizing_worksheet"),
     ],
-    scripts: [
-        "verify-receipts.py",
-        "hardware-lane.py",
-        "reproduce-test.py",
-        "select-tests.py",
-    ],
+    scripts: ["verify-receipts.py", "select-tests.py"],
     tool: gameday_judge::NAME,
 };
 
@@ -291,6 +287,12 @@ fn commanded(word: &str, values: &Values, sources: &mut Sources) -> Result<(Stri
 /// `checked` reads and parses the record at `given` ahead of the committed context's reads, then
 /// returns the report of [`check`] in document order at an indent of one, a line feed, the report's
 /// `verdict` and a line feed.
+///
+/// # Errors
+///
+/// A reservation that fails for the report's text or for the verdict's line returns
+/// [`Refusal::unfit`], which [`command`] writes as the refusal line `readiness: refused: ` with
+/// nothing on standard output.
 fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, Refusal> {
     let subject = Text::from(SUBJECT);
     let data = hit_gate::read_file(given, Form::Text, &subject, Some(RECORD_LIMIT))?;
@@ -302,7 +304,9 @@ fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, R
         Some(Value::String(verdict)) => verdict.to_string(),
         _ => return Err(Refusal::fault(text!("the report holds no text verdict"))),
     };
-    let mut text = json::indented_in_order_by(&Value::Object(report), 1);
+    let mut text = json::try_indented_in_order_by(&Value::Object(report), 1)?;
+    text.try_reserve(verdict.len().saturating_add(2))
+        .map_err(|_| Refusal::unfit())?;
     for piece in ["\n", &verdict, "\n"] {
         text.push_str(piece);
     }
@@ -410,8 +414,8 @@ fn judged(
     let mut constants = Constants::new();
     let command = [OsString::from(LAUNCHER[0]), root.join(LAUNCHER[1]).into()];
     let target = root.join("target");
-    let (python, limit) = (sources.python().to_owned(), sources.limit());
-    let registry = |profiles: &Value| registry_rows(&python, &environ, limit, root, profiles);
+    let python = sources.python().to_owned();
+    let registry = |profiles: &Value| registry_rows(root, profiles).map(drop);
     let adapters = Adapters::new(
         &committed,
         &profile_lane,
@@ -557,13 +561,36 @@ fn revised(inputs: &Value, root: &Path, environ: &Environ) -> Result<(), Refusal
 
 /// `rendered` is the layout of `json.dumps(receipt, indent=1, sort_keys=True, allow_nan=False)`
 /// and a line feed.
+///
+/// # Errors
+///
+/// A receipt that holds a NaN or an infinity is the fault `Out of range float values are not JSON
+/// compliant: ` with the first such float in the layout's order, as [`python::repr_float`] writes
+/// it. For a receipt of finite floats, a reservation that fails in [`hit_gate::render`] returns
+/// [`Refusal::unfit`]: [`judged`] passes it on ahead of the write to `--output`, and [`command`]
+/// writes it as the refusal line `readiness: refused: ` with nothing on standard output.
 fn rendered(receipt: &Value) -> Result<String, Refusal> {
-    match json::indented_by(receipt, 1) {
-        Ok(text) => Ok(text + "\n"),
-        Err(number) => Err(Refusal::fault(text!(
+    if let Some(number) = non_finite(receipt) {
+        return Err(Refusal::fault(text!(
             "Out of range float values are not JSON compliant: ",
-            python::repr_float(number.value())
-        ))),
+            python::repr_float(number)
+        )));
+    }
+    hit_gate::render(receipt)
+}
+
+/// `non_finite` returns the first NaN or infinity in `value` in sorted layout order: an object's
+/// members by key and an array's items in place.
+fn non_finite(value: &Value) -> Option<f64> {
+    match value {
+        Value::Float(number) if !number.is_finite() => Some(*number),
+        Value::Array(items) => items.iter().find_map(non_finite),
+        Value::Object(members) => members
+            .iter()
+            .filter_map(|(key, member)| non_finite(member).map(|number| (key, number)))
+            .min_by(|left, right| left.0.cmp(right.0))
+            .map(|(_, number)| number),
+        _ => None,
     }
 }
 

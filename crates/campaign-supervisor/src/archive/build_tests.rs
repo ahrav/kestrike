@@ -972,7 +972,7 @@ fn a_verifier_command_defers_archive_interruption_to_its_owner() {
     let context = super::command::Context::open().unwrap();
     sys::interrupt(libc::SIGTERM).unwrap();
     let result = super::run::run(
-        Command::new("/bin/true").args([] as [&str; 0]),
+        Command::new("/bin/true"),
         super::run::Stderr::Capture,
         Some(std::time::Duration::from_secs(1)),
     )

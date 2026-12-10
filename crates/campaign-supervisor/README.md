@@ -372,6 +372,7 @@ gives it more batches.
 | `failing` | also `failing-hit`, `failing-exposed` |
 | `uncertain` | also `uncertain-published` |
 | `contended` | `contended-acked` |
+| `fleet-standby-across-flip` | `fleet-standby-across-flip-advanced` |
 
 `corrupted` and each `-corrupted` control run their profile's scenario
 over a resident record whose payload byte changed before the run, which
@@ -1009,12 +1010,15 @@ check can fail requires a caught control.
 | `boundary` | the stopped-boundary and teardown observer | every single-owner and cluster run |
 | `world` | the single-owner world's own checks: the bytes of each GET it collects, a publication it collects, a held update's heal | every single-owner run, for the GETs and the upload the world's own actions collect; a scripted history judges an outcome its own step collects |
 | `cluster` | the cluster checker | every cluster run |
+| `fleet` | a fleet profile's judgment of the fleet world's report | every run of a fleet profile, which the other four checks do not judge: its bundle holds no stopped boundary and no recorded row |
 | `history` | a scripted history's own checks | that history's runs only |
 | `oracle` | the oracle over recorded rows | the `recovery-` profiles, a few scripted histories and the tests that record rows; a sweep's other runs record no rows |
 
 The `uncaught` lists matter for the checks each run reaches: `boundary`,
-`world` and `cluster` for live profiles, and `history` and sometimes
-`oracle` for scripted histories. Catalog order assigns a shared text to
+`world` and `cluster` for live profiles, `fleet` alone for a fleet profile,
+and `history` and sometimes `oracle` for scripted histories. A sweep whose
+`--profiles` names no fleet profile runs no fleet control, so it lists the
+`fleet` texts as uncaught. Catalog order assigns a shared text to
 its first scope. A catch of a world/oracle text counts under `world`;
 a catch of a history/oracle text counts under `history`. A text listed
 under `cluster` and `history` counts under `history` for a scripted

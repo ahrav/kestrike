@@ -115,7 +115,9 @@ fn an_arming_that_fails_sends_no_start_and_discovers_none() {
 
 #[test]
 fn a_marker_that_cannot_be_lifted_keeps_the_host_quarantined_and_exits_held() {
-    let mut scene = Scene::new("close-stays", LATENCY);
+    // The scratch directory's name holds a single quote, so each error's quoted path stands
+    // between double quotes.
+    let mut scene = Scene::new("close-stay's", LATENCY);
     fs::create_dir_all(scene.marker()).expect("a directory stands at the marker's name");
     let closed = scene.closed(Run {
         aws: refused_target(),
@@ -125,10 +127,8 @@ fn a_marker_that_cannot_be_lifted_keeps_the_host_quarantined_and_exits_held() {
     assert_eq!(closed.text("verdict"), "INVALID");
     assert_eq!(
         closed.text("quarantine"),
-        format!(
-            "{} stays: [Errno 21] Is a directory: '{}'",
-            scene.marker().display(),
-            scene.marker().display()
+        scene.scratch.filled(
+            "<d>/custody/fis-e1.json stays: [Errno 21] Is a directory: '<d>/custody/fis-e1.json'"
         ),
         "{closed:?}"
     );
@@ -1381,7 +1381,7 @@ fn a_phase_bound_that_is_no_number_is_a_step_s_failure_with_a_receipt() {
     assert_eq!(closed.code(), 1, "{closed:?}");
     assert_eq!(
         first_failure(&closed),
-        "the controller failed: Stop: the phase bound nan s rounds up to no whole number"
+        "the controller failed: ValueError: cannot convert float NaN to integer"
     );
     assert_eq!(scene.plane.starts.log.len(), 0, "no case starts");
     assert_eq!(
@@ -1746,10 +1746,8 @@ fn each_held_cause_alone_comes_ahead_of_a_recorded_interruption() {
     recorded(&closed, "a marker that stays");
     assert_eq!(
         closed.text("quarantine"),
-        format!(
-            "{} stays: [Errno 21] Is a directory: '{}'",
-            scene.marker().display(),
-            scene.marker().display()
+        scene.scratch.filled(
+            "<d>/custody/fis-e1.json stays: [Errno 21] Is a directory: '<d>/custody/fis-e1.json'"
         ),
         "{closed:?}"
     );

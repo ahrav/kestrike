@@ -654,12 +654,14 @@ fn the_fake_clock_fails_the_one_reading_a_case_chooses() {
 /// case set to exit 7 on SIGTERM does so; a case that ended keeps its own code through a kill, and a
 /// wait and a kill read the record first even for a case that ended, the raise disarming the record.
 /// Each `C` comes with its arrangement: `case` outlives SIGTERM, `closing` exits 7 on SIGTERM, and
-/// `end` makes `ended` end with 3.
+/// `end` makes `ended` end with 3. `limit` bounds the two waits for an end the contract expects: the
+/// killed case's and the ended case's.
 pub(crate) fn case_contract<C: fis_controller::Case>(
     case: &mut C,
     closing: &mut C,
     ended: &mut C,
     end: impl FnOnce(&mut C),
+    limit: Duration,
 ) {
     let delivered = crate::fis_support::delivered();
     let mut record = Record::new(delivered);
@@ -673,7 +675,7 @@ pub(crate) fn case_contract<C: fis_controller::Case>(
         "the record's read raises behind the kill"
     );
     assert_eq!(
-        case.wait(&mut record, Duration::from_secs(20)),
+        case.wait(&mut record, limit),
         Ok(Some(-9)),
         "SIGKILL was sent ahead of the read"
     );
@@ -681,7 +683,7 @@ pub(crate) fn case_contract<C: fis_controller::Case>(
     closing.terminate().expect("the signal is sent");
     assert_eq!(closing.wait(&mut record, Duration::MAX), Ok(Some(7)));
     end(ended);
-    assert_eq!(ended.wait(&mut record, Duration::from_secs(5)), Ok(Some(3)));
+    assert_eq!(ended.wait(&mut record, limit), Ok(Some(3)));
     assert_eq!(
         ended.kill(&mut record),
         Ok(3),
@@ -710,9 +712,13 @@ fn the_fake_case_keeps_the_case_contract() {
     let (mut closing, close) = Case::new(clock.clone());
     close.close_on_sigterm(0.0, 7);
     let (mut ended, handle) = Case::new(clock.clone());
-    case_contract(&mut Case::new(clock).0, &mut closing, &mut ended, |_| {
-        handle.end(3)
-    });
+    case_contract(
+        &mut Case::new(clock).0,
+        &mut closing,
+        &mut ended,
+        |_| handle.end(3),
+        Duration::from_secs(20),
+    );
 }
 
 /// SIGTERM never puts off an end the case was set to reach first: a case set to end at 101 s and to

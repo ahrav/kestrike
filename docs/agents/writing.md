@@ -25,17 +25,16 @@ Read the [review policy](../../REVIEW.md) before a code review.
 
 ## Enforcement
 
-`.github/workflows/agent-checks.yml` rejects comment-lint override markers,
-runs the review-workflow contract tests, runs
-the hook's Rust cases in its workspace suite, and
-checks that every link,
+`.github/workflows/agent-checks.yml` rejects comment-lint override markers
+and runs, in its workspace suite, the hook's Rust cases and the
+review-workflow contract cases, which also check that every link,
 anchor, and backticked repository path in `REVIEW.md`, `AGENTS.md`, and
 `docs/agents/` resolves in a clean clone. Run the same checks locally:
 
 ```sh
 bash scripts/forbid-comment-markers.sh
 cargo test -p kestrike-tools --test tools -- agent_hooks:: pre_push_checks::
-python3 scripts/test-review-workflow.py
+cargo test -p kestrike-tools --test tools -- review_workflow::
 ```
 
 `git config --local core.hooksPath .githooks` enables the tracked hooks. The

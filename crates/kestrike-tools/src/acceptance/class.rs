@@ -258,13 +258,15 @@ struct Judging<'e> {
     lanes: &'e [LaneEntry],
     revision: &'e Text,
     package: Option<&'e Value>,
-    package_identity: Option<&'e Value>,
+    package_identity: &'e Value,
     comparison: Option<&'e Value>,
-    comparison_identity: Option<&'e Value>,
+    comparison_identity: &'e Value,
 }
 
-fn identity(found: Option<&Value>) -> Option<&Value> {
-    found.filter(|found| matches!(found, Value::Object(_)))
+fn identity(found: Option<&Value>) -> &Value {
+    found
+        .filter(|found| matches!(found, Value::Object(_)))
+        .unwrap_or(&Value::Null)
 }
 
 fn judged(verdict: &str, key: &str, value: Value) -> Value {
@@ -290,11 +292,7 @@ fn citation(cite: &Value, judging: &Judging) -> Result<Value, Refusal> {
         let package = key_text(field(class, "package", "the class")?, "the class's package")?;
         let (verdict, reasons) =
             package_verdict(judging.package, &item, revision, package, judging.name)?;
-        (
-            verdict,
-            reasons,
-            judging.package_identity.cloned().unwrap_or(Value::Null),
-        )
+        (verdict, reasons, judging.package_identity.clone())
     } else if is(judge, "comparison") {
         let frame = key_text(
             field(class, "frame", "the class")?,
@@ -302,11 +300,7 @@ fn citation(cite: &Value, judging: &Judging) -> Result<Value, Refusal> {
         )?;
         let (verdict, reasons) =
             comparison_read(judging.comparison, revision, frame, &item, true, &[])?;
-        (
-            verdict,
-            reasons,
-            judging.comparison_identity.cloned().unwrap_or(Value::Null),
-        )
+        (verdict, reasons, judging.comparison_identity.clone())
     } else {
         return Err(Refusal::fault(text!(
             "the source ",

@@ -80,6 +80,9 @@ pub enum Failure {
     Overflow(Text),
     /// A reply, a file or a record the step reads has no shape the step takes; the text says which.
     Unreadable(Text),
+    /// `Value` carries `cannot convert float NaN to integer` when the phase bound is NaN. Only
+    /// the rounding of the phase bound returns it.
+    Value(Text),
     /// The signal record raised the signal.
     Interrupted(Interrupted),
 }
@@ -88,7 +91,10 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::System(error) => error.fmt(f),
-            Self::Refused(text) | Self::Overflow(text) | Self::Unreadable(text) => text.fmt(f),
+            Self::Refused(text)
+            | Self::Overflow(text)
+            | Self::Unreadable(text)
+            | Self::Value(text) => text.fmt(f),
             Self::Interrupted(signal) => write!(f, "{signal} arrived"),
         }
     }
@@ -99,21 +105,25 @@ impl std::error::Error for Failure {}
 impl Failure {
     /// `classed` returns `<class>: <text>`. The class is the `OSError` subclass of a system error's
     /// number, `OSError` for a system error without a number, `Stop` for a refusal,
-    /// `OverflowError`, `Unreadable` or `KeyboardInterrupt`. The text keeps each code point of the
-    /// failure's text.
+    /// `OverflowError`, `Unreadable`, `ValueError` or `KeyboardInterrupt`. The text keeps each code
+    /// point of the failure's text.
     pub fn classed(&self) -> Text {
         let class = match self {
             Self::System(error) => error.errno().map_or("OSError", os_error_class),
             Self::Refused(_) => "Stop",
             Self::Overflow(_) => "OverflowError",
             Self::Unreadable(_) => "Unreadable",
+            Self::Value(_) => "ValueError",
             Self::Interrupted(_) => "KeyboardInterrupt",
         };
         let mut classed = Text::from(class);
         classed.push_str(": ");
         match self {
             Self::System(error) => classed.push_text(&error.text),
-            Self::Refused(text) | Self::Overflow(text) | Self::Unreadable(text) => {
+            Self::Refused(text)
+            | Self::Overflow(text)
+            | Self::Unreadable(text)
+            | Self::Value(text) => {
                 classed.push_text(text);
             }
             Self::Interrupted(_) => classed.push_str(&self.to_string()),

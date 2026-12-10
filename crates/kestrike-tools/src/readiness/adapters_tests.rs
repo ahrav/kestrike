@@ -1398,36 +1398,57 @@ fn the_tree_listing_sees_a_mode_changed_in_place() {
 
 /// The rows replay under a scratch root whose parent directory's name contains an apostrophe, a
 /// backslash, a double quote or the `{cwd}` marker, each of which changes how the script quotes a
-/// path under it.
+/// path under it. An apostrophe in `above` requires quoting even when the parent name alone permits
+/// plain quoting. The test skips the quoting assertion when `above` contains a non-ASCII byte and
+/// none of its bytes is an apostrophe, a backslash, or an ASCII control byte.
 #[test]
 fn the_rows_replay_under_a_scratch_root_that_needs_quoting() {
     let outer = Scratch::new("readiness-adapters");
-    for (parent, quoted) in [
-        ("it's", true),
-        ("back\\slash", true),
-        ("double\"quote", false),
-        ("{cwd}", false),
-    ] {
-        let parent = outer.0.join(parent);
-        folder(&parent);
-        let root = Scratch::under(&parent, "readiness-adapters");
-        let spelled = Text::from_os(root.0.as_os_str());
-        assert_eq!(
-            Text::from(spelled.repr()) != text!("'", spelled, "'"),
-            quoted,
-            "{}: the root's quoting",
-            parent.display()
-        );
-        for row in [
-            "a lane path with an apostrophe that names a file",
-            "a lane tree with an apostrophe and no receipt",
-            "a lane receipt naming no revision in a tree with an apostrophe",
-            "a lane path that links to a tree with no receipt",
-            "acceptance inputs naming a package path with a NUL",
-            "acceptance inputs naming one file twice and a link",
-            "a bare acceptance input",
+    let plain = |spelled: &Text| Text::from(spelled.repr()) == text!("'", spelled, "'");
+    let needs = |path: &Path| {
+        let bytes = path.as_os_str().as_bytes();
+        if bytes
+            .iter()
+            .any(|byte| matches!(byte, b'\'' | b'\\' | 0..=0x1f | 0x7f))
+        {
+            Some(true)
+        } else {
+            bytes.is_ascii().then_some(false)
+        }
+    };
+    let apostrophe = outer.0.join("o'uter");
+    folder(&apostrophe);
+    assert_eq!(needs(&apostrophe), Some(true));
+    for above in [outer.0.clone(), apostrophe] {
+        for (parent, quoted) in [
+            ("it's", true),
+            ("back\\slash", true),
+            ("double\"quote", false),
+            ("{cwd}", false),
         ] {
-            run(named(row), &root.0, &owning(), true, |_| {});
+            let parent = above.join(parent);
+            folder(&parent);
+            let root = Scratch::under(&parent, "readiness-adapters");
+            let spelled = Text::from_os(root.0.as_os_str());
+            if let Some(above_needs) = needs(&above) {
+                assert_eq!(
+                    !plain(&spelled),
+                    quoted || above_needs,
+                    "{}: the root's quoting",
+                    parent.display()
+                );
+            }
+            for row in [
+                "a lane path with an apostrophe that names a file",
+                "a lane tree with an apostrophe and no receipt",
+                "a lane receipt naming no revision in a tree with an apostrophe",
+                "a lane path that links to a tree with no receipt",
+                "acceptance inputs naming a package path with a NUL",
+                "acceptance inputs naming one file twice and a link",
+                "a bare acceptance input",
+            ] {
+                run(named(row), &root.0, &owning(), true, |_| {});
+            }
         }
     }
 }

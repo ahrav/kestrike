@@ -69,7 +69,7 @@ fn resolve_scoped(
     system_preload(preload.as_deref().unwrap_or_default())?;
     let mut command = command(Path::new(loader), library_path, std::env::vars_os());
     command.arg("--list").arg(executable);
-    let result = super::run::execute(&mut command, Stderr::Capture, Some(deadline), context);
+    let result = super::run::execute(command, Stderr::Capture, Some(deadline), context);
     let listed = match result {
         Ok(listed) => listed,
         Err(Failure::Deadline) => {

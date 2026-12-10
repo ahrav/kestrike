@@ -35,6 +35,6 @@ test-support = ["child"]
 libc = "0.2.189"
 
 # The model kernel of the list and the worker sets. Run it with
-# `RUSTFLAGS="--cfg loom" cargo test -p kept-threads --lib --release kept_model`.
+# `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kept-threads --lib --release kept_model`.
 [target.'cfg(loom)'.dev-dependencies]
 loom = "=0.7.2"

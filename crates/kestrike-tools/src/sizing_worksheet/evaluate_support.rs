@@ -6,6 +6,7 @@
 //! recorded digest; the inputs document, an output's text and a refusal's sentence write the case
 //! directory as `{dir}`, so an evaluation in a directory of its own compares with its recording.
 
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::LazyLock;
@@ -394,18 +395,18 @@ impl Run {
         held: &Records,
         counts: &[&str],
     ) -> Result<Value, Refusal> {
-        self.recorded(worksheet, held, counts, None).0
+        self.recorded::<()>(worksheet, held, counts, None).0
     }
 
-    /// `watched` evaluates as [`Run::evaluate`] does and also returns, in order, the names of the
-    /// evaluation's files that the call opened.
-    pub(crate) fn watched(
+    /// `counted` evaluates as [`Run::evaluate`] does and also returns what [`Opens::counted`]
+    /// gives for the evaluation's files after the call.
+    pub(crate) fn counted(
         &mut self,
         worksheet: &Value,
         held: &Records,
         counts: &[&str],
-    ) -> (Result<Value, Refusal>, Vec<String>) {
-        self.recorded(worksheet, held, counts, Some(Opens::opened))
+    ) -> (Result<Value, Refusal>, BTreeMap<String, usize>) {
+        self.recorded(worksheet, held, counts, Some(Opens::counted))
     }
 
     /// `named` evaluates as [`Run::evaluate`] does and also returns, sorted and each once, the
@@ -421,13 +422,13 @@ impl Run {
 
     /// `recorded` evaluates under a watch of the evaluation's directory where `read` is given,
     /// and returns `read`'s output from the watch after `self.call` returns.
-    fn recorded(
+    fn recorded<T: Default>(
         &mut self,
         worksheet: &Value,
         held: &Records,
         counts: &[&str],
-        read: Option<fn(&mut Opens) -> Vec<String>>,
-    ) -> (Result<Value, Refusal>, Vec<String>) {
+        read: Option<fn(&mut Opens) -> T>,
+    ) -> (Result<Value, Refusal>, T) {
         let (case, at) = (self.case, self.made);
         let call = members(
             self.calls

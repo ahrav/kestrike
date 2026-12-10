@@ -64,7 +64,7 @@ fn count(object: &[u8]) -> u32 {
 }
 
 /// Supplies the fragments of `object` from `next` on, stopping at the first the client refuses.
-fn supply(scene: &mut Scene<'_, '_>, id: RequestId, object: &[u8], next: &mut u32) {
+pub(super) fn supply(scene: &mut Scene<'_, '_>, id: RequestId, object: &[u8], next: &mut u32) {
     while *next < count(object) {
         let start = *next as usize * FRAGMENT;
         let piece = &object[start..object.len().min(start + FRAGMENT)];

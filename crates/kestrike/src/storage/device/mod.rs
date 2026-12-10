@@ -152,9 +152,10 @@ pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::mechanism;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
-    Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot,
-    SupplyVerdict,
+    LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
+    SupplySlot, SupplyVerdict,
 };
+pub use acceptance::{Exclusion, exclusion};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -204,15 +205,17 @@ pub use spdk::CanaryError;
 pub use spdk::connect;
 #[cfg(test)]
 pub(crate) use spdk::{
-    Call, Live, Scripted, calls, cell_cpus_of, isolated, on_detach, recorded_attach,
+    Call, Live, Scripted, bind_driver, calls, cell_cpus_of, isolated, on_detach, recorded_attach,
     scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_reserving,
     scripted_silent, scripted_silent_at, scripted_table, withdraw_with,
 };
 pub use spdk::{
-    EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LimitsError, Reading,
-    SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
+    DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
+    LimitsError, Reading, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
+    StatisticsFailure, StatisticsHandle,
 };
 pub(crate) use spdk::{Native, Spdk};
+pub(crate) use spdk::{attaches_binding, recorded_geometry, recorded_identity, recorded_namespace};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,

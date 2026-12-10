@@ -102,35 +102,42 @@ fn local_for(role: Role, store: &Shared, log: &fresh_tests::Log) -> fresh_tests:
     }
 }
 
-fn recovered<'a>(
+pub(crate) fn recovered<'a>(
+    store: &Shared,
+    device: (&Media, bool),
+    arena: &'a BufferArena<TestPlatform>,
+) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl) {
+    let log = fresh_tests::Log::default();
+    recovered_as(
+        store,
+        device,
+        arena,
+        (&inputs(), |role| local_for(role, store, &log)),
+    )
+}
+
+pub(crate) fn recovered_as<'a, R>(
     store: &Shared,
     (device, stated): (&Media, bool),
     arena: &'a BufferArena<TestPlatform>,
-) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl) {
-    let holder: Holder = *inputs().holder();
-    let (role, _, record) = survey(&mut client(store), shard(), &holder).unwrap();
+    (inputs, local): (&super::Inputs, impl FnOnce(Role) -> R),
+) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl)
+where
+    R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
+{
+    let (role, _, record) = survey(&mut client(store), shard(), inputs.holder()).unwrap();
     let own = role_pair(role, store);
     let (disk, control) = disk_over(device, stated.then_some(record.reach), own);
     let connect = super::fencer::Admitted(move |_| Ok((disk, own, compared())));
-    let recovery = recovered_through(store, (role, record), connect, arena);
+    let mut local = local(role);
+    let recovery = recovered_over(store, (role, record), (inputs, &mut local), connect, arena);
     (recovery, control)
-}
-
-fn recovered_through<'a, C: super::fencer::Connect<SimDisk>>(
-    store: &Shared,
-    (role, record): (Role, ShardRecord),
-    connect: C,
-    arena: &'a BufferArena<TestPlatform>,
-) -> Recovery<'a, TestPlatform, SimDisk> {
-    let log = fresh_tests::Log::default();
-    let mut local = local_for(role, store, &log);
-    recovered_over(store, (role, record), &mut local, connect, arena)
 }
 
 fn recovered_over<'a, C, R>(
     store: &Shared,
     (role, record): (Role, ShardRecord),
-    local: &mut R,
+    (inputs, local): (&super::Inputs, &mut R),
     connect: C,
     arena: &'a BufferArena<TestPlatform>,
 ) -> Recovery<'a, TestPlatform, SimDisk>
@@ -149,7 +156,7 @@ where
     recover(
         &gate,
         (role, Reached::of(&record, execution_bytes())),
-        (&inputs(), &[]),
+        (inputs, &[]),
         Sources {
             client: &mut client(store),
             local,
@@ -165,7 +172,9 @@ where
     )
 }
 
-fn tenure<'a>(recovery: Recovery<'a, TestPlatform, SimDisk>) -> Tenure<'a, TestPlatform, SimDisk> {
+pub(crate) fn tenure<'a>(
+    recovery: Recovery<'a, TestPlatform, SimDisk>,
+) -> Tenure<'a, TestPlatform, SimDisk> {
     match recovery {
         Recovery::Tenure(tenure) => *tenure,
         Recovery::Ended(ended) => panic!("the sequence ended {:?} {:?}", ended.exit, ended.refusal),
@@ -308,7 +317,7 @@ fn restart_recovery_under_the_carried_hold(reach: crate::failover::records::Reac
             reached.set(true);
             Ok((disk, own, compared()))
         });
-        let recovery = recovered_over(&store, (role, record), local, connect, &arena);
+        let recovery = recovered_over(&store, (role, record), (&inputs(), local), connect, &arena);
         (role, recovery, control, connected)
     };
 
@@ -1277,8 +1286,11 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
         let store = fresh_store(single(fresh_tests::shard_record(0), record));
         let setup = owner_setup();
         let mut written = crate::bind::mappings_tests::sample(None);
+        let bdf = mapped_at(locked).bdf;
         written.nvme = Some(mapped_at(locked));
         written.write(&setup.state.join("mappings")).unwrap();
+        std::fs::remove_file(setup.host().pci(&bdf).join("driver")).unwrap();
+        crate::storage::device::bind_driver(setup.host(), &bdf, crate::bind::VFIO);
         let (disk, control) = disk_over(&device, Some(locked), own);
         let connected = Rc::new(std::cell::Cell::new(false));
         let called = Rc::clone(&connected);
@@ -1297,6 +1309,7 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
             &arena,
         )
         .expect("a single-reach mapping");
+        let _assumed = crate::storage::device::assume_supplies(mapped_at(locked).kind);
         let refused = fresh_for(record)
             .run(&mut client(&store), &mut Locals::default(), &mut fencer)
             .map(drop)
@@ -1306,14 +1319,30 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
         (refused, shard_now(&store).attempts, connected.get())
     };
     let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+    let admission = |record: Reach, locked: Reach| {
+        let setup = owner_setup();
+        let bdf = mapped_at(locked).bdf;
+        let mut written = crate::bind::mappings_tests::sample(None);
+        written.nvme = Some(mapped_at(locked));
+        written.write(&setup.state.join("mappings")).unwrap();
+        std::fs::remove_file(setup.host().pci(&bdf).join("driver")).unwrap();
+        crate::storage::device::bind_driver(setup.host(), &bdf, crate::bind::VFIO);
+        let _assumed = crate::storage::device::assume_supplies(mapped_at(locked).kind);
+        admit_fresh(setup.host(), &setup.lock, &Placement, spdk_config(), record).map(drop)
+    };
     for (record, other) in [
         (Reach::Attached, Reach::Instance),
         (Reach::Instance, Reach::Attached),
     ] {
-        let (_, attempts, connected) = fresh(record, record);
         assert_eq!(
-            (attempts, connected),
-            (1, true),
+            (admission(record, record), admission(record, other)),
+            (Ok(()), Err(binding.clone())),
+            "the admission itself, apart from the fencer's comparison: a locked mapping of {record:?} reach is admitted for {record:?}, and one of {other:?} reach is refused"
+        );
+        let (refusal, attempts, connected) = fresh(record, record);
+        assert_eq!(
+            (refusal, attempts, connected),
+            (None, 1, true),
             "premise: the admission passes over a locked mapping of the record's reach {record:?}, and the bump and connect follow"
         );
         assert_eq!(

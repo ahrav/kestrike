@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-1499",
+  "kind": "contract-change",
+  "pull_request": 1499,
+  "changed": "One new obligation record, mint-single-reach-tenure-model, of the quint job, with the model quint/mint.qnt, its case module quint/mint_check.py, the runner's three sites for the family mint in quint/check.py, forty-one rows of verification/quint/expected.json and a section of quint/README.md. The record states NoEpochReuse and MintAfterBump for a bounded model of the single-reach tenure: one shard, one generation, one record of E, version and binding, three incarnation slots that may overlap, the initial records E = 0 and an already bumped E = 1, and BOUND = 28 steps. Beside the two it states EndedMintsNothing, CrossBehindMint and InDomain. Its tests are the safety case, a case for each of the five invariants by name, the bound case, nine witnesses and three directed runs with their reached cases; its controls are eighteen one-line mutants of the model's copy. No line that a build of the cache compiles, no other record's invariant, no rule text and no other model changes; the record b-mint-after-acknowledged-bump stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "mint-single-reach-tenure-model",
+    "reason": "Before this change the two clauses of the module documentation of failover/single_reach.rs were held by Rust tests that run one sequence at a time, and no check searched the interleavings of overlapping incarnations. The record adds a bounded model check that can fail: quint verify --backend tlc completes the safety case at depth 29, a mint admitted from the read phase ends violation MintAfterBump, and a lost reply that adopts the record's higher E as its own acknowledgment ends violation NoEpochReuse. The search is exhaustive within the instance: the case mint-bound, run with one step more allowed, completes with no history that takes step 29. The check holds for the model alone; it maps no model step to the code, and the store's linearizable exact-version writes with truthful acknowledgments and the driver's single-reach statement are premises of the model."
+  }
+}

@@ -36,8 +36,6 @@ pub struct Record<'a> {
     pub carried: &'a [(Text, Text)],
     /// The resolved directory both legs build in.
     pub cargo_target_dir: &'a Path,
-    /// Each script the legs run, by file name, with the SHA-256 of its bytes.
-    pub scripts: &'a [(&'a str, String)],
     /// The tool executable's SHA-256 digest.
     pub executable: Option<&'a str>,
     /// Each leg run, by its name, `base` or `head`.
@@ -68,8 +66,34 @@ fn digest(data: &[u8]) -> Value {
     Value::String(Text::from(python::hexdigest(data)))
 }
 
+/// The variable whose value a leg's `artifact.json` records as the codegen-unit count of the leg's
+/// release build.
+const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+
+/// The codegen-unit count that `artifact`, the bytes of a leg's `artifact.json`, records for the leg's
+/// build: the text of [`UNITS`] in the document's `environment` object. It is `None` where the bytes
+/// are no UTF-8 JSON document, the document or its `environment` is no object, or the member is absent
+/// or no text.
+fn recorded_units(artifact: &[u8]) -> Option<Text> {
+    let document = json::parse(std::str::from_utf8(artifact).ok()?).ok()?;
+    let Value::Object(document) = document else {
+        return None;
+    };
+    let Some(Value::Object(environment)) = document.get("environment") else {
+        return None;
+    };
+    match environment.get(UNITS) {
+        Some(Value::String(units)) => Some(units.clone()),
+        _ => None,
+    }
+}
+
 fn leg(name: &str, leg: &Leg) -> Value {
     let seconds = python::round(&Value::Float(leg.seconds), 3).expect("a float rounds");
+    let units = match &leg.evidence {
+        Evidence::Read(readings) => recorded_units(&readings.data),
+        Evidence::Absent | Evidence::Unreadable(_) => None,
+    };
     let (artifact, sha256, outputs, error) = match &leg.evidence {
         Evidence::Absent => (Value::Null, Value::Null, object([]), None),
         Evidence::Unreadable(text) => (Value::Null, Value::Null, object([]), Some(string(text))),
@@ -86,6 +110,7 @@ fn leg(name: &str, leg: &Leg) -> Value {
         ("seconds", seconds),
         ("artifact", artifact),
         ("sha256", sha256),
+        ("codegen_units", units.map_or(Value::Null, Value::String)),
         ("attempt_sha256", outputs),
     ];
     entry.extend(error.map(|error| ("evidence_error", error)));
@@ -112,10 +137,6 @@ pub fn record(record: &Record) -> Result<String, NonFinite> {
         .carried
         .iter()
         .map(|(path, blob)| object([("path", string(path)), ("blob", string(blob))]));
-    let scripts = record
-        .scripts
-        .iter()
-        .map(|(name, digest)| (*name, Value::String(Text::from(digest.as_str()))));
     let executable = record
         .executable
         .map_or(Value::Null, |digest| Value::String(Text::from(digest)));
@@ -136,7 +157,6 @@ pub fn record(record: &Record) -> Result<String, NonFinite> {
         ("head", string(record.head)),
         ("carried", Value::Array(carried.collect())),
         ("cargo_target_dir", string(&target_dir)),
-        ("scripts", object(scripts)),
         ("tool", object([("executable", executable)])),
         ("legs", object(legs)),
         ("result", string(&result)),

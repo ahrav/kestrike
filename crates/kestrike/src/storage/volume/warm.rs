@@ -321,7 +321,14 @@ pub(super) fn certified(
 #[cfg(not(test))]
 pub(super) const INSTALL_RUN: usize = 1 << 20;
 #[cfg(test)]
-pub(super) const INSTALL_RUN: usize = 16;
+pub(super) const INSTALL_RUN: usize = match option_env!("KESTRIKE_MEASURE_INSTALL_RUN") {
+    // The cell recipe's measure executable is built with `shipped`; a constant `match` compares bytes, not a `str`.
+    None => 16,
+    Some(value) => match value.as_bytes() {
+        b"shipped" => 1 << 20,
+        _ => panic!("KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped"),
+    },
+};
 
 /// Whether a warm stage may write the pool's tables after reading `state` under the pool gate: only while the load
 /// runs.

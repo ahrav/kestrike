@@ -12,8 +12,11 @@
 //! a persistent state directory: a 0700 directory of the running user under
 //! ancestors only root or that user can write, outside `/run` and
 //! `/var/run`, such as one bound with
-//! `kestrike-bind --state-dir /var/lib/kestrike`. The host has hugepages reserved, the volume
-//! bound with `kestrike-bind --volume`, and each volume test runs as root,
+//! `kestrike-bind --state-dir /var/lib/kestrike`. The host has hugepages reserved. Right before
+//! the bind, `scripts/bind-holders.sh` exits 0 for the volume's controller: no process holds the
+//! volume's namespace open, which the bind's own check can miss
+//! (`docs/runbooks/failover/RB-bind-volume.md`). `kestrike-bind --volume` then binds the volume,
+//! and each volume test runs as root,
 //! alone in its process, since the environment initializes once per process:
 //!
 //! ```text
@@ -127,13 +130,13 @@ fn stop<N: Native>(disk: &mut SpdkDisk<'_, N>) {
 }
 
 /// Undoes `registration` after `disk` stopped, then detaches the controller.
-fn teardown<N: Native>(mut registration: ArenaRegistration<'_>, disk: &mut SpdkDisk<'_, N>) {
+fn teardown<N: Native>(mut registration: ArenaRegistration<'_>, mut disk: SpdkDisk<'_, N>) {
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     let undone = registration.unregister(&watchdog).unwrap();
-    assert!(disk.detach(&undone));
+    assert!(disk.detach(&undone).is_ok());
 }
 
 fn start<'a, 'l>(
@@ -313,7 +316,7 @@ fn shut(volume: SpdkVolume<'_, '_, '_>, registration: ArenaRegistration<'_>) {
         },
     );
     stop(&mut disk);
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
 }
 
 fn address(bdf: &str) -> PciAddress {
@@ -371,7 +374,7 @@ impl Drop for AbortOnUnwind {
 /// platform owner declares for the volume. The contract ends with the
 /// controller stopped.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_spdk_driver_meets_the_disk_contract() {
     let observe = Duration::from_millis(
         std::env::var("KESTRIKE_IDLE_OBSERVATION_MS")
@@ -395,14 +398,14 @@ fn the_spdk_driver_meets_the_disk_contract() {
     }
     drop(guard);
     stop(&mut disk);
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
 }
 
 /// The attached volume derives a persistence profile from the facts the SPDK
 /// driver returned, and a unit-sized, unit-aligned range qualifies. Each
 /// `observe:` line prints after the assertion it follows passed.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_attached_volume_derives_a_persistence_profile() {
     let (lock, env) = bound();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
@@ -462,7 +465,7 @@ fn the_attached_volume_derives_a_persistence_profile() {
         digest(raw.namespace())
     );
     stop(&mut disk);
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
 }
 
 /// The persistence contract holds on the volume across a host-side
@@ -481,7 +484,7 @@ fn the_attached_volume_derives_a_persistence_profile() {
 /// disable known only to the device.
 /// Each `observe:` line prints after the assertion it follows passed.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
     let window = Duration::from_millis(
         std::env::var("KESTRIKE_IDLE_OBSERVATION_MS")
@@ -511,7 +514,7 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
         report.proven && report.cc & 1 == 0 && report.csts & 1 == 0,
         "CC.EN and CSTS.RDY read zero: {report:?}"
     );
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
     let (registration, mut disk) = start(&lock, &env, &arena);
     // SAFETY: as for the first half.
     let landed = unsafe {
@@ -550,11 +553,11 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
     );
     eprintln!("observe: late-landing none within {}", window.as_millis());
     stop(&mut disk);
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
 }
 
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
     let (mut lock, env) = bound();
     let (first_authority, second_authority) = (
@@ -663,7 +666,7 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
     let mut out = Vec::with_capacity(4);
     disk.pick_completions(&mut CompletionSink::new(&mut out, 4));
     assert!(out.is_empty(), "Stopped produces no later terminal");
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
     drop((buffer, held));
 
     // A volume over a fresh driver round-trips a record.
@@ -1018,7 +1021,7 @@ fn pins() -> String {
 /// outstanding command once, its write's outcome unknown. A failed stop
 /// keeps every buffer by aborting the process.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding() {
     stop_with(READS, WRITES);
 }
@@ -1072,10 +1075,10 @@ fn stop_with(reads: u64, writes: u64) {
     drop(out);
     eprintln!("final census: {:?}", census(&table, &arena));
     assert_eq!(census(&table, &arena), (0, 0, 0));
-    let Ok(mut disk) = table.release_idle() else {
+    let Ok(disk) = table.release_idle() else {
         panic!("a quiesced table holds no pending or abandoned record");
     };
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
     drop(guard);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
@@ -1087,14 +1090,14 @@ fn stop_with(reads: u64, writes: u64) {
 
 /// The controller stops with reads alone outstanding.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_spdk_driver_stops_with_a_read_outstanding() {
     stop_with(READS, 0);
 }
 
 /// The controller stops with writes alone outstanding; each write's outcome stays unknown.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_spdk_driver_stops_with_a_write_outstanding() {
     stop_with(0, WRITES);
 }
@@ -1190,7 +1193,7 @@ fn injected(status: Option<DeviceStatus>) -> bool {
 /// synthetic terminal, which ends it with the injected status and no read
 /// view. The row is adapter evidence: no device saw the command.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn an_expired_read_held_by_a_synthetic_delay_ends_at_its_late_terminal() {
     let (lock, env) = bound();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
@@ -1200,9 +1203,8 @@ fn an_expired_read_held_by_a_synthetic_delay_ends_at_its_late_terminal() {
     assert!(end.expired);
     assert_eq!((end.variant, end.op), ("Abandoned", Operation::Read));
     assert!(injected(end.status), "{:?}", end.status);
-    let mut disk = shut_table(table, &arena);
-    teardown(registration, &mut disk);
-    drop(disk);
+    let disk = shut_table(table, &arena);
+    teardown(registration, disk);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
     assert!(matches!(
@@ -1214,7 +1216,7 @@ fn an_expired_read_held_by_a_synthetic_delay_ends_at_its_late_terminal() {
 /// A submitted read whose completion SPDK rewrites to the injected status
 /// reaches the table as `Failed` with that raw status.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
     let (lock, env) = bound();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
@@ -1226,9 +1228,8 @@ fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
         (false, "Failed", Operation::Read)
     );
     assert!(injected(end.status), "{:?}", end.status);
-    let mut disk = shut_table(table, &arena);
-    teardown(registration, &mut disk);
-    drop(disk);
+    let disk = shut_table(table, &arena);
+    teardown(registration, disk);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
     assert!(matches!(
@@ -1261,7 +1262,7 @@ fn shut_table<'l, N: Native>(
 /// stays retained with the backing mapped, and the watchdog's drop waits
 /// for the controller's acknowledgement.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS, and the containment controller's FIFOs"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS, and the containment controller's FIFOs"]
 fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
     // The lane holds both FIFOs open read-write, so neither open waits for the other end.
     let requests = std::fs::OpenOptions::new()
@@ -2000,7 +2001,7 @@ fn stop_under_fault(
         .map_err(|_| "proven")
         .expect("released");
     stop(&mut disk);
-    teardown(registration, &mut disk);
+    teardown(registration, disk);
     drop(guard);
 }
 
@@ -2008,7 +2009,7 @@ fn stop_under_fault(
 /// buffers it holds, ends exact at its late terminal, and reads exact at
 /// normal latency once the fault ends.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS, under the FIS controller's fault"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS, under the FIS controller's fault"]
 fn a_read_under_an_injected_fault_reports_its_timeout_and_ends_exact_at_its_late_terminal() {
     under_fault(Fault::Read);
 }
@@ -2016,14 +2017,14 @@ fn a_read_under_an_injected_fault_reports_its_timeout_and_ends_exact_at_its_late
 /// A write under injected latency reports its timeout, reads back exact once
 /// it lands, and lands at normal latency once the fault ends.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS, under the FIS controller's fault"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS, under the FIS controller's fault"]
 fn a_write_under_an_injected_fault_reports_its_timeout_and_reads_back_exact() {
     under_fault(Fault::Write);
 }
 
 /// A stop under paused I/O with a read outstanding is proven or keeps custody.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS, under the FIS controller's fault"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS, under the FIS controller's fault"]
 fn a_stop_under_an_injected_fault_with_a_read_outstanding_is_proven_or_holds_custody() {
     under_fault(Fault::Stop);
 }
@@ -2130,8 +2131,8 @@ fn a_drained_table_shuts_to_a_driver_that_proves_its_stop_for_teardown() {
         table.driver().stop_proof().is_none(),
         "the running driver proves no stop"
     );
-    let mut disk = shut_table(table, &arena);
-    teardown(registration, &mut disk);
+    let disk = shut_table(table, &arena);
+    teardown(registration, disk);
 }
 
 fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -> BufferArena<P> {
@@ -2178,7 +2179,7 @@ fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -
 /// host identifier on the controller, which keeps it across reconnects, so no qualification profile attaches the
 /// same attachment in the same boot.
 #[test]
-#[ignore = "needs a disposable Multi-Attach io2 volume bound by kestrike-bind under /var/lib, named by KESTRIKE_MAPPINGS, that no qualification profile attaches in the same boot"]
+#[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, that no qualification profile attaches in the same boot"]
 fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     use crate::bind::Metadata;
     use crate::failover::assignment::{Assignment, Content};
@@ -2325,7 +2326,7 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
 /// volume, after `a_production_attach_reaches_live_and_serving_on_the_volume` on the same binding, and its driver or
 /// outstanding table ends through the shared proven stop.
 #[test]
-#[ignore = "needs a disposable Multi-Attach io2 volume bound by kestrike-bind under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
+#[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
 fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
     use crate::failover::attachments::InstanceId;
     use crate::failover::poll::Holder;

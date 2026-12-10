@@ -234,17 +234,17 @@ pub(super) fn fill_step<'w>(
     filling: &mut Filling<'w>,
     n: u8,
 ) -> Option<Result<(), FillPublishError>> {
-    fill_bytes(owner, storage, filling, n, &content(n, n))
+    fill_bytes_until(owner, storage, filling, (n, &content(n, n)), u64::MAX)
 }
 
 /// One turn of a local FILL of object `n` with `payload`, four metadata bytes and the body after them, as
 /// [`fill_step`] runs it.
-pub(super) fn fill_bytes<'w>(
+pub(super) fn fill_bytes_until<'w>(
     owner: &mut TestOwner<'w>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
-    n: u8,
-    payload: &[u8],
+    (n, payload): (u8, &[u8]),
+    expires_at_ticks: u64,
 ) -> Option<Result<(), FillPublishError>> {
     if filling.is_none() {
         let fill = reserve_at(
@@ -272,7 +272,11 @@ pub(super) fn fill_bytes<'w>(
     }
     let (fill, _) = filling.take()?;
     let mut budget = WorkBudget::new(1024);
-    Some(owner.publish_fill(fill, u64::MAX, 2, &mut budget).map(drop))
+    Some(
+        owner
+            .publish_fill(fill, expires_at_ticks, 2, &mut budget)
+            .map(drop),
+    )
 }
 
 pub(super) fn log_open(storage: &Storage<TestPlatform>) -> bool {

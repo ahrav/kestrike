@@ -10,6 +10,10 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+pub(crate) const AUTHORITY_NAME: &str = "authority";
+pub(crate) const HOST_KEY_NAME: &str = "host.key";
+pub(crate) const ASSIGNMENT_NAME: &str = "assignment";
+
 /// Durable assignment/record agreement used by the production driver.
 #[derive(Debug)]
 pub(crate) struct AttachAuthority {
@@ -56,6 +60,14 @@ pub(super) fn host_id_draw(
 }
 
 pub(crate) const REFUSAL_PREFIX: &str = "authority-refused-";
+
+fn attached(mapped: &NvmeBinding) -> Result<(), AdmissionError> {
+    if crate::storage::device::attaches_binding(mapped) {
+        Ok(())
+    } else {
+        Err(AdmissionError::Unattached)
+    }
+}
 
 /// The single-reach hold's file names start with this prefix.
 pub(crate) const UNCONFIRMED_PREFIX: &str = "authority-unconfirmed-";
@@ -149,7 +161,7 @@ impl OwnerLock {
     ///
     /// The caller ran `check_authority_directory` in this preparation and holds the owner lock. The crate writes `authority` and `mappings` only under that lock, and the directory check found every ancestor owned by root or the directory's owner with no group or other write bit, so only root or that owner can replace the directory, and this write reuses the check.
     fn write_local(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        self.write_record_file("authority", record)
+        self.write_record_file(AUTHORITY_NAME, record)
     }
 
     fn write_record_file(&self, name: &str, record: &LocalRecord) -> Result<(), AdmissionError> {
@@ -166,7 +178,7 @@ impl OwnerLock {
         &self,
         owner: u32,
     ) -> Result<Option<Result<LocalRecord, RecordError>>, AdmissionError> {
-        self.read_record_file(owner, "authority")
+        self.read_record_file(owner, AUTHORITY_NAME)
     }
 
     fn read_record_file(
@@ -303,12 +315,12 @@ impl OwnerLock {
     /// The state directory's owner and its verified assignment.
     fn assignment(&self) -> Result<(u32, AuthenticatedAssignment), AdmissionError> {
         let owner = self.check_authority_directory()?;
-        let key: [u8; 32] = private_read(&self.state_dir().join("host.key"), 32, owner)
+        let key: [u8; 32] = private_read(&self.state_dir().join(HOST_KEY_NAME), 32, owner)
             .map_err(|_| AdmissionError::HostKey)?
             .try_into()
             .map_err(|_| AdmissionError::HostKey)?;
         let bytes = private_read(
-            &self.state_dir().join("assignment"),
+            &self.state_dir().join(ASSIGNMENT_NAME),
             assignment::ASSIGNMENT_BYTES,
             owner,
         )
@@ -347,7 +359,7 @@ impl OwnerLock {
     ///
     /// # Errors
     ///
-    /// `Admission` with `StateDirectory`, `HostKey`, `Assignment` or `Instance` for the state directory, host key, assignment and metadata service; the admission checks' errors; `Retained` for a refused attachment, before any write; `AttemptConsumed` when `attempt > 0`, before the record read and any write; `RecordCodec(Length)` for a record file that exists and cannot be read; `Key`; `Entropy`; `RecordCodec`; or `DurableWrite`. `Cas` with `cas`'s error after the record is written.
+    /// `Admission` with `StateDirectory`, `HostKey`, `Assignment` or `Instance` for the state directory, host key, assignment and metadata service; the admission checks' errors; `Unattached` for a mapped device the driver's attach refuses before its connect, ahead of the record read and any write; `Retained` for a refused attachment, before any write; `AttemptConsumed` when `attempt > 0`, before the record read and any write; `RecordCodec(Length)` for a record file that exists and cannot be read; `Key`; `Entropy`; `RecordCodec`; or `DurableWrite`. `Cas` with `cas`'s error after the record is written.
     pub fn prepare_fresh<C>(
         &mut self,
         host: &Host,
@@ -384,7 +396,8 @@ impl OwnerLock {
         key: Key,
         cas: impl FnOnce() -> Result<(), C>,
     ) -> Result<(), FreshError<C>> {
-        let binding = self.binding(host, metadata, assignment)?.0;
+        let (binding, mapped) = self.binding(host, metadata, assignment)?;
+        attached(&mapped)?;
         let a = assignment.fields();
         if self.retained_refusal(owner, &binding, a.incarnation)? {
             return Err(AdmissionError::Retained.into());
@@ -418,7 +431,8 @@ impl OwnerLock {
     ///
     /// # Errors
     ///
-    /// `StateDirectory`, `HostKey`, `Assignment` and `Instance`, and the admission checks' errors; `Key` for a `key`
+    /// `StateDirectory`, `HostKey`, `Assignment` and `Instance`, and the admission checks' errors; `Unattached` for a
+    /// mapped device the driver's attach refuses before its connect, ahead of the record read; `Key` for a `key`
     /// whose incarnation is not the assignment's, `Retained` for a refused attachment, `Key` for a record of this
     /// binding with another key incarnation, `Key` for a record of this binding whose key has `key`'s incarnation
     /// under another epoch, and `Key` for a retained key of another epoch that no kept record of this binding holds,
@@ -431,7 +445,8 @@ impl OwnerLock {
         key: Key,
     ) -> Result<LocalRecord, AdmissionError> {
         let (owner, assignment) = self.assignment()?;
-        let binding = self.binding(host, metadata, &assignment)?.0;
+        let (binding, mapped) = self.binding(host, metadata, &assignment)?;
+        attached(&mapped)?;
         let a = assignment.fields();
         if key.incarnation() != a.incarnation {
             return Err(AdmissionError::Key);
@@ -633,9 +648,11 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
-        if mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?.volume != self.binding.volume {
+        let mapped = mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?;
+        if mapped.volume != self.binding.volume {
             return Err(AdmissionError::Volume);
         }
+        attached(mapped)?;
         if self
             .lock
             .retained_refusal(owner, &self.binding, self.key.incarnation())?
@@ -669,7 +686,7 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
             self.lock.write_record_file(&name, record)
         });
         if retained.is_err()
-            && let Err(error) = Mappings::discard(&self.lock.state_dir().join("authority"))
+            && let Err(error) = Mappings::discard(&self.lock.state_dir().join(AUTHORITY_NAME))
             && error.kind() != std::io::ErrorKind::NotFound
         {
             return Err(AdmissionError::DurableWrite);

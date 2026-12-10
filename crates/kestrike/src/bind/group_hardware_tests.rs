@@ -1,8 +1,11 @@
 //! The release group guard against the running kernel, on an approved host
 //! with a disposable device bound into `KESTRIKE_RELEASE_STATE_DIR`.
 //!
-//! Run as root, after `kestrike-bind` binds the disposable device into
-//! that directory, with the device reserved for this test:
+//! Where the device is a volume, `scripts/bind-holders.sh` first exits 0 for
+//! its controller: no process holds the volume's namespace open, which the
+//! bind's own check can miss (`docs/runbooks/failover/RB-bind-volume.md`).
+//! `kestrike-bind` then binds the disposable device into that directory.
+//! Run the case as root, with the device reserved for it:
 //!
 //! ```text
 //! KESTRIKE_RELEASE_STATE_DIR=/run/kestrike-scratch \

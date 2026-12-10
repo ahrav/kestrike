@@ -190,7 +190,13 @@ fn made(directory: &Path) {
         .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
 }
 
+/// `written` makes the directory of `path` and creates the file there with `bytes` as its
+/// content, requesting the mode 0600, which the process's umask can narrow. `written` panics,
+/// which fails the calling case alone, when the soft file size limit forbids a file of
+/// `bytes.len()` bytes, when the directory cannot be made, when an entry stands at `path`, and
+/// when the create or the write returns an error.
 pub(crate) fn written(path: &Path, bytes: &[u8]) {
+    crate::hit_gate::test_support::fitting(path, bytes.len());
     made(path.parent().expect("a file has a directory"));
     OpenOptions::new()
         .write(true)

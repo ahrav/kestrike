@@ -89,7 +89,7 @@
 //! `rt::thread::Set::seq_cst` is a no-op, so the cross-location `SeqCst`
 //! total order lies outside the model, and a change to the orderings needs
 //! its own proof beside a green run here. Run with `LOOM_*` unset and
-//! `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release scan_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release scan_model`.
 
 use std::sync::atomic::Ordering;
 

@@ -10,9 +10,15 @@ The base defaults to the merge base of the head with the remote-tracking ref
 `--artifacts` to `target/mutants` under the invoking checkout's top level.
 Without `--base`, a clone in which Git reads no ref named exactly
 `refs/remotes/origin/main` is rejected input: one that holds no such ref, or
-holds one that is unreadable, malformed or a symbolic ref to an absent ref.
-Git reads the ref by that name, so on a file system that folds case a loose
-ref whose name differs in case alone answers. `--cargo PATH` replaces `cargo`;
+holds one that is unreadable, malformed, a symbolic ref to an absent ref or a
+chain of symbolic refs longer than Git follows. Git reads the ref by that
+name, so on a file system that folds case a loose ref whose name differs in
+case alone answers. The runner reads the ref's object ID once and gives the
+head's ID and that ID to `git merge-base` with `core.warnAmbiguousRefs` off.
+Git reads a full object ID as that object under either setting; with the
+setting off, that call skips Git's search for a ref spelled as either ID, so
+an entry of that spelling can neither block the call nor add a warning to it.
+`--cargo PATH` replaces `cargo`;
 a path with a `/` is resolved against the invoking directory. Write
 `--tests=ARGS` with `=`, so a value that starts with `-` stays a value.
 Options are matched by their full names only.
@@ -37,11 +43,13 @@ The run judges the head commit, in this order:
    with `-p kestrike --in-diff DIFF --list --json` into `list.json`, each
    mutant with its name, file and `diff`.
 4. It runs `cargo mutants --in-place -p kestrike --in-diff DIFF` in the
-   worktree, in its own process group, with `--lib --test net_unit -- --skip
-   bind:: --skip native:: --skip soak` after the tool's first `--`, the two
-   targets that hold the crate's unit tests, or the shell-split
+   worktree, in its own process group, with `--lib --test net_unit --test
+   failover_unit -- --skip bind:: --skip native:: --skip soak` after the
+   tool's first `--`, the three targets that hold the crate's unit tests, or
+   the shell-split
    words of `--tests=ARGS` in their place. On a head whose `kestrike`
-   package has no `net_unit` test target the default fails the baseline;
+   package lacks the `net_unit` or the `failover_unit` test target the
+   default fails the baseline;
    for such a head pass
    `--tests='--lib -- --skip bind:: --skip native:: --skip soak'`. It sets
    `CARGO_PROFILE_DEV_OPT_LEVEL=1`, `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
@@ -60,10 +68,12 @@ The run judges the head commit, in this order:
    of its cargo commands before it exits. Ahead of a mutant's tests the tool
    builds every test target of the package, whatever the test arguments
    name, so a mutant's rebuild compiles the library's test target,
-   `net_unit` and `sim_worker` side by side wherever Cargo has the jobs, and
-   each of the three compilers holds the crate's whole module tree: on eight
-   jobs the first two peaked at 11.4 and 10.0 GiB, so the host needs room
-   for the three side by side. `CARGO_BUILD_JOBS` passes through and does
+   `net_unit`, `failover_unit` and `sim_worker` side by side wherever Cargo
+   has the jobs, and each of the four compilers holds the crate's whole
+   module tree: built one at a time on two jobs, the library's peaked at
+   9.2 GiB, `net_unit`'s at 8.8 GiB and `failover_unit`'s at 5.9 GiB, and a
+   compiler peaks higher on more jobs, so the host needs room for the four
+   side by side. `CARGO_BUILD_JOBS` passes through and does
    not bound the compilers: the tool gives Cargo a jobserver with one slot
    for each CPU, and Cargo takes its slots from that jobserver whatever the
    variable holds. A compiler the kernel kills for memory fails its build,
@@ -184,10 +194,16 @@ rejected input and writes no report: malformed arguments; a start with
 SIGCHLD ignored, under which no child's exit can be read; a set `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` or
 `GIT_OBJECT_DIRECTORY`; an inherited variable that step 4 refuses; a
-directory outside a Git checkout; an unknown revision; without `--base`, a
+directory outside a Git checkout; an unknown revision; a head or a named base
+for which Git prints anything but one full lowercase object ID and one line
+feed, the base's of the head's length, as Git does for a negated revision
+`^REV`; without `--base`, a
 clone in which Git reads no ref named exactly `refs/remotes/origin/main`, a
-read of that ref that Git ends with a failure, a head with no merge base with
-the ref's commit, and a merge base that Git ends with another failure; a
+read of that ref that Git ends with a failure, a reply of that read that is
+anything but one such ID of the head's length and one
+line feed, a head with no merge base with the ref's commit, a merge base
+that Git ends with another failure, and a merge base that Git prints as
+anything but one such ID and one line feed; a
 configuration without one pin line or a workflow without one
 `STABLE` pin, or one of them unreadable; an absent tool or a `cargo -vV`
 without a host; a tool version other than the pin; an artifacts directory

@@ -54,6 +54,8 @@ static MILD_ROW: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static RISKY: LazyLock<Regex> = LazyLock::new(|| classes::compiled(&risky()));
+static ANCHOR: LazyLock<Regex> = LazyLock::new(|| classes::compiled(CLOSED));
+static LINE_END: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\r\n?|\n"));
 static INLINE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\[[^\[\]\\`<>&]*\]\([A-Za-z0-9._/#\-]*\)"));
 static MARKUP: LazyLock<Regex> =
@@ -66,6 +68,8 @@ const TAGGED: &str = r"<[^<>\n]*>|[*_~`]";
 static OTHER: LazyLock<Regex> = LazyLock::new(|| classes::compiled(&other()));
 static ODD: LazyLock<Regex> = LazyLock::new(|| classes::compiled(&format!("<|{}", other())));
 
+/// `OTHER` matches the link syntax that sends [`plainly`] to its reading of each line: a `][`, a `![`,
+/// and a `](` whose destination reaches a delimiter or the end of the text before its closing `)`.
 fn other() -> String {
     format!(r#"\]\[|!\[|\]\({DESTINATION}(?:[\s\x1c-\x1f(<>"'\\%&]|\z)"#)
 }
@@ -106,6 +110,7 @@ fn folded(pattern: &str) -> String {
     format!("(?i:{})", pattern.replace('i', r"[i\x{130}\x{131}]"))
 }
 
+/// The highest effect a runbook's text states, as [`stated_effect`] reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     Risky,
@@ -114,7 +119,19 @@ pub enum Effect {
     Marked,
 }
 
-/// `stated_effect` returns `Risky` when `RISKY` matches `content` or its [`decoded`] form. Otherwise
+/// `settled` returns `content` with each line end as one line feed and then each closed anchor
+/// ([`CLOSED`]) as one space, both read on the text as written. The anchor's pattern is read in the
+/// case it is written in, so an anchor in capitals stays standing.
+fn settled(content: &str) -> String {
+    let ended = LINE_END.replace_all(content, "\n");
+    ANCHOR.replace_all(&ended, " ").into_owned()
+}
+
+/// `stated_effect` returns `Risky` when `RISKY` matches `content`, its [`decoded`] form, or the
+/// [`decoded`] form of [`settled`]. The page reads a closed anchor and a line end as written and the
+/// name beside them decoded, and [`decoded`] reads neither as the page does: it turns a percent escape
+/// in the anchor's `id` into a character that closes no anchor, drops a backslash there and a tab
+/// inside the tag, and drops a carriage return that ends a line alone. Otherwise
 /// it returns `None` unless the first line starts with `# ` and holds no `<`, the second line is empty,
 /// the third and fourth lines are [`HEADER`], and the lines from the fifth up to the next empty line
 /// match `HEADER_ROW` whole with the names of [`HEADER_ROWS`] in order, the [`EFFECT`] row also
@@ -124,9 +141,12 @@ pub enum Effect {
 /// # Errors
 ///
 /// `stated_effect` returns the fault of [`decoded`] and of [`plainly`]; [`decoded`] runs only when
-/// `RISKY` misses `content`.
+/// `RISKY` misses `content`, and on [`settled`] only when it also misses the decoded form.
 pub fn stated_effect(content: &str) -> Result<Option<Effect>, Refusal> {
-    if RISKY.is_match(content) || RISKY.is_match(&decoded(content, false)?) {
+    if RISKY.is_match(content)
+        || RISKY.is_match(&decoded(content, false)?)
+        || RISKY.is_match(&decoded(&settled(content), false)?)
+    {
         return Ok(Some(Effect::Risky));
     }
     let lines = lines(content);
@@ -230,6 +250,9 @@ pub fn shown(text: &str) -> Result<String, Refusal> {
     decoded(&unlinked(text), false)
 }
 
+/// `readings` returns the three forms of `text` that the searches of [`routed`] read, in the order
+/// of [`Readings`].
+///
 /// # Errors
 ///
 /// `readings` returns the fault of [`decoded`], which reads `text` itself ahead of its [`unlinked`]

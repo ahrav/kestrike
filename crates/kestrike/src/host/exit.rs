@@ -19,33 +19,15 @@ pub enum Exit {
     /// The process ends, and its next incarnation derives its role from the records alone and runs that role's
     /// sequence, or the wait of a standby or unnamed role; no cause carries a role across incarnations.
     Rerun(Rerun),
-    /// A sequence held (DEVICE-FAILURE-HOLD, RECORDED-HOLDER-HOLD): a device step, an unreadable Report, a bump without
-    /// an acknowledged success, a Report #1 whose holder is recorded for this host's own earlier attach, a Report #2
-    /// under any recorded holder, a [`restart::Check::Lineage`] refusal of the restart's lineage arm after its bump (a
-    /// failed Register, preempt or record reread, a record another tenure moved, and a refused Report #2 but a
-    /// deposition, which ends [`Exit::Deposed`]), or a coverage step that stayed unresolved or whose page read failed
-    /// ended it with no flip; the arm's coverage refusal takes the coverage mapping of every restart, and `recovery`
-    /// names the `(g, owner, E)` the sequence knew the shard record to hold. The process ends, and the next
-    /// incarnation's sequence judges the records again; a cause that recurs on every rerun, such as damaged media,
-    /// holds again until the named standby's takeover, the fresh-host attach or an operator ends it. The hint licenses
-    /// no write or session. A tenure whose fencer kept a command outstanding, and a bring-up whose bootstrap or replay
-    /// ended short of `Live` with no flip request, a deposing status included, hold at the tenure's own `(g, owner,
-    /// E)`, except a bring-up over a volume another build formatted whose authority stands, which parks
-    /// [`Exit::Retire`].
-    Held { recovery: Target },
+    Held {
+        recovery: Target,
+    },
     /// A later tenure of the shard exists: a sequence's records name another owner or another active volume, a
     /// coverage page holds a later activated session's fence, or a serving tenure's authority observed one
     /// (`serve::ended`) through a later shard record, such a coverage page, or a store write refused for a later
     /// tenure.
     /// The process ends, and the exit carries no retirement request (ROLE-BOUND).
     Deposed,
-    /// A sequence refused with a flip request: on observed evidence, exhausted counters or a retained host-local
-    /// refusal, or a fresh first acquisition's refusal that requests its spare's flip. A bring-up whose authority
-    /// withdrew with a flip request also ends `Retire`, and so do a bring-up whose volume another build formatted
-    /// (`MetadataOutcome::ForeignFormat`) while its authority stands, neither withdrawn nor closed, at the tenure's
-    /// own `(g, owner, E)`, and a serving tenure that withdrew on a retirement trigger. `target` is the
-    /// `(g, owner, E)` the request names. The process parks with the volume retained; no automatic step serves the
-    /// request.
     Retire(Target),
     /// A sequence refused with neither a flip request nor a hold, or with a hold that recurs on every rerun: a
     /// suffix-only record, nobody holding the reservation beside recorded registrants, or a coverage page that fails
@@ -58,9 +40,6 @@ pub enum Exit {
     Refused(Refusal),
     /// The role read found the volume retired ([`Role::Retired`](super::Role::Retired)). The process parks.
     Retired,
-    /// A setup failure: an unreadable configuration, a storage whose facade was already issued, a volume attach,
-    /// storage facade, registration, owner endpoint or coverage install that refused the bring-up's inputs after the
-    /// sequence returned its tenure, or a waiting role given a fencer that had connected. The process ends.
     Fault(String),
 }
 

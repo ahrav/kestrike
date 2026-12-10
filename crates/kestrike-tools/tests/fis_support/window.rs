@@ -2,6 +2,7 @@
 //! [`ROLE`] names the window's start directory.
 //! A window that claims its start runs the part of the case that the directory's name gives.
 
+use std::ffi::OsStr;
 use std::io::Read;
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -52,6 +53,27 @@ pub(crate) fn window_with_input(
     env: &[(&str, &str)],
     stdin: Stdio,
 ) -> Output {
+    started(name, role, options, env, stdin)
+}
+
+/// `window_with_paths` starts the case as [`window`] does, with each value of `env` passed as
+/// its bytes, so a path that is no UTF-8 reaches the window as it is.
+pub(crate) fn window_with_paths(
+    name: &str,
+    role: &str,
+    options: &[&str],
+    env: &[(&str, &OsStr)],
+) -> Output {
+    started(name, role, options, env, Stdio::null())
+}
+
+fn started<V: AsRef<OsStr>>(
+    name: &str,
+    role: &str,
+    options: &[&str],
+    env: &[(&str, V)],
+    stdin: Stdio,
+) -> Output {
     let mut command = Command::new("/usr/bin/env");
     command
         .args(options)
@@ -60,7 +82,7 @@ pub(crate) fn window_with_input(
         .env_clear()
         .env("PATH", PATH)
         .env("TMPDIR", std::env::temp_dir())
-        .envs(env.iter().copied())
+        .envs(env.iter().map(|(name, value)| (name, value.as_ref())))
         .stdin(stdin);
     let start = Start::named(&mut command, ROLE, role);
     let output = waited(command, name, role);
@@ -244,7 +266,7 @@ pub(crate) fn child_ended(seen: usize) -> (i32, i32) {
     )
 }
 
-const PARENTS: [&str; 17] = [
+const PARENTS: [&str; 20] = [
     "fis_controller::aws::a_call_gives_the_stand_in_its_words_and_the_caller_s_environment",
     "fis_controller::aws::an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs",
     "fis_controller::aws::a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs",
@@ -261,6 +283,9 @@ const PARENTS: [&str; 17] = [
     "fis_controller::run::the_seam_s_own_close_leaves_the_number_of_the_case_s_log_vacant",
     "fis_controller::tool::the_tool_s_root_leaves_sigterm_and_sigint_caught_and_sigxfsz_ignored",
     "fis_controller::entry_lines::a_controller_that_cannot_start_or_reap_a_child_starts_no_lane_and_reads_no_revision",
+    "fis_controller::tool::a_file_placed_at_a_standard_descriptor_is_put_back_when_the_case_unwinds",
+    "fis_controller::tool::the_tool_s_root_exits_120_where_descriptor_2_takes_no_write",
+    "fis_controller::tool::the_tool_s_root_exits_120_where_descriptor_1_takes_no_write",
     OWN,
 ];
 

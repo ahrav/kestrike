@@ -103,6 +103,8 @@ labels! {
         MetadataFailed => OUTSIDE,
         Collided => OUTSIDE,
         Unloadable(_) => OUTSIDE,
+        OtherDevice => "root-other-device",
+        BlankDevice => "root-blank-device",
     }
 }
 
@@ -896,6 +898,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "volume::bootstrap_tests",
         include_str!("../volume/bootstrap_tests.rs"),
+    ),
+    (
+        "volume::label_tests",
+        include_str!("../volume/label_tests.rs"),
     ),
     (
         "volume::warm::read_tests",

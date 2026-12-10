@@ -10,6 +10,7 @@ use std::io;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use super::record::pinned_bytes;
 use super::{Adapters, Committed, Context, Judges, failed_injection, filled, lane_events};
 use crate::acceptance;
 use crate::hardware_lane::{self, check_manifest};
@@ -646,7 +647,7 @@ fn admitted(context: &Context, registry: &Registry<'_>) -> Result<Manifest, Refu
     let refuses = |sentence: &Text| {
         Refusal::refused(text!("the hardware lane refuses its manifest: ", sentence))
     };
-    let Some(data) = pinned_slot(context, "hardware_profiles_sha256")? else {
+    let Some(data) = pinned_bytes(&context.files, "hardware_profiles_sha256")? else {
         return Err(Refusal::refused(text!(
             WHAT,
             " is not JSON: the JSON object must be str, bytes or bytearray, not NoneType"
@@ -802,24 +803,8 @@ fn owned<'o>(owning: &'o Object, name: &str) -> Result<&'o Text, Refusal> {
     }
 }
 
-fn pinned_slot<'c>(context: &'c Context, key: &str) -> Result<Option<&'c [u8]>, Refusal> {
-    let mut held = context.files.iter().filter(|(name, _)| *name == key);
-    match (held.next(), held.next()) {
-        (Some((_, data)), None) => Ok(data.as_deref()),
-        (None, _) => Err(Refusal::fault(text!(
-            "the pinned files hold no member ",
-            key
-        ))),
-        (Some(_), Some(_)) => Err(Refusal::fault(text!(
-            "the pinned files hold the member ",
-            key,
-            " twice"
-        ))),
-    }
-}
-
 fn pinned_file<'c>(context: &'c Context, key: &str) -> Result<&'c [u8], Refusal> {
-    pinned_slot(context, key)?
+    pinned_bytes(&context.files, key)?
         .ok_or_else(|| Refusal::fault(text!("the pinned file of ", key, " is absent")))
 }
 

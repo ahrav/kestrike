@@ -1,9 +1,8 @@
 //! A red-green run: the rejections found before any worktree or build, the creation of the build and
 //! receipt directories, the legs, the receipt and the lines that report the outcome.
 //!
-//! [`run_with`] reads `scripts/reproduce-test.py` and `scripts/select-tests.py` under the checkout's top
-//! before it reads its arguments; the receipt's `scripts` digests those bytes, and each leg runs a fresh
-//! copy of them. Every Git child starts with the environment of [`git::push_environ`] and SIGXFSZ at its
+//! Each leg starts [`Facts::program`] as the tool `reproduce-test` in the leg's worktree.
+//! Every Git child starts with the environment of [`git::push_environ`] and SIGXFSZ at its
 //! default action, in the invoking directory except the overlay's checkout, which starts in the base
 //! worktree; the run preserves its process environment. The run catches SIGXFSZ with a handler that
 //! does nothing, so a write past the soft file size limit fails with `EFBIG` and reaches the run's
@@ -13,7 +12,8 @@
 //! and no output, and a Git child that runs then is killed. Once the legs end, the three signals are
 //! ignored, and the cleanup's Git children start with them ignored. [`Facts`] holds what a caller may
 //! set in the place of the host's own: the user ID the ownership checks judge by, the run directory's
-//! name, the maker of the temporary directory, the start of a runner and the signal record.
+//! name, the maker of the temporary directory, the program each leg starts, the start of a runner and
+//! the signal record.
 //!
 //! [`run`] and [`run_with`] each serve one call per process: the handlers they register stay, the three
 //! signals stay unblocked in the calling thread and ignored after the legs, and the record is never
@@ -74,14 +74,21 @@ const OPTIONS: &str = "options:
   --release             build the release profile
 ";
 
-/// The runner and its selector under `scripts/`, the runner first.
-pub const SOURCES: [&str; 2] = ["reproduce-test.py", "select-tests.py"];
-
 /// The prefix of the run's temporary directory.
 pub const TEMP_PREFIX: &str = "kestrike-red-green-";
 
 /// The remote-tracking ref whose merge base with the head is the default base.
 const MAIN: &str = "refs/remotes/origin/main";
+
+/// Git prints an object ID as its digits and one line feed. `full_id` accepts that exact form at `len`
+/// digits, so a name, an abbreviated ID and an ID of the other hash width each give `None`.
+fn full_id(reply: &[u8], len: usize) -> Option<Text> {
+    reply
+        .strip_suffix(b"\n")
+        .and_then(|id| std::str::from_utf8(id).ok())
+        .filter(|id| git::is_object_id(id) && id.len() == len)
+        .map(Text::from)
+}
 
 /// The host facts a caller may replace. The run reads its environment, its working directory, its
 /// process ID and the clock itself, so a caller that varies those starts a process of its own.
@@ -93,6 +100,8 @@ pub struct Facts<'a> {
     pub run_name: Option<OsString>,
     /// `make_temp(prefix, parent)` makes the run's temporary directory under `parent`.
     pub make_temp: &'a dyn Fn(&str, &Path) -> Result<PathBuf, TempDirError>,
+    /// The program each leg starts as `<program> <worktree> reproduce-test <options>`.
+    pub program: &'a Path,
     /// `spawn(command)` starts a leg's runner from `command`, which holds its program, arguments,
     /// directory, environment, streams and session. Under glibc, `command` arrives with a final
     /// `pre_exec` hook whose `execve` image is fixed: the hook starts the program, the arguments and the variables the
@@ -107,13 +116,14 @@ pub struct Facts<'a> {
 }
 
 impl Facts<'static> {
-    /// `host` is the real user ID, a name from the clock, [`temp_dir::make_temp_dir`],
-    /// [`Command::spawn`] and [`INTERRUPT`].
+    /// `host` is the real user ID, a name from the clock, [`temp_dir::make_temp_dir`], the image this
+    /// process runs at `/proc/self/exe`, [`Command::spawn`] and [`INTERRUPT`].
     pub fn host() -> Self {
         Self {
             uid: ownership::real_uid(),
             run_name: None,
             make_temp: &temp_dir::make_temp_dir,
+            program: Path::new("/proc/self/exe"),
             spawn: &Command::spawn,
             interrupt: &INTERRUPT,
         }
@@ -173,19 +183,24 @@ impl Done {
     pub fn error(&self) -> Text {
         Text::from_os(OsStr::from_bytes(&self.stderr)).strip()
     }
-
-    pub fn text(&self) -> Text {
-        Text::from_os(OsStr::from_bytes(&self.stdout))
-    }
 }
 
-fn git_command<S: AsRef<OsStr>>(env: &Environ, args: &[S], cwd: Option<&Path>) -> Command {
-    let mut command = git::command(env, "git");
-    command.args(args);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
-    command
+fn git_started<S: AsRef<OsStr>>(
+    env: &Environ,
+    args: &[S],
+    cwd: Option<&Path>,
+) -> io::Result<Child> {
+    git::spawned(env, "git", |command| {
+        command
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        Ok(())
+    })
 }
 
 fn done(output: Output) -> Done {
@@ -208,7 +223,10 @@ pub(super) fn git_step<S: AsRef<OsStr>>(
     cwd: Option<&Path>,
     interrupt: &Interrupt,
 ) -> Result<io::Result<Done>, Interrupted> {
-    let output = process::capture(&mut git_command(env, args, cwd), interrupt)?;
+    let output = match git_started(env, args, cwd) {
+        Ok(child) => process::captured(child, interrupt)?,
+        Err(error) => Err(error),
+    };
     settled(output, interrupt)
 }
 
@@ -229,29 +247,25 @@ pub(super) fn settled(
 ///
 /// # Errors
 ///
-/// `git_whole` propagates errors from [`collected`].
+/// `git_whole` propagates errors from the start by [`git::spawned`] and from [`collected`].
 pub(super) fn git_whole<S: AsRef<OsStr>>(
     env: &Environ,
     args: &[S],
     cwd: Option<&Path>,
 ) -> io::Result<Done> {
-    collected(&mut git_command(env, args, cwd)).map(done)
+    collected(git_started(env, args, cwd)?).map(done)
 }
 
-/// `collected` inherits standard input, reads both output pipes in the calling thread until each ends
-/// and reaps the child with [`read_both`]. If `read_both` returns an error, `collected` attempts to kill
-/// the child and waits for it if the kill succeeds; a child that `read_both` has reaped gets no signal.
+/// `collected` reads both output pipes of `child`, started with both piped, in the calling thread
+/// until each ends and reaps the child with [`read_both`]. If `read_both` returns an error, `collected`
+/// attempts to kill the child and waits for it if the kill succeeds; a child that `read_both` has
+/// reaped gets no signal.
 ///
 /// # Errors
 ///
 /// `collected` retries interrupted polls and reads. It returns other poll or read errors, a buffer that
-/// cannot grow as an error of kind [`io::ErrorKind::OutOfMemory`], and spawn, kill, or wait failures.
-pub(super) fn collected(command: &mut Command) -> io::Result<Output> {
-    let mut child = command
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+/// cannot grow as an error of kind [`io::ErrorKind::OutOfMemory`], and kill or wait failures.
+pub(super) fn collected(mut child: Child) -> io::Result<Output> {
     let pipes = [
         child
             .stdout
@@ -447,31 +461,36 @@ impl Checks<'_> {
         done.map_err(|error| Halt::Failed(text!("git: ", error.to_string())))
     }
 
-    /// `commit` is the full ID of the commit `rev` names.
-    fn commit(&self, rev: &Text) -> Result<Text, Halt> {
+    /// `commit` is the full ID of the commit `rev` names. Git's reply must be one full object ID and
+    /// one line feed, of `len` digits where the caller gives a length.
+    fn commit(&self, rev: &Text, len: Option<usize>) -> Result<Text, Halt> {
         let spec = os(&text!(rev, "^{commit}"));
         let args = ["rev-parse", "--verify", "--quiet", "--end-of-options"].map(OsStr::new);
-        let found = self.git(&[&args[..], &[spec.as_os_str()]].concat())?;
+        let args = [&args[..], &[spec.as_os_str()]].concat();
+        let found = self.git(&args)?;
         if found.code != 0 {
             return Err(Halt::Rejected(text!(rev.repr(), " names no commit")));
         }
-        Ok(found.text().strip())
+        let len = len.unwrap_or(found.stdout.len().saturating_sub(1));
+        full_id(&found.stdout, len)
+            .ok_or_else(|| Halt::Rejected(text!("git ", words(&args), " printed no object ID")))
     }
 
     /// `main_id` returns the object ID that [`MAIN`] names. `git show-ref --verify` reads a ref by its
     /// exact name: a loose or packed ref, or a symbolic ref that resolves. The exact read keeps the
     /// default base on the remote-tracking ref alone. After a failed read, `main_id` checks the exit
     /// of a second, quiet read. Exit 1 means Git read no ref of that name: the clone holds none, or
-    /// holds one that is unreadable, malformed or a symbolic ref to an absent ref. Any other exit
-    /// rejects the run with the first read's standard error.
+    /// holds one that is unreadable, malformed, a symbolic ref to an absent ref or a chain of symbolic
+    /// refs longer than Git follows. Any other exit rejects the run with the first read's standard
+    /// error.
     ///
     /// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`]
     /// in case alone.
     ///
-    /// The reply must be a full object ID of the length of `head`, the full ID Git printed for the
-    /// head in this repository. Git reads an ID of the other hash's length as a name, which a tag or
-    /// a branch can carry.
-    fn main_id(&self, head: &str) -> Result<Text, Halt> {
+    /// The reply must be a full object ID of the length of `head`, the full ID that [`Self::commit`]
+    /// returned for the head in this repository. Git reads an ID of the other hash's length as a
+    /// name, which a tag or a branch can carry.
+    fn main_id(&self, head: &Text) -> Result<Text, Halt> {
         let read = ["show-ref", "--verify", "--hash", "--", MAIN].map(OsStr::new);
         let found = self.git(&read)?;
         if found.code != 0 {
@@ -482,30 +501,34 @@ impl Checks<'_> {
                 text!("git ", words(&read), ": ", found.error())
             }));
         }
-        found
-            .stdout
-            .strip_suffix(b"\n")
-            .and_then(|id| std::str::from_utf8(id).ok())
-            .filter(|id| git::is_object_id(id) && id.len() == head.len())
-            .map(Text::from)
+        full_id(&found.stdout, head.len())
             .ok_or_else(|| Halt::Rejected(text!("git ", words(&read), " printed no object ID")))
     }
 
     /// `main_base` returns the merge base of `head` and the commit [`MAIN`] names, which is the
     /// default base. `main_base` passes `git merge-base` the object ID that [`Self::main_id`] read,
     /// so the base comes from that one read of the ref whatever the clone's refs hold afterward.
-    /// `main_base` requires a full object ID for `head` because [`Self::main_id`] uses its length to
-    /// validate the ref's object ID.
+    /// `head` is the full object ID that [`Self::commit`] returned, and [`Self::main_id`] uses its
+    /// length to validate the ref's object ID.
+    ///
+    /// Git searches for a ref spelled as a full object ID before it accepts the ID, and an entry of
+    /// that spelling can block the search or add a warning. The call runs with
+    /// `core.warnAmbiguousRefs` off, which makes Git skip that search for both operands. The reply
+    /// must be one full object ID of the head's length and one line feed, and the caller uses that
+    /// ID directly as the base.
     fn main_base(&self, head: &Text) -> Result<Text, Halt> {
-        let Some(id) = head.to_str().filter(|id| git::is_object_id(id)) else {
-            return Err(Halt::Rejected(Text::from(
-                "git rev-parse --verify printed no object ID for the head",
-            )));
-        };
-        let main = self.main_id(id)?;
-        let found = self.git(&[OsStr::new("merge-base"), &os(&main), &os(head)])?;
+        let main = self.main_id(head)?;
+        let found = self.git(&[
+            OsStr::new("-c"),
+            OsStr::new("core.warnAmbiguousRefs=false"),
+            OsStr::new("merge-base"),
+            &os(&main),
+            &os(head),
+        ])?;
+        let call = text!("git merge-base ", short(&main), " ", short(head));
         match found.code {
-            0 => Ok(found.text().strip()),
+            0 => full_id(&found.stdout, head.len())
+                .ok_or_else(|| Halt::Rejected(text!(call, " printed no object ID"))),
             1 => Err(Halt::Rejected(text!(
                 "the head ",
                 short(head),
@@ -513,14 +536,7 @@ impl Checks<'_> {
                 MAIN,
                 "; name --base"
             ))),
-            _ => Err(Halt::Rejected(text!(
-                "git merge-base ",
-                short(&main),
-                " ",
-                short(head),
-                ": ",
-                found.error()
-            ))),
+            _ => Err(Halt::Rejected(text!(call, ": ", found.error()))),
         }
     }
 
@@ -584,12 +600,11 @@ impl Checks<'_> {
         }
         options::check_expect(&options).map_err(Halt::Rejected)?;
         options::check_watchdog(options.watchdog).map_err(Halt::Rejected)?;
-        let head = self.commit(&options.head)?;
+        let head = self.commit(&options.head, None)?;
         let base = match &options.base {
-            Some(base) => base.clone(),
+            Some(base) => self.commit(base, Some(head.len()))?,
             None => self.main_base(&head)?,
         };
-        let base = self.commit(&base)?;
         let ancestor = self.git(&[
             OsStr::new("merge-base"),
             OsStr::new("--is-ancestor"),
@@ -768,19 +783,6 @@ fn interrupted(signal: i32) -> u8 {
     u8::try_from(128 + signal).unwrap_or(u8::MAX)
 }
 
-/// `read_sources` reads the runner and its selector under `top/scripts/`, each once and whole.
-fn read_sources(top: &Path) -> Result<Vec<(&'static str, Vec<u8>)>, PathError> {
-    SOURCES
-        .iter()
-        .map(|name| {
-            let path = top.join("scripts").join(name);
-            fs::read(&path)
-                .map(|data| (*name, data))
-                .map_err(|error| PathError::new(&path, error))
-        })
-        .collect()
-}
-
 /// `executable` is the SHA-256 of the running image, read once and whole through `/proc/self/exe`, or
 /// `None` where that read fails. The image is the tool the starter built.
 fn executable() -> Option<String> {
@@ -807,21 +809,17 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     run_with(top, args, &Facts::host())
 }
 
-/// `run_with` runs the tool from the checkout at `top` with `args` and `facts`, prints its lines and
+/// `run_with` runs the tool in the invoking directory with `args` and `facts`, prints its lines and
 /// returns its exit code. It installs the signal handlers once the arguments read, so the caller holds
 /// no thread of its own then.
 ///
 /// `run_with` requires a SIGCHLD disposition that leaves children waitable, with `SA_NOCLDWAIT` clear.
 /// `Facts::spawn` requires the run to be the runner's only waiter. Once installed, the SIGXFSZ handler
 /// stays for the life of the process, through help and argument errors too.
-pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
+pub fn run_with(_top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
     if let Err(error) = crate::stream::catch_file_size_signal() {
         return failed(&text!("SIGXFSZ cannot be caught: ", error.to_string()));
     }
-    let sources = match read_sources(top) {
-        Ok(sources) => sources,
-        Err(error) => return failed(&text!(error.to_string())),
-    };
     let help = format!("{USAGE}\n\n{}\n{OPTIONS}", include_str!("help.md"));
     let options = match options::read(args, TOOL, USAGE, &help) {
         Parsed::Run(options) => options,
@@ -846,7 +844,7 @@ pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
         return interrupted(signal);
     }
     match checked {
-        Ok(checked) => finish(&checked, &sources, facts, &env),
+        Ok(checked) => finish(&checked, facts, &env),
         Err(Halt::Rejected(reason)) => match warn(&text!(TOOL, " rejected: ", reason)) {
             Ok(()) => 2,
             Err(_) => 1,
@@ -880,12 +878,7 @@ fn create_receipt_directory(directory: &Path) -> io::Result<()> {
 
 /// `finish` creates the build directory and the run directory, runs the legs, removes the worktrees and
 /// writes the receipt and the result line.
-fn finish(
-    checked: &Checked,
-    sources: &[(&'static str, Vec<u8>)],
-    facts: &Facts<'_>,
-    env: &Environ,
-) -> u8 {
+fn finish(checked: &Checked, facts: &Facts<'_>, env: &Environ) -> u8 {
     let name = facts.run_name.clone().unwrap_or_else(run_name);
     let mut parts = Path::new(&name).components();
     let (Some(Component::Normal(leaf)), None) = (parts.next(), parts.next()) else {
@@ -940,7 +933,7 @@ fn finish(
     if let Some(code) = stopped() {
         return code;
     }
-    let mut run = Run::new(facts, env, checked, &directory, sources);
+    let mut run = Run::new(facts, env, checked, &directory);
     let outcome = run.legs();
     let ignored = process::ignore_signals();
     let removed = run.remove_trees();
@@ -956,23 +949,13 @@ fn finish(
         Err(Halt::Interrupted(signal)) => return interrupted(signal),
         Err(Halt::Failed(message) | Halt::Rejected(message)) => return failed(&message),
     };
-    receipt(checked, sources, &run, &directory, reason)
+    receipt(checked, &run, &directory, reason)
 }
 
 /// `receipt` writes `receipt.json` exclusively in the run directory and prints its lines: a receipt
 /// that cannot be written turns the result into a refusal that names it.
-fn receipt(
-    checked: &Checked,
-    sources: &[(&'static str, Vec<u8>)],
-    run: &Run<'_>,
-    directory: &Path,
-    reason: Option<Text>,
-) -> u8 {
+fn receipt(checked: &Checked, run: &Run<'_>, directory: &Path, reason: Option<Text>) -> u8 {
     let options = &checked.options;
-    let scripts: Vec<(&str, String)> = sources
-        .iter()
-        .map(|(name, data)| (*name, python::hexdigest(data)))
-        .collect();
     let executable = executable();
     let command = options::repeat(options, &checked.base, &checked.head, directory);
     let record = Record {
@@ -981,7 +964,6 @@ fn receipt(
         head: &checked.head,
         carried: &checked.carried,
         cargo_target_dir: &checked.target_dir,
-        scripts: &scripts,
         executable: executable.as_deref(),
         legs: run.recorded(),
         reason: reason.as_ref(),

@@ -37,6 +37,13 @@ placement is best effort. A thread that may use that CPU alone is refused with r
 ahead of the state directory's creation, and RECORD states that CPU and the count of the others under cpus.
 The driver's environment starts on a CPU below 128, its lcore bound: a thread that runs on CPU 128 or above at the input
 check is refused there with recovery-cpus, ahead of the state directory's creation.
+RECORD's warm.install_run is the warm load's install tick the test executable was built with: the entries a
+lane installs, and the pairs a destination publishes, in one tick.
+A measured run starts the cell recipe's measure executable, built with KESTRIKE_MEASURE_INSTALL_RUN=shipped,
+whose RECORD reads 1048576 there; the publication's run of 4 and the group bits of 2 stay the test build's, so
+the result is no timing of a shipped build.
+Each MEASURE line carries the same number as members.warm_install_run, its last member: 1048576 from the
+measure executable and 16 from any other test executable.
 Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:
@@ -46,7 +53,8 @@ Required variables:
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
   KESTRIKE_CELL_STATE        the state directory, an absolute path: mode 0700 under root-only ancestors,
-                             outside /run
+                             outside /run, on a file system that gives an unnamed file (O_TMPFILE) with
+                             /proc mounted, since the identity record is linked from such a file
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC the command may take, 1 to 604800
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks, an absolute path: a regular file
                              owned by root and writable by root alone, its last name no symbolic link
@@ -102,8 +110,17 @@ where the shape has no warm guard.
 The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
 if the other early checks pass, it builds the heap arena before calling the product's attach checks.
 Where the shape has a warm guard the input check charges the warm attach at a checkpoint of one unit; the
-checkpoint's further units are charged at the restart's attach; a shape that fails there cuts the run at its
-restart with the refusal named and emits no MEASURE line. Read behind the bind: the keys the tape adds, at the
+checkpoint's further units are charged at the clean stop ahead of the restart, against the attach budget of
+2^28 bytes, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
+with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
+A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256
+of the owner line, ahead of the owner file cell-owner. For an owner file that is not canonical or names another
+device, an open goes on to a cold attach and removes the file ahead of it. An open refuses a canonical owner file
+naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file)
+or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept. The
+run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run
+meets no such file. No exercise command zeroes: there such a file stands until the operator empties the state
+directory. Read behind the bind: the keys the tape adds, at the
 plan's sizing, and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
 its cut. Zeroing checks the live driver's grant against the shape's table depth ahead of its first write, a
 grant below it cut as `table DepthExceedsDevice`, then its own four-command table, the device transfer limit for
@@ -190,8 +207,9 @@ drained. RECORD counts such gets under gets_reported_from_draining for each of t
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
 that ended in error that way counts under other and cuts nothing.
-Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced
-(the cut identity-unsynced), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
+Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced, or
+linked with the entry at its name unread
+(the cut identity-unsynced in both), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
 or the tape was refused, a phase was cut,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of

@@ -10,6 +10,7 @@
 //! its payload for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal,
 //! which the persistence profile makes the block's persistence, advances the log's durable prefix, which the tick
 //! then publishes to the journal words' prefix word (HOLD-UNTIL-DURABLE).
+//! `stage_delta` gives a block's result and its next stage to a log whose `tenure()` is `None` or the volume's `tenure_pair()`; for a log opened under a different pair it ends the metadata `MetadataFailed` ahead of both.
 //!
 //! Prefix unit `u` lies at byte `u * UNIT_LEN` of the metadata area, and the possibly-named set's recorded layout
 //! maps unit `j` of slot `k` to prefix unit `9 + k * S + j` (`FIRST_SLOT_UNIT + k * S + j`).
@@ -400,19 +401,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(Some)
     }
 
-    /// The suffix's delta writer, under one try of the capture mutex once [`delta_wake`](Self::delta_wake) holds:
-    /// gives the log the last block write's result, publishing its durable prefix to the journal words' prefix word
-    /// with release once a write persisted, seals the open block once its flush interval passed, then, while the
-    /// serving table admits the checkpoint-unit kind, charges the next sealed block to the recovery I/O share,
-    /// encodes it into a maintenance buffer and stages it in the empty journal cell at its prefix unit, and publishes
-    /// the log's next due time. A block it cannot stage for want of a buffer, of admission or of room in the share
-    /// waits one flush interval before the next try. A failed clock sample reads as the wake's sample, an earlier
-    /// time; with neither sample the stage seals and stages nothing and the retry time stands. A block whose
-    /// write failed more than `metadata_retries` times, or whose unit the area cannot hold, ends the metadata
-    /// `MetadataFailed`, which closes admission; until then appends stay bounded by the queue and the stall bound.
-    /// A pending block packed under a block-write verdict that differs from the area's ends the metadata
-    /// `MetadataFailed`.
-    /// A pending log whose shard or session differs from the volume's authority ends the metadata `MetadataFailed`.
     pub(super) fn stage_delta(&mut self) {
         let Some(woken_at) = self.delta_woken() else {
             return;
@@ -425,6 +413,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         #[cfg(test)]
         DELTA_TRIES.with(|tries| tries.set(tries.get() + 1));
+        if (capture.suffix.tenure()).is_some_and(|pair| pair != self.tenure_pair()) {
+            drop(capture);
+            self.end(super::super::recovery::MetadataOutcome::MetadataFailed);
+            return;
+        }
         let log = &mut capture.suffix;
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {

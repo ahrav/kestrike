@@ -3,15 +3,21 @@
 //! writes `ran` there. The lane reads the live `/proc`; the custody directory, the boot identity
 //! and the observer directory stand in the case's scratch directory. [`Reaped`] kills the group of
 //! a child still held unreaped and reaps it within [`LIMIT`], on return and on unwinding.
+//!
+//! The hardware lane script produced the `supervise` rows in `supervise_recorded.json` at the
+//! commit and the blobs named in the fixture's head. When replay behavior intentionally differs
+//! from a recorded script rule, maintainers remove the rows governed by that rule, identify each
+//! removed row and the reason for removal, and set `Family.rows` to the remaining row count.
 
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,7 +26,10 @@ use crate::environ::Environ;
 use crate::hardware_host::{Clocks, ObserverError, System};
 use crate::hardware_run::held::{Held, held};
 use crate::hardware_run::lane::failure;
-use crate::hardware_run::lane::tests::{Hooked, Place, case, entry, recorded, role, text_of};
+use crate::hardware_run::lane::tests::{
+    Hooked, Place, case, entry, lane_in, recorded, role, text_of,
+};
+use crate::hardware_run::recorded::output;
 use crate::hardware_run::{Error, Host, Lane, Role};
 use crate::json::{self, Object, Value};
 use crate::process::Interrupt;
@@ -37,14 +46,16 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// with the test process. `ready` and `observe` print `READY` and `observe: x y`, respectively, and
 /// `ready-err` prints `READY` on standard error, `late-ready` prints `READY` after half a second,
 /// and `observe-three` prints three observations; `wait`, `ready`, `ready-err`, `late-ready`,
-/// `observe` and `observe-three` then
+/// `observe`, `observe-three` and `fork-wait` then
 /// sleep for 120 seconds unless the case first kills their group. `exit` exits 3, `ready-exit`
 /// prints the readiness line and exits 0, `observe-exit` prints one observation on each stream and
 /// exits 0, `observe-out-exit` prints one observation on standard output and exits 0,
 /// `ready-observe-exit` prints `READY` and one observation and exits 0, `fork` runs
-/// [`fork_a_watched_member`], `kill` raises SIGKILL on itself,
+/// [`fork_a_watched_member`] and exits 0, `fork-wait` runs [`fork_a_watched_member`] with its
+/// sleep of 120 seconds, `kill` raises SIGKILL on itself,
 /// `fsize` runs [`past_the_size_limit`], and `pass` returns. `watch` runs [`watch`] ahead of the
-/// parent-death signal, since its parent is the `fork` role, which exits.
+/// parent-death signal, since its parent is the `fork` role, which exits, or the `fork-wait` role,
+/// which the case ends.
 #[test]
 fn role_of_the_supervised_cases() {
     let tester = std::os::unix::process::parent_id();
@@ -82,7 +93,8 @@ fn role_of_the_supervised_cases() {
             println!("READY");
             std::process::exit(0);
         }
-        "fork" => fork_a_watched_member(&directory, tester),
+        "fork" => fork_a_watched_member(&directory, tester, Duration::ZERO),
+        "fork-wait" => fork_a_watched_member(&directory, tester, Duration::from_secs(120)),
         "ready" => println!("READY"),
         "ready-err" => eprintln!("READY"),
         "observe-out-exit" => {
@@ -116,10 +128,24 @@ fn role_of_the_supervised_cases() {
     thread::sleep(Duration::from_secs(120));
 }
 
+/// The C library's `syscall` takes each operand as a long word.
+type Word = libc::c_long;
+
 fn pidfd_open(pid: u32) -> OwnedFd {
     let pid = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
-    // SAFETY: `pidfd_open` takes a pid and a flag word and reads no memory of the caller.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    // SAFETY: the number selects `pidfd_open(pid, flags)`, which takes two integers and reads no
+    // memory of the caller. The kernel's `pidfd_open` reads the first two of the six long words.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_open,
+            Word::from(pid),
+            0 as Word,
+            0 as Word,
+            0 as Word,
+            0 as Word,
+            0 as Word,
+        )
+    };
     let fd = i32::try_from(fd).expect("a descriptor fits i32");
     assert!(
         fd >= 0,
@@ -130,12 +156,34 @@ fn pidfd_open(pid: u32) -> OwnedFd {
     unsafe { OwnedFd::from_raw_fd(fd) }
 }
 
+/// `pidfd_send_signal` asks the kernel to send `signal` to the process that the pidfd `fd` names
+/// and returns the kernel's answer, 0 where it accepted the request. The signal number 0 checks
+/// the right to signal that process and sends nothing.
+fn pidfd_send_signal(fd: BorrowedFd<'_>, signal: libc::c_int) -> libc::c_long {
+    // SAFETY: the number selects `pidfd_send_signal(pidfd, sig, info, flags)`, which takes a
+    // descriptor, a signal number, a `siginfo_t` pointer, here null, and a flag word, and reads no
+    // memory of the caller. The kernel's `pidfd_send_signal` reads the first four of the six long
+    // words.
+    unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            Word::from(fd.as_raw_fd()),
+            Word::from(signal),
+            0 as Word,
+            0 as Word,
+            0 as Word,
+            0 as Word,
+        )
+    }
+}
+
 /// `fork_a_watched_member` starts `/usr/bin/sleep 120` in the role's group and then the test
 /// executable again in the mode `watch`, in a session of its own, with a pidfd of the test process
 /// as descriptor 3 and a pidfd of the sleep as descriptor 4. The test process holds the role
 /// unreaped; the role reads its parent's id again behind `pidfd_open` to check that `testers`
-/// refers to the test process. The role exits 0 once `watch` has written `ran`.
-fn fork_a_watched_member(directory: &Path, tester: u32) -> ! {
+/// refers to the test process. Once `watch` has written `ran`, the role sleeps for `stay` and exits
+/// 0.
+fn fork_a_watched_member(directory: &Path, tester: u32, stay: Duration) -> ! {
     let member = std::process::Command::new("/usr/bin/sleep")
         .arg("120")
         .stdin(Stdio::null())
@@ -189,6 +237,7 @@ fn fork_a_watched_member(directory: &Path, tester: u32) -> ! {
         "the watch holds its descriptors"
     );
     drop(token);
+    thread::sleep(stay);
     std::process::exit(0);
 }
 
@@ -207,20 +256,14 @@ fn high(fd: &OwnedFd) -> OwnedFd {
 }
 
 /// `watch` writes `ran` and polls descriptors 3 and 4, the pidfds of the test process and of the
-/// `fork` role's member, with a timeout of twice [`LIMIT`]. Where `revents` of descriptor 4 is zero
-/// at the end of the poll, `watch` asks for SIGKILL through that pidfd; it then exits 0.
+/// member of the `fork` or `fork-wait` role, with a timeout of twice [`LIMIT`]. Where `revents` of
+/// descriptor 4 is zero at the end of the poll, `watch` asks for SIGKILL through that pidfd; it
+/// then exits 0.
 fn watch(directory: &Path) -> ! {
-    // SAFETY: `pidfd_send_signal` takes a descriptor, the signal number 0, which checks the right to
-    // signal and sends nothing, a `siginfo_t` pointer that is null and a flag word.
-    let probed = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_send_signal,
-            4,
-            0,
-            std::ptr::null::<libc::siginfo_t>(),
-            0,
-        )
-    };
+    // SAFETY: the role that started `watch` placed its pidfd of the member at descriptor 4 with
+    // `dup2` before exec, and `watch` keeps descriptor 4 open until exit.
+    let member = unsafe { BorrowedFd::borrow_raw(4) };
+    let probed = pidfd_send_signal(member, 0);
     assert_eq!(probed, 0, "the watch may signal the member");
     fs::write(directory.join("ran"), "").expect("the watch records its run");
     let mut fds = [3, 4].map(|fd| libc::pollfd {
@@ -240,17 +283,7 @@ fn watch(directory: &Path) -> ! {
         }
     }
     if fds[1].revents == 0 {
-        // SAFETY: `pidfd_send_signal` takes a descriptor, a signal number, a `siginfo_t` pointer that
-        // is null and a flag word; descriptor 4 is the pidfd of the member.
-        unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                4,
-                libc::SIGKILL,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            );
-        }
+        pidfd_send_signal(member, libc::SIGKILL);
     }
     std::process::exit(0);
 }
@@ -1005,8 +1038,10 @@ fn row_named(name: &str) -> Object {
 }
 
 fn files_of(row: &Object) -> Option<Vec<(String, String)>> {
-    let Some(Value::Object(files)) = row.get("files") else {
-        return None;
+    let files = match output(row, "files") {
+        Value::Null => return None,
+        Value::Object(files) => files,
+        other => panic!("the recorded files are an object or null, not {other:?}"),
     };
     let mut files: Vec<(String, String)> = files
         .iter()
@@ -1020,7 +1055,7 @@ fn files_of(row: &Object) -> Option<Vec<(String, String)>> {
 }
 
 fn reason_of(row: &Object) -> String {
-    let Some(Value::Object(result)) = row.get("result") else {
+    let Value::Object(result) = output(row, "result") else {
         panic!("the row holds a refusal");
     };
     text_of(result, "reason")
@@ -1030,44 +1065,112 @@ fn custody_of(entry: &Object) -> String {
     text_of(entry, "custody")
 }
 
-/// `basics` compares a start with its recorded row: whether the command ran, a first failure where
-/// the row records none, and a refusal's code.
-fn basics(run: &Left, row: &Object) {
-    let name = text_of(row, "name");
-    assert_eq!(Some(&Value::Bool(run.ran)), row.get("ran"), "{name}: ran");
-    if row.get("first_failure") == Some(&Value::Null) {
-        assert_eq!(run.failure, None, "{name}: the first failure");
-    }
-    if let Some(Value::Object(result)) = row.get("result") {
-        let Err(Error::Refused { code, .. }) = &run.outcome else {
-            panic!("{name}: the start is refused, not {:?}", run.outcome);
-        };
-        let code = Value::Integer(
-            u64::try_from(*code)
-                .expect("a refusal code is positive")
-                .into(),
-        );
-        assert_eq!(Some(&code), result.get("code"), "{name}: the code");
+fn words_of(row: &Object, member: &str) -> Option<Vec<String>> {
+    match output(row, member) {
+        Value::Null => None,
+        Value::Array(words) => Some(
+            words
+                .iter()
+                .map(|word| match word {
+                    Value::String(word) => word.to_string(),
+                    other => panic!("a recorded word of {member} is a text, not {other:?}"),
+                })
+                .collect(),
+        ),
+        other => panic!("the recorded {member} is a list or null, not {other:?}"),
     }
 }
 
-/// The sentences of the recorded rows end in the error's own text, which Python and the Rust
-/// module phrase differently. `ahead_of` returns the prefix through the first `error_from` match.
-fn ahead_of(sentence: &str, error_from: &str) -> String {
-    let at = sentence
-        .find(error_from)
-        .unwrap_or_else(|| panic!("{sentence:?} holds {error_from:?}"));
-    sentence[..at + error_from.len()].to_owned()
+/// `started_row` starts the row's recorded command with `left` and compares what the start left with
+/// the row through `basics`.
+fn started_row(row: &Object, entry: Object, arrange: &dyn Fn(&Place, &Interrupt)) -> Left {
+    let argv = words_of(row, "argv").expect("the row holds its command");
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let run = left(&argv, entry, arrange);
+    basics(&run, row);
+    run
 }
+
+/// `basics` compares a start with its recorded row: whether the command ran, whether the role holds
+/// a first failure, a refusal's code, the names of the custody files against the recorded listing,
+/// and each recorded file and each recorded sentinel against the marker texts the row records as
+/// written.
+fn basics(run: &Left, row: &Object) {
+    let name = text_of(row, "name");
+    assert_eq!(&Value::Bool(run.ran), output(row, "ran"), "{name}: ran");
+    match output(row, "first_failure") {
+        Value::Null => assert_eq!(run.failure, None, "{name}: the first failure"),
+        Value::String(_) => assert!(run.failure.is_some(), "{name}: the first failure"),
+        other => panic!("{name}: the recorded first failure is {other:?}"),
+    }
+    match (output(row, "result"), output(row, "raises")) {
+        (Value::Object(result), Value::Null) => {
+            let Err(Error::Refused { code, .. }) = &run.outcome else {
+                panic!("{name}: the start is refused, not {:?}", run.outcome);
+            };
+            let code = Value::Integer(
+                u64::try_from(*code)
+                    .expect("a refusal code is positive")
+                    .into(),
+            );
+            assert_eq!(&code, output(result, "code"), "{name}: the code");
+        }
+        (Value::Integer(status), Value::Null) => {
+            let Ok(Ended::Exited { status: exited, .. }) = &run.outcome else {
+                panic!("{name}: the case exits, not {:?}", run.outcome);
+            };
+            assert_eq!(exited.to_string(), status.to_string(), "{name}: the exit");
+        }
+        (Value::Null, Value::String(_)) => {
+            assert!(run.outcome.is_err(), "{name}: the start fails");
+        }
+        other => panic!("{name}: the row records {other:?}"),
+    }
+    let names = |files: &Vec<(String, String)>| -> Vec<String> {
+        files.iter().map(|(name, _)| name.clone()).collect()
+    };
+    assert_eq!(
+        run.files.as_ref().map(names),
+        words_of(row, "listing"),
+        "{name}: the custody directory's listing"
+    );
+    let Value::Object(written) = output(row, "written") else {
+        panic!("{name}: the row records its written markers");
+    };
+    let text = |stem: &str| match written.get(stem) {
+        Some(Value::String(text)) => Some(text.to_string()),
+        _ => None,
+    };
+    for (file, body) in files_of(row).unwrap_or_default() {
+        let stem = file.strip_suffix(".json").expect("a marker's name");
+        assert_eq!(text(stem), Some(body), "{name}: {file} is a written marker");
+    }
+    let kept = files_of(&row_named("a group marker that fails")).expect("the sentinel stays");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let sentinel = text("starting-<pid>");
+    assert_eq!(
+        sentinel.is_some(),
+        output(row, "files") != &Value::Null,
+        "{name}: the sentinel is written where the custody directory stands"
+    );
+    if let Some(sentinel) = sentinel {
+        assert_eq!(sentinel, kept[0].1, "{name}: the sentinel's text");
+    }
+}
+
+/// The fault the recorder's stand-in raises from the write of a group's marker.
+const SCRIPT_FAULT: &str = "[Errno 28] no space for the group's marker";
+/// The fault of a marker whose case id nests past the depth a marker holds, and the name the
+/// sentence gives that id.
+const NESTS: &str = "'case' nests 1000 levels or more, so no custody marker is written";
+const DEEP_ID: &str = "the case whose id nests 1000 levels or more";
 
 #[test]
 fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
-    let sh = ["/bin/sh", "-c", "echo > ran"];
     let row = row_named("a signal recorded by the sentinel's write");
-    let run = left(&sh, entry(), &|_, interrupt| {
+    let run = started_row(&row, entry(), &|_, interrupt| {
         interrupt.record(libc::SIGTERM)
     });
-    basics(&run, &row);
     match &run.outcome {
         Err(Error::Refused { code, reason }) => {
             assert_eq!(*code, INTERRUPTED);
@@ -1078,30 +1181,26 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     assert_eq!((run.files, run.ran), (files_of(&row), false));
 
     let row = row_named("a sentinel that cannot be written");
-    let run = left(&sh, entry(), &|place, _| {
+    let run = started_row(&row, entry(), &|place, _| {
         fs::write(&place.custody, "").expect("a file takes the directory's name");
     });
-    basics(&run, &row);
-    let under = "could not be written under <custody>: ";
     match &run.outcome {
         Err(Error::Refused { code, reason }) => {
             assert_eq!(*code, REJECTED);
-            let reason = reason.to_string();
-            assert_eq!(ahead_of(&reason, under), ahead_of(&reason_of(&row), under));
+            assert_eq!(reason.to_string(), reason_of(&row));
         }
         other => panic!("the start is refused, not {other:?}"),
     }
     assert_eq!((run.files, run.ran), (files_of(&row), false));
 
     let row = row_named("a case that exits");
-    let run = left(&sh, entry(), &|_, _| {});
-    basics(&run, &row);
+    let run = started_row(&row, entry(), &|_, _| {});
     let exited = Ended::Exited {
         status: 0,
         descendants: false,
     };
     assert_eq!(run.outcome.ok(), Some(exited));
-    assert_eq!(Some(&Value::Object(run.entry)), row.get("entry"));
+    assert_eq!(&Value::Object(run.entry), output(&row, "entry"));
     let marker = |files: Option<Vec<(String, String)>>| {
         let files = files.expect("the custody directory stands");
         assert_eq!(files.len(), 1, "{files:?}");
@@ -1122,20 +1221,15 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     let mut held = Object::new();
     held.insert("id", deep());
     held.insert("custody", string("held: earlier"));
-    let run = left(&["/bin/true"], held, &|_, _| {});
-    basics(&run, &row);
+    let run = started_row(&row, held, &|_, _| {});
     assert!(matches!(run.outcome, Ok(Ended::Exited { status: 0, .. })));
-    let Some(Value::Object(recorded_entry)) = row.get("entry") else {
+    let Value::Object(recorded_entry) = output(&row, "entry") else {
         panic!("the row holds its entry");
     };
-    let (custody, recorded_custody) = (custody_of(&run.entry), custody_of(recorded_entry));
-    let noted = "could not be written under <custody> (";
     assert_eq!(
-        ahead_of(&custody, noted),
-        ahead_of(&recorded_custody, noted)
+        custody_of(&run.entry),
+        custody_of(recorded_entry).replace(SCRIPT_FAULT, NESTS)
     );
-    let offline = "), so take this host offline";
-    assert!(custody.ends_with(offline) && recorded_custody.ends_with(offline));
     assert_eq!(
         (run.failure, run.files),
         (None, files_of(&row)),
@@ -1145,21 +1239,29 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     let row = row_named("a group marker that fails");
     let mut failed = Object::new();
     failed.insert("id", deep());
-    let run = left(&["/bin/true"], failed, &|_, _| {});
-    basics(&run, &row);
+    let run = started_row(&row, failed, &|_, _| {});
     assert!(matches!(run.outcome, Ok(Ended::Exited { status: 0, .. })));
-    let failure = run.failure.expect("a first failure");
     let recorded_failure = text_of(&row, "first_failure");
-    let marker = "'s custody marker could not be written under <custody>: ";
-    assert!(
-        failure.contains(marker) && recorded_failure.contains(marker),
-        "{failure}"
+    assert_eq!(
+        run.failure.expect("a first failure"),
+        recorded_failure
+            .replace(SCRIPT_FAULT, NESTS)
+            .replacen("the::case", DEEP_ID, 1)
     );
     assert_eq!(run.files, files_of(&row), "the sentinel stays");
 
     let row = row_named("a spawn that fails");
     let place = Place::new("run-unrunnable");
-    let program = place.scratch.0.join("case");
+    let recorded_program = words_of(&row, "argv").expect("the row holds its command");
+    let [recorded_program] = recorded_program.as_slice() else {
+        panic!("the row's command is one word");
+    };
+    let under = recorded_program
+        .strip_prefix("<scratch>/")
+        .expect("the program stands under the scratch directory");
+    let program = place.scratch.0.join(under);
+    fs::create_dir(program.parent().expect("a directory holds the program"))
+        .expect("the program's directory is made");
     fs::write(&program, "#!/bin/sh\n").expect("the program is written");
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o644);
     fs::set_permissions(&program, mode).expect("the program takes its mode");
@@ -1167,6 +1269,11 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     let run = left(&[path.as_str()], entry(), &|_, _| {});
     basics(&run, &row);
     assert_eq!(text_of(&row, "raises"), "PermissionError");
+    let denied = format!(
+        "[Errno {}] Permission denied: '{recorded_program}'",
+        libc::EACCES
+    );
+    assert_eq!(text_of(&row, "text"), denied);
     match &run.outcome {
         Err(Error::Unstarted(error)) => {
             assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
@@ -1174,6 +1281,11 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
         other => panic!("the spawn fails, not {other:?}"),
     }
     assert_eq!(run.files, files_of(&row), "the sentinel went");
+    assert_eq!(
+        recorded("supervise").len(),
+        6,
+        "each recorded start row ran"
+    );
 }
 
 #[test]
@@ -2549,33 +2661,15 @@ fn the_reap_behind_an_empty_census_sends_the_group_no_signal() {
     assert_eq!(members.len(), 1, "the member runs in the leader's group");
     let member = pidfd_open(members[0]);
     let ending = lane.end(&mut reaped.0, &mut entry);
-    let ended_within = |millis: i32| {
-        let mut ended = libc::pollfd {
-            fd: member.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `ended` is one live `pollfd`, the count `poll` is given.
-        unsafe { libc::poll(&mut ended, 1, millis) }
-    };
-    let send = |signal: i32| {
-        // SAFETY: `pidfd_send_signal` takes a descriptor, a signal number, a `siginfo_t` pointer
-        // that is null and a flag word; `member` is the pidfd of the role's member.
-        unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                member.as_raw_fd(),
-                signal,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            )
-        }
-    };
-    let silent = ended_within(1_000);
+    let silent = ends_within(&member, 1_000);
     let standing = state(members[0]);
     let markers = place.markers();
-    assert_eq!(send(libc::SIGKILL), 0, "the member takes a signal");
-    let signalled = ended_within(i32::try_from(LIMIT.as_millis()).expect("the limit fits"));
+    let sent = pidfd_send_signal(member.as_fd(), libc::SIGKILL);
+    assert_eq!(sent, 0, "the member takes a signal");
+    let signalled = ends_within(
+        &member,
+        i32::try_from(LIMIT.as_millis()).expect("the limit fits"),
+    );
     assert!(reaped.gone(), "the ending step reaped the leader");
     assert_eq!(silent, 0, "the member runs on for a second behind the reap");
     assert_ne!(standing, "T", "the member is not stopped");
@@ -2770,46 +2864,347 @@ fn a_lane_dropped_with_its_case_open_keeps_its_custody_directory_claimed() {
     }
 }
 
-/// The leader ends inside the reap's tenth sleep, whose end is the reap's bound on the stepped
-/// clock, so the turn behind it reads the bound as passed before it asks for the leader's state.
-#[test]
-fn a_leader_that_exits_just_behind_the_reap_s_bound_stays_unreaped() {
-    let place = Place::new("run-reap-late-exit");
-    let interrupt = Interrupt::new();
-    let run = Run::new(&place, "wait");
-    let (leader, last) = (Cell::new(None), Cell::new(None));
+/// `ends_within` passes `millis` to `poll` as its timeout in milliseconds and returns `poll`'s
+/// answer: 1 when the pidfd `member` signals its process's exit, 0 on timeout and -1 on error.
+fn ends_within(member: &OwnedFd, millis: i32) -> i32 {
+    let mut ended = libc::pollfd {
+        fd: member.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `ended` is one live `pollfd`, the count `poll` is given.
+    unsafe { libc::poll(&mut ended, 1, millis) }
+}
+
+/// `hooked_at` returns a clock that moves one second a sleep and sleeps for no time. Ten one-second
+/// steps reach the reap's bound before the extra clock jump. When the sleep count matches `tenth`,
+/// the clock calls `inside` and then moves one second more, so the reading behind that sleep
+/// stands a second past the bound.
+fn hooked_at<'h>(tenth: &'h Cell<Option<usize>>, mut inside: impl FnMut() + 'h) -> Hooked<'h> {
+    let late = Rc::new(Cell::new(0));
+    let woken = Rc::clone(&late);
     let mut clocks = Hooked::new();
     clocks.step = Some(1_000_000_000);
     clocks.sleeps = false;
-    clocks.on_sleep = Box::new(|slept| {
-        if Some(slept) == last.get() {
-            end_the_group(leader.get().expect("the leader is named"));
+    clocks.on_sleep = Box::new(move |slept| {
+        if Some(slept) == tenth.get() {
+            inside();
+            late.set(1_000_000_000);
         }
     });
-    let host = place.host(place.observer.as_os_str());
-    let made = Lane::new_over(&host, &place.proc, role("owner", "{}"), &interrupt, clocks);
-    let mut lane = match made {
-        Ok(lane) => lane,
-        Err(error) => panic!("the lane is made: {error}"),
-    };
-    let mut entry = entry();
+    clocks.jump = Box::new(move || woken.get());
+    clocks
+}
+
+/// `unmarked` returns an entry whose `id` nests to the reader's depth, so the write of the group's
+/// marker fails and the lane's guard stays set when the ending step starts. The ending step
+/// clears that guard after it reaps the leader and the group probe reports the group gone.
+fn unmarked() -> Object {
+    let mut entry = Object::new();
+    entry.insert("id", deep());
+    entry
+}
+
+/// The second tuple member is `None` on any sentinel read error.
+fn sentinel_alone(place: &Place) -> (Vec<String>, Option<Vec<u8>>) {
+    let sentinel = format!("starting-{}.json", std::process::id());
+    let bytes = fs::read(place.custody.join(sentinel)).ok();
+    (place.markers(), bytes)
+}
+
+/// `end_the_leader` sends SIGKILL to the leader `pid` alone and waits within [`LIMIT`] until it has
+/// exited.
+fn end_the_leader(pid: u32) {
+    let leader = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
+    // SAFETY: `kill` takes two integers. The case holds the leader `pid` unreaped, so `leader`
+    // names that one process.
+    unsafe { libc::kill(leader, libc::SIGKILL) };
+    let exited = || matches!(held(pid), Ok(Held::Ended(_)));
+    let begun = Instant::now();
+    while !exited() && begun.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(exited(), "the leader ends");
+}
+
+/// The leader ends inside the reap's tenth sleep, and the reading behind that sleep stands a second
+/// past the reap's bound, so the post-wait check is the first to find the leader ended. The
+/// lane's guard stands until that check has reaped the leader and the group probe reports the
+/// group gone.
+#[test]
+fn a_leader_that_exits_inside_the_reap_s_last_sleep_is_reaped_and_the_lane_starts_its_next_case() {
+    let place = Place::new("run-reap-late-exit");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let (leader, tenth) = (Cell::new(None), Cell::new(None));
+    let clocks = hooked_at(&tenth, || {
+        end_the_group(leader.get().expect("the leader is named"));
+    });
+    let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, clocks);
+    let mut entry = unmarked();
     let mut reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
     let stop = Ended::Stopped(Text::from("deadline"));
     assert_eq!(ended(&reaped, Held::Running), stop);
     assert!(run.armed(), "the role arms its parent-death signal");
     let pid = reaped.0.pid();
     leader.set(Some(pid));
-    last.set(Some(lane.clocks.slept + 9));
+    assert_eq!(lane.guarded, Some(pid), "the sentinel guards the group");
+    let slept = lane.clocks.slept;
+    tenth.set(Some(slept + 9));
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("a leader that exits inside the reap's last sleep is reaped: {error}");
+    }
+    assert_eq!(
+        lane.clocks.slept,
+        slept + 10,
+        "the reap slept ten times, a second of the lane's clock each"
+    );
+    assert!(
+        reaped.gone(),
+        "the check behind the bound reaped the leader"
+    );
+    assert_eq!(lane.guarded, None, "the reap cleared the sentinel's guard");
+    lane.clocks.step = None;
+    lane.clocks.sleeps = true;
+    let next = Run::new(&place, "exit");
+    let mut entry = self::entry();
+    let mut reaped = started(&mut lane, &place, &next, "60", &mut entry);
+    assert_eq!(
+        place.markers(),
+        [format!("{}.json", reaped.0.pid())],
+        "the next case's marker took the sentinel's place"
+    );
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("behind the reap the next case runs and ends: {error}");
+    }
+}
+
+#[test]
+fn a_leader_that_runs_at_the_check_behind_the_reap_s_bound_stays_unreaped_under_the_guard() {
+    let place = Place::new("run-reap-late-run");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let tenth = Cell::new(None);
+    let clocks = hooked_at(&tenth, || {});
+    let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, clocks);
+    let mut entry = unmarked();
+    let mut reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    assert!(run.armed(), "the role arms its parent-death signal");
+    let pid = reaped.0.pid();
+    assert_eq!(lane.guarded, Some(pid), "the sentinel guards the group");
+    let standing = sentinel_alone(&place);
+    let sentinel = format!("starting-{}.json", std::process::id());
+    assert_eq!(standing.0, [sentinel], "the sentinel is the one marker");
+    assert!(standing.1.is_some(), "the sentinel reads");
+    let slept = lane.clocks.slept;
+    tenth.set(Some(slept + 9));
     match lane.end(&mut reaped.0, &mut entry) {
         Err(Error::Process(error)) => assert!(error.to_string().contains("outlived"), "{error}"),
-        other => {
-            panic!("a leader first seen as exited behind the bound is an error, not {other:?}")
-        }
+        other => panic!("a leader that runs at the last check is an error, not {other:?}"),
+    }
+    assert_eq!(
+        sentinel_alone(&place),
+        standing,
+        "the sentinel stands alone with its bytes behind the failed ending step"
+    );
+    assert_eq!(
+        lane.clocks.slept,
+        slept + 10,
+        "the reap slept ten times, a second of the lane's clock each"
+    );
+    assert_eq!(
+        held(pid).ok(),
+        Some(Held::Running),
+        "the leader stays unreaped"
+    );
+    assert_eq!(lane.guarded, Some(pid), "the sentinel's guard stands");
+    refused_as_busy(&mut lane, "run-reap-late-run-next");
+}
+
+/// The `fork-wait` role's member stays in the leader's group, and the lane's scratch process table
+/// represents the group as gone. The leader alone exits during the reap's tenth sleep, so the
+/// final check reaps it and the probe behind the reap finds the member. The leader is the member's
+/// parent and waits for no child, so a leader that still runs behind the open of the member's
+/// pidfd shows that the listed number named the member from the listing through the open.
+#[test]
+fn a_member_left_behind_the_leader_reaped_at_the_last_check_fails_the_end_under_the_guard() {
+    let place = Place::new("run-reap-late-member");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "fork-wait");
+    let (leader, tenth) = (Cell::new(None), Cell::new(None));
+    let clocks = hooked_at(&tenth, || {
+        end_the_leader(leader.get().expect("the leader is named"));
+    });
+    let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, clocks);
+    let mut entry = unmarked();
+    let mut reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    let watching = run.directory.join("watch/ran");
+    let begun = Instant::now();
+    while !watching.exists() && begun.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(5));
     }
     assert!(
-        matches!(held(pid), Ok(Held::Ended(_))),
-        "the exited leader stays unreaped"
+        watching.exists(),
+        "the role started its member and the watch"
     );
+    let pid = reaped.0.pid();
+    let members = members_of(pid);
+    assert_eq!(members.len(), 1, "the member runs in the leader's group");
+    let member = pidfd_open(members[0]);
+    assert_eq!(
+        held(pid).ok(),
+        Some(Held::Running),
+        "the member's parent ran through the open of the member's pidfd"
+    );
+    assert_eq!(members_of(pid), members, "the group holds the one member");
+    assert_eq!(ends_within(&member, 0), 0, "the pinned member runs");
+    leader.set(Some(pid));
+    assert_eq!(lane.guarded, Some(pid), "the sentinel guards the group");
+    let standing = sentinel_alone(&place);
+    let sentinel = format!("starting-{}.json", std::process::id());
+    assert_eq!(standing.0, [sentinel], "the sentinel is the one marker");
+    assert!(standing.1.is_some(), "the sentinel reads");
+    let slept = lane.clocks.slept;
+    tenth.set(Some(slept + 9));
+    let ending = lane.end(&mut reaped.0, &mut entry);
+    let left = sentinel_alone(&place);
+    let runs_on = ends_within(&member, 1_000);
+    let stopped = (runs_on == 0).then(|| state(members[0]));
+    let sent = pidfd_send_signal(member.as_fd(), libc::SIGKILL);
+    let limit = i32::try_from(LIMIT.as_millis()).expect("the limit fits");
+    let signalled = ends_within(&member, limit);
+    assert_eq!(
+        runs_on, 0,
+        "the member stands for a second behind the leader's reap"
+    );
+    assert_eq!(
+        stopped.as_deref(),
+        Some("T"),
+        "the member stays stopped as the hold left it"
+    );
+    assert_eq!(sent, 0, "the member takes a signal");
+    assert_eq!(signalled, 1, "the member ends by the case's signal");
+    match ending {
+        Err(Error::Process(error)) => {
+            let named = format!("stands in the case's group {pid} behind");
+            assert!(error.to_string().contains(&named), "{error}");
+        }
+        other => panic!("a member left behind the reap fails the ending step, not {other:?}"),
+    }
+    assert_eq!(
+        lane.clocks.slept,
+        slept + 10,
+        "the reap slept ten times, a second of the lane's clock each"
+    );
+    assert!(
+        reaped.gone(),
+        "the check behind the bound reaped the leader"
+    );
+    assert_eq!(lane.guarded, Some(pid), "the sentinel's guard stands");
+    assert_eq!(
+        left, standing,
+        "the sentinel stands alone with its bytes behind the failed ending step"
+    );
+    refused_as_busy(&mut lane, "run-reap-late-member-next");
+}
+
+#[test]
+fn a_leader_another_waiter_reaped_inside_the_reap_s_last_sleep_gives_echild_under_the_guard() {
+    crate::restart::passes_under(
+        module_path!(),
+        "reaped_elsewhere_in_the_last_sleep_alone",
+        &[&format!("{ALONE}=1")],
+    );
+}
+
+/// The case runs in a test process of its own, where no other thread starts a child that could
+/// take the leader's number behind the hook's reap.
+#[test]
+fn reaped_elsewhere_in_the_last_sleep_alone() {
+    if std::env::var_os(ALONE).is_none() {
+        return;
+    }
+    let place = Place::new("run-reap-late-elsewhere");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let (leader, tenth) = (Cell::new(None), Cell::new(None));
+    let clocks = hooked_at(&tenth, || {
+        let pid = leader.get().expect("the leader is named");
+        end_the_leader(pid);
+        let child = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
+        // SAFETY: `waitpid` takes a PID, a null status pointer and an option word. The leader is
+        // this process's child and has exited, so the call returns its id.
+        let waited = unsafe { libc::waitpid(child, std::ptr::null_mut(), libc::WNOHANG) };
+        assert_eq!(waited, child, "the hook reaped the leader");
+    });
+    let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, clocks);
+    let mut entry = unmarked();
+    let mut reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    assert!(run.armed(), "the role arms its parent-death signal");
+    let pid = reaped.0.pid();
+    leader.set(Some(pid));
+    assert_eq!(lane.guarded, Some(pid), "the sentinel guards the group");
+    let slept = lane.clocks.slept;
+    tenth.set(Some(slept + 9));
+    match lane.end(&mut reaped.0, &mut entry) {
+        Err(Error::Process(error)) => assert_eq!(error.raw_os_error(), Some(libc::ECHILD)),
+        other => panic!("the last check reports the reap elsewhere, not {other:?}"),
+    }
+    assert_eq!(
+        lane.clocks.slept,
+        slept + 10,
+        "the reap slept ten times, a second of the lane's clock each"
+    );
+    assert_eq!(lane.guarded, Some(pid), "the sentinel's guard stands");
+}
+
+/// The lane's clock gives one reading for the whole case, so the count of turns ends the reap's
+/// wait.
+#[test]
+fn a_leader_that_exits_inside_the_last_sleep_of_the_reap_s_count_of_turns_is_reaped() {
+    let place = Place::new("run-reap-frozen-exit");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let (leader, last) = (Cell::new(None), Cell::new(None));
+    let mut clocks = Hooked::new();
+    clocks.step = Some(0);
+    clocks.sleeps = false;
+    clocks.on_sleep = Box::new(|slept| {
+        interrupt.record(libc::SIGTERM);
+        if Some(slept) == last.get() {
+            end_the_group(leader.get().expect("the leader is named"));
+        }
+    });
+    let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, clocks);
+    let mut entry = unmarked();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let stop = Ended::Stopped(Text::from("lane signal 15"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    assert!(run.armed(), "the role arms its parent-death signal");
+    let pid = reaped.0.pid();
+    leader.set(Some(pid));
+    assert_eq!(lane.guarded, Some(pid), "the sentinel guards the group");
+    let slept = lane.clocks.slept;
+    last.set(Some(slept + 200));
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("a leader that exits inside the last sleep of the count is reaped: {error}");
+    }
+    assert_eq!(
+        lane.clocks.slept,
+        slept + 201,
+        "the reap slept once a turn: ten seconds over a poll of 50 ms, and one"
+    );
+    assert!(
+        reaped.gone(),
+        "the check behind the count reaped the leader"
+    );
+    assert_eq!(lane.guarded, None, "the reap cleared the sentinel's guard");
 }
 
 /// The lane's clock gives one reading for the whole case, so the reap's bound never passes on it and
@@ -3254,25 +3649,110 @@ fn a_held_member_ends_when_its_test_process_dies_abruptly() {
         }
     };
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
-    let mut watched = libc::pollfd {
-        fd: pinned.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: `watched` is one live `pollfd`, the count `poll` is given.
-    let ended = unsafe { libc::poll(&mut watched, 1, 10_000) } == 1;
+    let ended = ends_within(&pinned, 10_000) == 1;
     if !ended {
-        // SAFETY: `pidfd_send_signal` takes the pidfd `pinned` of the member, a signal number, a
-        // `siginfo_t` pointer that is null and a flag word.
-        unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                pinned.as_raw_fd(),
-                libc::SIGKILL,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            );
-        }
+        pidfd_send_signal(pinned.as_fd(), libc::SIGKILL);
     }
     assert!(ended, "the watch ended the stopped member");
+}
+
+/// Each arm calls [`Lane::supervise`] with either the path to `case` or its name along a `PATH`
+/// of its directory alone. The text writes its own `/proc` record to `marker` beside its file and
+/// one line to each standard stream. With no interpreter line the start is [`Error::Unstarted`]
+/// with the kernel's refusal, the sentinel is gone, both output files are empty and no marker
+/// stands; behind `#!/bin/sh` the same text runs as the leader of its session and group, writes
+/// the two files and leaves its group's marker.
+#[test]
+fn a_case_without_an_interpreter_line_is_unstarted_and_no_shell_runs_it() {
+    let body = "read -r record < /proc/self/stat\necho \"$record\" > \"${0%/*}/marker\"\necho out\n\
+                echo err >&2\n";
+    for (interpreter, named) in [(false, true), (false, false), (true, true), (true, false)] {
+        let arm = format!("interpreter line {interpreter}, named by a path {named}");
+        let place = Place::new("run-unrunnable-text");
+        let bin = place.scratch.0.join("bin");
+        fs::create_dir(&bin).expect("the directory is made");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        crate::fixtures::tests::script(&bin.join("case"), &format!("{line}{body}"));
+        let program = if named {
+            bin.join("case").into_os_string()
+        } else {
+            OsString::from("case")
+        };
+        let argv = [program];
+        let environ: Environ = vec![("PATH".into(), bin.clone().into_os_string())];
+        let start = Start {
+            argv: &argv,
+            environ: &environ,
+            cwd: Some(&place.scratch.0),
+            stdout: place.stdout(),
+            stderr: place.stderr(),
+        };
+        let interrupt = Interrupt::new();
+        let mut lane = live(
+            &place,
+            &place.observer,
+            role("owner", "{}"),
+            &interrupt,
+            System,
+        );
+        let mut entry = entry();
+        let outcome = lane
+            .supervise(&case("60"), &mut entry, &start)
+            .map(|supervised| {
+                let mut reaped = Reaped::new(supervised);
+                let exited = ended(&reaped, Held::Ended(0));
+                let finished = lane.end(&mut reaped.0, &mut entry);
+                assert!(
+                    finished.is_ok(),
+                    "{arm}: the ending step reaps: {finished:?}"
+                );
+                (reaped.0.pid().to_string(), exited)
+            });
+        let written = |file: &Path| fs::read_to_string(file).expect("the output is read");
+        let marker = bin.join("marker");
+        let stands = marker.try_exists().expect("the marker's entry reads");
+        assert_eq!(stands, interpreter, "{arm}");
+        let streams = (written(place.stdout()), written(place.stderr()));
+        match outcome {
+            Ok((leader, exited)) => {
+                assert!(interpreter, "{arm}: the start returned a case");
+                let ran = Ended::Exited {
+                    status: 0,
+                    descendants: false,
+                };
+                assert_eq!(exited, ran, "{arm}");
+                let record = written(&marker);
+                let pid = record.split_whitespace().next().expect("the record's id");
+                let fields: Vec<&str> = record
+                    .rsplit_once(')')
+                    .expect("the record names its command")
+                    .1
+                    .split_whitespace()
+                    .collect();
+                assert_eq!(
+                    [pid, fields[2], fields[3]],
+                    [leader.as_str(); 3],
+                    "{arm}: the program is the case and leads its group and session"
+                );
+                assert_eq!(streams, ("out\n".to_owned(), "err\n".to_owned()), "{arm}");
+                assert_eq!(place.markers(), [format!("{leader}.json")], "{arm}");
+            }
+            Err(error) => {
+                assert!(!interpreter, "{arm}: the start fails: {error}");
+                assert_eq!(
+                    error.to_string(),
+                    "the case cannot be started: Exec format error (os error 8)",
+                    "{arm}"
+                );
+                match error {
+                    Error::Unstarted(error) => {
+                        assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC), "{arm}");
+                    }
+                    other => panic!("{arm}: the spawn fails, not {other:?}"),
+                }
+                assert_eq!(streams, (String::new(), String::new()), "{arm}");
+                assert_eq!(place.markers(), Vec::<String>::new(), "{arm}");
+            }
+        }
+    }
 }

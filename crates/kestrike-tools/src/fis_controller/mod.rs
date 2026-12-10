@@ -1,6 +1,6 @@
 //! The checks the FIS controller makes of its inputs before any call, and the bounds of one episode.
-//! The controller runs each episode's case under the hardware lane, the program
-//! `scripts/hardware-lane.py` that it starts, and reads the lane's seconds and episode names through
+//! The controller runs each episode's case under the hardware lane that it starts, and reads the
+//! lane's seconds and episode names through
 //! [`crate::hardware_lane`].
 //!
 //! Each check and bound is a function of decoded values: the operator contract, the FIS profiles file,
@@ -16,11 +16,7 @@
 //! with an optional byte-order mark. [`entry`] rejects UTF-16 and UTF-32 input. Each of the two
 //! reads takes 991 nested arrays and objects and ends the run at the 992nd. A custody marker is
 //! read under the JSON reader's own limit of 1,000, and a marker nested deeper reads as unreadable
-//! and holds the host.
-//! A failed write of standard error changes the exit for a refused command line, to 120, and for
-//! the close-out's lines `receipt: ` and `receipt unwritten: `, to the rejected input's 2. The
-//! controller preserves the run's exit status even if stderr rejects the uncaught-error line, the
-//! stdout-failure line, or `quarantine marker unwritten: `. The
+//! and holds the host. The
 //! child of an `--aws` call and the child [`Aws::starts`] starts inherit each descriptor above 2
 //! that the controller's process holds open across exec.
 //!
@@ -36,8 +32,8 @@
 //!
 //! What every phase of the FIS controller records and waits on, as a library: the receipt's `fis`
 //! section with its verdict rules, the write of a file whole or not at all, the custody marker, the
-//! marks, the deadline rules and the seam a phase takes. The controller starts
-//! `scripts/hardware-lane.py`, which passes the marks' paths to the case it starts and writes the
+//! marks, the deadline rules and the seam a phase takes. The controller starts the hardware lane,
+//! which passes the marks' paths to the case it starts and writes the
 //! observer log this module appends to; the case waits on the marks.
 //!
 //! - [`Section`] records a failure only while none stands, and its two replacing rules keep the
@@ -137,7 +133,7 @@ pub use bounds::{
     check_grace, check_profiles, cleanup_bound, episode_bound, phase_bound, run_bound,
 };
 pub use close_out::episode;
-pub use command::{Command, HELP, TOOL, Word, read};
+pub use command::{Command, HELP, TOOL, Word, read, read_with_lane};
 pub use constants::{
     ATTACHMENT_MODES, CLEANUP_CALLS, CLEANUP_PATH_WINDOWS, CLEANUP_WINDOWS, CLOSE_OUT_SECONDS,
     DEFAULT_BUDGET_SECONDS, KILL_GRACE_SECONDS, NAME_MAX, OBSERVER_OPERATIONS, OPERATOR_KEYS,
@@ -145,11 +141,12 @@ pub use constants::{
 };
 pub use deadline::{Deadlines, call, duration, now, seconds, start};
 pub use deletion::Experiments;
-pub use entry::{entry, run};
+pub(crate) use entry::writable_and_searchable;
+pub use entry::{entry, entry_with_lane, run};
 pub use episode::{Episode, Invocation, Stopped};
 pub use error::{Error, Rejected};
 pub use failure::{Failure, SystemError, observer_failure};
-pub use judge::{Judged, Judgment, LINES, judge};
+pub use judge::{Judged, Judgment, judge};
 pub use lane_case::{LaneCase, LaneStart};
 pub use lane_role::close_seconds;
 pub use mappings::{MAPPINGS_BYTES, mapped_volume};

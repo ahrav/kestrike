@@ -97,6 +97,7 @@ impl Repository {
         }
         let repository = Self { temp, top, env };
         repository.git(&[&["init", "-q", "-b", "main", "--template="], options].concat());
+        super::push::unpacked(&repository.top);
         repository
     }
 

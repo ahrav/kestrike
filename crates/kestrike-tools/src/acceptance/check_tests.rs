@@ -305,7 +305,7 @@ fn each_row_gives_the_recorded_sentence_lists_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 272, "the count of recorded rows");
+    assert_eq!(rows().len(), 279, "the count of recorded rows");
     let names: std::collections::BTreeSet<&str> = rows().iter().map(object).map(name).collect();
     assert_eq!(names.len(), rows().len(), "each row has its own name");
 }
@@ -345,6 +345,24 @@ fn a_frame_class_cold_of_0_passes_through_check_as_a_fault() {
     assert_eq!(fault.kind(), Kind::Fault);
     assert!(result_of(row(BASE)).is_ok());
     assert_eq!(apart(row(COLD_ZERO), row(BASE)), 1);
+}
+
+/// The version's high bound is 2⁶⁴ − 1: the recorded row of 2⁶⁴ is refused, and the record with
+/// the version 2⁶⁴ − 1 gives the lists of the committed record.
+#[test]
+fn a_version_of_2_to_the_64_is_refused_and_one_below_it_passes() {
+    let version = |version: u128| {
+        json::parse(&format!(r#"["set", ["record", "version"], {version}]"#)).expect("JSON")
+    };
+    let refused = row("282 version 2 to the 64");
+    assert_eq!(edits_of(refused), [version(u128::from(u64::MAX) + 1)]);
+    assert_eq!(run(refused), expected(refused));
+    assert_eq!(
+        *refusal(refused),
+        "malformed acceptance record: record kind and version"
+    );
+    let (record, ctx) = edited(&[version(u128::from(u64::MAX))]);
+    assert_eq!(outcome(check(&record, &ctx)), expected(row(BASE)));
 }
 
 /// The interpreter writes the unassigned code point U+0378 of a source name as `\u0378` and the
@@ -783,12 +801,12 @@ fn each_fault_fires_beside_a_control() {
             name(fault)
         );
     }
-    assert_eq!(faults.len(), 42, "the count of fault rows");
+    assert_eq!(faults.len(), 43, "the count of fault rows");
 }
 
 /// Each row named `order` breaks two adjacent rules with the edits of their single rows, and
 /// gives the outcome of the earlier rule's row.
-const ORDER: [(&str, &str); 41] = [
+const ORDER: [(&str, &str); 47] = [
     ("an extra top-level key", "another record version"),
     ("another record version", "another specification digest"),
     ("another specification digest", "another ticket"),
@@ -869,6 +887,21 @@ const ORDER: [(&str, &str); 41] = [
     ("an extra top-level key", "290 policy without version"),
     ("345 manifest exclusions absent", "345 excluded an array"),
     ("353 frame properties absent", "353 properties an array"),
+    ("345 excluded an array", "345 manifest exclusions a number"),
+    (
+        "a quantitative map that is no list",
+        "324 the policy family a number",
+    ),
+    (
+        "345 an empty exclusion text",
+        "345 manifest exclusions a number",
+    ),
+    ("a class excluded", "345 manifest exclusions a number"),
+    ("345 manifest exclusions a number", "dropped staging owners"),
+    (
+        "a quantitative map that is no list",
+        "324 the policy family absent",
+    ),
 ];
 
 fn tables_of(row: &Object) -> Object {
@@ -1099,4 +1132,109 @@ fn a_fault_of_a_source_or_a_class_is_the_refusal_check_returns() {
         assert_eq!(own.sentence().to_str(), Some(sentence), "{edit}");
         assert_eq!(check(&record, &ctx), Err(own), "{edit}");
     }
+}
+
+/// Six recorded rows reach their read through `check`. An earlier rule of `check` stops at the
+/// other three values, so the case calls the rule that holds each of those reads.
+#[test]
+fn a_value_that_a_rule_cannot_iterate_or_search_gives_the_fault_that_names_it() {
+    let of = |named: &str| result_of(row(named)).err();
+    let parsed = |document: &str| json::parse(document).expect("JSON");
+    let none = Object::new();
+    let sources = parsed(r#"{"s": {"judge": "obligation", "classes": 5}}"#);
+    let classes = parsed(r#"{"c": {"evidence": {"model": {"safety": 5}}}}"#);
+    let frame = parsed(r#"{"comparison": {"cells": 5}}"#);
+    let (_, ctx) = edited(&[]);
+    for (fault, read) in [
+        (
+            of("310 manifest packages a number beside classes without packages"),
+            "iterates the manifest's packages",
+        ),
+        (
+            obligations_apart(object(&sources), &none).err(),
+            "iterates a source's classes",
+        ),
+        (
+            of("324 the policy family a number"),
+            "iterates the policy's family",
+        ),
+        (
+            of("332 a namespace requirement of 5"),
+            "iterates a reopen requirement",
+        ),
+        (
+            cited(&none, object(&classes), &none, &[]).err(),
+            "iterates a column's citations",
+        ),
+        (
+            of("345 manifest exclusions a number"),
+            "iterates the manifest's exclusions",
+        ),
+        (of("360 a phase that is a number"), "searches a phase"),
+        (of("361 the recovery a number"), "searches the recovery"),
+        (
+            unread(&frame, &ctx, &mut Vec::new()).err(),
+            "iterates the comparison's cells",
+        ),
+    ] {
+        let sentence = format!("the acceptance check {read}, which is no text, array or object");
+        let fault = fault.unwrap_or_else(|| panic!("{read} faults"));
+        assert_eq!(
+            (fault.kind(), fault.sentence().to_str()),
+            (Kind::Fault, Some(sentence.as_str()))
+        );
+    }
+}
+
+#[test]
+fn members_that_do_not_order_fault_ahead_of_the_policy_family_s_fault() {
+    let unordered = edits_of(row("324 a member that is a number"));
+    for (family, read) in [
+        (
+            "324 the policy family absent",
+            "reads member 'family' of the policy, which is no object or holds no such member",
+        ),
+        (
+            "324 the policy family a number",
+            "iterates the policy's family, which is no text, array or object",
+        ),
+    ] {
+        let family = edits_of(row(family));
+        for (edits, read) in [
+            (
+                [unordered, family].concat(),
+                "sorts the quantitative map's members, whose members do not order",
+            ),
+            (family.to_vec(), read),
+        ] {
+            let (record, ctx) = edited(&edits);
+            let fault = check(&record, &ctx).expect_err(read);
+            let sentence = format!("the acceptance check {read}");
+            assert_eq!(
+                (fault.kind(), fault.sentence().to_str()),
+                (Kind::Fault, Some(sentence.as_str())),
+                "{edits:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unread_finds_a_field_in_text_cells_as_a_substring_and_in_array_cells_as_a_member() {
+    let (_, mut ctx) = edited(&[]);
+    ctx.rows = &[];
+    let lines = |cells: &str| {
+        let fields = r#""fields": {"ab": 1, "xab": 1, "q": 1}, "stages": {}"#;
+        let frame = format!(r#"{{"comparison": {{"cells": {cells}}}, {fields}}}"#);
+        let mut unrun = Vec::new();
+        unread(&json::parse(&frame).expect("JSON"), &ctx, &mut unrun).expect("the cells are read");
+        let lines: Vec<String> = unrun.iter().map(Text::to_string).collect();
+        lines.join("; ")
+    };
+    let none = "is no comparison row, so no hardware citation measures it";
+    let row = |name: &str| format!("comparison row {name} is read under no column");
+    let text = format!("q {none}; {}; {}; {}", row("x"), row("a"), row("b"));
+    assert_eq!(lines(r#""xab""#), text);
+    let array = format!("ab {none}; q {none}; {}", row("xab"));
+    assert_eq!(lines(r#"["xab"]"#), array);
 }

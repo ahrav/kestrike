@@ -41,8 +41,9 @@ fn argv(
             let snapshot = path.join("episode-manifest.json");
             let state = fleet_state.to_path_buf();
             argv.extend([
-                "python3".into(),
+                "bash".into(),
                 target.lane.clone().into(),
+                "hardware-lane".into(),
                 "fleet".into(),
                 "--episode-manifest".into(),
                 snapshot.into(),
@@ -55,7 +56,6 @@ fn argv(
             ]);
         }
         HardwareKind::Episode => {
-            let lane = super::target::quoted_lane(&target.lane)?;
             argv.extend([
                 "bash".into(),
                 target.fis.clone().into(),
@@ -87,14 +87,17 @@ fn argv(
                 observer.into(),
                 "--kill-grace-seconds".into(),
                 grace.into(),
-                "--lane".into(),
-                lane.into(),
             ]);
+            if target.lane_given {
+                let lane = super::target::quoted_lane(&target.lane)?;
+                argv.extend(["--lane".into(), lane.into()]);
+            }
         }
         HardwareKind::Sweep => {
             argv.extend([
-                "python3".into(),
+                "bash".into(),
                 target.lane.clone().into(),
+                "hardware-lane".into(),
                 "sweep".into(),
                 "--manifest".into(),
                 target.manifest.clone().into(),
@@ -228,8 +231,7 @@ pub(super) fn run(store: &Store, target: Target) -> Result<Hardware, Error> {
     }
     command.env("KESTRIKE_HARDWARE_PLATFORM", record.platform.as_str());
     let working_directory = crate::store::absolute_host(std::path::Path::new("."))?;
-    sys::hardware_setup(&mut command, &working_directory)?;
-    let mut child = command.spawn()?;
+    let mut child = sys::spawn_hardware(command, &working_directory)?;
     record.phase = HardwarePhase::Started;
     runs::write(store, &dir, "started", &record)?;
     let mut go = child.stdin.take().expect("gate stdin is piped");

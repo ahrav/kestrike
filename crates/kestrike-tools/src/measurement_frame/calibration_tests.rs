@@ -9,7 +9,7 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::Control;
 use crate::measurement_frame::evidence_problem;
-use crate::measurement_frame::test_support::{Opens, items, members};
+use crate::measurement_frame::test_support::{Opens, counts, items, members};
 use crate::paths::tests::Scratch;
 use crate::plants::files::strerror;
 use crate::text::Text;
@@ -407,9 +407,9 @@ fn a_fault_of_the_evidence_read_leaves_the_calibration_with_it() {
     let end = end.to_str().expect("a path of UTF-8");
     let mut opens = Opens::own(&scratch.0);
     run("/proc/self/mem").expect_err("the read faults");
-    assert_eq!(opens.opened(), Vec::<String>::new());
+    assert_eq!(opens.counted(), counts(&[]));
     let (_, (observed, reasons)) = run(end).expect("a problem");
-    assert_eq!(opens.opened(), ["end", "end"]);
+    assert_eq!(opens.counted(), counts(&[("end", 2)]));
     assert_eq!(observed, None);
     assert_eq!(reasons.len(), 1, "{reasons:?}");
     assert!(

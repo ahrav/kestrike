@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use super::record;
 use super::{
     Context, INPUT_LIMIT, LIVE, PINS, README, SEVERITIES, SHARED, Sections, Seen, bound_sources,
     casefold, check_entry, check_sections, cited_anchors, cited_sections, filled, live_rungs, need,
@@ -18,7 +19,7 @@ use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::python;
 use crate::recovery_packages;
-use crate::text::{Piece, Text, text};
+use crate::text::{Text, text};
 
 const CATALOG: &str = "alarm catalog";
 
@@ -30,31 +31,6 @@ const ABSENT_MONITORS: &str = "the alarm catalog is absent, so the alarm cross-c
 const ABSENT_RUNBOOKS: &str = "the alarm catalog is absent, so no runbook slug is checked";
 
 const NO_ROW: &str = "the alarm catalog holds no row";
-
-fn pinned_bytes<'c>(ctx: &'c Context, key: &str) -> Result<Option<&'c [u8]>, Refusal> {
-    let mut held = ctx.files.iter().filter(|(name, _)| *name == key);
-    match (held.next(), held.next()) {
-        (Some((_, data)), None) => Ok(data.as_deref()),
-        (None, _) => Err(Refusal::fault(text!(
-            "the pinned files hold no member ",
-            key
-        ))),
-        _ => Err(Refusal::fault(text!(
-            "the pinned files hold the member ",
-            key,
-            " twice"
-        ))),
-    }
-}
-
-fn texts<P: Piece>(items: impl IntoIterator<Item = P>) -> Text {
-    python::str_of(&Value::Array(
-        items
-            .into_iter()
-            .map(|item| Value::String(text!(item)))
-            .collect(),
-    ))
-}
 
 fn listed(row: &Value) -> Option<&Text> {
     let Value::Object(row) = row else {
@@ -95,7 +71,7 @@ fn labelled(row: &Value) -> bool {
 /// is absent, null or an object of [`filled`] labels. It returns [`Refusal::fault`] where `ctx.files`
 /// holds the pin's key zero times or more than once.
 pub fn check_alarms(ctx: &Context) -> Result<Option<Object>, Refusal> {
-    let Some(data) = pinned_bytes(ctx, "alarms_sha256")? else {
+    let Some(data) = record::pinned_bytes(&ctx.files, "alarms_sha256")? else {
         return Ok(None);
     };
     let rows = match recovery_packages::parse(data, &Text::from(CATALOG))? {
@@ -153,6 +129,11 @@ fn labels(alarm: &Text, row: &Value) -> Result<Vec<Text>, Refusal> {
 /// `monitors` returns the monitors gate's reasons from the alarm catalog's rows `alarms`, or the one
 /// reason of an absent catalog for `None`. The reasons name, in document order, the rows that hold
 /// the label `assumed`, then the rows that hold no label, then a catalog with zero rows.
+///
+/// # Errors
+///
+/// `monitors` returns a fault for a row that is no object, for a `basis` that Python reads as true
+/// and that is no object, and for a basis label that is no text.
 pub fn monitors(alarms: Option<&Object>) -> Result<Vec<Text>, Refusal> {
     let Some(alarms) = alarms else {
         return Ok(vec![Text::from(ABSENT_MONITORS)]);
@@ -169,10 +150,18 @@ pub fn monitors(alarms: Option<&Object>) -> Result<Vec<Text>, Refusal> {
     }
     let mut reasons = Vec::new();
     if !assumed.is_empty() {
-        reasons.push(text!("alarm rows ", texts(assumed), " carry basis assumed"));
+        reasons.push(text!(
+            "alarm rows ",
+            record::listed(assumed),
+            " carry basis assumed"
+        ));
     }
     if !unstated.is_empty() {
-        reasons.push(text!("alarm rows ", texts(unstated), " state no basis"));
+        reasons.push(text!(
+            "alarm rows ",
+            record::listed(unstated),
+            " state no basis"
+        ));
     }
     if alarms.is_empty() {
         reasons.push(Text::from(NO_ROW));
@@ -285,7 +274,8 @@ fn kept<T: Clone>(
 /// each `DRAFT` entry, each entry with no stale reason verified with limitations, each entry with no
 /// stale reason, other than `DRAFT`, that holds no rung of [`LIVE`] where [`live_rungs`] asks for one,
 /// an empty entry list, then the catalog's absence, its null pin, its zero rows and each ticket row
-/// whose runbook has no entry.
+/// whose runbook has no entry. `check_runbooks` formats the row's `severity` with `python::str_of`.
+/// The JSON reader enforces [`crate::json::MAX_DEPTH`] when parsing input.
 ///
 /// # Errors
 ///
@@ -331,7 +321,7 @@ fn runbooks_with(
         ctx.root.as_path(),
         "sources is built over ctx.root"
     );
-    let (entries, sections) = read_index(pinned_bytes(ctx, "runbooks_sha256")?)?;
+    let (entries, sections) = read_index(record::pinned_bytes(&ctx.files, "runbooks_sha256")?)?;
     let linked = alarms.map(linked).transpose()?;
     let listing = !entries.is_empty() || !sections.is_empty();
     let sections = Value::Array(sections);
@@ -404,7 +394,7 @@ fn shared(entries: &[Value]) -> Result<(), Refusal> {
                 " of ",
                 file,
                 " differ in ",
-                texts(SHARED),
+                record::listed(SHARED),
                 ": one file has one list of actions, one verification and one rehearsal"
             )
         })?;
@@ -566,7 +556,7 @@ pub fn entry_digest(path: &Text, root: &Path, sources: &mut Sources) -> Result<S
             " links ",
             README,
             " sections ",
-            texts(&missing),
+            record::listed(&missing),
             ", which ",
             unresolved(readme.as_deref(), "the README does not hold")
         )));

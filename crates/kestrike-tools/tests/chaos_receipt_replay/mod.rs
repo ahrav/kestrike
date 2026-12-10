@@ -52,8 +52,10 @@ exec /bin/sleep 600\n";
 
 /// A [`Gate`] holds the case's FIFO open for reading and writing. A stand-in's read of a line from it
 /// returns once [`Gate::release`] writes the line `go`. When the FIFO is empty and its last writer
-/// closes, that read returns the end of the stream.
-pub struct Gate(fs::File);
+/// closes, that read returns the end of the stream. The drop removes the FIFO's name and then closes
+/// it, so a stand-in whose open looks the name up after the drop fails its open. An open that found
+/// the name ahead of the drop and reaches the FIFO after the close waits for a writer with no bound.
+pub struct Gate(fs::File, PathBuf);
 
 impl Gate {
     pub fn at(path: &Path) -> Self {
@@ -69,7 +71,7 @@ impl Gate {
             io::Error::last_os_error()
         );
         let held = fs::OpenOptions::new().read(true).write(true).open(path);
-        Self(held.expect("the gate opens"))
+        Self(held.expect("the gate opens"), path.to_owned())
     }
 
     pub fn release(&self) {
@@ -77,6 +79,12 @@ impl Gate {
         (&self.0)
             .write_all(b"go\n")
             .expect("the gate takes its line");
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.1);
     }
 }
 
@@ -251,6 +259,48 @@ pub fn collected(pinned: &Pinned) -> bool {
     }
 }
 
+/// A pinned process that the drop signals: it sends SIGKILL through the pin. Behind that send it
+/// polls, as `collects` says, for up to the 10 s of [`waited`] until this process has collected the
+/// process or the pin reads it as reaped. A poll that reaches its bound leaves the process
+/// uncollected.
+pub struct Killed {
+    pub pin: Pinned,
+    collects: Collects,
+}
+
+/// When the drop of a [`Killed`] polls behind its signal.
+enum Collects {
+    /// Whatever the send returned: this process is the one that collects the process.
+    Always,
+    /// Behind a send that returned no error.
+    Sent,
+    /// Never: another process waits for the pinned one, and the drop makes no wait call on it.
+    Never,
+}
+
+impl Killed {
+    pub fn collecting(pin: Pinned) -> Self {
+        Self {
+            pin,
+            collects: Collects::Always,
+        }
+    }
+}
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let sent = self.pin.signal(libc::SIGKILL).is_ok();
+        let polls = match self.collects {
+            Collects::Always => true,
+            Collects::Sent => sent,
+            Collects::Never => false,
+        };
+        if polls {
+            waited(|| collected(&self.pin) || self.pin.signal(0).is_ok_and(|stands| !stands));
+        }
+    }
+}
+
 /// A judge the stand-in published at a marker, pinned by the token `MARK`, which the fixture gives the
 /// tool and the tool's judges inherit. On drop, `Judge` attempts to send `SIGKILL` to the pinned
 /// process. A judge made with [`Judge::published`] polls for reaping if the `SIGKILL` call returns
@@ -260,8 +310,8 @@ pub fn collected(pinned: &Pinned) -> bool {
 /// different parent reaps its own judge, as in the hook's replay row.
 pub struct Judge {
     pub pid: libc::pid_t,
-    held: Pinned,
-    reaps: bool,
+    record: crate::process_support::Stat,
+    held: Killed,
 }
 
 impl Judge {
@@ -283,35 +333,40 @@ impl Judge {
             .unwrap_or_else(|error| panic!("the judge {} is pinned: {error}", stat.pid));
         Self {
             pid: stat.pid,
-            held,
-            reaps,
+            record: *stat,
+            held: Killed {
+                pin: held,
+                collects: if reaps {
+                    Collects::Sent
+                } else {
+                    Collects::Never
+                },
+            },
         }
+    }
+
+    /// Whether the published record names `parent` as its parent and is the record of the pinned
+    /// process, read from `/proc` while that process has not exited.
+    pub fn child_of(&self, parent: u32) -> bool {
+        i64::from(self.record.parent) == i64::from(parent)
+            && self.held.pin.wrote(&self.record).unwrap_or(false)
     }
 
     pub fn running(&self) -> bool {
-        !self.held.ended()
+        !self.held.pin.ended()
     }
 
     pub fn reaped(&self) -> bool {
-        waited(|| self.held.reaped())
+        waited(|| self.held.pin.reaped())
     }
 
     pub fn kill(&self) -> bool {
-        self.held
-            .signal(libc::SIGKILL)
-            .unwrap_or_else(|error| panic!("the judge {} is signalled: {error}", self.pid));
-        waited(|| self.held.ended())
+        let sent = self.held.pin.signal(libc::SIGKILL);
+        sent.unwrap_or_else(|error| panic!("the judge {} is signalled: {error}", self.pid));
+        waited(|| self.held.pin.ended())
     }
 
     pub fn collected(&self) -> bool {
-        collected(&self.held)
-    }
-}
-
-impl Drop for Judge {
-    fn drop(&mut self) {
-        if self.held.signal(libc::SIGKILL).is_ok() && self.reaps {
-            waited(|| self.collected() || self.held.signal(0).is_ok_and(|stands| !stands));
-        }
+        collected(&self.held.pin)
     }
 }

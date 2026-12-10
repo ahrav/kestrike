@@ -40,8 +40,7 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    # Receipt cases share a bounded worker pool; hardware fault scenarios run
-    # on heavy events and changes to their inputs, with smoke checks on every event.
+    # Receipt cases share a bounded worker pool.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -56,29 +55,17 @@ jobs:
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
-      - name: Review workflow contract tests
-        run: python3 scripts/test-review-workflow.py
       - name: Script self-checks
         env:
           MEASUREMENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
           RUSTUP_TOOLCHAIN: ${{ env.STABLE }}
         run: |
-          python3 scripts/test-select-tests.py
-          python3 scripts/test-reproduce-test.py
-          python3 scripts/test-hardware-lane.py --ci
+          bash scripts/tool.sh select-tests check
           python3 scripts/test-run-receipt-selftests.py
+          bash scripts/tool.sh classify-atomics --help
           python3 scripts/run-receipt-selftests.py
           python3 scripts/test-judge-rc11.py
-          python3 scripts/test-judge-genmc.py
           bash scripts/tool.sh weaken-orderings check
-          python3 scripts/test-judge-verus.py
-          python3 scripts/test-judge-kani.py
-          python3 scripts/test-judge-tlc.py
-          python3 scripts/test-judge-quint.py
-          python3 scripts/test-scan-barriers.py
-          python3 scripts/test-scan-tag-compare.py
-          python3 scripts/test-guest-binder.py
-          python3 scripts/test-qualified-envelope.py
           python3 scripts/test-hit-gate.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
           bash scripts/tool.sh sizing-worksheet check
@@ -96,27 +83,29 @@ jobs:
         env:
           SCAN_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
         run: bash scripts/ci-scan-weakened-tests.sh --base "$SCAN_BASE"
+      # The range of a pull request is its test merge, judged against its first
+      # parent; the range of a push is the commits the push adds to `main`.
+      # On any other event the range starts at `origin/main`.
+      - name: Python rise
+        env:
+          RISE_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
+          RUSTUP_TOOLCHAIN: ${{ env.STABLE }}
+        run: bash scripts/tool.sh python-rise --base "$RISE_BASE"
 
   lane-script:
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 17
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      # The lane test
-      # test_cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace
-      # runs the pinned stable's Cargo, and skips where that toolchain is not
-      # installed.
       - name: Pinned toolchain
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
-      - name: Lane cancellation tests
-        run: python3 scripts/test-rust-lane.py
 
   rust-format:
     if: >-
@@ -178,13 +167,14 @@ jobs:
   workspace:
     needs: preflight
     runs-on: [self-hosted, linux, x64, "${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'kestrike-vm-build' || 'kestrike-ci-heavy' }}"]
-    timeout-minutes: 185
+    timeout-minutes: 232
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Pinned toolchains
         run: >-
           exec timeout --kill-after=60s 10m
@@ -193,7 +183,7 @@ jobs:
         env:
           CARGO_BUILD_JOBS: "2"
         run: >-
-          exec timeout --kill-after=60s 165m
+          exec timeout --kill-after=60s 212m
           bash scripts/rust-lane.sh workspace
       - name: Summary
         if: always()
@@ -622,7 +612,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 75
+    timeout-minutes: 295
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       SPDK_PKG_CONFIG_PATH: /opt/spdk-v25.05.1-asan/lib/pkgconfig
@@ -634,10 +624,12 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
-      # The step holds both listings' deadlines (15 minutes each) and the run's (20).
+      # The step holds the deadlines of the two build steps the measurement's first run held (63 minutes each), of
+      # the third, `build-failover` (21, four times its measured 312 s), of both listings (2 each) and of the run
+      # (119), with five minutes beyond their sum of 270.
       - name: Address-sanitized library tests
         run: >-
-          exec timeout --kill-after=60s 55m
+          exec timeout --kill-after=60s 275m
           bash scripts/rust-lane.sh asan
       - name: Summary
         if: always()
@@ -742,7 +734,7 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 50
+    timeout-minutes: 60
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:
@@ -753,6 +745,11 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 25m
           bash scripts/rust-lane.sh herdtools
+      - name: Pinned toolchain
+        if: always()
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: RC11 litmus oracle
         run: >-
           exec timeout --kill-after=60s 15m
@@ -979,7 +976,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 300
+    timeout-minutes: 505
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       KANI_PROFILE: >-
@@ -994,7 +991,7 @@ jobs:
           bash scripts/rust-lane.sh toolchains
       - name: Kani profile
         run: >-
-          exec timeout --kill-after=60s 280m
+          exec timeout --kill-after=60s 485m
           bash scripts/rust-lane.sh kani "$KANI_PROFILE"
       - name: Summary
         if: always()
@@ -1022,7 +1019,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 130
+    timeout-minutes: 235
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       TLC_PROFILE: >-
@@ -1039,7 +1036,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          exec timeout --kill-after=60s 110m
+          exec timeout --kill-after=60s 215m
           bash scripts/rust-lane.sh tlc "$TLC_PROFILE"
       - name: Summary
         if: always()
@@ -1067,7 +1064,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 445
+    timeout-minutes: 475
     strategy:
       fail-fast: false
       matrix:
@@ -1093,7 +1090,7 @@ jobs:
         env:
           QUINT_SHARD: ${{ matrix.shard }}
         run: >-
-          exec timeout --kill-after=60s 420m
+          exec timeout --kill-after=60s 450m
           bash scripts/rust-lane.sh quint "$QUINT_SHARD"
       - name: Raw shard evidence
         if: always() && steps.prepare.outputs.path != ''
@@ -1137,8 +1134,13 @@ jobs:
             }}-${{ github.run_attempt }}
           path: ${{ steps.prepare.outputs.path }}/shards
           merge-multiple: false
+      - name: Pinned toolchain
+        if: always() && steps.checkout.outcome == 'success'
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: Judge all Quint shards
-        run: python3 scripts/judge-quint.py judge --evidence "$EVIDENCE"
+        run: bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE"
       - name: Summary
         if: always() && steps.checkout.outcome == 'success'
         run: bash scripts/rust-lane.sh summary quint
@@ -1237,7 +1239,7 @@ jobs:
     if: always() && (github.event_name != 'pull_request' || !cancelled())
     needs: [comment-policy, lane-script, rust-format, preflight, workspace, rc11, barriers, campaigns, search, fuzz-smoke, long-run, search-nightly, verus, loom, miri, sweep, genmc, kani, tlc, quint, fuzz, asan, qemu, isa-x86-64, isa-aarch64, tag-compare-x86-64, tag-compare-aarch64]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       # A fork pull request checks nothing out and runs no lane, so the gate
       # fails here before any step reads the runner's workspace.
@@ -1272,6 +1274,26 @@ jobs:
           pattern: >-
             evidence-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: lanes
+      - name: Pinned toolchain
+        if: >-
+          always() && (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
+      # A scheduled or a dispatched run selects the lane `tlc`, and the
+      # aggregate starts the tool `judge-tlc` for that lane's receipt. The
+      # step installs the toolchain and builds the tool on those two events.
+      - name: Pinned toolchain and the judge-tlc build
+        timeout-minutes: 10
+        if: >-
+          always() && (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            rustup toolchain install "$STABLE" --profile minimal
+            bash scripts/tool.sh judge-tlc -h > /dev/null
+          fi
       - name: Every selected lane credited its declared domain
         if: >-
           always() && (github.event_name != 'pull_request' ||
@@ -1286,4 +1308,4 @@ jobs:
         if: >-
           always() && (github.event_name != 'pull_request' ||
           github.event.pull_request.head.repo.full_name == github.repository)
-        run: python3 scripts/judge-verus.py reconcile
+        run: bash scripts/tool.sh judge-verus reconcile

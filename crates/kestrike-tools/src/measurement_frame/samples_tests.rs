@@ -1059,17 +1059,16 @@ fn a_sample_line_whose_value_finds_no_room_is_a_fault_and_reads_as_a_reason_of_i
     let plain = samples_file(&[700], "hit", "request-weighted", 0, &[]);
     let mut data = plain.clone();
     data.extend(format!("[{}]\n", vec!["0"; 1_000_000].join(",")).bytes());
-    let read = |data: &[u8]| {
-        per_request(data, &request_weighted(), policy(), qualification(), 2.0)
-            .map(|fields| as_recorded(self::fields(fields)))
-    };
-    let fitting = limited(UNFIT_LIMIT, || read(&plain));
+    let (workload, policy, qualification) = (request_weighted(), policy(), qualification());
+    let raw = |data: &[u8]| per_request(data, &workload, policy, qualification, 2.0);
+    let shown = |read: Result<_, Refusal>| read.map(|fields| as_recorded(self::fields(fields)));
+    let read = |data: &[u8]| shown(raw(data));
+    let fitting = shown(limited(UNFIT_LIMIT, || raw(&plain)));
     assert_eq!(fitting, read(&plain), "the file without the line");
     assert!(fitting.is_ok());
-    let call = || read(&data);
-    let unfit = limited(UNFIT_LIMIT, call).expect_err("the line's value finds no room");
+    let unfit = limited(UNFIT_LIMIT, || raw(&data)).expect_err("the line's value finds no room");
     assert!(unfit.is_unfit(), "{unfit:?}");
     assert_eq!(reason(&unfit), word("MemoryError: "));
-    let (kind, sentence) = refusal(call());
+    let (kind, sentence) = refusal(read(&data));
     assert_eq!((kind, sentence.as_str()), (Kind::Refused, SHAPE));
 }

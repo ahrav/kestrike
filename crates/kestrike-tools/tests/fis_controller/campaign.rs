@@ -1,10 +1,11 @@
+use std::fs;
 use std::io::{self, Write};
 use std::time::Duration;
 
 use kestrike_tools::host_stop::{Delivered, Signal};
-use kestrike_tools::json::Value;
+use kestrike_tools::json::{self, Value};
 
-use crate::fis_support::close_out::{Campaigned, Tap};
+use crate::fis_support::close_out::{Act, Campaigned, Tap, When};
 use crate::fis_support::delivered as store;
 use crate::fis_support::ending::Closing;
 use crate::fis_support::episode::{Scene, volume};
@@ -794,4 +795,353 @@ fn a_campaign_whose_first_receipt_stands_at_the_next_episode_s_marker_name_runs_
     );
     assert!(out.ends_with("; 5 unrun\n"), "{out}");
     assert_eq!(ran.code, 1, "{out}{}", ran.err);
+}
+
+const UNTAKEN: &str = "rejected input: BrokenPipeError: [Errno 32] Broken pipe\n";
+
+/// One run with the scene it ran over.
+struct Left {
+    scene: Scene,
+    ran: Campaigned,
+    out: String,
+}
+
+impl Left {
+    /// The lines of the entry at `path` as the support's snapshot reads it, with the scratch
+    /// directory's path written as `<d>`, in the spelling of a JSON string and in its own, and
+    /// without the two client tokens, which each run draws anew.
+    fn shown(&self, bytes: Option<&Vec<u8>>) -> Option<String> {
+        let scratch = self.scene.scratch.path().as_os_str();
+        let quoted = json::text(&Value::String(json::Text::from_os(scratch)));
+        let escaped = &quoted[1..quoted.len() - 1];
+        let text = String::from_utf8_lossy(bytes?).replace(escaped, "<d>");
+        let text = self.scene.scratch.norm(&text);
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.contains("_token\": "))
+            .collect();
+        Some(kept.join("\n"))
+    }
+
+    fn receipt(&self) -> Option<String> {
+        self.shown(self.ran.receipt.as_ref())
+    }
+
+    fn marker(&self) -> Option<String> {
+        self.shown(self.ran.marker.as_ref())
+    }
+
+    /// The file `name` of the scratch directory, read as [`Left::shown`] reads.
+    fn file(&self, name: &str) -> Option<String> {
+        self.shown(fs::read(self.scene.path(name)).ok().as_ref())
+    }
+}
+
+/// Runs `words` over a fresh scene that `arrange` prepares. Standard error refuses each write
+/// whose bytes start with the text of `refused`, once it has taken as many such writes as the
+/// number beside the text.
+fn left(
+    label: &str,
+    refused: Option<(&'static str, usize)>,
+    words: &[&str],
+    episode: &str,
+    arrange: impl Fn(&mut Scene) -> (Run, Vec<Tap>),
+) -> Left {
+    let mut scene = Scene::new(label, LATENCY);
+    scene.err_refused = refused.map(|(text, _)| text);
+    scene.err_passes = refused.map_or(0, |(_, passes)| passes);
+    let (run, taps) = arrange(&mut scene);
+    let mut out = Vec::new();
+    let ran = scene.campaigned(run, taps, episode, words, &mut out);
+    Left {
+        scene,
+        ran,
+        out: String::from_utf8(out).expect("UTF-8"),
+    }
+}
+
+fn quiet(_: &mut Scene) -> (Run, Vec<Tap>) {
+    (Run::default(), Vec::new())
+}
+
+#[test]
+fn a_receipt_line_standard_error_refuses_exits_120_as_rejected_input_with_the_control_s_files_and_calls()
+ {
+    type Arrange = fn(&mut Scene) -> (Run, Vec<Tap>);
+    let held = "fis-read-latency: HELD\n";
+    let rows: [(&str, u8, &str, Arrange); 4] = [
+        ("held-verdict", 0, held, quiet),
+        ("quoted \"\u{e9}\\", 0, held, quiet),
+        (
+            "signal",
+            5,
+            "fis-read-latency: INCONCLUSIVE: the controller was interrupted by signal 15\n",
+            |scene| {
+                let delivered = store();
+                delivered.deliver(Signal::Terminate);
+                scene.signals = Some(delivered);
+                quiet(scene)
+            },
+        ),
+        (
+            "custody-unknown",
+            4,
+            "fis-read-latency: INCONCLUSIVE: the case left custody held\n",
+            |_| {
+                let lane = LanePlan::default();
+                let closing = Closing {
+                    exit: -9,
+                    ..Closing::of(&lane)
+                };
+                let run = Run {
+                    closing: Some(closing),
+                    lane,
+                    ..Run::default()
+                };
+                (run, Vec::new())
+            },
+        ),
+    ];
+    for (name, code, verdict, arrange) in rows {
+        let control = left(&format!("err-{name}"), None, &EPISODE, "e1", arrange);
+        assert_eq!((control.ran.code, control.out.as_str()), (code, verdict));
+        let line = format!("receipt: {}\n", control.scene.receipt_path().display());
+        assert_eq!(control.ran.err, line, "{name}: one receipt line");
+        assert!(control.receipt().is_some(), "{name}: the control's receipt");
+        assert_eq!(control.marker().is_some(), code == 4, "{name}: the marker");
+        let label = format!("err-{name}-refused");
+        let refused = left(&label, Some(("receipt: ", 0)), &EPISODE, "e1", arrange);
+        assert_eq!(
+            (
+                refused.ran.code,
+                refused.out.as_str(),
+                refused.ran.err.as_str()
+            ),
+            (120, format!("{verdict}{UNTAKEN}").as_str(), ""),
+            "{name}"
+        );
+        assert_eq!(refused.ran.refusals, 1, "{name}: the line is written once");
+        assert_eq!(refused.receipt(), control.receipt(), "{name}: the receipt");
+        assert_eq!(refused.marker(), control.marker(), "{name}: the marker");
+        assert_eq!(refused.ran.calls, control.ran.calls, "{name}: the calls");
+    }
+}
+
+/// The control runs both profiles: the second one's case cannot start, and its episode ends
+/// `INCONCLUSIVE` with a receipt and a fourth `ec2 describe-volumes`.
+#[test]
+fn a_campaign_stops_as_rejected_input_at_the_receipt_line_standard_error_refuses() {
+    let both = |label: &str, refused| left(label, refused, &BOTH, "e1-fis-read-latency", quiet);
+    let second = "artifacts/fis-fis-pause-e1-fis-pause.json";
+    let control = both("err-campaign", None);
+    assert_eq!(control.ran.code, 1, "{}{}", control.out, control.ran.err);
+    let ran = "fis-read-latency: HELD\n\
+               - fis-write-latency: unrun; this host is not provisioned for it\n\
+               fis-pause: INCONCLUSIVE: ";
+    assert!(control.out.starts_with(ran), "{}", control.out);
+    assert!(control.out.ends_with("; 5 unrun\n"), "{}", control.out);
+    assert!(control.file(second).is_some(), "the second receipt");
+    let lines: Vec<&str> = control.ran.err.lines().collect();
+    assert_eq!(lines.len(), 2, "one receipt line an episode: {lines:?}");
+
+    let first = both("err-campaign-first", Some(("receipt: ", 0)));
+    assert_eq!(
+        (first.ran.code, first.out.as_str(), first.ran.err.as_str()),
+        (
+            120,
+            format!("fis-read-latency: HELD\n{UNTAKEN}").as_str(),
+            ""
+        ),
+        "the first episode's refused line ends the campaign as rejected input"
+    );
+    assert_eq!(first.ran.refusals, 1);
+    let made = first.ran.calls.len();
+    assert!(
+        made < control.ran.calls.len() && first.ran.calls[..] == control.ran.calls[..made],
+        "the second profile made no call: {:?}",
+        first.ran.calls
+    );
+    assert_eq!(first.receipt(), control.receipt(), "the first receipt");
+    assert_eq!(first.file(second), None, "no second receipt");
+
+    let later = both("err-campaign-second", Some(("receipt: ", 1)));
+    assert_eq!(later.ran.code, 120, "{}{}", later.out, later.ran.err);
+    let verdicts = control
+        .out
+        .lines()
+        .take(3)
+        .map(|line| later.scene.scratch.norm(&control.scene.scratch.norm(line)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        later.scene.scratch.norm(&later.out),
+        format!("{verdicts}\n{UNTAKEN}"),
+        "both verdicts, then the rejection, and no later line"
+    );
+    assert_eq!(
+        (later.ran.refusals, later.ran.err.lines().count()),
+        (1, 1),
+        "the first receipt line is taken once and the second refused once: {}",
+        later.ran.err
+    );
+    assert_eq!(later.ran.calls, control.ran.calls, "the calls");
+    assert_eq!(later.receipt(), control.receipt(), "the first receipt");
+    assert_eq!(
+        later.file(second),
+        control.file(second),
+        "the second receipt"
+    );
+}
+
+#[test]
+fn a_marker_s_line_standard_error_refuses_exits_120_behind_the_overflow_s_line_it_takes() {
+    let entry_planted = |scene: &mut Scene| {
+        scene.poll = 1e300;
+        scene.profile_set("ready_seconds", "10000000000");
+        scene.profile_set("case_seconds", "1000000000000");
+        let elsewhere = scene.path("elsewhere-marker");
+        fs::write(&elsewhere, "kept").expect("the link's target is written");
+        let plant = Act::Plant(scene.marker(), elsewhere);
+        let lane = LanePlan::default();
+        let run = Run {
+            closing: Some(Closing {
+                exit: -9,
+                ignore_abandon: true,
+                stays: true,
+                ..Closing::of(&lane)
+            }),
+            lane,
+            ..Run::default()
+        };
+        let taps = vec![Tap::on("describe-volumes", 1, When::Before, plant)];
+        (run, taps)
+    };
+    let words = [
+        EPISODE[0],
+        EPISODE[1],
+        EPISODE[2],
+        "--kill-grace-seconds",
+        "1e12",
+    ];
+    let overflow = |err: &str| {
+        err.starts_with("fis-controller: OverflowError: a sleep of ")
+            && err.ends_with(" s passes the range of the clock's sleep\n")
+    };
+    let link = Some("<a link to <d>/elsewhere-marker>".to_owned());
+    let control = left("err-marker-line", None, &words, "e1", entry_planted);
+    assert_eq!((control.ran.code, control.out.as_str()), (1, ""));
+    let named = control
+        .ran
+        .err
+        .find("fis-controller: ")
+        .expect("the control wrote the overflow's line");
+    let (named, uncaught) = control.ran.err.split_at(named);
+    assert!(
+        named.starts_with("quarantine marker unwritten: ")
+            && named.ends_with(": an entry stands at the marker's name\n"),
+        "{named}"
+    );
+    assert!(overflow(uncaught), "{uncaught}");
+    assert_eq!(control.marker(), link, "the control's planted link");
+    assert_eq!(control.receipt(), None, "the control wrote no receipt");
+
+    let marker = Some(("quarantine marker unwritten: ", 0));
+    let refused = left(
+        "err-marker-line-refused",
+        marker,
+        &words,
+        "e1",
+        entry_planted,
+    );
+    assert_eq!((refused.ran.code, refused.out.as_str()), (120, ""));
+    assert!(
+        overflow(&refused.ran.err),
+        "the line behind the refused one is written: {}",
+        refused.ran.err
+    );
+    assert_eq!(refused.ran.refusals, 1, "the marker's line is written once");
+    assert_eq!(refused.marker(), link, "the planted link stands");
+    assert_eq!(refused.file("elsewhere-marker").as_deref(), Some("kept"));
+    assert_eq!(refused.receipt(), None, "no receipt, as in the control");
+    assert_eq!(refused.ran.calls, control.ran.calls, "the calls");
+}
+
+/// The case's start panics ahead of the arming, so custody is unknown and the close-out writes
+/// the final marker. A directory at the marker's partial name fails that write, so no marker
+/// stands and the receipt's `quarantine` member is the one record of the held host.
+#[test]
+fn an_exit_4_with_no_marker_becomes_120_where_standard_error_refuses_the_receipt_line() {
+    let unmarked = |scene: &mut Scene| {
+        let partial = scene.custody().join("fis-e1.json.partial");
+        fs::create_dir_all(partial.join("kept")).expect("a directory stands at the partial name");
+        (Run::default(), vec![Tap::panic("lane-start", 1)])
+    };
+    for (label, refused, code) in [
+        ("err-unmarked", None, 4),
+        ("err-unmarked-refused", Some(("receipt: ", 0)), 120),
+    ] {
+        let run = left(label, refused, &EPISODE, "e1", unmarked);
+        assert_eq!(run.ran.code, code, "{label}: {}{}", run.out, run.ran.err);
+        assert!(
+            run.out.starts_with("fis-read-latency: INCONCLUSIVE: "),
+            "{label}: {}",
+            run.out
+        );
+        assert_eq!(run.out.ends_with(UNTAKEN), refused.is_some(), "{label}");
+        let quarantine = match section(&run.ran).get("quarantine") {
+            Some(Value::String(text)) => text.to_string(),
+            other => panic!("{label}: the receipt names the unwritten marker, not {other:?}"),
+        };
+        assert!(
+            quarantine.starts_with("unwritten: "),
+            "{label}: {quarantine}"
+        );
+        let listed = crate::fis_support::listing(&run.scene.custody());
+        assert!(
+            !listed.iter().any(|name| name.ends_with(".json")),
+            "{label}: no marker holds the host: {listed:?}"
+        );
+    }
+}
+
+/// The three marks stand with bytes of their own before the episode. The bound's failure comes
+/// ahead of the step that removes them.
+#[test]
+fn a_phase_bound_that_is_no_number_exits_1_through_the_entry_and_leaves_the_marks_that_stand() {
+    let marks = ["started", "ended", "abandoned"];
+    let seeded = |scene: &mut Scene| {
+        scene.profile_set("ready_seconds", "NaN");
+        fs::create_dir_all(scene.path("artifacts")).expect("the artifacts directory is made");
+        for suffix in marks {
+            fs::write(scene.mark(suffix), suffix).expect("the mark is seeded");
+        }
+        quiet(scene)
+    };
+    let run = left("nan-marks", None, &EPISODE, "e1", seeded);
+    let line = "the controller failed: ValueError: cannot convert float NaN to integer";
+    assert_eq!(
+        (run.ran.code, run.out.as_str()),
+        (
+            1,
+            format!("fis-read-latency: INCONCLUSIVE: {line}\n").as_str()
+        ),
+        "{}",
+        run.ran.err
+    );
+    assert_eq!(
+        section(&run.ran).get("first_failure"),
+        Some(&Value::String(line.into()))
+    );
+    for suffix in marks {
+        assert_eq!(
+            fs::read(run.scene.mark(suffix)).ok().as_deref(),
+            Some(suffix.as_bytes()),
+            "the mark {suffix} stands with its bytes"
+        );
+    }
+    assert!(
+        !run.ran.calls.iter().any(|call| call.starts_with("fis ")),
+        "no call of the fault service: {:?}",
+        run.ran.calls
+    );
 }

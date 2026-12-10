@@ -1,15 +1,17 @@
 //! A plant's entry in the score: its record's identity, the steps' values and its result with the reason,
 //! as a JSON object whose members stand in the order the steps first set them.
 //!
-//! An entry starts with `id`, `row`, `fix`, `files` and `proof` from the plant's record, then `campaign`,
-//! `profiles`, `proof_exits`, `commit`, `tree`, `archive`, `counts`, `runs`, `controls`, `histories`,
-//! `keys` and `head_failures`, each `null` or empty until a step sets it. A result adds `result` and
-//! `reason`; a catch adds `suspect`, and a finished miss adds `miss_cause`.
+//! An entry starts with `id`, `row`, `fix`, `files` and `proof` from the plant's record, and `target`
+//! behind them where the record holds one. `campaign` and `profiles` follow, which [`Entry::new`]
+//! fills, then `proof_exits`, `proof_logs`, `commit`, `tree`, `archive`, `counts`, `runs`, `controls`,
+//! `histories`, `keys` and `head_failures`, each `null` or empty until a step sets it. A result adds
+//! `result` and `reason`; a catch adds `suspect`, and a finished miss adds `miss_cause`.
 
 use std::path::Path;
 
 use super::output::Pins;
-use super::record::Plant;
+use super::proof_log::ProofLog;
+use super::record::{Plant, TARGET};
 use super::verdict::{NoVerdict, Verdict};
 use crate::json::{Integer, Object, Value};
 use crate::text::{Text, text};
@@ -40,6 +42,9 @@ impl Entry {
                 .unwrap_or_else(|| panic!("a checked record holds {name}"));
             members.insert(name, value.clone());
         }
+        if let Some(target) = plant.record().get(TARGET) {
+            members.insert(TARGET, target.clone());
+        }
         let campaign = text!("plant-", plant.id());
         let profiles: Vec<Text> = plant.expected().into_iter().cloned().collect();
         members.insert("campaign", Value::String(campaign.clone()));
@@ -47,7 +52,14 @@ impl Entry {
             "profiles",
             Value::Array(profiles.iter().map(string).collect()),
         );
-        for name in ["proof_exits", "commit", "tree", "archive", "counts"] {
+        for name in [
+            "proof_exits",
+            "proof_logs",
+            "commit",
+            "tree",
+            "archive",
+            "counts",
+        ] {
             members.insert(name, Value::Null);
         }
         members.insert("runs", Value::Object(Object::new()));
@@ -146,6 +158,16 @@ impl Entry {
             );
             self.settle(Verdict::NotLive, Text::from(reason));
         }
+    }
+
+    /// `logged` records each proof rerun's helper record path and the digest of its bytes; a side is
+    /// `null` if its record is unreadable.
+    pub(super) fn logged(&mut self, head: Option<&ProofLog>, planted: Option<&ProofLog>) {
+        let member = |log: Option<&ProofLog>| log.map_or(Value::Null, ProofLog::member);
+        let mut logs = Object::new();
+        logs.insert("head", member(head));
+        logs.insert("plant", member(planted));
+        self.set("proof_logs", Value::Object(logs));
     }
 
     /// `finish` returns `None` until a step sets the result. It adds the record's miss cause to a miss and

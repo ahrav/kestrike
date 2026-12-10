@@ -40,6 +40,13 @@ fn clipped(text: &str) -> &str {
     text
 }
 
+/// `line` is a judge line whose JSON object ends with its last character, `}`.
+pub(crate) fn membered(line: &str, install_run: usize) -> String {
+    let body = line.strip_suffix('}').unwrap_or(line);
+    let comma = if body.ends_with('{') { "" } else { ", " };
+    format!("{body}{comma}\"members\": {{\"warm_install_run\": {install_run}}}}}")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Binding {
     Bind,
@@ -75,6 +82,7 @@ pub(crate) struct Provenance {
     pub(crate) io: Option<Value>,
     pub(crate) shape: Option<Value>,
     pub(crate) cpus: Cpus,
+    pub(crate) install_run: usize,
     pub(crate) generator: Value,
     pub(crate) hugepages: Option<Value>,
 }
@@ -121,7 +129,9 @@ pub(crate) fn ended(
         _ => None,
     };
     let measures = match &verdict {
-        Some(Ok(lines)) => lines.clone(),
+        Some(Ok(lines)) => (lines.iter())
+            .map(|line| membered(line, provenance.install_run))
+            .collect(),
         _ => Vec::new(),
     };
     let exit = i32::from(!matches!(verdict, Some(Ok(_))));
@@ -160,6 +170,7 @@ pub(crate) fn ended(
             "owner": provenance.cpus.owner(),
             "recovery": provenance.cpus.recovery().len(),
         },
+        "warm": {"install_run": provenance.install_run},
         "generator": provenance.generator,
         "hugepages": provenance.hugepages,
         "opens": opens,

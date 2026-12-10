@@ -1,11 +1,16 @@
 //! These tests check observed event order and readiness acknowledgements against the rows of
-//! `order_recorded.json`, whose first member names the commit and the interpreter's release. Each row
-//! names a base, its edits, and either the reasons the script returned or the class of the exception it
-//! raised. One test checks the library against every row.
+//! `order_recorded.json`. Its first member names the commit, the interpreter's release, the machine, the
+//! recording command, the blob ID of each loaded file and the recorder's program text. Each row names a
+//! base, its edits, and either the reasons the script returned or the class and message of the
+//! exception it raised. One test checks the library against every row.
+//!
+//! A change that departs by intent from a rule these rows decide retires those rows in the same pull
+//! request and names them there with the reason. The retired rows stay in the repository's history.
 
 use std::sync::LazyLock;
 
 use super::{judge_order, ordinal, unmatched_acknowledgements};
+use crate::hardware_lane::recorded::{fault_words, provenance};
 use crate::json::{self, Object, Value};
 use crate::python::same;
 use crate::text::Text;
@@ -183,17 +188,58 @@ fn words_agree(ours: &Text, theirs: &Text) -> bool {
     }
 }
 
-/// For rows without `stated`, the library must match the script's returned list or report a fault that
-/// identifies the missing key or reports a value-kind mismatch. A `stated` row of `fault` requires fault
-/// text containing ` formats a field with ` or ending in `is read by key`. A `stated` row of `words`
-/// requires the library's list to differ from the script's only in the words of an unrecorded input. A
-/// `stated` row of `repr` requires the library to return no reason exactly where the script returns one.
+/// The rows where the script updates a dict with recorded `inputs` that are no object, by id, with the
+/// class and message the interpreter gives the update and the kind of the value the library reads by key.
+const UPDATED: [(&str, &str, &str, &str); 4] = [
+    (
+        "fault: inputs 'ab'",
+        "ValueError",
+        "dictionary update sequence element #0 has length 1; 2 is required",
+        "a string",
+    ),
+    (
+        "fault: inputs 5",
+        "TypeError",
+        "'int' object is not iterable",
+        "an integer",
+    ),
+    (
+        "fault: inputs True",
+        "TypeError",
+        "'bool' object is not iterable",
+        "a boolean",
+    ),
+    (
+        "fault: inputs [1]",
+        "TypeError",
+        "cannot convert dictionary update sequence element #0 to a sequence",
+        "an array",
+    ),
+];
+
+/// For rows without `stated`, the library must match the script's returned list, or return a fault that
+/// ends with the words [`fault_words`] gives for the recorded class and message; a row of [`UPDATED`]
+/// records that entry's class and message, and its fault names the entry's kind read by key. A `stated`
+/// row of `fault` requires fault text containing ` formats a field with ` or ending in `is read by key`,
+/// and where the script raised there, the class and message of a string's absent attribute. A `stated`
+/// row of `words` requires the library's list to differ from the script's only in the words of an
+/// unrecorded input. A `stated` row of `repr` requires the library to return no reason exactly where the
+/// script returns one. The count of each function's rows of each kind is pinned, so a removed row fails
+/// the test.
 #[test]
 fn every_row_agrees_with_the_script_or_with_its_stated_difference() {
-    let mut counts = [0_usize; 5];
+    let mut counts = [[0_usize; 5]; 2];
+    let mut updated = [0_usize; UPDATED.len()];
     for row in rows().iter().map(object) {
         let id = row.get("id").map(text).expect("a row names itself");
+        let function = text(row.get("function").expect("a row names its function"));
+        let counts = &mut counts[usize::from(*function == "unmatched_acknowledgements")];
         let result = judged(row);
+        let raised = matches!(row.get("raised"), Some(Value::String(class)) if !class.is_empty());
+        assert_eq!(row.get("raised").is_some(), raised, "{id}");
+        assert_eq!(row.get("message").is_some(), raised, "{id}");
+        assert_eq!(row.get("returned").is_some(), !raised, "{id}");
+        assert_eq!(recorded_reasons(row).is_some(), !raised, "{id}");
         let stated = row.get("stated").map(|stated| text(stated).to_string());
         match (stated.as_deref(), recorded_reasons(row), &result) {
             (None, Some(recorded), Ok(reasons)) => {
@@ -201,26 +247,33 @@ fn every_row_agrees_with_the_script_or_with_its_stated_difference() {
                 counts[0] += 1;
             }
             (None, None, Err(fault)) => {
-                let class = text(row.get("raised").expect("a row returns or raises"));
-                let fault = fault.to_string();
-                match row.get("key") {
-                    Some(key) => {
-                        assert!(*class == "KeyError", "{id}");
-                        assert!(
-                            fault.ends_with(&format!(" holds no `{}`", text(key))),
-                            "{id}: {fault}"
-                        );
+                let words = match UPDATED.iter().position(|(named, ..)| *id == *named) {
+                    Some(at) => {
+                        let (_, class, message, kind) = UPDATED[at];
+                        let recorded = ["raised", "message"].map(|key| row.get(key).map(text));
+                        let expected = [class, message].map(Text::from);
+                        assert_eq!(recorded, [Some(&expected[0]), Some(&expected[1])], "{id}");
+                        updated[at] += 1;
+                        format!(": {kind} stands where an object is read by key")
                     }
-                    None => assert!(fault.contains(" stands where "), "{id}: {fault}"),
-                }
+                    None => fault_words(row),
+                };
+                assert!(fault.to_string().ends_with(&words), "{id}: {fault}");
                 counts[1] += 1;
             }
-            (Some("fault"), _, Err(fault)) => {
+            (Some("fault"), recorded, Err(fault)) => {
                 let fault = fault.to_string();
                 assert!(
                     fault.contains(" formats a field with ") || fault.ends_with("is read by key"),
                     "{id}: {fault}"
                 );
+                if recorded.is_none() {
+                    let class = text(row.get("raised").expect("a row returns or raises"));
+                    let message = text(row.get("message").expect("a raised row's message"));
+                    assert_eq!(*class, "AttributeError", "{id}");
+                    let absent = "'str' object has no attribute '";
+                    assert!(message.to_string().starts_with(absent), "{id}: {message}");
+                }
                 counts[2] += 1;
             }
             (Some("words"), Some(recorded), Ok(reasons)) => {
@@ -245,25 +298,14 @@ fn every_row_agrees_with_the_script_or_with_its_stated_difference() {
             _ => panic!("{id}: {result:?} against {row:?}"),
         }
     }
-    assert!(counts.iter().all(|&count| count > 0), "{counts:?}");
-    assert_eq!(counts.iter().sum::<usize>(), rows().len());
+    assert_eq!(counts, [[154, 38, 24, 32, 2], [106, 25, 0, 0, 0]]);
+    assert_eq!(updated, [1; UPDATED.len()]);
+    assert_eq!(counts.iter().flatten().sum::<usize>(), rows().len());
 }
 
 #[test]
 fn the_recorded_file_names_its_commit_and_interpreter() {
-    let recorded = object(RECORDED.get("recorded").expect("the first member stands"));
-    let commit = text(recorded.get("commit").expect("a commit")).to_string();
-    assert_eq!(commit.len(), 40);
-    assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    assert_eq!(*text(recorded.get("python").expect("a release")), "3.9.25");
-    assert_eq!(
-        RECORDED
-            .iter()
-            .next()
-            .map(|(key, _)| key.to_string())
-            .as_deref(),
-        Some("recorded")
-    );
+    assert_eq!(provenance(&RECORDED, "order_recorded.json", &[]), Ok(()));
 }
 
 const O: &str = "judge_order";
@@ -343,6 +385,11 @@ fn an_earlier_event_above_the_held_ordinal_contradicts_the_frontier() {
         "1713: an earlier event above the held ordinal",
         O,
         CONTRADICTS,
+    );
+    let id = "frontier: an earlier kept event without role beside an after that names no ordinal";
+    assert_eq!(
+        judged_row(id, O),
+        Err("observed event 0 holds no `role`".to_owned())
     );
 }
 
@@ -646,6 +693,21 @@ fn the_formatter_writes_each_field_and_names_the_first_that_ends_the_chain() {
             "a numbered field",
         ),
         (
+            "format: a digit prefix that passes the index bound at its last multiplication",
+            "a:go {92233720368547758070x}",
+            "a numbered field",
+        ),
+        (
+            "format: an unclosed conversion ahead of a nested specification",
+            "a:go {X!s:{W}",
+            "a lone brace",
+        ),
+        (
+            "format: an unclosed specification behind a conversion",
+            "a:go {X!r:>3",
+            "a lone brace",
+        ),
+        (
             "format: a digit prefix past the index bound, unrecorded",
             "a:go {9223372036854775808x}",
             "a numbered field",
@@ -752,6 +814,43 @@ fn a_field_with_a_conversion_a_specification_an_index_or_an_attribute_is_a_fault
             "{X.y!r}",
             "an attribute",
         ),
+        (
+            "format: an attribute ahead of an index",
+            "{X.a[0]}",
+            "an attribute",
+        ),
+        (
+            "format: an index ahead of an attribute",
+            "{X[0].a}",
+            "an index",
+        ),
+        ("format: an index of two code points", "{X[ab]}", "an index"),
+        (
+            "format: an index into a text of two code points",
+            "<{X[0]}>",
+            "an index",
+        ),
+        ("format: a closing brace in an index", "{X[}]}", "an index"),
+        (
+            "format: a closing brace in the conversion's place",
+            "{X!}}",
+            "a conversion",
+        ),
+        (
+            "format: a colon in the conversion's place",
+            "{X!:}",
+            "a conversion",
+        ),
+        (
+            "format: a brace in the conversion's place",
+            "{X!{}}",
+            "a conversion",
+        ),
+        (
+            "format: a conversion in a nested field",
+            "{X:{W!r}}",
+            "a format specification",
+        ),
     ];
     for (id, field, part) in named {
         let fault = format!("the conjunction entry a:go {field} formats a field with {part}");
@@ -774,6 +873,10 @@ fn a_field_with_a_conversion_a_specification_an_index_or_an_attribute_is_a_fault
 #[test]
 fn each_part_of_an_acknowledgement_gives_its_reason() {
     let passing = [
+        "ack: the profile's name another, with every event under it",
+        "ack: an absent case beside an absent id",
+        "ack: two readiness ordinals, the earlier alone acknowledged",
+        "ack: one readiness ordinal acknowledged by two cases",
         "ack: acknowledges 1 at readiness 1",
         "ack: ack ordinal 1, in order",
         "ack: dep start ordinal 1, in order",
@@ -813,7 +916,7 @@ fn each_part_of_an_acknowledgement_gives_its_reason() {
         .filter(|id| !several.iter().any(|(at, _)| at == id))
         .filter(|id| !passed_over.iter().any(|at| id.starts_with(at)))
         .collect::<Vec<_>>();
-    assert_eq!(unmatched.len(), 62);
+    assert_eq!(unmatched.len(), 64);
     for id in &unmatched {
         assert_eq!(reasons(id, A), [ACKNOWLEDGES], "{id}");
     }

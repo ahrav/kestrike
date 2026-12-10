@@ -32,7 +32,7 @@
 //! Each control is matched on its assertion's message.
 //!
 //! Bounds: loom `0.7.2`, preemption bound 3. Run with
-//! `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release escrow_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release escrow_model`.
 
 use std::sync::atomic::Ordering;
 

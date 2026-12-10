@@ -1,0 +1,344 @@
+//! The `bash` runs of the review workflow cases. Each call of [`fetch`] and [`tree`] builds a new
+//! [`Scratch`] and writes each stand-in with [`executable`]; before a child starts, each stand-in it
+//! needs must be the first program of its name on the child's `PATH` that this process may execute.
+//! [`bounded`] starts the child with the null device as standard input, pipes for both output streams
+//! and a process group of its own.
+
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use kestrike_tools::text::newlines;
+
+use crate::pre_push_checks::push::Run;
+use crate::restart::{bounded, executable};
+use crate::scratch_support::executable_on;
+
+use super::workflow::{BASE_SHA, HEAD_SHA, REPO};
+use super::{Scratch, directory, write};
+
+/// The longest run of a child, on the monotonic clock.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// The commit id that the `gh` stand-in prints as the merge base. It differs from `BASE_SHA` and
+/// `HEAD_SHA`, so a `git` call that names it took it from the stand-in's output.
+pub const MERGE_BASE: &str = "7c9e1f4a2b6d8035e7a1c4f9b2d6083a5e7c1f49";
+
+fn gh() -> String {
+    format!("#!/bin/sh\nprintf '%s\\n' {MERGE_BASE}\n")
+}
+
+/// The `git` stand-in first appends one byte to `$GIT_CALLS.started` with the shell's builtin `printf`,
+/// so the byte records the start even if record creation fails. The stand-in then appends one
+/// record to `$GIT_CALLS`: a line `call`, a line `args <hex>` with its NUL-terminated arguments, a line
+/// `config <hex>` with the NUL-terminated entries of `/proc/$$/environ` whose names start with
+/// `GIT_CONFIG_`, and a line `end`. The stand-in builds the record in PID-specific files, writes them
+/// with `>|` to permit replacement under `noclobber`, and appends the record with one `cat` under
+/// `flock` on `$GIT_CALLS.lock`. It exits 1 before it appends the record if `grep` returns a status
+/// other than 0 or 1 or `od` or `tr` fails, and exits 1 after appending the record if it receives no
+/// arguments. It prints `$GIT_INFO` for `rev-parse`.
+const GIT: &str = "#!/bin/sh\n\
+printf x >> \"$GIT_CALLS.started\" || exit 1\n\
+own=\"$GIT_CALLS.$$\"\n\
+hex() { od -An -v -tx1 < \"$1\" >| \"$own.hex\" || return 1; tr -d ' \\n' < \"$own.hex\"; }\n\
+LC_ALL=C grep -az '^GIT_CONFIG_' \"/proc/$$/environ\" >| \"$own.config\" || [ \"$?\" -eq 1 ] || exit 1\n\
+: >| \"$own.args\" || exit 1\n\
+[ \"$#\" -eq 0 ] || printf '%s\\0' \"$@\" >| \"$own.args\" || exit 1\n\
+args=$(hex \"$own.args\") || exit 1\n\
+config=$(hex \"$own.config\") || exit 1\n\
+printf 'call\\nargs %s\\nconfig %s\\nend\\n' \"$args\" \"$config\" >| \"$own.record\" || exit 1\n\
+flock \"$GIT_CALLS.lock\" cat \"$own.record\" >> \"$GIT_CALLS\" || exit 1\n\
+rm -f -- \"$own.config\" \"$own.args\" \"$own.hex\" \"$own.record\" || exit 1\n\
+[ \"$#\" -gt 0 ] || exit 1\n\
+if [ \"$1\" = rev-parse ]; then printf '%s\\n' \"$GIT_INFO\"; fi\n";
+
+/// The `python3` stand-in takes the validator's path from its own: a child that finds it on `PATH`
+/// starts it as `<root>/bin/python3`, and the validator is `<root>/chaos/tools/validate_contract.py`.
+/// It passes over the options `-I`, `-B`, `-E`, `-s`, `-S` and `-u`, and the options `-X` and `-W` with
+/// their values; `--` ends option parsing. If it encounters an unrecognized option before the script
+/// operand, it exits 2 with nothing on standard output. Where its script operand names no readable
+/// regular file, it exits 1 for a directory and 2 otherwise, with nothing on standard output. With no
+/// operand it exits 0 silently. For a readable regular file other than the validator it exits 1. For the
+/// validator it prints `rendered` and exits with `${FAIL-0}`, 0 where `FAIL` is unset.
+const PYTHON: &str = "#!/bin/sh\n\
+validator=\"${0%/bin/python3}/chaos/tools/validate_contract.py\"\n\
+while [ \"$#\" -gt 0 ]; do\n\
+  case $1 in\n\
+    --) shift; break ;;\n\
+    -[IBEsSu]) shift ;;\n\
+    -[XW]) [ \"$#\" -gt 1 ] || exit 2; shift 2 ;;\n\
+    -[XW]?*) shift ;;\n\
+    -*) echo \"python3: the stand-in runs no script for $1\" >&2; exit 2 ;;\n\
+    *) break ;;\n\
+  esac\n\
+done\n\
+[ \"$#\" -gt 0 ] || exit 0\n\
+if [ -d \"$1\" ]; then echo \"python3: can't find '__main__' module in '$1'\" >&2; exit 1; fi\n\
+if [ ! -f \"$1\" ] || [ ! -r \"$1\" ]; then echo \"python3: can't open file '$1'\" >&2; exit 2; fi\n\
+if [ ! \"$1\" -ef \"$validator\" ]; then echo \"python3: '$1' runs no validator\" >&2; exit 1; fi\n\
+echo rendered\n\
+exit \"${FAIL-0}\"\n";
+
+/// `config` holds the `GIT_CONFIG_` entries from the stand-in's starting environment.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Call {
+    pub argv: Vec<Vec<u8>>,
+    pub config: BTreeMap<Vec<u8>, Vec<u8>>,
+}
+
+/// `decoded` reads both streams as UTF-8, with `\r\n` and `\r` read as `\n`.
+///
+/// # Panics
+///
+/// `decoded` panics where a stream holds bytes outside UTF-8.
+fn decoded(output: std::process::Output) -> Run {
+    let text = |bytes: Vec<u8>, name: &str| {
+        let text = String::from_utf8(bytes);
+        newlines(text.unwrap_or_else(|error| panic!("the child's {name} is no UTF-8: {error}")))
+    };
+    Run {
+        code: output.status.code(),
+        stdout: text(output.stdout, "standard output"),
+        stderr: text(output.stderr, "standard error"),
+    }
+}
+
+/// # Panics
+///
+/// `unhex` panics where `hex` has an odd length or holds a character other than a lowercase hexadecimal
+/// digit.
+fn unhex(hex: &str) -> Vec<u8> {
+    assert!(
+        hex.len().is_multiple_of(2),
+        "{hex:?} holds an odd count of digits"
+    );
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        _ => panic!("{hex:?} holds {:?}", char::from(byte)),
+    };
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| digit(pair[0]) << 4 | digit(pair[1]))
+        .collect()
+}
+
+/// `terminated` splits a field of NUL-terminated values; an empty field holds no value, and the field
+/// `\0` holds one empty value.
+///
+/// # Panics
+///
+/// `terminated` panics where a nonempty `field` ends without a NUL.
+fn terminated(field: &[u8]) -> Vec<Vec<u8>> {
+    if field.is_empty() {
+        return Vec::new();
+    }
+    let values = field.strip_suffix(b"\0");
+    let values = values.unwrap_or_else(|| panic!("{field:?} ends without its NUL"));
+    values
+        .split(|&byte| byte == 0)
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
+/// `calls` parses the `git` stand-in's record: each call is the lines `call`, `args`, `config` and
+/// `end`, each ending with `\n`. An empty record yields no calls.
+///
+/// # Panics
+///
+/// `calls` panics if a line is missing or out of order, a field fails to decode from pairs of lowercase
+/// hexadecimal digits, a value lacks its NUL, an entry of `config` lacks its `=`, or a name stands twice
+/// in one call.
+pub fn calls(record: &[u8]) -> Vec<Call> {
+    let record = std::str::from_utf8(record).expect("the record is ASCII");
+    let body = record.strip_suffix('\n').unwrap_or_else(|| {
+        assert!(
+            record.is_empty(),
+            "the record ends inside a line: {record:?}"
+        );
+        ""
+    });
+    let mut calls = Vec::new();
+    let mut lines = body.split('\n').filter(|_| !record.is_empty());
+    while let Some(line) = lines.next() {
+        assert_eq!(line, "call", "a record starts with `call`");
+        let mut field = |name: &str| {
+            let line = lines.next();
+            let line = line.unwrap_or_else(|| panic!("the record ends before `{name}`"));
+            let value = line
+                .strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix(' '));
+            unhex(value.unwrap_or_else(|| panic!("{line:?} stands where `{name}` belongs")))
+        };
+        let argv = terminated(&field("args"));
+        let entries = terminated(&field("config"));
+        assert_eq!(lines.next(), Some("end"), "a record ends with `end`");
+        let mut config = BTreeMap::new();
+        for entry in entries {
+            let at = entry.iter().position(|&byte| byte == b'=');
+            let at = at.unwrap_or_else(|| panic!("the entry {entry:?} holds no `=`"));
+            let name = entry[..at].to_vec();
+            let earlier = config.insert(name, entry[at + 1..].to_vec());
+            assert!(
+                earlier.is_none(),
+                "{entry:?} names a variable twice in one call"
+            );
+        }
+        calls.push(Call { argv, config });
+    }
+    calls
+}
+
+pub struct Transcript {
+    pub record: Result<Vec<u8>, String>,
+    pub started: usize,
+}
+
+impl Transcript {
+    /// # Panics
+    ///
+    /// `complete` panics where the record could not be read, where [`calls`] panics, or where the count
+    /// of records differs from the count of starts.
+    pub fn complete(&self) -> Vec<Call> {
+        let record = self.record.as_ref();
+        let calls = calls(record.unwrap_or_else(|error| panic!("{error}")));
+        assert_eq!(
+            calls.len(),
+            self.started,
+            "one record for each start: {calls:?}"
+        );
+        calls
+    }
+}
+
+/// # Panics
+///
+/// `binaries` holds a `:`, which would cut it into two entries of `PATH`.
+pub fn on_path(binaries: &Path) -> OsString {
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let entries = std::iter::once(binaries.to_path_buf()).chain(std::env::split_paths(&path));
+    std::env::join_paths(entries)
+        .unwrap_or_else(|error| panic!("{} stands on no PATH: {error}", binaries.display()))
+}
+
+/// # Panics
+///
+/// `first` panics where the first program named `name` on `path` that this process may execute is
+/// another file than the stand-in under `binaries`, as on a scratch mount that refuses execution.
+pub fn first(binaries: &Path, path: &OsStr, name: &str) {
+    let found = executable_on(name, path);
+    assert_eq!(found, binaries.join(name), "{name} on the child's PATH");
+}
+
+/// `fetch` runs `body` as `bash --noprofile --norc -eo pipefail -c <body>` in a scratch tree with the
+/// `gh` and `git` stand-ins first on `PATH`. The child gets the test process's environment less each
+/// `GIT_CONFIG_*` variable, with the variables of the workflow's step set to one pull request and
+/// `GH_TOKEN` to `token`. A record that was never created reads as the error of its read, and a
+/// missing file of starts as no start.
+pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let binaries = root.join("bin");
+    directory(&binaries);
+    let info = root.join("info");
+    directory(&info);
+    executable(&binaries.join("gh"), &gh());
+    executable(&binaries.join("git"), GIT);
+    let path = on_path(&binaries);
+    first(&binaries, &path, "gh");
+    first(&binaries, &path, "git");
+    let record = root.join("git-calls");
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", body])
+        .current_dir(root);
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_CONFIG_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("PATH", path)
+        .env("GH_TOKEN", token)
+        .env("GITHUB_REPOSITORY", REPO)
+        .env("GITHUB_SERVER_URL", "https://github.com")
+        .env("BASE_SHA", BASE_SHA)
+        .env("HEAD_SHA", HEAD_SHA)
+        .env("RUNNER_TEMP", root)
+        .env("GIT_CALLS", &record)
+        .env("GIT_INFO", &info);
+    let run = decoded(bounded(command, LIMIT));
+    let recorded = fs::read(&record);
+    let recorded = recorded.map_err(|error| format!("{}: {error}", record.display()));
+    let marks = root.join("git-calls.started");
+    let started = match fs::read(&marks) {
+        Ok(marks) => marks.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => panic!("{}: {error}", marks.display()),
+    };
+    let transcript = Transcript {
+        record: recorded,
+        started,
+    };
+    (run, transcript)
+}
+
+/// The entry at `chaos/READINESS.md` ahead of a render.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// A file that holds `old\n`.
+    Plain,
+    /// A link to the file `target.md`.
+    Link,
+    /// An empty directory.
+    Directory,
+}
+
+/// `tree` builds a scratch tree that holds `chaos/tools/validate_contract.py`, the file `target.md` with
+/// `target\n`, the file `staged.md` with `staged\n`, a link `chaos/READINESS.md.new` to `staged.md`,
+/// `claim` at `chaos/READINESS.md` and the `python3` stand-in under `bin/`.
+pub fn tree(claim: Claim) -> Scratch {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    directory(&root.join("chaos/tools"));
+    write(&root.join("chaos/tools/validate_contract.py"), "");
+    let binaries = root.join("bin");
+    directory(&binaries);
+    executable(&binaries.join("python3"), PYTHON);
+    let entry = root.join("chaos/READINESS.md");
+    let (target, staged) = (root.join("target.md"), root.join("staged.md"));
+    write(&target, "target\n");
+    write(&staged, "staged\n");
+    let link = |to: &Path, at: &Path| {
+        std::os::unix::fs::symlink(to, at)
+            .unwrap_or_else(|error| panic!("{}: {error}", at.display()));
+    };
+    link(&staged, &root.join("chaos/READINESS.md.new"));
+    match claim {
+        Claim::Link => link(&target, &entry),
+        Claim::Directory => {
+            fs::create_dir(&entry).unwrap_or_else(|error| panic!("{}: {error}", entry.display()))
+        }
+        Claim::Plain => write(&entry, "old\n"),
+    }
+    scratch
+}
+
+/// `render` runs `script` as `bash -c <script>` in `tree` with `FAIL` set to `1` or `0` and the tree's
+/// `bin/` first on `PATH`; the rest of the environment is the test process's.
+pub fn render(tree: &Scratch, script: &str, fail: bool) -> Run {
+    let root = tree.path();
+    let binaries = root.join("bin");
+    let path = on_path(&binaries);
+    first(&binaries, &path, "python3");
+    let mut command = Command::new("bash");
+    command
+        .args(["-c", script])
+        .current_dir(root)
+        .env("FAIL", if fail { "1" } else { "0" })
+        .env("PATH", path);
+    decoded(bounded(command, LIMIT))
+}

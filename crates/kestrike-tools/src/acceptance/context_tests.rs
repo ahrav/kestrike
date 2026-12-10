@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use super::{RECORD, context};
 use crate::acceptance::{Context, ROWS};
+use crate::hit_gate::run_support::client_named;
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{
     self, Form, Kind, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, parse, read_document,
@@ -185,6 +186,18 @@ fn unrated(manifest: &mut Value) {
     *at(manifest, &["qualification", "offered_rate"]) = whole(0);
 }
 
+fn toolchain_client(manifest: &mut Value) {
+    client_named(manifest, "toolchain");
+}
+
+fn dependencies_client(manifest: &mut Value) {
+    client_named(manifest, "dependencies");
+}
+
+fn driver_client(manifest: &mut Value) {
+    client_named(manifest, "driver");
+}
+
 fn qualified(manifest: &mut Value) {
     *at(manifest, &["qualification", "preservation", "qualified"]) = Value::Bool(true);
 }
@@ -325,6 +338,12 @@ fn judged(name: &str, expected: Expected, case: &mut Case, found: &Refusal) {
             );
         }
         Expected::Owner(part, owner) => {
+            let root = Text::from_os(case.tree.root().as_os_str()).repr();
+            assert!(
+                !part.ends_with('\'') || root.starts_with('\''),
+                "{name}: the library writes the scratch path as {root}, so the runner's \
+                 temporary directory holds a single quote and no double quote"
+            );
             assert!(found.to_string().contains(part), "{name}: {found}");
             assert_eq!(*found, owner(case), "{name}");
         }
@@ -447,6 +466,22 @@ fn defects() -> Vec<Defect> {
             Owner("malformed qualification: offered_rate", gate_check),
         ),
         defect(
+            "a client role named toolchain",
+            &[(MANIFEST, Json(toolchain_client))],
+            Owner(
+                "malformed qualification: role toolchain has the name",
+                gate_check,
+            ),
+        ),
+        defect(
+            "a client role named dependencies",
+            &[(MANIFEST, Json(dependencies_client))],
+            Owner(
+                "malformed qualification: role dependencies has the name",
+                gate_check,
+            ),
+        ),
+        defect(
             "a manifest without a qualification",
             &[(MANIFEST, Json(unqualified))],
             Owner("malformed qualification: keys", gate_check),
@@ -507,6 +542,17 @@ fn each_refusal_and_fault_fires_alone_beside_the_unedited_documents() {
         let found = case.refusal();
         judged(defect.name, defect.expected, &mut case, &found);
     }
+}
+
+#[test]
+fn a_client_role_of_another_name_passes_the_hit_gates_check_and_meets_the_frames() {
+    let found = Case::new(&[(MANIFEST, Edit::Json(driver_client))]).refusal();
+    assert!(
+        found
+            .to_string()
+            .contains("the frame pins another hit gate"),
+        "{found}"
+    );
 }
 
 #[test]

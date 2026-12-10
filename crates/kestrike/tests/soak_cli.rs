@@ -271,7 +271,7 @@ fn receipt_aliases_preserve_each_soak_store_record_before_truncation() {
 }
 
 #[test]
-fn a_receipt_the_open_creates_inside_the_soak_store_is_refused_and_removed() {
+fn a_receipt_inside_the_soak_store_is_refused_before_it_is_created() {
     let dir = scratch("store-new");
     let mappings = dir.join("mappings");
     fs::write(&mappings, b"the binding record").unwrap();
@@ -285,7 +285,10 @@ fn a_receipt_the_open_creates_inside_the_soak_store_is_refused_and_removed() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert!(stderr.contains("soak-store"), "{stderr}");
-        assert!(!receipt.exists(), "{name}: the created receipt is removed");
+        assert!(
+            !receipt.exists(),
+            "{name}: no receipt stands after the refusal"
+        );
         assert_eq!(fs::read(&record).unwrap(), b"soak store bytes");
     }
 }
@@ -340,7 +343,7 @@ fn a_receipt_through_a_dangling_link_is_refused_before_any_file_appears() {
 }
 
 #[test]
-fn a_receipt_at_a_staging_name_is_refused_and_removed() {
+fn a_receipt_at_a_staging_name_is_refused_before_it_is_created() {
     let dir = scratch("staging");
     let mappings = dir.join("mappings");
     fs::write(&mappings, b"the binding record").unwrap();
@@ -349,7 +352,7 @@ fn a_receipt_at_a_staging_name_is_refused_and_removed() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains("authority.tmp"), "{stderr}");
-    assert!(!staging.exists(), "the created receipt is removed");
+    assert!(!staging.exists(), "no receipt stands after the refusal");
 }
 
 #[test]

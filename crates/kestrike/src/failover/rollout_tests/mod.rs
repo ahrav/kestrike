@@ -10,7 +10,7 @@ use crate::failover::records::{ERA, NamedCheckpoint, ShardRecord};
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
     BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, HostReport, RecordedRole,
-    Recovery, RecoveryOutcome, Resume, Retention, VolumeEntry, Withdrawal, WriterId,
+    Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention, VolumeEntry, Withdrawal, WriterId,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
@@ -303,18 +303,19 @@ impl World {
     }
 
     /// Completes `action`: a restart bumps the record once on its host; a transfer has its outgoing owner report
-    /// the exit exited, writes the transfer's tenure, and its target's own bump one above it.
+    /// the exit exited, writes the transfer's tenure, and its target's own bump one above it, where the target's
+    /// entry reports the completed lineage recovery of that bump.
     pub(crate) fn complete(&mut self, action: &Action) {
         let (at, ..) = action.shard;
-        let (serving, bumps) = match action.kind {
-            ActionKind::Restart { .. } => (action.host, 1),
+        let (serving, bumps, kind) = match action.kind {
+            ActionKind::Restart { .. } => (action.host, 1, None),
             ActionKind::Transfer { target } => {
                 let mut left = self.entries[&at];
                 left.role = None;
                 left.serving = None;
                 left.exit = exit(action.id, ExitStatus::Exited);
                 self.departed.push((action.host, left));
-                (target, 2)
+                (target, 2, Some(RecoveryKind::Lineage))
             }
         };
         let record = self.records.get_mut(&at).unwrap();
@@ -326,7 +327,9 @@ impl World {
             ..NamedCheckpoint::default()
         });
         let record = *record;
-        self.entries.insert(at, serving_entry(&record));
+        let mut entry = serving_entry(&record);
+        entry.recovery.kind = kind;
+        self.entries.insert(at, entry);
         self.renew(serving);
     }
 

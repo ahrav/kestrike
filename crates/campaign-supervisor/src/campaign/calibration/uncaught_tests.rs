@@ -90,7 +90,7 @@ fn each_allowed_row_names_a_cataloged_scope_and_text() {
     assert_eq!(
         names,
         [
-            "boundary", "world", "cluster", "history", "history", "history", "oracle"
+            "boundary", "world", "cluster", "fleet", "history", "history", "history", "oracle"
         ]
     );
     assert_eq!(names.len(), CATALOG.matches("scope(\"").count() + 1);

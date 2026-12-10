@@ -446,7 +446,8 @@ fn a_measure_of_more_rows_than_its_limit_is_refused_wherever_it_is_counted() {
 
 #[test]
 fn a_targets_file_with_two_rows_keeps_two_lines_and_an_empty_one_keeps_none() {
-    let two = r#"{"kind":"made","targets":[{"target":"made.origin-load"},{"target":"made.hit-latency-p50"}]}"#;
+    let two =
+        r#"{"kind":"made","targets":[{"id":"made.origin-load"},{"id":"made.hit-latency-p50"}]}"#;
     let targets = Targets::read(two.as_bytes(), "made").expect("the targets read");
     let verdict = made()
         .verdict()
@@ -616,7 +617,7 @@ fn the_restart_index_holds_only_fills_inside_the_span_on_population_keys() {
 #[test]
 fn targets_of_another_kind_are_refused_by_select_an_empty_list_included() {
     for text in [
-        r#"{"kind":"other","targets":[{"target":"other.origin-load"}]}"#,
+        r#"{"kind":"other","targets":[{"id":"other.origin-load"}]}"#,
         r#"{"kind":"other","targets":[]}"#,
     ] {
         let targets = Targets::read(text.as_bytes(), "other").expect("the targets read");

@@ -12,7 +12,7 @@ and cases.
 
 ## Finite verification suite
 
-[check.py](check.py) runs SANY, exhaustive TLC checks, reachability witnesses,
+`tla-check` runs SANY, exhaustive TLC checks, reachability witnesses,
 and fault injections. Positive checks have no state or action constraints and
 keep deadlock checking enabled.
 
@@ -23,12 +23,12 @@ modifies the committed specification.
 
 ## Running and retaining evidence
 
-Install Python 3.9 or later, a JDK, and `tla2tools.jar` from the
+Install a JDK and `tla2tools.jar` from the
 [TLA+ releases](https://github.com/tlaplus/tlaplus/releases). From the repository
 root:
 
 ```sh
-python3 tla/check.py --jar /absolute/path/to/tla2tools.jar
+bash scripts/tool.sh tla-check --jar /absolute/path/to/tla2tools.jar
 ```
 
 `TLA_TOOLS_JAR` can supply the jar path. `--workers` defaults to `8`;
@@ -48,7 +48,43 @@ an action that reaches its mutated definition; the runner refuses before TLC
 starts a kill case the definition reader cannot read or that no action
 reaches (see [the kill rules](#registry-counts-and-kill-rules)). A violation
 case that names the actions of its counterexample's last step (`ends`) needs
-the trace to end with a step of one of them. Re-run the
+the trace's last header candidate, the last line of the counterexample's
+block that holds the word `state` in any case of letters, inside a quoted
+string or outside one, to be one
+well-formed step of one of them; the runner and the judge refuse a trace whose
+last candidate is another action's step, a lasso's back edge, a header they
+cannot read, a line with an open string, a line that holds a header inside a
+string, or a line that holds two headers. The check that a kill takes a step
+of its mutated action reads no step from such a line either.
+A carriage return before a line's end comes off the line, so a trace with
+CR LF line ends reads as its LF form.
+The reader takes the last candidate of the counterexample's block, the lines
+behind the log's one trace heading up to the coverage report or the
+state-count summary, whichever comes first, refuses a
+log with a candidate behind that block, and cuts lines at LF alone, so a
+header behind another line break stays on the line before it; the check that
+a kill takes a step of its mutated action reads the same block. The checker
+prints a trace ahead of its final summary, and a log with a second trace
+heading has no block, so both checks refuse it. Behind the block a candidate
+is a line that holds `State` in either case before a number, a colon, a
+spaced mark other than a field's, a word and a colon, a glued mark other than
+an opening parenthesis, or the line's end, or TLC's `Back to state` marker;
+the coverage report's own header and span lines are no candidates. Inside the
+block every line that holds the word `state` is a candidate, so a step whose
+action, field or value names the word reads as no step; in the traces of the
+registered cases the word stands in state headers alone, since no registered
+case names it in an identifier or a string. The definition tests check this
+for every registered case. The checker numbers a trace's states from 1 with no gap: a block whose first header is another
+line than `State 1: <Initial predicate>`, whose steps do not carry 2, 3
+and so on in order, or that holds a header candidate that is no step, gives
+no step, and both checks refuse it. So does a block with a line that
+holds a double quote and is longer than 65,536 characters of the decoded
+log. A
+trace whose last header TLC never printed reads as the header before it; the
+rule establishes the action of the last header in the log, not that the
+trace is complete. A liveness case or a case whose
+outcome is a temporal-property violation declares no `ends`: its
+counterexample is a lasso, and the runner refuses such a declaration. Re-run the
 entire suite when the checker changes.
 
 TLC prints each coverage line of an action as `distinct:generated`: the
@@ -70,8 +106,13 @@ conjuncts of each model that defines `Safety` and of no other model,
 `uncontrolled` lists the conjuncts no mutation case kills, and `type_kills`
 lists the mutation cases whose outcome is the `TypeOK` violation. The
 `profiles` lists stay beside the map. The judge applies this static contract
-on every judgment, and its self-test applies it to the committed tree on every
-pull request. It checks in this order and refuses the first breach as drift,
+on every judgment, and the receipt verifier applies it through
+`credited_modules` where it credits a TLC receipt. Both run in the `tlc` job
+on schedule and on a manual start. The case
+`the_committed_tree_meets_the_contract_with_a_basis_for_every_kill_case` of
+`crates/kestrike-tools/src/judge_tlc/contract_tests.rs` applies it to the
+committed tree on every pull request. The contract checks in this order and
+refuses the first breach as drift,
 by case or conjunct name: each runner case named once, in a tier a profile
 runs; an entry per case;
 every `.cfg` the base of a case and every base and mutation target present;
@@ -90,17 +131,19 @@ and they pin no count because the rule covers every violation. A count sees
 states: a guard edit that removes transitions between states that stay
 reachable keeps it, and so does an added fairness conjunct.
 
-After a lane run, print the entries of its cases with
+After a lane run, print the entries of its cases with the commands below. The
+tool `judge-tlc` runs on Linux, and `bash scripts/tool.sh` builds it with
+`rustup` and the stable toolchain that `.github/workflows/agent-checks.yml`
+pins.
 
 ```sh
 GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr
-python3 scripts/judge-tlc.py pins --evidence evidence
+bash scripts/tool.sh judge-tlc pins --evidence evidence
 ```
 
-`pins` reads the evidence directory a `scripts/rust-lane.sh tlc` run wrote, at
-the path the run recorded in `tlc.argv` (`$EVIDENCE`, by default `evidence`),
-and output that `tla/check.py` writes alone lacks the lane's identity and
-command records. It reads the profile from `tlc.argv`, applies every check of
+`pins` reads the lane's evidence directory (`$EVIDENCE`, default `evidence`).
+The TLC lane writes the runner evidence, identity and command records. `pins`
+reads the profile from `tlc.argv`, applies every check of
 `judge` except the comparisons with the `cases` map, and prints each entry,
 with the count of each completing case derived from its log, only for a run
 those checks credit. Every other section of the registry must already hold,
@@ -171,15 +214,19 @@ invariant bodies, and the conjuncts under `uncontrolled` rest on their
 baselines alone. A change that edits a model and the registry together passes
 the static contract, and the registry diff shows it to the reviewer.
 
-A pull request's checks apply the static contract, which checks that each
-completing entry holds a positive integer count and compares it with no run;
-the TLC lane runs on
+The static contract checks that each completing entry holds a positive
+integer count and compares it with no run. On a pull request the `workspace`
+job applies the contract to the committed tree: its run of the workspace's
+tests holds the case
+`the_committed_tree_meets_the_contract_with_a_basis_for_every_kill_case`. The
+TLC lane alone compares a count with a run. It runs on
 schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
 unless the author runs the lane. A lane that is skipped or does not complete
-earns no TLC credit. No time bound applies to a case beyond the lane's
-deadline on the whole profile run, which ends 105 minutes after the lane
-starts.
+earns no TLC credit. The runner bounds each Java start. The lane also bounds
+the whole profile run to twice `TLC_MEASURED_SECONDS`, measured from the
+start of the lane. The constant records the longest scheduled run used to
+set the allowance.
 
 ### Unreached spans
 
@@ -198,15 +245,16 @@ lane summary prints each entry, each refusal, or, when all three lists are
 empty, one line with those two numbers. The member is a report: it decides no
 verdict, exit code or credit.
 
-A refusal string `<case>: <reason>` names the first case by name whose log
-fails its digest check, is refused by the reader below, or lists a section
-span outside its module's committed text. The form
-`<case>: the span report failed: <error>` reports a failure of the rule or of
-anything else; its case is the model's first case by name, a label rather than
-the cause. The form `<model file>: <reason>`, with the bare file name such as
-`Recovery.tla`, reports a profile with no case of the model, a failure before
-the model's cases are selected, or a failure of the setup the three models
-share.
+A refusal string `<case>: <reason>` names the first case by name whose kept
+log text is missing, is refused by the reader below, lists a section span
+outside its module's committed text, or shows a section of its `coverage` as
+no section that ran. The form `<case>: the span report failed: <error>`
+reports a case whose log text the judgment kept none of, or an unreached
+span whose text cannot be read; for the latter its case is the model's first
+case by name, a label rather than the cause. The form
+`<model file>: <reason>`, with the bare file name such as `Recovery.tla`,
+reports a profile with no case of the model or a failure before the model's
+cases are selected.
 
 The reader takes the last complete coverage report of each log, the one a
 line `End of statistics.` or `End of statistics (` ends. A section is a
@@ -276,11 +324,13 @@ The unreached span report has these limits:
   leaves no entry. The case's `coverage`, not this report, checks that an
   action ran.
 - The rule's work grows with the square of the number of span lines a model's
-  cases list, and no reader caps a log's size. The time limits of the lane's
+  cases list, and the judge reads each log once, up to 1 GiB. The time limits of the lane's
   step and job bound it on the lane: a log with enough span lines to run past
   them ends the lane with no credit. At aggregation, `verify-receipts.py`
-  judges the lane again in a child process limited to `REJUDGE_SECONDS`, and a
-  judgment past it leaves the lane incomplete as `unbound-input`.
+  judges the lane again in a child process limited to `REJUDGE_SECONDS`, in which
+  each start of the tool `judge-tlc` is bounded to 60 seconds and 64 MiB of
+  output, and a judgment past either bound leaves the lane incomplete as
+  `unbound-input`.
 - Coverage is blind where a model has no state: session identity and replay
   are outside Lifecycle.
 - It describes the model-checking cases at their finite bounds and says
@@ -359,7 +409,7 @@ whether the model matches the code stay outside the check.
 | `ReadHeld` | A read has at most `1 + Ahead` commands issued and not handed off, and so as many outstanding at most. |
 | `ClosedIsFinal` | Close releases the upload, so a closed client's outcome is final. |
 
-Each case in [check.py](check.py) enables only the faults its obligation
+Each lifecycle case enables only the faults its obligation
 needs, over two fragments, two write ranges (three in `put-three-ranges`),
 a grant window of one fragment and two read commands. `put-zero-bytes` is a
 header-only upload. `get-seven-ahead` is a header-only upload and a read of
@@ -405,8 +455,9 @@ without abandonment (`Releases`), and `unproven-stop` (`Drains`).
 
 Every case is in the `pr` tier, so `--tier pr` and `--tier scheduled` run the
 same cases. Each TLC obligation record names the `pr` module.
-`scripts/rust-lane.sh tlc pr|scheduled` runs a profile under the JDK and jar
-pinned in `verification/tlc/expected.json`, and `scripts/judge-tlc.py` credits
+`scripts/rust-lane.sh tlc pr|scheduled` runs a profile on Linux with the
+pinned Rust toolchain and the JDK and jar from `verification/tlc/expected.json`.
+The tool `judge-tlc` credits
 it when the installed JDK tree, the jar, the models and each case's generated
 configuration match that declaration and the run meets the
 [registry and kill rules](#registry-counts-and-kill-rules), among them each
@@ -424,9 +475,9 @@ and version together. A new jar can change counts, so in the same change run
 the lane's `pr` profile under the new pin, compare each completing case's
 count with what `pins` prints, and update the `cases` counts that changed. A
 lane run whose counts differ from the pins fails at the judge, and `pins`
-still prints its entries; run `pins` on the run's evidence before the next
-lane run replaces it, since a run deletes the previous `tlc` directory and
-`results.json`.
+still prints its entries. Save the evidence before starting another run.
+Once the lane accepts the invocation and evidence directory, it clears the
+previous TLC output tree and flat run records there before reading the lockfile.
 ## Request identity and replay
 
 [Identity.tla](Identity.tla) models the identities that bound every effect of
@@ -602,7 +653,15 @@ configurations; `recovery-replacement`, `recovery-fence`, `NoVisibleSuccessor`,
 `successor-before-exclusion`, `ack-before-exclusion`, `NoReleasedProtection`
 and `reuse-protected-extent` run as checked cases
 without catalog credit, since they rest on the replacement and
-exclusion decisions and the qualified persistence profile. Exhausting the
+exclusion decisions and the qualified persistence profile. `XBeforeV` has
+an instance under the replacement configuration alone; the default, the
+two-invalidation and the fence configurations check it vacuously (no bound
+label with a different published root is reachable there, as a probe
+showed); the positive run `recovery-replacement` reaches the conjunct and
+passes `Safety`; the witness `NoVisibleSuccessor` fails its own witness
+property while `Safety` is checked; of the mutations, `successor-before-exclusion`
+alone is checked against `XBeforeV`. These three cases run without catalog credit until
+the replacement decision is accepted. Exhausting the
 generations halts the owner with its queued writes still queued.
 
 Three abstractions bound what the freshness, issue and reuse checks claim.
@@ -661,13 +720,19 @@ model states rather than checks; the bound is declared here and in the
 catalog records. The model covers one crash, taken while the incarnation
 runs. [RecoveryMC.tla](RecoveryMC.tla) holds inverted-invariant witnesses
 of the terminals and of the states the invariants constrain, and each
-invariant has a unique-anchor mutation in
-[check.py](check.py); a mutation case checks `TypeOK` and its named
+invariant has a unique-anchor mutation in the recovery case catalog; a mutation case checks `TypeOK` and its named
 invariant, so another invariant a mutation also breaks goes unreported
 there (`crash-clears-exclusions` also breaks `AckAfterX`). `ServeFresh` has a
 second mutation, `feed-trims-acknowledged`, in which `FreshAck` drops the
 acknowledged entries from the feed: recovery then binds the invalidated
 record, and the ghost cursor catches it where the feed cannot.
+`ExcludedStayOut` has a second mutation, `exclude-keeps-binding`, in which
+`Exclude` keeps the excluded root's binding: it breaks the first part, that
+a bound root is not excluded, while `crash-clears-exclusions` breaks the
+second, that a bound root's exclusion was not acknowledged. The case
+declares `Exclude` as its counterexample's last step and fails before any
+crash, though `exclusions-survive-the-crash`, the record that cites it,
+speaks of a crash.
 
 Each action has one row in
 [the model links registry](../verification/models/links.json). A site row
@@ -693,7 +758,7 @@ mutation of the invariant it serves:
 | `PersistFence` | `recovery-fence` | none: at these bounds it reaches no state `Land` does not | none |
 | `Publish` | `recovery`, `recovery-replacement` | `NoLiveBinding`, `NoVisibleSuccessor` | `publish-without-evidence`, `successor-before-exclusion` |
 | `RequestExclude` | `recovery` | `NoObservedExclusion` | `live-invalidation-excludes` |
-| `Exclude` | `recovery` | `NoExclusionAcrossCrash` | `crash-clears-exclusions` |
+| `Exclude` | `recovery` | `NoExclusionAcrossCrash` | `crash-clears-exclusions`, `exclude-keeps-binding` |
 | `Ack` | `recovery` | `NoObservedExclusion` | `ack-before-exclusion` |
 | `Observe` | `recovery` | `NoObservedExclusion` | `ack-before-exclusion` |
 | `Lose` | `recovery` | `NoLostAcknowledgment` | `ack-before-exclusion` |
@@ -708,9 +773,9 @@ mutation of the invariant it serves:
 | `Reuse` | `recovery` | `NoReuse` | `reuse-beside-old-work` |
 | `Finished` | `recovery` | `NoWithheld`, `NoExhausted` | none |
 
-Every case runs in the `pr` tier: the 42 cases take about a minute together
+Every case runs in the `pr` tier: the 43 cases take about a minute together
 with eight workers, the positive cases about 6 to 10 seconds each, far inside
-the lane's 105 minutes.
+the lane's allowance.
 
 ## Device identity and generations
 
@@ -796,7 +861,7 @@ property outside `Safety`: the label commits only in a step that starts with
 both roots of the owner's device carrying the pending ID. The positive case
 checks it and, by name, the four named parts of the invariants.
 
-The model abstracts five things. A decider reads at any time, so a
+The model abstracts six things. A decider reads at any time, so a
 successor write can follow any moment, one where the old tenure still
 writes through `OldFormat` and `OldSave` included. The invariants are
 claimed with `PredecessorEnded` true; which evidence permits a successor is outside what the model
@@ -808,7 +873,14 @@ read version, has no step, and a decider whose read precedes an attach may
 still commit. A root slot changes only by an enrollment's RESET root: a slot
 that turns invalid or unreadable beside a valid one and an operator who clears
 the root slots have no step, so a device enrolls at most once. A process that
-resumes with no open is left out: every tenure starts at `Attach`.
+resumes with no open is left out: every tenure starts at `Attach`. The
+step's write-back behind a successor write whose reply is unknown
+(`settle_successor` in `failover/reconcile.rs`) has no step: it writes the
+read record back at the read's version, which raises the store's version
+and changes no field, and each step of the model that raises the version
+(`Draw`, `Commit` and `Succeed`) also changes the label or the generation, so
+the model check covers no interleaving of that write with a decider, an
+owner's label write or a parked successor write.
 
 The invariants are over served state, apart from `EnrollsOneDevice` and
 `RecordNotBelowEnrolled`, which read the record and `home` and can fail
@@ -820,9 +892,18 @@ device with valid roots would serve nothing of a lower generation: with
 witnesses reach it, one under no label, one under a pending label, one
 under a committed label and one on a device that holds saved state of a
 lower generation, and a witness shows that a refusal is reachable,
-not that every such open refuses. The model
-is not enrolled in [the model links registry](../verification/models/links.json),
-so its pairing with code is unchecked. The
+not that every such open refuses. Each action of `Next` maps to the code
+that performs it, or to a declared abstraction, in one row of
+[the model links registry](../verification/models/links.json), under
+`bash scripts/tool.sh model-links check`, which
+[the Lifecycle section](#put-fill-and-read-lifecycle) describes with the limit
+of what a pass shows. Nine actions are anchored: `Draw`, `Resume`, `Admit`,
+`RefuseOther` and `RefuseBlank` to the label compare of the cold decision
+(`decide_under`), the last three also to the compare ahead of a warm load
+(`warm_gate_under`); `Draw` and `Commit` to the two label writers; and
+`Decide`, `Succeed` and `Lose` to the successor step, its rule and its
+writer. The other eleven are abstractions, each with its reason in its row.
+The
 [unreached span report](#unreached-spans) reads three models and leaves this
 one out.
 
@@ -842,9 +923,10 @@ read, which is the loser of two deciders on one read version (`Lose`). Each
 mutation removes one rule from its action and must violate its invariant or
 action property; a mutation case checks `TypeOK` and its named property
 alone. Each violation case, witness or mutation, declares in the `ends`
-field of its case in [check.py](check.py) the action that takes its
-counterexample's last step, and the runner refuses a counterexample that
-ends with another action. The parentheses above give each witness's action,
+field of its case the action that takes its
+counterexample's last step, and the runner and the judge refuse a
+counterexample that ends with another action or with a header they cannot
+read, as the suite's rule above states. The parentheses above give each witness's action,
 and the table's last column gives each mutation's:
 
 | Case | Rule removed | Violates | Last step |

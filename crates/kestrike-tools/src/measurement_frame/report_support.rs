@@ -16,7 +16,7 @@ use super::report::{Binding, Held, Judges, Reader, report_by};
 use super::samples::per_request;
 use super::samples_support::samples_file;
 use super::test_support::members;
-use super::tracked_tree::{environ, git, started};
+use super::tracked_tree::{environ, git, output};
 use super::vocabulary::{CONTROLS, NO_PATCH, RECORDS_PATH};
 use crate::environ::set;
 use crate::hit_gate::run_support::{IDS, JUDGE, stand_in};
@@ -297,12 +297,12 @@ impl Campaign {
         for name in ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"] {
             set(&mut dated, name, "2000-01-01T00:00:00+00:00".into());
         }
-        let output = started(root, &dated)
-            .args(["-c", "user.name=case", "-c", "user.email=case@example.com"])
-            .args(["commit", "--quiet", "--no-verify", "--allow-empty"])
-            .args(["-m", "the tree"])
-            .output()
-            .expect("git starts");
+        let commit = ["-c", "user.name=case", "-c", "user.email=case@example.com"]
+            .into_iter()
+            .chain(["commit", "--quiet", "--no-verify", "--allow-empty"])
+            .chain(["-m", "the tree"])
+            .collect::<Vec<_>>();
+        let output = output(root, &dated, &commit);
         assert!(
             output.status.success(),
             "git commit: {}",
