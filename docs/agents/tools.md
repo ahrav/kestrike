@@ -125,7 +125,8 @@ author, and commits it with the manifest. Where a branch brings manifests from a
 open change in the lock, its author starts from `main`'s `Cargo.lock`, applies the manifest changes and runs
 one resolving command without the flag. The lock and the manifests are files of the chaos judges'
 digests and of `frozen_paths`, as [What a port keeps](#what-a-port-keeps) states, so a change to one
-changes both chaos digests and, after the freeze, waits for the owner.
+changes both chaos digests and, after the freeze, takes the route that `chaos/approval-policy.md` states
+for an edit under `frozen_paths`.
 
 The build reads Cargo configuration from the checkout, from each directory above it and from `CARGO_HOME`,
 as a script was read from the checkout, so a checkout that another user can write, or one below a
@@ -203,7 +204,7 @@ unit test file has a registration line. A port still adds one sorted `pub mod` l
 `crates/kestrike-tools/src/lib.rs` for a new library module and a line under `[dependencies]` of
 `crates/kestrike-tools/Cargo.toml` for a dependency it needs. Both files, the workspace's `Cargo.toml`
 and `Cargo.lock` are hashed by the two chaos judges and listed under `frozen_paths`, so such an edit
-changes both chaos digests and, after the freeze, waits for the owner:
+changes both chaos digests and, after the freeze, takes the route of an edit under `frozen_paths`:
 [What a port keeps](#what-a-port-keeps) states the set and what a change to it does. A port that brings rules from a file that
 stays in the tree, a Python file, a lane script or the launcher, a file its script loads included, adds a
 row to [Rules held twice](#rules-held-twice).
@@ -681,7 +682,7 @@ The files of the set that a port's routine steps edit are `crates/kestrike-tools
 `crates/kestrike-tools/Cargo.toml`, the workspace's `Cargo.toml` and `Cargo.lock`. A change to any
 file of the set changes both chaos digests, so each receipt that names a chaos tool's digest reads
 stale until its run is judged again, and after the freeze the change is an edit under `frozen_paths`,
-which waits for the owner as `chaos/approval-policy.md` says.
+which takes the route that `chaos/approval-policy.md` states for such an edit.
 
 A file of a judge's directory that test code alone reads carries one of four left-out
 names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` name that begins with
