@@ -250,10 +250,12 @@ one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
 shard and on the host that joins, with `GITHUB_RUN_ID` and
 `GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
 modified tracked file, and with no untracked or ignored file under the sources
-the lane builds (`crates/kestrike`, `crates/spdk-sys`, `crates/kestrike-tools`,
-`crates/kept-threads`, `crates/unit-test-attribute` and `scripts/tool.sh`): the
-lane ends at any such entry, ahead of its tools' build and again behind its
-runner. The lane script reads the pinned toolchain's name from
+the lane builds (the workspace's `Cargo.toml`, `crates/kestrike`,
+`crates/spdk-sys`, `crates/kestrike-tools`, `crates/kept-threads`,
+`crates/unit-test-attribute` and `scripts/tool.sh`): the lane ends at any such
+entry, ahead of its tools' build and again behind its runner, and it ends
+where the checkout's commit behind the runner is another than the one it read
+ahead of the identity. The lane script reads the pinned toolchain's name from
 `STABLE` for every lane, and only the workflow sets it, so each shell that runs
 the script exports it first, and each host installs that toolchain. The replay
 cases build `kestrike`'s library tests, which link the pinned SPDK install, so

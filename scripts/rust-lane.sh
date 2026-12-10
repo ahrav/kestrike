@@ -2044,13 +2044,20 @@ quint_judge() {
 # sources are the launcher and the crates those two builds compile. The identity names each file Git tracks under
 # them by the digest of its bytes and credits the commit, so the lane ends at a file there that differs from the
 # commit, that Git does not track, an ignored one included, or whose index entry Git is told to skip. A root
-# `.cargo/config` ends the lane by its name, a link without a target included. `quint` runs these checks ahead of
-# the tools' build and again behind the runner, ahead of `quint.exit`: a difference that stands at the second
-# check leaves no exit record, and one made and undone between the two checks passes both.
+# `.cargo/config` ends the lane by its name, a link without a target included. The workspace's `Cargo.toml` holds
+# the profiles and the members of both builds and stands in the list beside the crates. The first argument is the
+# commit ID `quint` read ahead of the identity, empty for a checkout without a commit: the lane ends where HEAD
+# names another commit, since a clean tree at another commit holds other sources than the identity named. `quint`
+# runs these checks ahead of the tools' build and again behind the runner, ahead of `quint.exit`: a difference
+# that stands at the second check leaves no exit record, and one made and undone between the two checks, a move
+# to another commit and back included, passes both.
 quint_sources() {
-  local changed hidden
+  local changed hidden head
   local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
-  local -a sources=(crates/kestrike crates/spdk-sys crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh)
+  local -a sources=(Cargo.toml crates/kestrike crates/spdk-sys crates/kestrike-tools crates/kept-threads crates/unit-test-attribute
+    scripts/tool.sh)
+  head=$("${own[@]}" git rev-parse --verify --quiet HEAD) || head=
+  [ "$head" = "$1" ] || fail "the checkout moved from the commit ${1:-none} to the commit ${head:-none} while the Quint lane ran"
   [ ! -e .cargo/config ] && [ ! -L .cargo/config ] \
     || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
   changed=$("${own[@]}" git -c core.fsmonitor=false status --porcelain -z --untracked-files=all --ignored=matching -- "${sources[@]}" \
@@ -2067,7 +2074,7 @@ quint_sources() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made
+  local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made head
   local -a argv identity=() artifact=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
   export GIT_NO_REPLACE_OBJECTS=1
@@ -2155,10 +2162,11 @@ quint() {
   # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
   export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   target_dir
+  head=$("${own[@]}" git rev-parse --verify --quiet HEAD) || head=
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
-  quint_sources
+  quint_sources "$head"
   unset -v QUINT_TOOLS
   trap '[ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS"' EXIT
   mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"
@@ -2178,7 +2186,7 @@ quint() {
   deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
-  quint_sources
+  quint_sources "$head"
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true

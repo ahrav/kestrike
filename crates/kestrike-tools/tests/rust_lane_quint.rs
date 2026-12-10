@@ -69,6 +69,8 @@ case "$1 $2" in
     [ ! -x "${KESTRIKE_REPLAY_TOOLS-}" ] || echo executable
     [ -z "${STUB_LOCK:-}" ] || printf '# resolved\n' >> "$STUB_LOCK"
     [ -z "${STUB_SOURCE:-}" ] || { mkdir -p "${STUB_SOURCE%/*}" && : > "$STUB_SOURCE"; }
+    [ -z "${STUB_MOVED:-}" ] || git -c user.name=case -c user.email=case@example.invalid \
+      -c commit.gpgsign=false -c core.hooksPath= commit --quiet --allow-empty -m moved
     [ -z "${STUB_SLOW:-}" ] || trap 'sleep 1; exit 143' TERM
     [ -z "${STUB_HELD:-}" ] || { : > "$STUB_HELD"; while :; do sleep 0.05; done; }
     exit 0 ;;
@@ -1002,6 +1004,7 @@ fn the_tools_build_starts_from_sources_the_commit_holds() {
         ("crates/kept-threads/build.rs", "", "??"),
         ("crates/unit-test-attribute/src/extra.rs", "", "??"),
         ("scripts/tool.sh", "", "??"),
+        ("Cargo.toml", "", "??"),
         ("crates/kestrike/src/extra.rs", "", "??"),
         ("crates/spdk-sys/src/extra.rs", "", "??"),
         ("crates/kestrike-tools/src/extra.rs", "extra.rs\n", "!!"),
@@ -1214,6 +1217,65 @@ fn a_source_that_changes_while_the_runner_runs_ends_the_lane_ahead_of_its_exit_r
     assert_eq!(
         lane.read("evidence/failure.txt"),
         "the sources the Quint lane builds differ from the commit: ?? crates/kestrike/src/extra.rs\n"
+    );
+    assert!(lane.path("evidence/quint.argv").is_file());
+    assert!(absent(&lane.path("evidence/quint.exit")));
+    let (directory, _) = built(&lane, &root);
+    assert!(absent(&directory), "the lane removes its build");
+}
+
+/// The workspace's `Cargo.toml` holds the profiles and the members of the lane's builds. A change
+/// to the tracked manifest that stands behind the runner ends the lane ahead of the exit record,
+/// with the manifest's name in the refusal.
+#[test]
+fn a_workspace_manifest_that_changes_while_the_runner_runs_ends_the_lane_ahead_of_its_exit_record()
+{
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    written(&root.join("Cargo.toml"), "[workspace]\n");
+    git(&lane, &root, &["add", "Cargo.toml"]);
+    committed(&lane, &root);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("STUB_SOURCE", root.join("Cargo.toml"));
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "the sources the Quint lane builds differ from the commit:  M Cargo.toml\n"
+    );
+    assert!(absent(&lane.path("evidence/quint.exit")));
+}
+
+/// A checkout that stands clean at another commit behind the runner holds other sources than the
+/// identity named. The runner here adds a commit and leaves the tree clean: the lane ends ahead
+/// of the exit record, names both commits and removes its build.
+#[test]
+fn a_checkout_that_moves_to_another_commit_while_the_runner_runs_ends_the_lane() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    committed(&lane, &root);
+    let head = |root: &Path| {
+        let mut command = scratch_git(&lane, lane.command(which("git")));
+        command.args(["rev-parse", "HEAD"]).current_dir(root);
+        let read = lane.run(command);
+        assert_eq!(read.code, Some(0), "{}", read.stderr);
+        read.stdout.trim().to_owned()
+    };
+    let before = head(&root);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("STUB_MOVED", "1");
+    let step = lane.run(command);
+    let after = head(&root);
+    assert_ne!(before, after, "the stand-in runner adds a commit");
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        format!(
+            "the checkout moved from the commit {before} to the commit {after} while the Quint \
+             lane ran\n"
+        )
     );
     assert!(lane.path("evidence/quint.argv").is_file());
     assert!(absent(&lane.path("evidence/quint.exit")));
