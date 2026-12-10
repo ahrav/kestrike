@@ -131,9 +131,10 @@ with exit 1, or removes it, before it removes the samples
 file; the record written again holds the refusal the first one held, then the failure, or the limit in the
 place of both where its causes are left out; a removal that
 fails is named on standard error and, where RECORD is printed and states its causes, in the printed refusal,
-and its file may stand. At a failed print the merge reads the stored record back: a record of exit 1 that
-holds the line the merge last sent to publish stays as it is, and where the file holds another line or the
-read fails, the merge tries the retraction above. The lines of an exit 1
+and its file may stand. A failed print skips that retraction in one case: the record to print reads exit 1
+and the stored cell-record holds, byte for byte, the line the merge last sent to publish. In every other
+case, a record to print of exit 0, a stored file of another line and a failed read among them, the merge
+tries the retraction above. The lines of an exit 1
 on standard error are written behind the release of the run's lock, with the record and the samples file as they
 then stay. Where
 the record was

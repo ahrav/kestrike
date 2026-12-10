@@ -1089,7 +1089,7 @@ fn digest_stated(name: &str) -> &'static str {
 
 /// `warmed.patch` adds `Rig::read_failure` and the four functions from `warmed` to `read_arrays` to the start checkout in two addition-only hunks. Each hunk's added lines must match exactly one contiguous block in this tree's `storage/volume/warm_cycle_tests.rs`.
 #[test]
-fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
+fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_method_and_four_functions() {
     let patch = include_str!("warmed.patch");
     let file = include_str!("../../../../volume/warm_cycle_tests.rs");
     let removed = |line: &&str| line.starts_with('-') && !line.starts_with("---");

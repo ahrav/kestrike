@@ -3760,8 +3760,14 @@ fn a_second_rewrite_that_fails_behind_a_failed_samples_removal_is_named_and_the_
         "cell-record: StorageFull"
     );
     assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
-    drop(pair);
+}
 
+#[test]
+fn at_a_failed_print_a_second_rewrite_that_landed_is_left_and_one_that_was_lost_is_retracted_again()
+{
+    let lost = Some(Put::Lost(std::io::ErrorKind::StorageFull));
+    let kept = [(CELL_SAMPLES, Removal::Refused)];
+    let rewrite = "cell-record: its rewrite failed: StorageFull";
     // A second rewrite that lands is the line last sent, so the failed print leaves it.
     let landed = Some(Put::Landed(std::io::ErrorKind::Other));
     let pair = Pair::golden();
