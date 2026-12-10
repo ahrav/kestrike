@@ -1976,7 +1976,7 @@ fn source_syntax_accepts_rust_pattern_whitespace() {
             (format!("use{mark}super::SAVED{mark}asset;"), false),
             (format!("user{mark}super::SAVED;"), true),
         ] {
-            let source = Source::new("fixture.rs", text.into());
+            let source = Source::new("fixture.rs", text);
             assert_eq!(
                 raises_by_name(source.code(), "SAVED"),
                 raises,
