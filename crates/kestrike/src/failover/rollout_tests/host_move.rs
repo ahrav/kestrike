@@ -1,7 +1,7 @@
 //! [`Gate::host_moves`] tracks moves outside the gate that the gate accepts through [`Command::HostMove`].
 
 use super::gate::{admitted_pairs, tick};
-use super::rules::{gate_with, handoff, logged};
+use super::rules::{gate_with, handoff, logged, retried};
 use super::*;
 
 fn ownerless() -> World {
@@ -527,4 +527,28 @@ fn a_rebuild_ends_the_move_of_each_host_a_restored_row_holds_or_targets() {
         assert_eq!(gate.rebuild(log, world.now_us), Ok(()), "{name}");
         assert_eq!(moves(&gate), left, "{name}");
     }
+}
+
+#[test]
+fn a_rebuild_that_restores_a_row_its_released_retry_replaced_keeps_the_move_of_its_host() {
+    let (mut world, parent, retry) = retried();
+    assert_eq!((parent.host, retry.host), (host(1), host(1)));
+    let mut gate = gate_with(2, 2);
+    gate.rebuild([retry], world.now_us).unwrap();
+    world.records.remove(&shard(1));
+    world.records.remove(&shard(5));
+    world.later(1);
+    let commands = vec![Command::Abandon { id: retry.id }, host_move(1)];
+    let recorded = tick(&mut gate, &mut world, commands);
+    assert_eq!(recorded.decisions, [Decision::Accepted, Decision::Accepted]);
+    assert_eq!(moves(&gate), [(1, world.now_us)]);
+    assert_eq!(gate.rebuild([parent], world.now_us), Ok(()));
+    assert_eq!(gate.unreleased().count(), 0);
+    assert_eq!(moves(&gate), [(1, world.now_us)]);
+    world.later(1);
+    assert_eq!(world.records[&shard(3)].standby, Some(host(1)));
+    let command = handoff(&world, 3, 7);
+    let refused = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(refused.decisions, [Decision::Refused(Reason::HostMove)]);
+    assert_eq!(refused.admitted, []);
 }

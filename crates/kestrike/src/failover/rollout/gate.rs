@@ -901,7 +901,8 @@ impl Gate {
                 for (shard, before) in restored {
                     self.owners.insert(shard, before);
                 }
-                for admitted in &actions[self.actions.len()..] {
+                let restored = actions[self.actions.len()..].iter();
+                for admitted in restored.filter(|row| row.progress == Progress::Unverified) {
                     self.moves.remove(&admitted.action.host);
                     if let Some(to) = target(&admitted.action) {
                         self.moves.remove(&to);

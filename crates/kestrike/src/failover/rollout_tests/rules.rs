@@ -3952,7 +3952,7 @@ fn a_replayed_start_under_a_latched_halt_answers_its_first_decision_and_keeps_th
 
 /// A solo world whose first admitted restart resumed in place and, once its backoff passed, took its retry: the
 /// world, the action and the retry.
-fn retried() -> (World, Action, Action) {
+pub(super) fn retried() -> (World, Action, Action) {
     let mut world = solo();
     let mut first = gate();
     let admitted = tick(&mut first, &mut world, vec![start(A, release(1, NEW))]);

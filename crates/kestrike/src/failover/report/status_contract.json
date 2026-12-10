@@ -1113,7 +1113,7 @@
   "zones.flags.warm-up": "the survey held every step for warm-up",
   "zones.flags.zone-host": "the zone host hold held new attaches",
   "zones.gate": "the deploy gate of the zone's loop at its last deploy phase, which the loop runs after the actuation of the tick before this part's survey",
-  "zones.gate.reason": "the gate's reason for its state, a label of labels.gate.reason; none when the state carries no reason or the phase is not open; no-wave beside idle alone and idle with no-wave alone, a reason beside held and halted, none beside admitting and done, verifying with or without one, and a part with another pair does not decode",
+  "zones.gate.reason": "the gate's reason for its state, a label of labels.gate.reason; none when the state carries no reason or the phase is not open; no-wave beside idle alone and idle with no-wave alone, a reason beside held and halted, none beside admitting and done, verifying with or without one, and a part with another pair does not decode; host-move and owns are decisions of a command and stand beside no state, so a part that carries either does not decode",
   "zones.gate.state": "the gate's state, a label of labels.gate.state; absent while the loop's deploy phase is not open",
   "zones.hosts": "the zone's hosts on the tick; a tick whose directory read failed or was refused lists no host, so silent reads null and self_suspect and every verdict count read zero, which a monitor reads as inconclusive",
   "zones.hosts.self_suspect": "hosts whose last report advance lies within the fresh window and whose report's detector holds a self-suspicion dwell",
