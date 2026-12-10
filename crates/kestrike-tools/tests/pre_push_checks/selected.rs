@@ -520,6 +520,18 @@ fn a_backing_file_change_for_an_enrolled_alias_runs_the_links_check() {
     assert!(run.stderr.contains(
         "tla/Lifecycle.tla: action PanelOnly of Next is in no completing case's coverage"
     ));
+
+    fx.clear();
+    let registry = fs::read_to_string(fx.repo.join(REGISTRY)).unwrap();
+    fx.commit(&[("models/links.json", &registry)]);
+    let base = fx.link("verification/models", "../models");
+    let tip = fx.commit(&[(backing, &changed)]);
+    let run = fx.push(&[(&tip, &base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.linked(&tip));
+    assert!(run.stderr.contains(
+        "tla/Lifecycle.tla: action PanelOnly of Next is in no completing case's coverage"
+    ));
 }
 
 /// Among the TLA fixtures, only enrolled models select a links row: the links check.

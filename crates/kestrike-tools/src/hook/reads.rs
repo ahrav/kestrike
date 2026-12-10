@@ -508,6 +508,11 @@ pub(super) fn sources(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>
 /// nonempty diff selects the links check, which reports the defect.
 pub(super) fn links(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, Failure> {
     let Some(bytes) = shown_file(reads, commit, LINKS_REGISTRY)? else {
+        if entries(reads, commit, &["verification", "verification/models"])?
+            .contains(&Some(Entry::Link))
+        {
+            return Ok(None);
+        }
         return Ok(Some([LINKS_REGISTRY].into_iter().collect()));
     };
     let Some(members) = link_inputs(&bytes) else {
