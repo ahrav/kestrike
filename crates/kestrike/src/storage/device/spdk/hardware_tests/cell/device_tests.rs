@@ -82,7 +82,7 @@ impl BuildScratch {
                 "owned by uid {uid}, and the fixture admits uid {owner}"
             )));
         }
-        let mode = meta.mode() & 0o7777;
+        let mode = meta.mode() & 0o777;
         if mode != 0o700 {
             return Err(refused(format!(
                 "mode {mode:o}, and the fixture admits mode 700"
@@ -109,7 +109,7 @@ impl BuildScratch {
         &self.path
     }
 
-    /// Paths beneath `anchored()` resolve through the held descriptor even where `path` names another entry.
+    /// Paths beneath `anchored()` resolve through the held descriptor even where `path` names another entry. The path is valid while the fixture lives, on threads that share its descriptor table.
     pub(crate) fn anchored(&self) -> PathBuf {
         within(&self.root)
     }
@@ -293,57 +293,62 @@ fn a_dropped_scratch_removes_its_tree_and_its_own_name_and_neither_opens_nor_lis
     unlinked(&root, || drop(bound));
 }
 
-/// On drop, including during unwinding, `Substituted` attempts to return the substitute to `with`. The caller controls the original directory at `aside`.
+/// On drop, including during unwinding, `Substituted` attempts to rename `root` back to `with`. If `root` is then absent, it attempts to rename `aside` back to `root`. It ignores both errors.
 struct Substituted<'p> {
     root: &'p Path,
+    aside: &'p Path,
     with: &'p Path,
 }
 
 impl<'p> Substituted<'p> {
-    fn new(root: &'p Path, aside: &Path, with: &'p Path) -> Self {
+    fn new(root: &'p Path, aside: &'p Path, with: &'p Path) -> Self {
         std::fs::rename(root, aside).unwrap();
+        let substituted = Self { root, aside, with };
         std::fs::rename(with, root).unwrap();
-        Self { root, with }
+        substituted
     }
 }
 
 impl Drop for Substituted<'_> {
     fn drop(&mut self) {
         let _ = std::fs::rename(self.root, self.with);
+        if absent(self.root) {
+            let _ = std::fs::rename(self.aside, self.root);
+        }
     }
 }
 
 #[test]
 fn a_build_scratch_whose_name_holds_another_directory_empties_the_directory_it_holds_and_leaves_the_name()
  {
-    let (scratch, aside, other) = (
-        BuildScratch::new(),
-        BuildScratch::new(),
-        BuildScratch::new(),
-    );
-    let root = scratch.path().to_owned();
-    std::fs::create_dir(root.join("below")).unwrap();
-    put(&root.join("below/made"), b"made").unwrap();
-    put(&root.join("made"), b"made").unwrap();
-    put(&other.path().join("sentinel"), b"kept").unwrap();
-    let moved = aside.path().join("moved");
-    let substituted = Substituted::new(&root, &moved, other.path());
-    let stays = "the name holds another entry, which stays";
-    assert_eq!(scratch.cleared(), [format!("{}: {stays}", root.display())]);
-    let kept = std::fs::read_to_string(root.join("sentinel"));
-    assert_eq!(kept.ok().as_deref(), Some("kept"), "the substitute's file");
-    let named = std::fs::symlink_metadata(&root).map(|meta| (meta.dev(), meta.ino()));
-    assert_eq!(
-        named.ok(),
-        Some((other.device, other.inode)),
-        "the substitute"
-    );
-    let held = std::fs::read_dir(&moved).map(|entries| entries.count());
-    assert_eq!(held.ok(), Some(0), "the entries of the held directory");
-    drop(substituted);
-    std::fs::rename(&moved, &root).unwrap();
-    drop(scratch);
-    assert!(absent(&root), "the fixture's name behind the drop");
+    for holding in [true, false] {
+        let (scratch, aside, other) = (
+            BuildScratch::new(),
+            BuildScratch::new(),
+            BuildScratch::new(),
+        );
+        let root = scratch.path().to_owned();
+        std::fs::create_dir(root.join("below")).unwrap();
+        put(&root.join("below/made"), b"made").unwrap();
+        put(&root.join("made"), b"made").unwrap();
+        if holding {
+            put(&other.path().join("sentinel"), b"kept").unwrap();
+        }
+        let moved = aside.path().join("moved");
+        let substituted = Substituted::new(&root, &moved, other.path());
+        let stays = "the name holds another entry, which stays";
+        assert_eq!(scratch.cleared(), [format!("{}: {stays}", root.display())]);
+        let kept = root.join("sentinel").is_file();
+        assert_eq!(kept, holding, "the substitute's file");
+        let named = std::fs::symlink_metadata(&root).map(|meta| (meta.dev(), meta.ino()));
+        let substitute = Some((other.device, other.inode));
+        assert_eq!(named.ok(), substitute, "the substitute, {holding}");
+        let held = std::fs::read_dir(&moved).map(|entries| entries.count());
+        assert_eq!(held.ok(), Some(0), "the entries of the held directory");
+        drop(substituted);
+        drop(scratch);
+        assert!(absent(&root), "the fixture's name behind the drop");
+    }
 }
 
 #[test]
@@ -390,7 +395,6 @@ fn the_fixture_writers_on_the_anchored_path_reach_the_held_directory_and_leave_t
         "the owner record"
     );
     drop(substituted);
-    std::fs::rename(&moved, &root).unwrap();
 }
 
 #[test]
@@ -449,7 +453,7 @@ fn a_build_scratch_holds_an_empty_private_directory_of_its_user_opened_with_no_l
 
 #[test]
 fn a_build_scratch_leaves_a_directory_on_another_device_and_a_mount_point_whole_and_reports_each() {
-    let mut scratch = BuildScratch::new();
+    let scratch = BuildScratch::new();
     let root = scratch.path().to_owned();
     let (below, beyond) = (root.join("below"), root.join("beyond"));
     for dir in [&below, &beyond] {
@@ -459,10 +463,8 @@ fn a_build_scratch_leaves_a_directory_on_another_device_and_a_mount_point_whole_
     put(&root.join("made"), b"made").unwrap();
     let kept = || std::fs::read_to_string(below.join("kept")).ok();
     let device = scratch.device;
-    scratch.device = device ^ 1;
-    let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scratch.cleared()));
-    scratch.device = device;
-    let mut left = left.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    let real: Mounted<'_> = &super::owner::mount_root;
+    let mut left = scratch.walked(Walk::new(device ^ 1, real));
     left.sort();
     let whole = "the file below the boundary";
     assert!(kept().is_some() && beyond.join("kept").is_file(), "{whole}");
@@ -488,7 +490,6 @@ fn a_build_scratch_leaves_a_directory_on_another_device_and_a_mount_point_whole_
         assert_eq!(kept().as_deref(), Some("kept"), "{whole}, {why}");
         assert_eq!(left, [format!("{}: {why}", below.display())]);
     }
-    let real: Mounted<'_> = &super::owner::mount_root;
     assert_eq!(BuildScratch::boundary(&held, device, real), Ok(()));
     let mounted = BuildScratch::directory(Path::new("/proc")).unwrap();
     let on = mounted.metadata().unwrap().dev();
