@@ -483,7 +483,16 @@ pub(super) fn contract_paths(
     }
     Ok((
         matches!(paths[0], Some(Entry::Blob | Entry::Link | Entry::Tree)),
-        Some(items),
+        Some(
+            items
+                .iter()
+                .map(|item| {
+                    String::from_utf8(crate::paths::pure_os(item.as_bytes()))
+                        .map(Text::from)
+                        .map_err(|_| refused("the frozen path is not UTF-8"))
+                })
+                .collect::<Result<_, _>>()?,
+        ),
     ))
 }
 

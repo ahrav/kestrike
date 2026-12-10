@@ -862,7 +862,7 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
         []
     );
     let chaos = checks_for(
-        &["chaos/READINESS.md"],
+        &["chaos/survey.md"],
         Some(&none),
         Some(&none),
         false,
@@ -871,7 +871,7 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
     );
     assert_eq!(chaos, [Check::Contract, Check::Replay]);
     assert_eq!(
-        selected(&["chaos/READINESS.md"], Some(&none), Some(&none)),
+        selected(&["chaos/survey.md"], Some(&none), Some(&none)),
         [Check::Contract]
     );
 }

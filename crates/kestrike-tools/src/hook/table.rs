@@ -576,6 +576,9 @@ pub fn validator_change<S: AsRef<str>>(paths: &[S], frozen: &[Text]) -> Result<b
     let inputs = INPUTS.as_ref().ok_or_else(|| {
         Failure::Refused("the build lists no inputs for the contract validator".into())
     })?;
+    if frozen.iter().any(|entry| entry.as_bytes() == b".") {
+        return Ok(!paths.is_empty());
+    }
     Ok(paths.iter().any(|path| {
         let path = path.as_ref();
         if path == "chaos/READINESS.md" || under(&Text::from(path), frozen) {

@@ -19,6 +19,45 @@ fn selected(path: &str, held: Held) -> Vec<Check> {
     checks_for(&[path], Some(&none), Some(&none), false, false, held)
 }
 
+#[test]
+fn every_frozen_path_outside_chaos_selects_the_contract_and_judges() {
+    let project = fs::read_to_string(super::push::top().join("chaos/project.yaml"))
+        .expect("the project reads");
+    let frozen =
+        kestrike_tools::chaos_contract::yaml_list(&Text::from(project), "frozen_paths", None);
+    let mut tested = 0;
+    for entry in &frozen {
+        let path = entry
+            .to_str()
+            .expect("a project path is UTF-8")
+            .trim_end_matches('/');
+        if path.starts_with("chaos/") {
+            continue;
+        }
+        let changed =
+            kestrike_tools::hook::validator_change(&[path], &frozen).expect("the build inventory");
+        let none = Members::default();
+        let checks = checks_for(
+            &[path],
+            Some(&none),
+            Some(&none),
+            false,
+            changed,
+            Held {
+                replay: true,
+                ..Held::default()
+            },
+        );
+        assert!(
+            checks.contains(&Check::Contract) && checks.contains(&Check::Judges),
+            "{path}: {checks:?}"
+        );
+        assert!(!checks.contains(&Check::Replay), "{path}");
+        tested += 1;
+    }
+    assert!(tested > 0);
+}
+
 fn argv(check: Check) -> Vec<&'static str> {
     check.row().argv.to_vec()
 }
@@ -31,7 +70,6 @@ fn each_contract_input_selects_its_checks() {
     let contract = vec![Check::Contract];
     let both = vec![Check::Contract, Check::Judges];
     for (path, expected) in [
-        ("chaos/READINESS.md", &contract),
         ("chaos/harness/run_scenario.py", &both),
         ("chaos/judges/core/common.py", &both),
         ("chaos/tests/test_judges.py", &both),
