@@ -9,8 +9,8 @@
 //! values the harness recorded agree with each other and with the row.
 //!
 //! When the status caps a sum at 2^64 - 1, the judge compares it with the saturating sum of the
-//! entries' counts, each cut at 2^64 - 1 ([`Count::capped`]). A refused reservation for the records,
-//! their indices or a verdict detail returns a `MemoryError` verdict.
+//! entries' counts, each cut at 2^64 - 1 ([`Count::capped`]). A reservation error for the records,
+//! their indices or a verdict detail propagates to the caller as a `MemoryError` verdict.
 
 use std::collections::hash_map::Entry as Slot;
 use std::collections::{HashMap, HashSet};
@@ -68,9 +68,9 @@ pub fn sweep_options(argv: &Value) -> Result<(HashMap<&'static str, Text>, Sets)
         return Err(Verdict::new(INVALID, try_text!(invalid)?));
     }
     let (mut options, mut sets) = (HashMap::new(), HashMap::new());
-    for pair in words[2..].chunks_exact(2) {
-        let flag = string(&pair[0]).expect("checked every sweep argument");
-        let value = string(&pair[1]).expect("checked every sweep argument");
+    for [flag, value] in words[2..].as_chunks::<2>().0 {
+        let flag = string(flag).expect("checked every sweep argument");
+        let value = string(value).expect("checked every sweep argument");
         let set = value
             .to_str()
             .and_then(|word| word.split_once('='))

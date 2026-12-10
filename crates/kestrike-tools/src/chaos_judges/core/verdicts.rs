@@ -1,7 +1,7 @@
 //! A verdict rests on records that agree, a sweep that exited 0 with no verdict flag in its totals and
 //! no missed run, and a run that meets its scenario row: each profile's witness minimum, a replay,
 //! suspects of class violation alone, the row's reach minimums and a caught control where the root
-//! holds controls. A refused reservation for a check or its detail returns a `MemoryError` verdict.
+//! holds controls. A reservation error for a check or its detail propagates as a `MemoryError` verdict.
 
 use crate::json::{self, Object, Text, Value};
 use crate::text::{try_format, try_join_str, try_text};

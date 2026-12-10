@@ -11,8 +11,8 @@
 //! declared violation with caught runs under other texts each leave the row invalid where no break is
 //! shown.
 //!
-//! [`Validity`] delegates to [`validity`] for a scenario row. A refused reservation while deciding
-//! either kind of row returns an invalid verdict with a `MemoryError` detail.
+//! [`Validity`] delegates to [`validity`] for a scenario row. Both judges propagate a reservation
+//! error to the caller as an invalid verdict with a `MemoryError` detail.
 
 use std::collections::HashSet;
 
