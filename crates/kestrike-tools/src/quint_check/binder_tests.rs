@@ -187,7 +187,7 @@ fn the_model_reads_as_utf_8_with_line_feeds_and_a_failed_read_names_its_path() {
 
 #[test]
 fn every_case_builds_its_inputs_and_argv_and_each_declared_edit_changes_the_model() {
-    let model = newlines(std::fs::read_to_string(source().join(MODEL)).unwrap());
+    let model = crate::text::newlines(std::fs::read_to_string(source().join(MODEL)).unwrap());
     let mut edited = 0;
     for case in cases().unwrap() {
         let f = case.fields();
