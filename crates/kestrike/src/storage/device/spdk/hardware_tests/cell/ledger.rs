@@ -2,7 +2,7 @@
 //!
 //! `Book::create` syncs the serialized header in an unnamed `O_TMPFILE`, links that inode at the ledger's name, and writes the header's line feed after `state::sync_directory` succeeds. The line feed makes the header a whole row. `Book::append` requires each line to pass `admissible`, refuses a session below the last line's, and limits the resulting ledger to `MAX_LEDGER` bytes.
 //!
-//! `single` requires the descriptor's inode to have exactly one link at the time of the check. `standing` requires `single` and the entry at the ledger's name, `dir.join(LEDGER)`, to be that inode, read by name at the time of the check. On every open, `Book::open` calls `standing` after row validation and before the cut, the last whole row's rewrite, and both syncs. `Book::create` calls `single` and `state::installed` before writing the header's line feed. `Book::room` and `Book::append` call `standing` before a row write; failure of either check leaves the book usable.
+//! `single` requires the descriptor's inode to have exactly one link at the time of the check. `standing` looks up the entry at the ledger's name, `dir.join(LEDGER)`, without following a link, then requires `single` and that entry to be the descriptor's inode. On every open, `Book::open` calls `standing` after row validation and again after its rereads, before the cut, the last whole row's rewrite, and both syncs. `Book::create` calls `single` and `state::installed` before writing the header's line feed. `Book::room` and `Book::append` call `standing` before a row write; failure of either check leaves the book usable.
 
 use std::ffi::CString;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -390,7 +390,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Under `BOUNDS`, `streamed` validates complete UTF-8 rows against `expected` and requires a line-feed-terminated header. If the first row exceeds the row bound, `open` reports `NO_HEADER` at the block that crosses the bound. After validation, `open` calls `standing` on the locked descriptor and `dir.join(LEDGER)`, compares the file length with `Streamed::taken`, rereads the last whole row, and rereads the bytes behind it. A file length other than `Streamed::taken` yields `MOVED`. So does a reread of the bytes behind the last whole row that reaches the end of the file before `Streamed::taken` or finds a line feed. A digest mismatch against `Streamed::digest` yields `CHANGED`. Errors through these checks leave the file's bytes intact. A write or sync error can follow a successful cut.
+    /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Under `BOUNDS`, `streamed` validates complete UTF-8 rows against `expected` and requires a line-feed-terminated header. If the first row exceeds the row bound, `open` reports `NO_HEADER` at the block that crosses the bound. After validation, `open` calls `standing` on the locked descriptor and `dir.join(LEDGER)`, compares the file length with `Streamed::taken`, rereads the last whole row, rereads the bytes behind it, and calls `standing` again. A file length other than `Streamed::taken` yields `MOVED`. So does a reread of the bytes behind the last whole row that reaches the end of the file before `Streamed::taken` or finds a line feed. A digest mismatch against `Streamed::digest` yields `CHANGED`. Errors through these checks leave the file's bytes intact. A write or sync error can follow a successful cut.
     pub(crate) fn open(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if expected.form != FORM {
@@ -437,6 +437,11 @@ impl Book {
         if !torn(&file, whole, taken).map_err(failed)? {
             return Err(MOVED.to_owned());
         }
+        #[cfg(test)]
+        if let Some(reread) = REREAD.take() {
+            reread();
+        }
+        standing(&file, &name)?;
         if whole != taken {
             cut(&file, whole).map_err(failed)?;
         }
@@ -552,6 +557,10 @@ thread_local! {
     pub(crate) static FAULT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
     /// `Book::open` takes and runs a callback stored in `SCANNED` once `streamed` has returned `Ok`, before `standing` reads the link count and the ledger's name.
     pub(crate) static SCANNED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// `Book::open` takes and runs a callback stored in `REREAD` once `torn` has returned `Ok(true)`, before its second `standing` call.
+    pub(crate) static REREAD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// `standing` takes and runs a callback stored in `LOOKED` after it looks the name up and before it reads the descriptor.
+    pub(crate) static LOOKED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static WRITTEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// `REPAIR_SYNCS` counts `settled` calls, including calls that `Fault::Settle` interrupts before `sync_all`.
     pub(crate) static REPAIR_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -602,22 +611,27 @@ fn torn(file: &File, whole: u64, taken: u64) -> io::Result<bool> {
     Ok(true)
 }
 
-fn single(file: &File) -> Result<(), String> {
+fn single(file: &File) -> Result<std::fs::Metadata, String> {
     let meta = (file.metadata()).map_err(|error| format!("the ledger: {:?}", error.kind()))?;
     if meta.nlink() == 1 {
-        Ok(())
+        Ok(meta)
     } else {
         Err(LINKED.to_owned())
     }
 }
 
+/// `standing` returns `LINKED` if `file` has a link count other than one when `single` samples its metadata after the `name` lookup.
 fn standing(file: &File, name: &Path) -> Result<(), String> {
-    single(file)?;
-    match state::installed(name, file) {
-        Ok(()) => Ok(()),
-        Err(error) if state::replaced(&error) || error.kind() == io::ErrorKind::NotFound => {
-            Err(RENAMED.to_owned())
-        }
+    let entry = std::fs::symlink_metadata(name);
+    #[cfg(test)]
+    if let Some(looked) = LOOKED.take() {
+        looked();
+    }
+    let held = single(file)?;
+    match entry {
+        Ok(entry) if (entry.dev(), entry.ino()) == (held.dev(), held.ino()) => Ok(()),
+        Ok(_) => Err(RENAMED.to_owned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(RENAMED.to_owned()),
         Err(error) => Err(format!("the ledger: {:?}", error.kind())),
     }
 }

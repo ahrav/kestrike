@@ -5,8 +5,8 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use super::binding::{RecordStep, SCRIPT, Script, Scripted, spawn_quiet};
 use super::ledger::{
     BOUNDS, Book, Bounds, CHANGED, FAILED_SYNCS, FAULT, Fault, Header, LEDGER, LEFT, LINKED,
-    Ledger, MAX_LEDGER, MEMORY, MOVED, RENAMED, REPAIR_SYNCS, SCANNED, TAKEN, Unread, WRITTEN,
-    lock_refusal, refusal, streamed,
+    LOOKED, Ledger, MAX_LEDGER, MEMORY, MOVED, RENAMED, REPAIR_SYNCS, REREAD, SCANNED, TAKEN,
+    Unread, WRITTEN, lock_refusal, refusal, streamed,
 };
 use super::ops::Op;
 use super::owner_tests::{Scratch, scripted};
@@ -1385,12 +1385,18 @@ fn an_open_counts_the_links_of_the_file_it_holds_where_another_file_takes_the_le
 #[test]
 fn an_open_refuses_a_ledger_moved_from_its_name_behind_its_read_and_leaves_its_torn_tail() {
     let _quiet = spawn_quiet();
-    for takes in ["another file", "no entry"] {
+    for (at, takes) in [
+        ("its read", "another file"),
+        ("its read", "no entry"),
+        ("its rereads", "another file"),
+        ("its rereads", "no entry"),
+    ] {
         let scratch = Scratch::new();
         let dir = scratch.path().join("state");
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join(LEDGER);
         let (_, torn) = torn_behind_one_row(&dir);
+        let planted = planted(&path);
         let (names, fresh, replacement) = two_names_and_a_file_for_the_ledgers_name(&scratch);
         let (from, moved, other) = (path.clone(), names[0].clone(), fresh.clone());
         let hook: Box<dyn FnOnce()> = Box::new(move || {
@@ -1399,28 +1405,100 @@ fn an_open_refuses_a_ledger_moved_from_its_name_behind_its_read_and_leaves_its_t
                 std::fs::rename(&other, &from).unwrap();
             }
         });
-        SCANNED.set(Some(hook));
+        match at {
+            "its read" => SCANNED.set(Some(hook)),
+            _ => REREAD.set(Some(hook)),
+        }
         REPAIR_SYNCS.set(0);
         let (opened, steps) = steps_of(vec![], || Book::open(&dir, &header()).map(drop));
         assert!(
-            SCANNED.take().is_none(),
-            "{takes}: the open ran the exchange"
+            SCANNED.take().is_none() && REREAD.take().is_none(),
+            "behind {at}, {takes}: the open ran the exchange"
         );
         let held = std::fs::metadata(&names[0]).unwrap();
-        assert_eq!(held.nlink(), 1, "{takes}: the held file keeps one name");
-        assert_eq!(opened, Err(RENAMED.to_owned()), "{takes}");
+        assert_eq!(held.nlink(), 1, "behind {at}, {takes}: one name");
+        assert_eq!(opened, Err(RENAMED.to_owned()), "behind {at}, {takes}");
         assert_eq!(
             std::fs::read(&names[0]).unwrap(),
             torn,
-            "{takes}: the tail stands"
+            "behind {at}, {takes}: the tail stands"
         );
-        assert_eq!(REPAIR_SYNCS.get(), 0, "{takes}: no file sync");
-        assert!(steps.is_empty(), "{takes}: no directory sync: {steps:?}");
+        assert_eq!(
+            held.modified().unwrap(),
+            planted,
+            "behind {at}, {takes}: no cut and no rewrite of the last row"
+        );
+        assert_eq!(REPAIR_SYNCS.get(), 0, "behind {at}, {takes}: no file sync");
+        assert!(
+            steps.is_empty(),
+            "behind {at}, {takes}: no directory sync: {steps:?}"
+        );
         match takes {
             "another file" => assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement),
             _ => assert!(listed(&dir).is_empty(), "no name is made"),
         }
     }
+}
+
+#[test]
+fn a_second_name_made_between_the_lookup_of_the_ledgers_name_and_the_descriptors_read_is_refused() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(LEDGER);
+    let mut book = Book::create(&dir, &header()).unwrap();
+    assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+    let standing = std::fs::read(&path).unwrap();
+    let alias = linked_beside(&scratch);
+    for call in ["room", "append"] {
+        let (from, to) = (path.clone(), alias.clone());
+        let hook: Box<dyn FnOnce()> = Box::new(move || std::fs::hard_link(&from, &to).unwrap());
+        LOOKED.set(Some(hook));
+        let refused = match call {
+            "room" => book.room(Op::Fill, 4, 1, SESSION),
+            _ => book.append(Op::Fill, 4, 1, SESSION).map(drop),
+        };
+        assert!(LOOKED.take().is_none(), "{call}: the check ran the link");
+        assert_eq!(refused, Err(LINKED.to_owned()), "{call}");
+        assert_eq!(std::fs::read(&path).unwrap(), standing, "{call}");
+        assert_eq!(std::fs::read(&alias).unwrap(), standing, "{call}");
+        std::fs::remove_file(&alias).unwrap();
+    }
+    assert_eq!(
+        book.append(Op::Fill, 4, 1, SESSION).unwrap().seq,
+        1,
+        "the refusal leaves the book usable"
+    );
+}
+
+#[test]
+fn a_held_book_refuses_room_and_append_where_the_ledgers_name_is_unread() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let mut book = Book::create(&dir, &header()).unwrap();
+    assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+    let standing = std::fs::read(dir.join(LEDGER)).unwrap();
+    let aside = scratch.path().join("aside");
+    std::fs::rename(&dir, &aside).unwrap();
+    std::fs::write(&dir, "no directory\n").unwrap();
+    let unread = Err("the ledger: NotADirectory".to_owned());
+    assert_eq!(book.room(Op::Fill, 4, 1, SESSION), unread);
+    assert_eq!(book.append(Op::Fill, 4, 1, SESSION).map(drop), unread);
+    assert_eq!(
+        std::fs::read(aside.join(LEDGER)).unwrap(),
+        standing,
+        "the refusal writes nothing through the held descriptor"
+    );
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::rename(&aside, &dir).unwrap();
+    assert_eq!(
+        book.append(Op::Fill, 4, 1, SESSION).unwrap().seq,
+        1,
+        "the refusal leaves the book usable"
+    );
 }
 
 #[test]
