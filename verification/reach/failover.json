@@ -203,6 +203,7 @@
 {"enum":"failover::rollout::gate::Reason","variant":"Receipts","sites":[["failover/rollout/gate.rs","ALL","table"],["failover/rollout/gate.rs","Gate::command","path"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::Reason","variant":"HostMove","sites":[["failover/rollout/gate.rs","ALL","table"],["failover/rollout/gate.rs","Gate::host_move","path"],["failover/rollout/gate.rs","Gate::handoff","path"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::Reason","variant":"Owns","sites":[["failover/rollout/gate.rs","ALL","table"],["failover/rollout/gate.rs","Gate::host_move","path"]],"state":"unmeasured"},
+{"enum":"failover::rollout::gate::Reason","variant":"Inventory","sites":[["failover/rollout/gate.rs","ALL","table"],["failover/rollout/gate.rs","Gate::host_move","path"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::RebuildError","variant":"Malformed","sites":[["failover/rollout/gate.rs","Gate::staged","call"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::RebuildError","variant":"Conflict","sites":[["failover/rollout/gate.rs","Gate::staged","call"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::RebuildError","variant":"Release","sites":[["failover/rollout/gate.rs","Gate::staged","call"]],"state":"unmeasured"},

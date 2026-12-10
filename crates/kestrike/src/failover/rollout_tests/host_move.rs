@@ -88,6 +88,43 @@ fn a_host_move_is_refused_for_an_owner_and_for_a_host_the_view_does_not_list() {
     assert_eq!(moves(&gate), [(4, Some(1_000))]);
 }
 
+/// A view without an inventory of the zone's shard records lists the directory's shards alone. The gate refuses a
+/// move on it `Inventory`, behind `Owns` for a host a listed record names owner, and leaves a standing move's stamp
+/// at its last tick with the inventory. A listed record that names the host owner lapses the move on such a view.
+#[test]
+fn a_host_move_is_refused_and_a_standing_move_keeps_its_stamp_on_a_view_without_an_inventory() {
+    let mut world = ownerless();
+    world.records.remove(&shard(3));
+    let mut gate = gate_with(2, 2);
+    world.inputs.inventory = false;
+    let commands = vec![host_move(4), host_move(1)];
+    let unseen = tick(&mut gate, &mut world, commands);
+    let (inventory, owns) = (Reason::Inventory, Reason::Owns);
+    assert_eq!(
+        unseen.decisions,
+        [Decision::Refused(inventory), Decision::Refused(owns)]
+    );
+    assert_eq!(moves(&gate), []);
+    world.later(1);
+    world.inputs.inventory = true;
+    let recorded = tick(&mut gate, &mut world, vec![host_move(4), host_move(3)]);
+    assert_eq!(recorded.decisions, [Decision::Accepted, Decision::Accepted]);
+    assert_eq!(moves(&gate), [(3, Some(1_001)), (4, Some(1_001))]);
+    world.later(1);
+    world.inputs.inventory = false;
+    let repeated = tick(&mut gate, &mut world, vec![host_move(4)]);
+    assert_eq!(repeated.decisions, [Decision::Accepted]);
+    assert_eq!(moves(&gate), [(3, Some(1_001)), (4, Some(1_001))]);
+    world.later(1);
+    world.put(shard_record(2, 4, Some(2)));
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(moves(&gate), [(3, Some(1_001)), (4, None)]);
+    world.later(1);
+    world.inputs.inventory = true;
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(moves(&gate), [(3, Some(1_004)), (4, None)]);
+}
+
 #[test]
 fn a_host_move_is_refused_while_a_transfer_onto_its_host_is_unreleased() {
     let mut world = ownerless();

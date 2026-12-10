@@ -286,7 +286,9 @@ fn paired(state: Option<State>, reason: Option<Reason>) -> bool {
     match (state, reason) {
         (None, reason) => reason.is_none(),
         (Some(State::Idle), reason) => reason == Some(Reason::NoWave),
-        (Some(_), Some(Reason::NoWave | Reason::HostMove | Reason::Owns)) => false,
+        (Some(_), Some(Reason::NoWave | Reason::HostMove | Reason::Owns | Reason::Inventory)) => {
+            false
+        }
         (Some(State::Held | State::Halted), reason) => reason.is_some(),
         (Some(State::Admitting | State::Done), reason) => reason.is_none(),
         (Some(State::Verifying), _) => true,

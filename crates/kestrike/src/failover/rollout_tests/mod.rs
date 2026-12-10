@@ -203,6 +203,7 @@ impl World {
             inputs: Inputs {
                 store: true,
                 control_plane: true,
+                inventory: true,
                 ..Inputs::default()
             },
             unenrolled: Vec::new(),

@@ -935,6 +935,33 @@ fn a_reopened_phase_keeps_the_queued_commands_and_a_resend_past_the_progress_bou
     assert_eq!(zone.unreleased(), 1);
 }
 
+/// A later directory omits the zone's one shard, whose stored record still names its owner. The loop's view holds
+/// no inventory of the records outside the directory's shards, so the gate refuses the move of that owner, and of
+/// every other host, `Inventory` and records none.
+#[test]
+fn a_host_move_is_refused_on_the_loop_s_view_which_reads_the_directory_s_shards_alone() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let listing = zone.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards.clear();
+    zone.step();
+    assert_eq!(zone.record().owner, host(OWNER));
+    let id = MoveId::new([7; 16]);
+    for number in [OWNER, TARGET] {
+        let host = host(number);
+        let command = Command::HostMove { host, id };
+        zone.fixture.zone.command(command).unwrap();
+    }
+    zone.step();
+    let answered = zone.fixture.zone.deployed().unwrap().clone();
+    let refused = Decision::Refused(Reason::Inventory);
+    assert_eq!(answered.decisions, [refused, refused]);
+    assert_eq!(zone.fixture.zone.gate().unwrap().host_moves().count(), 0);
+    assert_eq!(zone.record().owner, host(OWNER));
+}
+
 /// The controller's record holds one standing move, of the shard's standby host. A `Handoff` onto that host waits
 /// in the queue while the phase is reopened. The reopened phase's gate takes the move with its rebuild and decides
 /// the queued `Handoff` behind it: refused `HostMove`, with no action admitted and no request sent. The `HostMoved`
@@ -1543,8 +1570,10 @@ fn a_survey_plans_no_designation_of_a_host_under_a_move_for_an_owner_in_flight()
         beside_the_exit.plan.steps
     );
     let id = MoveId::new([7; 16]);
-    let recorded = decided(&mut cell, Command::HostMove { host: named, id });
-    assert_eq!(recorded, [Decision::Accepted]);
+    let restored = cell
+        .zone
+        .rebuild_deploy(Vec::new(), vec![(named, id)], cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
     let moves: Vec<_> = (cell.zone.gate().unwrap().host_moves())
         .map(|held| (held.host, held.id))
         .collect();

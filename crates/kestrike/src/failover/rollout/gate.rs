@@ -16,7 +16,8 @@
 //!   shows its exit, so one controller per zone serializes admissions, and a successor gate rebuilds from the complete
 //!   action log and the controller's standing moves before it takes commands.
 //! - OUTSIDE: the gate refuses a `Handoff` whose target is under a move outside the gate ([`Gate::host_moves`]),
-//!   and accepts a [`Command::HostMove`] only for a host that owns no shard. A move stands under the [`MoveId`] of
+//!   and accepts a [`Command::HostMove`] only for a host that owns no shard, on a view that lists every shard
+//!   record of the zone ([`Inputs::inventory`]). A move stands under the [`MoveId`] of
 //!   its `HostMove`, and only a `HostMoved` of that identity ends it. Until then the host counts in the flight and
 //!   the gate admits, retries and delivers no action on it, whatever the ticks read of it meanwhile; a reading
 //!   against the move lapses its evidence alone ([`Moving::read_us`]).
@@ -348,10 +349,13 @@ pub enum Reason {
     HostMove,
     /// The host named in a `HostMove` owns a shard.
     Owns,
+    /// The view holds no verified inventory of the zone's shard records ([`Inputs::inventory`]), so a record
+    /// outside the view's shards may name the host of a `HostMove` owner.
+    Inventory,
 }
 
 impl Reason {
-    pub const COUNT: usize = 38;
+    pub const COUNT: usize = 39;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Rebuilding,
         Self::NoWave,
@@ -391,6 +395,7 @@ impl Reason {
         Self::Receipts,
         Self::HostMove,
         Self::Owns,
+        Self::Inventory,
     ];
 
     /// The reason's place in [`Reason::ALL`]. The exhaustive match binds one of [`Reason::COUNT`] positions per
@@ -435,6 +440,7 @@ impl Reason {
             receipts,
             host_move,
             owns,
+            inventory,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::Rebuilding => rebuilding,
@@ -475,6 +481,7 @@ impl Reason {
             Self::Receipts => receipts,
             Self::HostMove => host_move,
             Self::Owns => owns,
+            Self::Inventory => inventory,
         }
     }
 
@@ -616,6 +623,10 @@ pub struct Inputs {
     pub warming: bool,
     /// The loop wrote or attempted a standby designation this tick, so the tick's records may name an old standby.
     pub designating: bool,
+    /// The survey holds a verified inventory of the zone's shard records and the view lists the shard of each.
+    /// Without it the view lists the shards of the directory alone, and a shard record the directory omits can name
+    /// any host owner unseen. The gate accepts a `HostMove` and stamps a standing move only with it.
+    pub inventory: bool,
 }
 
 /// One tick's view, with hosts and shards ascending by number.
@@ -908,8 +919,8 @@ struct Move {
 pub struct Moving {
     pub host: Host,
     pub id: MoveId,
-    /// The time of the last tick that read the zone's store whole ([`Inputs::store`]) and every shard record
-    /// naming another host owner. `None` once the move has lapsed: a tick read a shard record naming the host
+    /// The time of the last tick that read the zone's store whole ([`Inputs::store`]), with every shard record of
+    /// the zone in its view ([`Inputs::inventory`]), and every shard record naming another host owner. `None` once the move has lapsed: a tick read a shard record naming the host
     /// owner or a view that does not list the host, or a rebuild restored an unreleased row that holds the host
     /// or names it its transfer's target. A lapsed move stays lapsed, whatever later ticks read, and stands until
     /// its `HostMoved` as every move does.
@@ -1217,7 +1228,8 @@ impl Gate {
     }
 
     /// Lapses the move of each host that the view reads as a shard's owner or does not list, and leaves the move
-    /// standing. A tick whose store reads are whole stamps each move that has not lapsed.
+    /// standing. A tick whose store reads are whole and whose view lists every shard record of the zone
+    /// ([`Inputs::inventory`]) stamps each move that has not lapsed.
     fn read_moves(&mut self, observation: &Observation<'_>) {
         if self.moves.is_empty() {
             return;
@@ -1227,7 +1239,7 @@ impl Gate {
                 held.read_us = None;
             }
         }
-        let whole = observation.inputs.store;
+        let whole = observation.inputs.store && observation.inputs.inventory;
         for (&host, held) in &mut self.moves {
             if observation.host(host).is_none() {
                 held.read_us = None;
@@ -1582,6 +1594,9 @@ impl Gate {
         };
         if observation.owned(host).next().is_some() {
             return Decision::Refused(Reason::Owns);
+        }
+        if !observation.inputs.inventory {
+            return Decision::Refused(Reason::Inventory);
         }
         let occupied =
             (self.unreleased()).any(|action| action.host == host || target(action) == Some(host));
