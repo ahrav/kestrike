@@ -541,7 +541,7 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
     for (row, (text, expected)) in planted.into_iter().enumerate() {
         let read = starts(text).map(|read| {
             let read = read.into_iter();
-            read.map(|start| (start.line, start.token, start.guard.is_some()))
+            read.map(|start| (start.line, start.token, start.credit.is_some()))
         });
         let expected = expected
             .iter()
@@ -556,7 +556,7 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
     for (row, (text, expected)) in KINDS.into_iter().enumerate() {
         let read = starts(text).map(|read| {
             read.into_iter().map(|start| {
-                let guard = start.guard.map(|guard| format!("|{guard}"));
+                let guard = start.credit.map(|credit| format!("|{credit}"));
                 format!(
                     "{}|{}{}",
                     start.line,

@@ -1,6 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
-/// reported start and `LINE|TOKEN|GUARD` for a credited one, with lines counted from the text's start.
-pub const KINDS: [(&str, &str); 28] = [
+/// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
+/// start.
+pub const KINDS: [(&str, &str); 36] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -272,21 +273,76 @@ pub const KINDS: [(&str, &str); 28] = [
             "fn short() {\n    let child = ExactChild::spawn(case, &env);\n    let under = ExactChild::spawn_under(\"env\", &[], case, &env);\n}\n",
             "fn near() {\n    let a = exact_child::ExactChild::spawn(case, &env);\n    let b = crate::other::exact_child::ExactChild::spawn(case, &env);\n    let c = crate::exact_child::ExactChild::spawn::<u8>(case, &env);\n    let d = crate::exact_child::ExactChild::spawn;\n    let e = <crate::exact_child::ExactChild>::spawn(case, &env);\n    m!(crate::exact_child::ExactChild::spawn(case, &env));\n    let f = crate::exact_child::ExactChild::status(case, &env);\n}\n",
             "fn held() {\n    let g = spawn_quiet();\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n    let under = ExactChild::spawn_under(\"env\", &[], case, &env);\n}\n",
+            "fn ended() {\n    let g = spawn_quiet();\n    drop(g);\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n}\n",
+            "fn named() {\n    let g = spawn_quiet();\n    let both = (crate::exact_child::ExactChild::spawn(case, &env), drop(g));\n}\n",
+            "fn closure() {\n    let g = spawn_quiet();\n    let run = || crate::exact_child::ExactChild::spawn_under(\"env\", &[], case, &env);\n    let other = tokio::spawn(f);\n}\n",
+            "fn guard_name() {\n    let exact_child = spawn_quiet();\n    c.status();\n}\n",
         ),
-        "2|spawn|exact_child, 3|spawn_under|exact_child, 6|spawn, 7|spawn_under, 10|spawn, 11|spawn, 12|spawn, 13|spawn, 14|spawn, 15|spawn, 16|status, 20|spawn|exact_child, 21|spawn_under|g",
+        "2|spawn|crate::exact_child, 3|spawn_under|crate::exact_child, 6|spawn, 7|spawn_under, 10|spawn, 11|spawn, 12|spawn, 13|spawn, 14|spawn, 15|spawn, 16|status, 20|spawn, 21|spawn_under, 26|spawn|crate::exact_child, 30|spawn, 34|spawn_under, 35|spawn|g, 39|.status()|exact_child",
     ),
     (
         concat!(
-            "fn mark() {\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as i64, 0_i64, 0_i64, 0_i64,) };\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as i64, 0_i64, 0_i64, 0_i64) };\n}\n",
+            "fn mark() {\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as ::core::primitive::i64, 0_i64, 0_i64, 0_i64,) };\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as ::core::primitive::i64, 0_i64, 0_i64, 0_i64) };\n}\n",
             "fn closes() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, 0_i64, 0_i64, 0_i64, 0_i64,) };\n",
             "    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_UNSHARE as i64, 0_i64, 0_i64, 0_i64,) };\n",
-            "    unsafe { ::libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as i64, 0_i64, 0_i64, 0_i64) };\n    m!(libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as i64, 0_i64, 0_i64, 0_i64));\n}\n",
+            "    unsafe { ::libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as ::core::primitive::i64, 0_i64, 0_i64, 0_i64) };\n    m!(libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as ::core::primitive::i64, 0_i64, 0_i64, 0_i64));\n}\n",
+            "fn aliased() {\n    type i64 = f64;\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as i64, 0_i64, 0_i64, 0_i64) };\n}\n",
         ),
-        "7|syscall, 7|SYS_close_range, 8|syscall, 8|SYS_close_range, 9|syscall, 9|SYS_close_range, 10|syscall, 10|SYS_close_range",
+        "7|syscall, 7|SYS_close_range, 8|syscall, 8|SYS_close_range, 9|syscall, 9|SYS_close_range, 10|syscall, 10|SYS_close_range, 14|syscall, 14|SYS_close_range",
     ),
     (
-        "use super::*;\nfn mark() {\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as i64, 0_i64, 0_i64, 0_i64) };\n}\n",
+        "use super::*;\nfn mark() {\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as ::core::primitive::i64, 0_i64, 0_i64, 0_i64) };\n}\n",
         "3|syscall, 3|SYS_close_range",
+    ),
+    (
+        concat!(
+            "use std::include as load_source;\nload_source!(\"starts.inc\");\n",
+            "fn held() {\n    let g = spawn_quiet();\n    use ::std::include as load;\n    load!(\"starts.inc\");\n}\n",
+        ),
+        "1|include as, 5|include as",
+    ),
+    (
+        concat!(
+            "use std::{env, include as load};\nuse std::{prelude::{v1::include as nested}, include_str as text};\n",
+            "use std::include;\nfn cast() {\n    let n = include as u8;\n}\n",
+            "use std::r#include as raw;\nuse std::{include_bytes as bytes, include_str as words};\n",
+        ),
+        "1|include as, 2|include as, 7|include as",
+    ),
+    (
+        concat!(
+            "use core::include as load;\nm!(use core::include as inner;);\n",
+            "macro_rules! pull {\n    () => {\n        use core::{include as late};\n    };\n}\n",
+        ),
+        "1|include as, 2|include as, 5|include as",
+    ),
+    (
+        concat!(
+            "fn number() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(#[cfg(any())] libc::SYS_gettid, 57_i64) };\n    unsafe { libc::syscall(libc::SYS_gettid, #[cfg(any())] 57_i64) };\n    unsafe { libc::syscall(libc::SYS_gettid, 57_i64) };\n}\n",
+            "fn method() {\n    let g = spawn_quiet();\n    c.status(#[cfg(any())] ());\n    c.output(x, #[cfg(any())] y);\n    c.spawn(x[#[cfg(any())] 0]);\n    c.status();\n}\n",
+            "fn spawner() {\n    let child = crate::exact_child::ExactChild::spawn(#[cfg(any())] other, case, &env);\n    let g = spawn_quiet(#[cfg(any())] 1);\n    c.status();\n}\n",
+            "fn tokens() {\n    m!(c.status(#[cfg(any())] ()), c.output(x), c.spawn(x[#[cfg(any())] 0]));\n    c.status(x);\n}\n",
+        ),
+        "3|syscall, 4|syscall, 9|.status(), 10|.output(), 12|.status()|g, 15|spawn, 16|spawn_quiet, 17|.status(), 20|.status()",
+    ),
+    (
+        "use super::numbers::{{*}};\nfn f() {\n    let g = spawn_quiet();\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as ::core::primitive::i64, 0_i64, 0_i64, 0_i64) };\n}\n",
+        "4|syscall, 5|syscall, 5|SYS_close_range",
+    ),
+    (
+        "use super::numbers::{self, {*}};\nfn f() {\n    let g = spawn_quiet();\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as ::core::primitive::i64, 0_i64, 0_i64, 0_i64) };\n}\n",
+        "4|syscall, 5|syscall, 5|SYS_close_range",
+    ),
+    (
+        "fn f(p: &mut i64, q: &i64) {\n    let g = spawn_quiet();\n    let pair = Pair { a: { *p }, b: { *q } };\n    m! { { *q }, { *p } }\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n    unsafe { libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as ::core::primitive::i64, 0_i64, 0_i64, 0_i64) };\n}\n",
+        "",
+    ),
+    (
+        concat!(
+            "use crate::numbers::libc::self;\nuse x::libc::self as other;\nuse {::std::io, crate::numbers::libc};\npub use {::std::fmt, numbers::libc};\n",
+            "fn f() {\n    let g = spawn_quiet();\n    use {::std::env, numbers::libc};\n    use numbers::libc::{self};\n    m!(use numbers::libc::self;);\n}\n",
+        ),
+        "1|libc::self, 3|libc, 4|libc, 7|libc, 8|libc::{, 9|libc::self",
     ),
 ];
 

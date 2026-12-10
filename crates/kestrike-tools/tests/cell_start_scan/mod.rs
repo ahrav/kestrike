@@ -66,8 +66,8 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     let (mut reported, mut credited) = (Vec::new(), Vec::new());
     for (path, start) in found {
         let (function, token) = (&start.function, &start.token);
-        match &start.guard {
-            Some(guard) => credited.push(format!("{path} {function} {token} {guard}")),
+        match &start.credit {
+            Some(credit) => credited.push(format!("{path} {function} {token} {credit}")),
             None => reported.push(format!("{path}:{}: {token}", start.line)),
         }
     }
@@ -83,7 +83,7 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
 }
 
 const CREDITED: [&str; 14] = [
-    "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn exact_child",
+    "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
     "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
     "binding_tests.rs a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore .output() _quiet",
     "commands_tests.rs stalled_with .spawn() quiet",
@@ -92,7 +92,7 @@ const CREDITED: [&str; 14] = [
     "measure_steps_tests.rs a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot .output() _quiet",
     "owner_tests.rs a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store unshare _quiet",
     "tools.rs captured .spawn() quiet",
-    "tools_tests.rs the_case_launcher_scrubs_an_inherited_stalled_marker spawn exact_child",
+    "tools_tests.rs the_case_launcher_scrubs_an_inherited_stalled_marker spawn crate::exact_child",
     "tools_tests.rs a_child_keeps_its_number_until_the_wait_behind_the_default_disposition .spawn() quiet",
     "tools_tests.rs the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound .spawn() quiet",
     "tools_tests.rs a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock .spawn() quiet",
@@ -116,9 +116,9 @@ fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_gu
     let read = scan::starts(&text).unwrap_or_else(|error| panic!("{error}"));
     let starts = read.iter().filter(|start| start.token != "kept_threads");
     let starts: Vec<String> = starts
-        .map(|start| format!("{} {} {:?}", start.function, start.token, start.guard))
+        .map(|start| format!("{} {} {:?}", start.function, start.token, start.credit))
         .collect();
-    assert_eq!(starts, ["quiet .spawn() Some(\"quiet\")"]);
+    assert_eq!(starts, ["quiet .spawn() Some(Guard(\"quiet\"))"]);
 }
 
 type Plant = fn(&Path) -> std::io::Result<String>;

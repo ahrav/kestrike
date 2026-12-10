@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use proc_macro2::{Delimiter, Ident, LineColumn, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Ident, LineColumn, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 use syn::{Expr, Local, Pat, Stmt};
@@ -19,25 +19,41 @@ const LIBC: &str = "clone system daemon";
 const HELPER: &str = "spawn_quiet";
 
 /// The scan credits [`SPAWNS`] calls through this path to the spawner's module because that
-/// module takes the spawn guard.
+/// module takes the spawn guard. Under a live guard of the caller the spawner waits on that
+/// guard, so the scan reports a call there that ends in the spawner's type and method.
 const SPAWNER: [&str; 3] = ["crate", "exact_child", "ExactChild"];
 const SPAWNS: &str = "spawn spawn_under";
 const BINDINGS: &str = "mod as type struct enum union";
 const MARK: &str = "libc : : SYS_close_range , 3_i64 , 0xffff_ffff_i64 , \
-    libc : : CLOSE_RANGE_CLOEXEC as i64 , 0_i64 , 0_i64 , 0_i64";
+    libc : : CLOSE_RANGE_CLOEXEC as : : core : : primitive : : i64 , 0_i64 , 0_i64 , 0_i64";
 
 fn listed(list: &str, named: &str) -> bool {
     list.split_whitespace().any(|listed| listed == named)
 }
 
-/// `guard` names the guard that credits the start, or the module of [`SPAWNER`] for a start the
-/// spawner makes; `None` marks a start for the report. `function` names the enclosing named body.
+/// `Guard` names the live guard that credits a start; `Spawner` credits a call of [`SPAWNER`].
+#[derive(Debug)]
+pub enum Credit {
+    Guard(String),
+    Spawner,
+}
+
+impl std::fmt::Display for Credit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Guard(guard) => f.write_str(guard),
+            Self::Spawner => write!(f, "{}::{}", SPAWNER[0], SPAWNER[1]),
+        }
+    }
+}
+
+/// `credit` is `None` for a start the scan reports. `function` names the enclosing named body.
 #[derive(Debug)]
 pub struct Start {
     pub line: usize,
     pub function: String,
     pub token: String,
-    pub guard: Option<String>,
+    pub credit: Option<Credit>,
 }
 
 /// The starts come in source order; a refusal reads `LINE:COLUMN: MESSAGE`.
@@ -75,12 +91,26 @@ fn idents(tokens: TokenStream, found: &mut Vec<Ident>) {
     }
 }
 
+/// `attributed` holds for a group with a `#` first or behind a comma: an argument list with an
+/// outer attribute on an argument.
+fn attributed(group: &Group) -> bool {
+    let punct =
+        |tree: &TokenTree, sign| matches!(tree, TokenTree::Punct(punct) if punct.as_char() == sign);
+    let mut first = true;
+    group.stream().into_iter().any(|tree| {
+        let found = first && punct(&tree, '#');
+        first = punct(&tree, ',');
+        found
+    })
+}
+
 fn word(tree: &TokenTree) -> String {
     match tree {
         TokenTree::Ident(ident) => name(ident),
         TokenTree::Punct(punct) => punct.as_char().to_string(),
         TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => "{".to_owned(),
         TokenTree::Group(group) if group.stream().is_empty() => "()".to_owned(),
+        TokenTree::Group(group) if attributed(group) => "(#".to_owned(),
         TokenTree::Group(_) => "(".to_owned(),
         TokenTree::Literal(literal) => literal.to_string(),
     }
@@ -105,7 +135,7 @@ fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<S
     let threaded = named == "spawn" && word(-3) == "thread";
     let token = if listed(CALLS, named) || named == HELPER {
         named.to_owned()
-    } else if strict && method && word(-1) == "." && word(1) == "()" {
+    } else if strict && method && word(-1) == "." && matches!(word(1), "()" | "(#") {
         format!(".{named}()")
     } else if colons(-2)
         && !threaded
@@ -113,9 +143,12 @@ fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<S
         && (!colons(1) || word(3) == "<")
     {
         named.to_owned()
-    } else if library && (listed(LIBC, word(3)) || strict && matches!(word(3), "{" | "*")) {
+    } else if library
+        && (listed(LIBC, word(3))
+            || strict && (matches!(word(3), "{" | "*") || word(3) == "self" && word(4) != "as"))
+    {
         format!("libc::{}", word(3))
-    } else if strict && matches!(named, "Command" | "libc") && word(1) == "as" {
+    } else if strict && matches!(named, "Command" | "libc" | "include") && word(1) == "as" {
         format!("{named} as")
     } else if strict && word(-1) == "fn" && listed(LIBC, named) {
         named.to_owned()
@@ -206,6 +239,8 @@ struct Scan {
     strict: bool,
     /// A glob import among the file's tokens withholds the `syscall` number exemption.
     globbed: bool,
+    /// The opening position of each [`attributed`] group.
+    attributed: Vec<LineColumn>,
 }
 
 impl Scan {
@@ -214,11 +249,12 @@ impl Scan {
         let level = self.levels.len();
         let words: Vec<String> = trees.iter().map(word).collect();
         let path = |at: usize| at > 1 && words[at - 2..at] == [":", ":"];
-        let glob = |at: usize| path(at) || tree && (at == 0 || words[at - 1] == ",");
-        self.globbed |= (0..words.len()).any(|at| words[at] == "*" && glob(at));
+        let member = |at: usize| path(at) || tree && (at == 0 || words[at - 1] == ",");
+        self.globbed |= (0..words.len()).any(|at| words[at] == "*" && member(at));
         let hash = |at: usize| at > 0 && words[at - 1] == "#";
         let marked = |at: usize| hash(at) || at > 0 && words[at - 1] == "!" && hash(at - 1);
-        let behind: Vec<(bool, bool)> = (0..words.len()).map(|at| (path(at), marked(at))).collect();
+        let behind = (0..words.len()).map(|at| (member(at), marked(at), words[at] == "(#"));
+        let behind: Vec<(bool, bool, bool)> = behind.collect();
         self.levels.push((words, attribute));
         for (place, tree) in trees.into_iter().enumerate() {
             match tree {
@@ -226,14 +262,22 @@ impl Scan {
                     drop(self.places.insert(at(&ident), (level, place, ident)))
                 }
                 TokenTree::Group(group) => {
-                    let (braced, marked) = behind[place];
-                    let tree = braced && group.delimiter() == Delimiter::Brace;
+                    let (member, marked, attributed) = behind[place];
+                    let tree = member && group.delimiter() == Delimiter::Brace;
                     let bracketed = marked && group.delimiter() == Delimiter::Bracket;
+                    if attributed {
+                        self.attributed.push(group.span_open().start());
+                    }
                     self.level(group.stream(), tree, attribute || bracketed);
                 }
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
         }
+    }
+
+    /// `attributed` holds for a call that has an argument with an outer attribute.
+    fn attributed(&self, paren: &syn::token::Paren) -> bool {
+        self.attributed.contains(&paren.span.open().start())
     }
 
     fn marked(&self, call: &syn::ExprCall) -> Option<LineColumn> {
@@ -250,18 +294,18 @@ impl Scan {
         let open = body.filter(|(_, _, hushed)| !hushed);
         let live = open.and_then(|(_, guards, _)| guards.iter().rev().find(|(_, alive)| *alive));
         let guard = live.filter(|_| creditable && !listed(FORKS, &token));
-        let guard = guard.map(|guard| guard.0.clone());
+        let guard = guard.map(|guard| Credit::Guard(guard.0.clone()));
         self.credit(ident, token, guard);
     }
 
-    fn credit(&mut self, ident: &Ident, token: String, guard: Option<String>) {
+    fn credit(&mut self, ident: &Ident, token: String, credit: Option<Credit>) {
         let body = self.bodies.last();
         let function = body.map_or_else(String::new, |body| body.0.clone());
         let start = Start {
             line: at(ident).line,
             function,
             token,
-            guard,
+            credit,
         };
         self.found.entry(at(ident)).or_insert(start);
     }
@@ -342,18 +386,24 @@ impl<'ast> Visit<'ast> for Scan {
         let Expr::Path(path) = &*call.func else {
             return visit::visit_expr_call(self, call);
         };
-        if let Some(last) = path.path.segments.last() {
+        let plain = !self.attributed(&call.paren_token);
+        if let Some(last) = path.path.segments.last().filter(|_| plain) {
             let named = name(&last.ident);
             let [root, module, spawner] = SPAWNER;
-            let spawned =
-                listed(SPAWNS, &named) && ends(path, &[root, module, spawner, &named], true);
+            let live = |(_, guards, hushed): &(String, Guards, bool)| {
+                *hushed || guards.iter().any(|guard| guard.1)
+            };
+            let (spawns, held) = (listed(SPAWNS, &named), self.bodies.iter().any(live));
+            let spawned = spawns && !held && ends(path, &[root, module, spawner, &named], true);
+            let waits = spawns && held && ends(path, &[spawner, &named], false);
             let number = named == "syscall" && !self.globbed && unlisted(call.args.first());
             let exact = !self.globbed && ends(path, &["libc", "syscall"], true);
-            let mark = self.marked(call).filter(|_| exact);
-            if spawned {
-                self.credit(&last.ident, named.clone(), Some(module.to_owned()));
+            let mark = exact.then(|| self.marked(call)).flatten();
+            if spawned || waits {
+                let credit = spawned.then_some(Credit::Spawner);
+                self.credit(&last.ident, named.clone(), credit);
             }
-            if spawned || named == HELPER || number || mark.is_some() {
+            if spawned || waits || named == HELPER || number || mark.is_some() {
                 self.places.remove(&at(&last.ident));
             }
             mark.and_then(|mark| self.places.remove(&mark));
@@ -373,8 +423,9 @@ impl<'ast> Visit<'ast> for Scan {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let method = name(&call.method);
-        if call.args.is_empty() && listed(METHODS, &method) {
-            self.record(&call.method, format!(".{method}()"), true);
+        let attributed = self.attributed(&call.paren_token);
+        if listed(METHODS, &method) && (call.args.is_empty() || attributed) {
+            self.record(&call.method, format!(".{method}()"), !attributed);
         }
         visit::visit_expr_method_call(self, call);
     }
@@ -408,7 +459,16 @@ impl<'ast> Visit<'ast> for Scan {
     }
 
     fn visit_item(&mut self, item: &'ast syn::Item) {
-        use syn::Item::{ExternCrate, ForeignMod, Type, Use};
+        use syn::Item::{ExternCrate, ForeignMod, Type, Use, Verbatim};
+        let used = |tree: TokenTree| matches!(tree, TokenTree::Ident(word) if word == "use");
+        if let Verbatim(tokens) = item
+            && tokens.clone().into_iter().any(used)
+        {
+            let mut found = Vec::new();
+            idents(tokens.clone(), &mut found);
+            let bound = found.iter().filter(|ident| name(ident) == "libc");
+            bound.for_each(|ident| self.record(ident, "libc".to_owned(), false));
+        }
         let outer = self.strict;
         self.strict |= matches!(item, Use(_) | ExternCrate(_) | Type(_) | ForeignMod(_));
         visit::visit_item(self, item);
