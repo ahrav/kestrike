@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::super::binding_tests::{BDF, EBS, on_driver, planted, rebooted, stated};
 use super::super::super::commands::{Owner, Settle, owner_by, ruled_by, settle_by, stop_by};
+use super::super::super::commands_tests::euid;
 use super::super::super::inputs::{Inputs, Reader};
 use super::super::super::measure::{
     Reads, Standing, Steps, Stopped, bind, concluded, custody_ended, device as probed, returned,
@@ -1032,11 +1033,6 @@ fn a_release_is_refused_where_the_stated_serial_shows_at_another_address_than_th
     }
 }
 
-fn euid() -> u32 {
-    // SAFETY: `geteuid` always returns the calling process's effective user ID.
-    unsafe { libc::geteuid() }
-}
-
 struct Cycle {
     _scratch: Scratch,
     state: PathBuf,
@@ -1047,14 +1043,30 @@ struct Cycle {
 }
 
 fn private_scratch() -> Scratch {
-    let private =
-        |scratch: &Scratch| super::super::private_state_dir(scratch.path(), euid()).is_ok();
-    let scratch = Scratch::new();
-    if private(&scratch) {
+    chosen(Scratch::new())
+}
+
+fn chosen(scratch: Scratch) -> Scratch {
+    if super::super::private_state_dir(scratch.path(), euid()).is_ok() {
         return scratch;
     }
     let executable = std::env::current_exe().unwrap();
     Scratch::under(executable.parent().unwrap())
+}
+
+#[test]
+fn a_private_scratch_candidate_the_privacy_check_refuses_is_removed_with_its_tree_and_no_link_followed()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = private_scratch();
+    let candidate = Scratch::under(parent.path());
+    let root = candidate.path().to_owned();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o770)).unwrap();
+    let refused = super::super::private_state_dir(&root, euid());
+    let premise = "premise: the privacy check refuses the candidate itself";
+    assert_eq!(refused, Err(root.clone()), "{premise}");
+    let unlinked = super::super::super::device_tests::unlinked;
+    unlinked(&root, || assert_ne!(chosen(candidate).path(), root));
 }
 
 impl Cycle {
