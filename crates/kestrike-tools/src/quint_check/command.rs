@@ -396,7 +396,7 @@ fn signal_exit(signal: i32) -> u8 {
     u8::try_from(signal.saturating_add(128)).unwrap_or(u8::MAX)
 }
 
-fn named(case: &Case, name: &OsStr) -> bool {
+pub(super) fn named(case: &Case, name: &OsStr) -> bool {
     OsStr::new(&case.fields().name) == name
 }
 
@@ -431,21 +431,33 @@ fn registered(selected: &[&Case], library_only: bool, run_table: &[&str]) -> Res
     }
 }
 
+/// `unknown` returns `unknown cases: <names>` for the names of `chosen` that no case of `loaded`
+/// holds, sorted and each once, or `None` where every name is a case's.
+pub(super) fn unknown<N: AsRef<OsStr>, C: std::borrow::Borrow<Case>>(
+    chosen: &[N],
+    loaded: &[C],
+) -> Option<String> {
+    let mut unknown: Vec<Text> = chosen
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|name| !loaded.iter().any(|case| named(case.borrow(), name)))
+        .map(Text::from_os)
+        .collect();
+    unknown.sort();
+    unknown.dedup();
+    if unknown.is_empty() {
+        return None;
+    }
+    let listed = Value::Array(unknown.into_iter().map(Value::String).collect());
+    Some(format!("unknown cases: {}", python::repr_3_9(&listed)))
+}
+
 fn selected<'a>(
     reader: &Reader<'_>,
     chosen: &[OsString],
     loaded: Vec<&'a Case>,
 ) -> Result<Vec<&'a Case>, Stop> {
-    let mut unknown: Vec<Text> = chosen
-        .iter()
-        .filter(|name| !loaded.iter().any(|case| named(case, name)))
-        .map(|name| Text::from_os(name))
-        .collect();
-    unknown.sort();
-    unknown.dedup();
-    if !unknown.is_empty() {
-        let listed = Value::Array(unknown.into_iter().map(Value::String).collect());
-        let message = format!("unknown cases: {}", python::repr_3_9(&listed));
+    if let Some(message) = unknown(chosen, &loaded) {
         return Err(refused(reader, message));
     }
     Ok(loaded

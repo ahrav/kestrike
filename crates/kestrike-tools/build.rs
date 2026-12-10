@@ -120,11 +120,7 @@ const TEST_ONLY: &[&str] = &[
 
 /// Production files that the name rule of `judges` leaves out: `test_named` holds for the name, or the
 /// name ends in neither `.rs` nor `.json`.
-const PRODUCTION: &[&str] = &[
-    "src/readiness/folds_recorded.json",
-    "src/test_run/help.md",
-    "src/verify_receipts/world_tests.rs",
-];
+const PRODUCTION: &[&str] = &["src/readiness/folds_recorded.json", "src/test_run/help.md"];
 
 fn test_named(name: &[u8]) -> bool {
     [b"_tests.rs".as_slice(), b"_support.rs", b"_recorded.json"]

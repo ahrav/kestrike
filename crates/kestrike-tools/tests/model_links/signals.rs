@@ -1,6 +1,7 @@
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use super::{BINARY, PASS, REFUSED, refusing, text};
 use crate::chaos_receipt_replay::streams::{polling, sleeps_and_wakes, watchable};
@@ -249,17 +250,28 @@ fn a_sigterm_while_a_cited_rust_file_is_under_a_write_lease_exits_143_with_no_li
             .write(true)
             .open(&cited)
             .expect("the cited file opens");
-        // SAFETY: `file` keeps the descriptor open, and each command takes an integer argument.
-        let leased = unsafe {
-            assert_eq!(libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG), 0);
-            libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK)
-        };
-        if leased != 0 {
-            eprintln!(
-                "the filesystem refuses a write lease, so the property is not exercised: {}",
-                io::Error::last_os_error()
-            );
-            return;
+        // SAFETY: `file` owns the descriptor, and F_SETSIG takes an integer signal number.
+        assert_eq!(
+            unsafe { libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG) },
+            0
+        );
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            // SAFETY: `file` owns the descriptor, and F_SETLEASE takes an integer lease type.
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) } == 0 {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::EOPNOTSUPP | libc::EINVAL) => {
+                    eprintln!("the filesystem does not support write leases: {error}");
+                    return;
+                }
+                Some(libc::EAGAIN) if Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                _ => panic!("the write lease could not be acquired: {error}"),
+            }
         }
         // SAFETY: `file` keeps the descriptor open, and `F_GETLEASE` takes no argument.
         let breaking =
