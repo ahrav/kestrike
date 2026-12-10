@@ -346,6 +346,46 @@ fn a_quint_control_s_test_id_that_holds_a_lone_surrogate_names_no_listed_case() 
     );
 }
 
+/// A Quint record's control states the outcome of its case: the word the case expects and the
+/// property it checks. A control that states another property, or the word alone, is refused as
+/// `missing-violation`, and one that states the case's whole outcome is admitted.
+#[test]
+fn a_quint_control_that_states_another_outcome_than_its_case_s_is_refused() {
+    let name = "suffix-mutant-skip-holes";
+    let refused = |violation: &str| -> Vec<String> {
+        let top = Scratch::new("catalog-quint-outcome");
+        let declared = top.0.join("verification/quint");
+        fs::create_dir_all(&declared).unwrap();
+        let expected = format!(r#"{{"tests": ["{name}"], "blocked": {{}}}}"#);
+        fs::write(declared.join("expected.json"), expected).unwrap();
+        let outcome = r#""expected": "violation", "invariant": "NoConflict""#;
+        let quint = listing(&top, &format!("[{}]", case(name, "suffix", outcome)));
+        let inventory = json::parse(INVENTORY).unwrap();
+        let jobs = workflow_jobs(WORKFLOW).unwrap();
+        let control = format!(r#"[{{"test": "{name}", "violation": "{violation}"}}]"#);
+        let tests = format!(r#"["{name}"]"#);
+        let catalog = format!(
+            r#"{{"baseline": "b1", "records": [{}]}}"#,
+            record("q", "quint", &tests, &control, "r")
+        );
+        let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+        let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs);
+        refusals
+            .unwrap()
+            .into_iter()
+            .filter(|refusal| refusal.code == "missing-violation")
+            .map(|refusal| refusal.reason.to_string())
+            .collect()
+    };
+    for stated in ["violation Safety", "violation"] {
+        assert_eq!(
+            refused(stated),
+            [format!("'{stated}' differs from the outcome of {name}")]
+        );
+    }
+    assert_eq!(refused("violation NoConflict"), Vec::<String>::new());
+}
+
 /// A Quint control's test id that holds a lone surrogate is looked up behind the listing of the
 /// runner's cases, so a listing that cannot be read is the listing's crash for such an id as it
 /// is for any other.
