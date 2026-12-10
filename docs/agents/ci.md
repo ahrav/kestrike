@@ -68,6 +68,10 @@ Pull requests and pushes to `main` run, in dependency order:
    hold and pass without their bodies too; no step runs them outside it.
    The test harness keeps the output of a passing case, so `run.txt`
    shows each of the six as `ok` with no `not run` line.
+   When the user service manager is unreachable or refuses the delegated scope,
+   the built chaos harness's recorded whole-run case prints the `systemd-run` command
+   and reason to standard error and passes without running rows; every other setup
+   failure and every row mismatch fails the case.
    Where the kernel offers no Landlock ABI 3, the ten cases of
    `crates/kestrike-tools/tests/rust_lane_held.rs` and
    `crates/kestrike-tools/tests/rust_lane_suite.rs` that start a held

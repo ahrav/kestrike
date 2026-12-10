@@ -19,9 +19,9 @@
 //!
 //! `the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup` starts the built
 //! `chaos-run-scenario` through the launcher with a new group of a delegated cgroup as its root.
-//! `systemd-run --user --scope -p Delegate=yes` gives the delegated cgroup. On a host whose
-//! service manager gives no delegated cgroup this case fails with the reason the scope did not
-//! open. With only `sh` on `PATH`, a control case checks for exit code 101 and that reason.
+//! `systemd-run --user --scope -p Delegate=yes` requests the delegated cgroup. The case reports
+//! a refused scope before replay. With only `sh` on `PATH`, a control case checks that a missing
+//! `systemd-run` fails setup.
 //! `the_harness_gives_each_recorded_whole_run_in_a_process_of_its_own` runs
 //! `chaos_harness::run::run_under` in a process of its own, a second start of this test
 //! executable, with `Root::open_directory` on a scratch directory that holds an empty
@@ -66,7 +66,8 @@ use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::{fresh, signal};
 use crate::process_support::{Stat, marker};
 use crate::restart::{
-    Start as Token, own_proc, started_again, waitable, without_token_under, without_token_with,
+    Start as Token, executable, own_proc, started_again, waitable, without_token_under,
+    without_token_with,
 };
 use crate::scratch_support::{executable_on, scratch_root};
 use kestrike_tools::chaos_judges::core::receipt::stamp_now as now;
@@ -288,14 +289,15 @@ struct Scope {
 
 impl Scope {
     /// `open` starts the holder under `systemd-run --user --scope -p Delegate=yes`, reads the
-    /// holder's cgroup from the line it prints, and makes and removes one group there.
+    /// holder's cgroup from the line it prints, and makes and removes one group there. It reports
+    /// the command and returns `Ok(None)` if the manager is unreachable or refuses the scope.
     ///
     /// # Errors
     ///
-    /// `open` returns the reason the host gives no delegated cgroup: the start fails, the holder
-    /// ends or prints no cgroup within 30 seconds, the cgroup's directory is on no cgroup v2 file
-    /// system, or the group cannot be made.
-    fn open() -> Result<Self, String> {
+    /// Other setup failures include a missing executable, an unexpected holder exit, a 30-second
+    /// wait for its cgroup, a path on the wrong filesystem, or a failed group probe.
+    fn open() -> Result<Option<Self>, String> {
+        const OPTIONS: [&str; 5] = ["--user", "--scope", "-p", "Delegate=yes", "--quiet"];
         waitable()?;
         let search = std::env::var_os("PATH").ok_or("the test process has no search path")?;
         let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
@@ -304,7 +306,9 @@ impl Scope {
         let said = scratch.join("stderr");
         let mut command = Command::new("systemd-run");
         command
-            .args(["--user", "--scope", "--quiet", "-p", "Delegate=yes", "--"])
+            .env("LC_ALL", "C")
+            .args(OPTIONS)
+            .arg("--")
             .arg(executable_on("sh", &search))
             .args(["-c", "cat /proc/self/cgroup && exec cat"])
             .stdin(Stdio::piped())
@@ -326,21 +330,35 @@ impl Scope {
                 break line.to_owned();
             }
             let ended = scope.holder.try_wait().map_err(|error| error.to_string())?;
-            let words = || {
-                let mut text = Vec::new();
-                if let Ok(file) = File::open(&said) {
-                    let _ = file.take(4096).read_to_end(&mut text);
+            if ended.is_some() || begun.elapsed() > Duration::from_secs(30) {
+                let mut bytes = Vec::new();
+                File::open(&said)
+                    .and_then(|file| file.take(4096).read_to_end(&mut bytes))
+                    .map_err(|error| format!("reading systemd-run stderr: {error}"))?;
+                let text = String::from_utf8_lossy(&bytes);
+                let words = text.trim();
+                let Some(status) = ended else {
+                    return Err(format!(
+                        "systemd-run printed no cgroup in 30 seconds: {words}"
+                    ));
+                };
+                if status.code() == Some(1)
+                    && fs::metadata(&printed).is_ok_and(|file| file.len() == 0)
+                    && let Some(reason) = words.lines().find(|line| {
+                        line.starts_with("Failed to connect to bus: ")
+                            || line.starts_with(
+                                "Failed to connect to user scope bus via local transport: ",
+                            )
+                            || line.starts_with("Failed to start transient scope unit: ")
+                    })
+                {
+                    eprintln!(
+                        "no delegated scope on this host: systemd-run {}: {status}: {reason}",
+                        OPTIONS.join(" ")
+                    );
+                    return Ok(None);
                 }
-                String::from_utf8_lossy(&text).trim().to_owned()
-            };
-            if let Some(status) = ended {
-                return Err(format!("systemd-run gave no scope: {status}: {}", words()));
-            }
-            if begun.elapsed() > Duration::from_secs(30) {
-                let words = words();
-                return Err(format!(
-                    "systemd-run printed no cgroup in 30 seconds: {words}"
-                ));
+                return Err(format!("systemd-run gave no scope: {status}: {words}"));
             }
             std::thread::sleep(Duration::from_millis(5));
         };
@@ -356,7 +374,7 @@ impl Scope {
         fs::create_dir(&probe)
             .and_then(|()| fs::remove_dir(&probe))
             .map_err(|error| format!("{}: {error}", probe.display()))?;
-        Ok(scope)
+        Ok(Some(scope))
     }
 }
 
@@ -1009,23 +1027,66 @@ fn replayed(arm: &Arm<'_>) {
     assert_eq!((ran, sent), (rows, 10));
 }
 
+/// If the manager is unreachable or refuses the scope, the case prints the command and reason
+/// to stderr and skips every row; other setup failures and row mismatches fail the case.
 #[test]
 fn the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup() {
-    let scope = Scope::open()
-        .unwrap_or_else(|why| panic!("the host gives no delegated cgroup, so no row ran: {why}"));
-    replayed(&Arm::Tool(&scope));
+    if let Some(scope) = Scope::open()
+        .unwrap_or_else(|why| panic!("the host gives no delegated cgroup, so no row ran: {why}"))
+    {
+        replayed(&Arm::Tool(&scope));
+    }
 }
 
 const DELEGATED: &str = "chaos_recorded::whole::\
                          the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup";
 
-#[test]
-fn the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run() {
+fn scope_search_path() -> PathBuf {
     let search = std::env::var_os("PATH").expect("the test process has a search path");
     let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
     let folder = fresh(&parent, "chaos-recorded-no-scope-");
     std::os::unix::fs::symlink(executable_on("sh", &search), folder.join("sh"))
         .expect("the link to the shell is made");
+    folder
+}
+
+/// Each tool row needs `bash`; this path holds only the scope probe and `sh`.
+#[test]
+fn the_delegated_case_reports_an_unreachable_bus_before_running_any_row() {
+    let folder = scope_search_path();
+    executable(
+        &folder.join("systemd-run"),
+        "#!/bin/sh\nprintf '%s\\n' \"$REASON\" >&2\nexit 1\n",
+    );
+    let path = folder.to_str().expect("a scratch path is UTF-8");
+    let run = |why| without_token_with(DELEGATED, &[], &[("PATH", path), ("REASON", why)]);
+    for reason in [
+        "Failed to connect to bus: No medium found",
+        "Failed to connect to user scope bus via local transport: No medium found",
+        "Failed to start transient scope unit: Access denied",
+    ] {
+        let refused = run(reason);
+        refused.passed();
+        let line = format!(
+            "no delegated scope on this host: systemd-run --user --scope -p Delegate=yes --quiet: exit status: 1: {reason}\n"
+        );
+        assert_eq!(refused.output.stderr, line.as_bytes(), "{}", refused.shown);
+    }
+    let failed = run("holder failed");
+    fs::remove_dir_all(&folder).expect("the scratch directory is removed");
+    assert_eq!(failed.output.status.code(), Some(101), "{}", failed.shown);
+    assert!(
+        failed
+            .shown
+            .contains("systemd-run gave no scope: exit status: 1: holder failed"),
+        "{}",
+        failed.shown
+    );
+}
+
+#[test]
+fn the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run() {
+    let folder = scope_search_path();
     let path = folder.to_str().expect("a scratch path is UTF-8");
     let ran = without_token_with(DELEGATED, &[], &[("PATH", path)]);
     fs::remove_dir_all(&folder).expect("the scratch directory is removed");
