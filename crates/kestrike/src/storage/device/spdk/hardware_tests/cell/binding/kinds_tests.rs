@@ -1620,7 +1620,7 @@ fn an_override_write_behind_the_release_s_own_bind_needs_the_recorded_device_sho
         if !linked {
             std::fs::remove_file(&link).unwrap();
         }
-        let found = super::Restoring::of(&handed.local, &handed.recorded);
+        let found = super::Restoring::of(&handed.local, &handed.recorded, crate::bind::SysfsKernel);
         let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
         let first = found.write(&handed.attribute, "nvme");
         let first = first.map_err(|refused| refused.kind());
@@ -1658,7 +1658,7 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
     use crate::bind::Kernel;
     let handed = Handed::new();
     let sys = handed.cell.host.sys();
-    let found = super::Restoring::of(&handed.local, &handed.recorded);
+    let found = super::Restoring::of(&handed.local, &handed.recorded, crate::bind::SysfsKernel);
     let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
     let refused = |path: &PathBuf, value: &str| found.write(path, value).map_err(|why| why.kind());
     let unshown = Err(std::io::ErrorKind::InvalidData);
@@ -1905,10 +1905,12 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
     let release = replaced(
         between(binding, "pub(crate) fn release_under(", "\n    }\n"),
         &[
-            ("pub(crate)fnrelease_under(", "fnreleased_under("),
+            ("pub(crate)fnrelease_under(", "fnreleased_through("),
             (
-                "{let(instance,boot)=(self.host.instance_and_boot())",
-                "{letstate=lock.0.state_dir();\
+                "whole:Option<&Recorded>,)->Result<Recorded,String>\
+                 {let(instance,boot)=(self.host.instance_and_boot())",
+                "whole:Option<&Recorded>,kernel:implKernel,)->Result<Recorded,String>\
+                 {letstate=lock.0.state_dir();\
                  if!fs::canonicalize(self.state_dir()).is_ok_and(|own|own==state)\
                  {returnErr(\"\".to_owned());}\
                  let(instance,boot)=(self.host().instance_and_boot())",
@@ -1922,7 +1924,7 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
             ),
             (
                 "Restoring::of(&self.host,&admitted)",
-                "Restoring::of(self,&admitted)",
+                "Restoring::of(self,&admitted,kernel)",
             ),
             (
                 "self.product_at(dir.clone(),",
@@ -1930,7 +1932,9 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
             ),
         ],
     );
-    assert_eq!(between(kinds, "fn released_under(", "\n    }\n"), release);
+    assert_eq!(between(kinds, "fn released_through(", "\n    }\n"), release);
+    let forward = "self.released_through(lock, serial, whole, SysfsKernel)";
+    assert!(between(kinds, "fn released_under(", "\n    }\n").ends_with(&tokens(forward)));
     let guard = replaced(
         between(binding, "let bdf = self.record.bdf();", "\n    }\n"),
         &[

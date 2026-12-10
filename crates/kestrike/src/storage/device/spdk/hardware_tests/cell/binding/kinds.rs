@@ -369,6 +369,17 @@ impl Local {
         serial: &str,
         whole: Option<&Recorded>,
     ) -> Result<Recorded, String> {
+        self.released_through(lock, serial, whole, SysfsKernel)
+    }
+
+    /// `released_through` runs the release of `released_under` with `kernel` as the seam that carries the product's writes and waits.
+    fn released_through(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+        kernel: impl Kernel,
+    ) -> Result<Recorded, String> {
         let state = lock.0.state_dir();
         if !fs::canonicalize(self.state_dir()).is_ok_and(|own| own == state) {
             return Err("release: the owner lock is of another state directory".to_owned());
@@ -390,7 +401,7 @@ impl Local {
         let dir = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let copy = bind::mappings_path(&dir);
-        let restoring = Restoring::of(self, &admitted);
+        let restoring = Restoring::of(self, &admitted, kernel);
         let released = self.binder.product_at(dir.clone(), restoring).release(&[]);
         let gone = matches!(fs::symlink_metadata(&copy), Err(error) if error.kind() == io::ErrorKind::NotFound);
         let unlinked = matches!(
@@ -424,25 +435,25 @@ impl Local {
 }
 
 /// `Restoring` passes a `driver_override` write of the recorded address in two states of that address's driver link. With no driver and ahead of its own kernel-driver bind, it passes the kernel driver's name. On the kernel driver, it passes the admitted record's saved override while `local.holds(record)` is true.
-struct Restoring<'r> {
+struct Restoring<'r, K> {
     local: &'r Local,
     record: &'r Recorded,
-    kernel: SysfsKernel,
+    kernel: K,
     bound: Cell<bool>,
 }
 
-impl<'r> Restoring<'r> {
-    fn of(local: &'r Local, record: &'r Recorded) -> Self {
+impl<'r, K: Kernel> Restoring<'r, K> {
+    fn of(local: &'r Local, record: &'r Recorded, kernel: K) -> Self {
         Self {
             local,
             record,
-            kernel: SysfsKernel,
+            kernel,
             bound: Cell::new(false),
         }
     }
 }
 
-impl Kernel for Restoring<'_> {
+impl<K: Kernel> Kernel for Restoring<'_, K> {
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
         let (host, bdf) = (self.local.host(), self.record.bdf());
         let overrides = path == host.0.pci(bdf).join("driver_override");
