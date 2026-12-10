@@ -566,31 +566,24 @@ pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 /// # Errors
 ///
 /// `waitid` reports `ECHILD` when `descriptor` names any other process or
-/// a process the kernel has already reaped. `waits` returns `InvalidData`
-/// when a `waitid` that returned 0 left the signal-number sentinel in
-/// `state`: the kernel writes 0 there for a running process and `SIGCHLD`
-/// for an exited one.
+/// a process the kernel has already reaped. `waits` returns the
+/// `InvalidData` error from [`waited`] when `waitid` returns 0 and leaves
+/// a signal number outside {0, `SIGCHLD`}.
 pub(super) fn waits(descriptor: RawFd) -> io::Result<()> {
-    let written = waited(descriptor, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)?.signal;
-    if written != 0 && written != libc::SIGCHLD {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "`waitid` returned 0 and wrote no state",
-        ));
-    }
-    Ok(())
+    waited(descriptor, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT).map(|_| ())
 }
 
-/// `waited` returns the value left in `state.si_signo`: 0 for a running
-/// child, `SIGCHLD` for an exited child, and [`UNWRITTEN`] if `waitid`
-/// leaves the field unchanged.
-/// For `SIGCHLD`, `state.si_code` distinguishes a child's exit from a
+/// `descriptor` identifies the child. `waited` returns the state reported
+/// by `waitid`: in `signal`, 0 for a running child and `SIGCHLD` for an
+/// exited child. For `SIGCHLD`, `code` distinguishes a child's exit from a
 /// traced child's stop.
 ///
 /// # Errors
 ///
 /// `waited` returns an error if `descriptor` cannot be represented as
-/// `libc::id_t` or if `waitid` fails.
+/// `libc::id_t` or if `waitid` fails. It returns `InvalidData` when
+/// `waitid` returns 0 and leaves a signal number outside {0, `SIGCHLD`},
+/// including [`UNWRITTEN`] if `waitid` leaves `state.si_signo` unchanged.
 fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<Written> {
     let id = libc::id_t::try_from(descriptor).map_err(io::Error::other)?;
     // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
@@ -603,6 +596,12 @@ fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<Written> {
     let waited = unsafe { libc::waitid(libc::P_PIDFD, id, &raw mut state, options) };
     if waited != 0 {
         return Err(io::Error::last_os_error());
+    }
+    if state.si_signo != 0 && state.si_signo != libc::SIGCHLD {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "`waitid` returned 0 and wrote no state",
+        ));
     }
     Ok(Written {
         signal: state.si_signo,

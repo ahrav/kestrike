@@ -1004,6 +1004,57 @@ fn refused_at_its_wait(id: &'static str, mut stalled: ExactChild, kind: io::Erro
     }
 }
 
+fn first_wait_refused(id: &'static str, verdict: u32, kind: io::ErrorKind) {
+    run(id, DEADLINE, || {
+        let polled = u32::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
+        answered_where(libc::SYS_waitid, 3, polled, verdict);
+        let before = (open_descriptors(), signals_sent());
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let after = (open_descriptors(), signals_sent());
+        let Err(error) = started else {
+            panic!("a start whose first wait fails returns a supervisor");
+        };
+        assert_eq!(error.kind(), kind, "{error}");
+        let text = error.to_string();
+        let pid = text
+            .strip_prefix("make the first wait for child ")
+            .and_then(|rest| rest.split_once(": "))
+            .and_then(|(pid, _)| pid.parse().ok())
+            .unwrap_or_else(|| panic!("{text}"));
+        let mut unreaped = Unreaped {
+            case: id,
+            pid,
+            status: None,
+        };
+        assert_eq!(after, before, "{text}");
+        let status = unreaped
+            .reap()
+            .unwrap_or_else(|outstanding| panic!("{outstanding}"));
+        assert!(
+            !(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL),
+            "a `SIGKILL` ended the child of the failed start: wait status {status:#x}"
+        );
+    });
+}
+
+#[test]
+fn a_start_fails_where_its_first_wait_returns_success_and_writes_nothing() {
+    first_wait_refused(
+        "child::tests::a_start_fails_where_its_first_wait_returns_success_and_writes_nothing",
+        libc::SECCOMP_RET_ERRNO,
+        io::ErrorKind::InvalidData,
+    );
+}
+
+#[test]
+fn a_start_fails_where_its_first_wait_is_refused() {
+    first_wait_refused(
+        "child::tests::a_start_fails_where_its_first_wait_is_refused",
+        libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap(),
+        io::ErrorKind::PermissionDenied,
+    );
+}
+
 fn placed_at_zero(held: RawFd) {
     // SAFETY: `dup2` takes both descriptors by value. It makes descriptor
     // 0 a duplicate of `held`, which stays open across the call.
