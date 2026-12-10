@@ -1549,7 +1549,11 @@ fn a_raw_string_is_one_literal() {
             vec![(1, 6), (9, 11), (13, 16), (18, 20), (23, 25)],
             26,
         ),
-        (r##"(br#"a"#r"\"")"##, vec![(1, 7), (9, 12)], 13),
+        (
+            r##"(br#"a"#r"\"" '"')"##,
+            vec![(1, 7), (9, 12), (14, 16)],
+            17,
+        ),
         (r##"('r#r"\" '"')"##, vec![(4, 7), (9, 11)], 12),
         (r#"(/* /* /* */ */ */)"#, vec![(1, 17)], 18),
         (r#"("", x)"#, vec![(1, 2)], 6),
@@ -1576,11 +1580,15 @@ fn a_raw_string_is_one_literal() {
         let (full, short) = ("#".repeat(marks), "#".repeat(marks - 1));
         let text = format!("r{full}\"a \"{short} \"b\"{full}");
         assert_eq!(passed(&text), [(0, text.len() - 1)], "{text}");
-        let suffixed = format!("{text}r\"\\\"\"");
-        let string = (text.len() + 1, text.len() + 4);
+        let suffixed = format!("{text}r\"\\\"\" '\"'");
+        let (string, character) = (text.len() + 1, text.len() + 6);
         assert_eq!(
             passed(&suffixed),
-            [(0, text.len() - 1), string],
+            [
+                (0, text.len() - 1),
+                (string, string + 3),
+                (character, character + 2)
+            ],
             "{suffixed}"
         );
     }
