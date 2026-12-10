@@ -2645,9 +2645,9 @@ lines, and with exit 1 an input whose read ends before the input does. The tool
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
-commit pushed under a new name included; the test selection's check, the receipt
-replay, the links check and the Verus reconciliation run the hook's own image on
-the tip's tree. A failed check blocks the push. The
+commit pushed under a new name included; the test selection's check, receipt
+admission, receipt replay, links check and Verus reconciliation run the hook's
+own image on the tip's tree. A failed check blocks the push. The
 tool trusts no more of the directory `TMPDIR` names than its checks show. For
 the scratch directory, the
 tool reads each owner as `stat` reports it, and classifies a reported owner
@@ -3102,10 +3102,9 @@ require:
   `crates/kestrike-tools/src/production_text.rs`,
   `crates/kestrike-tools/src/rust_text.rs`,
   `crates/kestrike-tools/src/bounded_start.rs` and
-  `crates/kestrike-tools/src/tools/bounded_start.rs`), a `.qnt` file directly under `quint/`, or a file at or under the TLC or Quint runner libraries,
-  `crates/kestrike-tools/src/tla_check/` and
-  `crates/kestrike-tools/src/quint_check/`, or the Quint judge's library
-  `crates/kestrike-tools/src/judge_quint/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
+  `crates/kestrike-tools/src/tools/bounded_start.rs`), a path under `tla/`, a `.qnt`
+  file directly under `quint/`, a path at or under `crates/kestrike-tools/src/quint_check/`,
+  the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks. The selection check runs at a tip that holds
   `scripts/test-inventory.json`. It is the pushing checkout's image on the tip's
@@ -3118,9 +3117,8 @@ require:
   selector's rules and its sample runs and none of its library's cases: after a
   change under `crates/kestrike-tools/src/selector/` or to the inventory, also run
   `cargo test -p kestrike-tools --lib -- selector::`. The admission's row is
-  the image the hook runs, with the tip's worktree as the checkout, as the links
-  row below is, and it starts each judge's tool from that image, so the row
-  builds nothing in the worktree. On a host
+  the hook's already built image, with the tip's worktree as the checkout.
+  Admission and its census run from that image; the build stays in the pushing checkout. On a host
   that is not Linux the hook prints a line for the admission's row and does
   not run it, since the admission runs on Linux alone, so a writer
   there runs `bash scripts/tool.sh verify-receipts admit` on a Linux host
@@ -3133,8 +3131,7 @@ require:
   Linux the hook prints the row's line and runs no reconcile;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
-  cites, the Verus or RC11 judge, or a file at or under
-  `crates/kestrike-tools/src/`. The hook parses registry dependencies with the
+  cites, or a file at or under `crates/kestrike-tools/src/`. The hook parses registry dependencies with the
   checker's parser. A refused registry selects the check for every nonempty
   diff. The row is the pushing
   checkout's tool on the tip's tree: it starts the image the hook runs with the
@@ -3318,12 +3315,12 @@ require:
   file `target/pre-push.d/lock` and does not take this one, so a push that
   such a tool started and one this tool starts do not exclude each other;
   let the first end before the second starts. The tool takes the lock with a nonblocking `flock` on a
-  descriptor that closes on exec, and the row's `cargo` alone inherits that
-  descriptor: the child clears the close-on-exec flag before its exec, and
-  Git's children and the other rows' checks get no descriptor of the lock.
-  An `flock` belongs to the open file description, so the lock lasts while
-  the tool, that `cargo` or a process that inherited the descriptor from it
-  (rustc, a build script, a test executable and what it starts) holds it.
+  descriptor that closes on exec. Each selected Cargo row inherits the lock:
+  its child clears close-on-exec for that descriptor before exec. Other
+  children of the tool close the descriptor on exec. The lock belongs to the
+  open file description. It lasts until the tool explicitly unlocks it or the
+  last holder closes its descriptor. The cleanup below determines which
+  release applies.
   Before `cargo` starts the row requires that the file it holds is the
   entry `pre-push.lock` of the resolved build directory, by device and
   inode, and fails with
@@ -3697,8 +3694,8 @@ require:
   reads the committed model set and checks registered safety conjuncts.
   `verification/tlc/expected.json` declares the case catalog and binds the lane,
   and the runner’s recovery test reads `verification/obligations.json`. The
-  verifier cases start `scripts/tool.sh` and the receipt verifier, whose sources
-  stand under `crates/kestrike-tools/src/verify_receipts/` and
+  verifier integration cases start the built receipt verifier. The launcher
+  path selects the row as a hook input. The verifier's sources stand under `crates/kestrike-tools/src/verify_receipts/` and
   `crates/kestrike-tools/src/control_text/` and in the roots
   `crates/kestrike-tools/src/tools/verify_receipts*`. These
   files select the row at tips that hold the runner module. A failure includes
@@ -3763,9 +3760,9 @@ job runs them until then.
 The two checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
 the `PYTHON*` variables have no effect on them. The test selection's check,
-the receipt replay, the links check and the Verus reconciliation start as the
-hook's own image, as `/proc/self/exe <worktree> select-tests check`,
-`/proc/self/exe <worktree> chaos-receipt-replay`,
+the receipt admission, receipt replay, links check and Verus reconciliation start
+as the hook's own image, as `/proc/self/exe <worktree> select-tests check`,
+`/proc/self/exe <worktree> verify-receipts admit`, `/proc/self/exe <worktree> chaos-receipt-replay`,
 `/proc/self/exe <worktree> model-links check` and
 `/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges
 start as `python3 -I -B`. Each check starts with the
@@ -3925,16 +3922,15 @@ yourself; CI runs the selection and reconciliation checks on every PR.
 A tip's checks hold the admission only where the tip holds the tool's root,
 `crates/kestrike-tools/src/tools/verify_receipts.rs`: the row is the hook's own
 image, and a tip cut ahead of the tool and of the workflow that starts it runs
-no admission. Where a tip's checks hold the admission, the tool starts
-`bash scripts/tool.sh verify-receipts admit --base BASE`, BASE the full id of
-the tip's merge base with `origin/main`, also where the files are listed
-against the remote commit, and prints it so. `admit` then refuses a record
+no admission. The hook announces `bash scripts/tool.sh verify-receipts admit --base BASE`
+and starts that command's tool and arguments from its own image in the tip's
+worktree. BASE is the full id of the tip's merge base with `origin/main`, also
+where the files are listed against the remote commit. `admit` then refuses a record
 whose `invariant` differs from the text at that merge base unless a
 `contract-change` row new since that merge base names it, as
-[Intake](#intake) states. The tool starts
-`bash scripts/tool.sh verify-receipts admit` with no base where the clone lists
-no ref under `refs/remotes/origin/main`, and where the remote-tracking ref
-of that name shares no history with the tip. The tool reads the merge base with `origin/main`, for
+[Intake](#intake) states. The tool runs `verify-receipts admit` with no base where the clone lists
+no ref under `refs/remotes/origin/main`, and where that ref shares no history
+with the tip. The tool reads the merge base with `origin/main`, for
 the comparison base and for BASE alike, in two Git commands: it lists the
 refs under `refs/remotes/origin/main`, which matches by prefix, and where
 the listing prints a line it starts
