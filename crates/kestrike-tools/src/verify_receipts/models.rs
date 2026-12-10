@@ -36,11 +36,7 @@ fn listing(root: &str, file: &Path, error: impl std::fmt::Display) -> Fault {
     )
 }
 
-fn tla_properties(file: &Path, text: &str) -> Result<HashSet<String>, Fault> {
-    tla_properties_with(file, text, bounded_text)
-}
-
-pub(super) fn tla_properties_with(
+pub(super) fn tla_properties(
     file: &Path,
     text: &str,
     mut read: impl FnMut(&Path, &Path, u64) -> Result<(String, PathBuf), Fault>,
@@ -348,7 +344,7 @@ fn model_properties(
         return Ok(None);
     }
     let properties = if root == "tla" {
-        tla_properties(&file, &text)?
+        tla_properties(&file, &text, bounded_text)?
     } else {
         quint_properties(&file, &text, quint)?
     };
