@@ -1047,14 +1047,35 @@ struct Cycle {
 }
 
 fn private_scratch() -> Scratch {
-    let private =
-        |scratch: &Scratch| super::super::private_state_dir(scratch.path(), euid()).is_ok();
-    let scratch = Scratch::new();
-    if private(&scratch) {
+    chosen(Scratch::new())
+}
+
+/// Dropping a refused `scratch` removes its directory tree and unlinks symlinks while preserving their targets.
+fn chosen(scratch: Scratch) -> Scratch {
+    if super::super::private_state_dir(scratch.path(), euid()).is_ok() {
         return scratch;
     }
     let executable = std::env::current_exe().unwrap();
     Scratch::under(executable.parent().unwrap())
+}
+
+#[test]
+fn a_private_scratch_candidate_the_privacy_check_refuses_is_removed_with_its_tree_and_no_link_followed()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = private_scratch();
+    let candidate = Scratch::under(parent.path());
+    let root = candidate.path().to_owned();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o770)).unwrap();
+    let refused = super::super::private_state_dir(&root, euid());
+    let premise = "premise: the privacy check refuses the candidate itself";
+    assert_eq!(
+        refused,
+        Err(std::fs::canonicalize(&root).unwrap()),
+        "{premise}"
+    );
+    let unlinked = super::super::super::device_tests::unlinked;
+    unlinked(&root, || assert_ne!(chosen(candidate).path(), root));
 }
 
 impl Cycle {

@@ -2747,7 +2747,7 @@ fn answering_reads_a_listener_with_a_full_backlog_as_an_owner_while_its_queue_st
     drop(listener);
 }
 
-fn euid() -> u32 {
+pub(super) fn euid() -> u32 {
     // SAFETY: `geteuid` always returns the calling process's effective user ID.
     unsafe { libc::geteuid() }
 }
@@ -9775,9 +9775,11 @@ fn confirmed_in_child_beside(
         let stand = "the decoys stand in the held directory";
         assert_eq!(held.names(), ["ended", "err"], "{case}: {stand}");
     }
-    if aside.is_some() {
+    if let Some(aside) = &aside {
         let substitute = std::fs::read_dir(scratch.path()).unwrap().count();
         assert_eq!(substitute, 0, "{case}: the substitute stays empty");
+        std::fs::remove_dir(scratch.path()).unwrap();
+        std::fs::rename(aside.path().join("held"), scratch.path()).unwrap();
     }
     let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{case}: {why}"));
     assert!(status.success(), "{case}: {status}\n{err}");

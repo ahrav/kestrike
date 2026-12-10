@@ -6388,7 +6388,7 @@ impl Bound {
         let pair = sample.pair();
         let host = made_host(scratch.path(), pair.0, pair.1);
         let mappings = sample.approved_on(&host);
-        mappings.write(&state);
+        mappings.write(&scratch.anchored().join("state"));
         let lock = locked(&state);
         let (recorded, current) = held(&lock, pair).unwrap().unwrap();
         assert!(current && recorded.serial() == SERIAL);
