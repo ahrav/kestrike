@@ -216,11 +216,13 @@ fn ran_with(
         .map(|arg| OsString::from(arg.replace("{scratch}", scratch_text(&scratch))))
         .collect();
     let environ = environ_of(row, &scratch);
+    let interrupt = Interrupt::new();
     let setting = Setting {
         dispatch: &MADE_DISPATCH,
         environ: &environ,
         bound,
         now: reading,
+        interrupt: &interrupt,
     };
     let ends = object(member(row, "ends"));
     let calls = RefCell::new(Vec::new());
@@ -868,6 +870,78 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
     }
 }
 
+fn signalled(start: &str, early: bool) -> (u8, Vec<u8>, Scratch, Vec<String>) {
+    let row = sleeper(start, 30);
+    let (scratch, top, model) = laid_out(&row);
+    let args: Vec<OsString> = texts(member(&row, "args"))
+        .iter()
+        .map(|arg| OsString::from(arg.replace("{scratch}", scratch_text(&scratch))))
+        .collect();
+    let environ = environ_of(&row, &scratch);
+    let interrupt = Interrupt::new();
+    let setting = Setting {
+        dispatch: &MADE_DISPATCH,
+        environ: &environ,
+        bound: START_BOUND,
+        now: reading,
+        interrupt: &interrupt,
+    };
+    let calls = RefCell::new(Vec::new());
+    let mut run = made_run(object(member(&row, "ends")), &model, &calls);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let started = scratch.0.join("started");
+    if early {
+        interrupt.record(libc::SIGINT);
+    }
+    let exit = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !early && !started.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            interrupt.record(libc::SIGTERM);
+        });
+        command(&setting, &top.0, &args, &mut run, &mut out, &mut err)
+    });
+    (exit, err, scratch, calls.take())
+}
+
+#[test]
+fn a_recorded_signal_ends_a_stalled_start_with_the_signal_s_exit_and_leaves_no_record() {
+    for start in ["quint", "java", "rev-parse", "status"] {
+        let began = Instant::now();
+        let (exit, err, scratch, calls) = signalled(start, false);
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "{start}: the signal ends the wait ahead of the stand-in's 30 seconds"
+        );
+        assert_eq!((exit, err), (128 + 15, Vec::new()), "{start}");
+        assert_eq!(calls, Vec::<String>::new(), "{start}: no case runs");
+        let output = scratch.0.join("out");
+        assert_eq!(
+            fs::read_dir(&output).unwrap().count(),
+            0,
+            "{start}: no results.json"
+        );
+        let pid = fs::read_to_string(scratch.0.join("started")).unwrap();
+        let pid: u32 = pid.trim().parse().expect("the stand-in writes its id");
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat"));
+        assert!(
+            stat.is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
+            "{start}: the signalled child is reaped"
+        );
+    }
+}
+
+#[test]
+fn a_signal_recorded_ahead_of_the_first_start_starts_no_program() {
+    let (exit, err, scratch, calls) = signalled("quint", true);
+    assert_eq!((exit, err), (128 + 2, Vec::new()));
+    assert_eq!(calls, Vec::<String>::new());
+    assert!(!scratch.0.join("started").exists());
+    assert_eq!(fs::read_dir(scratch.0.join("out")).unwrap().count(), 0);
+}
+
 struct Watched<'p> {
     marker: &'p Path,
     saw: Vec<bool>,
@@ -1045,11 +1119,13 @@ fn a_native_progress_fault_keeps_the_earlier_result_and_exits_120() {
             );
             let (scratch, _top, _) = laid_out(&row);
             let environ = environ_of(&row, &scratch);
+            let interrupt = Interrupt::new();
             let setting = Setting {
                 dispatch: &DISPATCH,
                 environ: &environ,
                 bound: START_BOUND,
                 now: reading,
+                interrupt: &interrupt,
             };
             let output = scratch.0.join("out");
             let args = [
@@ -1144,11 +1220,13 @@ fn the_source_the_output_and_the_quint_path_are_resolved() {
         alias.join("out").into_os_string(),
     ];
     let environ = environ_of(row, &scratch);
+    let interrupt = Interrupt::new();
     let setting = Setting {
         dispatch: &MADE_DISPATCH,
         environ: &environ,
         bound: START_BOUND,
         now: reading,
+        interrupt: &interrupt,
     };
     let calls = RefCell::new(Vec::new());
     let mut run = made_run(object(member(row, "ends")), &model, &calls);

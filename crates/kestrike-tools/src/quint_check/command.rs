@@ -107,6 +107,8 @@ pub struct Setting<'a> {
     pub environ: &'a Environ,
     pub bound: Duration,
     pub now: fn() -> SystemTime,
+    /// Startup probes and case runners share the same [`Interrupt`].
+    pub interrupt: &'a Interrupt,
 }
 
 enum Stop {
@@ -114,6 +116,7 @@ enum Stop {
     Failed(Text),
     Output(io::Error),
     Stream,
+    Signal(u8),
 }
 
 /// The caller remains the only waiter for the children started during the invocation.
@@ -126,6 +129,7 @@ pub fn main(top: &Path, args: &[OsString]) -> u8 {
         environ: &environ,
         bound: START_BOUND,
         now: SystemTime::now,
+        interrupt: &process::INTERRUPT,
     };
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let mut out = Unbuffered(stdout.as_fd());
@@ -152,6 +156,7 @@ pub fn main(top: &Path, args: &[OsString]) -> u8 {
 /// `err` fails, and 1 after one line `quint-check: <sentence>` on `err` for every other failure. A
 /// failed write to `out` writes `quint-check: standard output: <error>` on `err` ahead of the 120.
 /// An attached `--`, as in `--workers=--`, is the value `--`, and `-h=` is a usage fault with exit 2.
+/// When a startup probe observes a recorded signal, `command` returns 128 plus the signal number.
 ///
 /// A write past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the
 /// handler of [`crate::stream::catch_file_size_signal`], and `command` returns 1 for `results.json`
@@ -222,6 +227,7 @@ fn invoke(
         }
         Err(Stop::Output(error)) => unwritten(err, &error),
         Err(Stop::Stream) => STREAM_FAILED,
+        Err(Stop::Signal(code)) => code,
     }
 }
 
@@ -299,7 +305,7 @@ fn run(
         let name = case.fields().name.as_str();
         let outcome = match &mut callback {
             Some(callback) => Ok(callback(&loaded, case, &source, &output, &quint, &workers)),
-            None => Runner::new(setting.environ, &process::INTERRUPT, out)
+            None => Runner::new(setting.environ, setting.interrupt, out)
                 .cli_case(&loaded, case, &source, &output, &quint, &workers),
         };
         let end = match outcome {
@@ -330,7 +336,7 @@ fn run(
         ended = before_publication(
             selected.last().map(|case| case.fields().name.as_str()),
             &mut results,
-            &process::INTERRUPT,
+            setting.interrupt,
         );
     }
     record.insert("results", Value::Array(results));
@@ -500,6 +506,9 @@ fn probe(
     args: &[&OsStr],
     streams: Streams,
 ) -> Result<String, Stop> {
+    if let Some(signal) = setting.interrupt.recorded() {
+        return Err(Stop::Signal(signal_exit(signal)));
+    }
     let described = args
         .iter()
         .fold(Text::from_os(program), |line, arg| text!(line, " ", *arg));
@@ -516,8 +525,7 @@ fn probe(
     };
     let mut child = started
         .map_err(|error| Stop::Failed(text!(described, " did not start: ", error.to_string())))?;
-    let unrecorded = Interrupt::new();
-    let output = match process::captured_from(&mut child, setting.bound, &unrecorded) {
+    let output = match process::captured_from(&mut child, setting.bound, setting.interrupt) {
         Ok(Ok(Some(output))) => output,
         Ok(Ok(None)) => {
             let seconds = setting.bound.as_secs_f64().to_string();
@@ -525,9 +533,7 @@ fn probe(
             return Err(Stop::Failed(line));
         }
         Ok(Err(error)) => return Err(Stop::Failed(abandoned(&mut child, &described, &error))),
-        Err(Interrupted(signal)) => {
-            return Err(Stop::Failed(text!(described, " took signal ", signal)));
-        }
+        Err(Interrupted(signal)) => return Err(Stop::Signal(signal_exit(signal))),
     };
     let bytes = match streams {
         Streams::Joined => [output.stdout, output.stderr].concat(),
