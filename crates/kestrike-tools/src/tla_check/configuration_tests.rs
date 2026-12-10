@@ -1,8 +1,7 @@
 use std::collections::BTreeSet;
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -12,10 +11,11 @@ use super::{
 };
 use crate::fixtures;
 use crate::json::{self, Object, Value};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 use crate::text::Text;
 use crate::tla_check::recorded_support::{
-    self, Raised, Row, member, named, object_of, replay, text_of, top, unescaped, value, values,
+    self, Raised, Row, assert_refused, member, named, object_of, replay, text_of, top, unescaped,
+    value, values, write_fixture,
 };
 use crate::tla_check::{Case, Error, cases};
 
@@ -301,8 +301,9 @@ const SOURCE: &str = "<source>";
 /// `generated_from` runs [`configuration`] on the case that `named` builds from the first argument and,
 /// when present, the second. A third argument is the base, written under the case's `base` into a scratch
 /// directory that is then the source: a text as its UTF-8, a list as its bytes, or `null` for a source
-/// that holds no base. With one or two arguments, `generated_from` uses the checkout's `tla/` directory as
-/// the source.
+/// that holds no base. A written base must name one scratch leaf after path normalization skips `.`
+/// components and collapses repeated separators. The reader receives the original spelling. With one
+/// or two arguments, the source is the checkout's `tla/` directory.
 fn generated_from(arguments: &[Value]) -> Result<Value, Error> {
     let (case, base) = match arguments {
         [_] | [_, _] => (named(arguments), None),
@@ -323,13 +324,13 @@ fn generated_from(arguments: &[Value]) -> Result<Value, Error> {
         other => panic!("the base {} is no text, list or null", json::line(other)),
     };
     if let Some(bytes) = bytes {
-        let mut made = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(scratch.0.join(&case.base))
-            .expect("the made base is created");
-        made.write_all(&bytes).expect("the made base is written");
+        let leaf = crate::paths::pure(&case.base);
+        assert!(
+            crate::paths::single(leaf.as_ref()),
+            "a made base names one scratch leaf: {:?}",
+            case.base
+        );
+        write_fixture(&scratch.0.join(leaf), &bytes);
     }
     let shown = Text::from_os(scratch.0.as_os_str()).to_string();
     configuration(&case, &scratch.0)
@@ -340,6 +341,40 @@ fn generated_from(arguments: &[Value]) -> Result<Value, Error> {
             }
             other => other,
         })
+}
+
+#[test]
+fn a_made_base_keeps_its_read_spelling_and_writes_one_owned_leaf() {
+    let row = made_case(
+        &[("base", value(".//Malformed.cfg"))],
+        Some(Value::Array(vec![Value::Integer(255_u64.into())])),
+        "unused",
+    );
+    assert_refused(
+        "malformed made base behind dot components",
+        generated_from(&row.arguments),
+        "<source>/Malformed.cfg is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0",
+    );
+
+    let scratch = Scratch::new("tlc-config-leaf");
+    let outside = scratch.0.join("Outside.cfg");
+    let row = made_case(
+        &[("base", value(outside.to_str().unwrap()))],
+        Some(value("SPECIFICATION Spec\n")),
+        "unused",
+    );
+    let result = std::panic::catch_unwind(|| generated_from(&row.arguments))
+        .expect_err("an absolute base refuses fixture setup");
+    assert!(
+        result
+            .downcast_ref::<String>()
+            .unwrap()
+            .starts_with("a made base names one scratch leaf:")
+    );
+    assert_eq!(
+        fs::symlink_metadata(outside).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
 }
 
 fn byte(item: &Value) -> u8 {
@@ -498,10 +533,7 @@ fn plain_admits_underscores_and_later_digits_and_refuses_other_first_code_points
             ..put.clone()
         };
         let directory = scratch.0.join(name);
-        DirBuilder::new()
-            .mode(0o700)
-            .create(&directory)
-            .expect("the made directory is created");
+        private_dir(&directory).expect("the made directory is created");
         let bound = format!("CONSTANTS\n    {name}Long = 7\n    {name} = 0\nSPECIFICATION Spec\n");
         write_base(&directory, "Lifecycle.cfg", &bound);
         assert_eq!(
@@ -516,15 +548,7 @@ const MADE_BASE: &str =
     "CONSTANTS\n    Window = 1\n    Chunks = 2\nSPECIFICATION Spec\nINVARIANTS TypeOK Safety\n";
 
 fn write_base(directory: &Path, name: &str, text: &str) {
-    let mut written = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(directory.join(name))
-        .expect("the made base is created");
-    written
-        .write_all(text.as_bytes())
-        .expect("the made base is written");
+    write_fixture(&directory.join(name), text.as_bytes());
 }
 
 #[test]
@@ -571,13 +595,7 @@ fn a_failed_close_outranks_the_read_and_the_decoder() {
         ("good.cfg", &b"SPECIFICATION Spec\n"[..]),
         ("bad.cfg", &[0xff][..]),
     ] {
-        let mut made = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(scratch.0.join(name))
-            .expect("the made file is created");
-        made.write_all(bytes).expect("the made file is written");
+        write_fixture(&scratch.0.join(name), bytes);
         let failing = |file: File| {
             fixtures::close(file)?;
             Err(io::Error::from_raw_os_error(libc::EIO))
@@ -595,10 +613,7 @@ fn a_failed_close_outranks_the_read_and_the_decoder() {
             "{name}: the control arm closes cleanly"
         );
     }
-    DirBuilder::new()
-        .mode(0o700)
-        .create(scratch.0.join("directory.cfg"))
-        .expect("the made directory is created");
+    private_dir(&scratch.0.join("directory.cfg")).expect("the made directory is created");
     let failing = |file: File| {
         fixtures::close(file)?;
         Err(io::Error::from_raw_os_error(libc::EIO))
@@ -695,11 +710,9 @@ fn a_parent_step_behind_a_link_is_left_to_the_kernel() {
         ..put
     };
     let scratch = Scratch::new("tla-configuration-parent");
-    DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(scratch.0.join("real/deep"))
-        .expect("the made directories are created");
+    let real = scratch.0.join("real");
+    private_dir(&real).unwrap();
+    private_dir(&real.join("deep")).unwrap();
     std::os::unix::fs::symlink("real/deep", scratch.0.join("link")).expect("the link is made");
     let through = format!("{MADE_BASE}CONSTANT Through = 1\n");
     let beside = format!("{MADE_BASE}CONSTANT Beside = 1\n");
@@ -777,51 +790,54 @@ fn an_empty_source_and_an_empty_base_read_the_working_directory() {
 fn made_configurations_check_selectors_and_pruning() {
     let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
     let base = "SPECIFICATION Spec\nINVARIANT Safe\n";
-    let derive = |case: &Case| super::from_text(case, base.to_owned()).map_err(|e| e.to_string());
-    assert_eq!(derive(&case), Ok(base.to_owned()));
+    let derive = |case: &Case| super::from_text(case, base.to_owned());
+    assert_eq!(derive(&case).unwrap(), base);
     case.extra = "CONSTRAINT x\n".into();
-    assert_eq!(
+    assert_refused(
+        "extra constraint",
         derive(&case),
-        Err(
-            "made: search pruning, a view or a deadlock override is not allowed: ['CONSTRAINT']"
-                .into()
-        )
+        "made: search pruning, a view or a deadlock override is not allowed: ['CONSTRAINT']",
     );
     case.extra = "NEXT Next\n".into();
-    assert_eq!(derive(&case), Err("made: the configuration selects ['SPECIFICATION Spec', 'NEXT Next'], not SPECIFICATION Spec alone".into()));
+    assert_refused(
+        "extra selector",
+        derive(&case),
+        "made: the configuration selects ['SPECIFICATION Spec', 'NEXT Next'], not SPECIFICATION Spec alone",
+    );
     case.extra.clear();
     case.symmetry = true;
     case.liveness = true;
-    assert_eq!(
+    assert_refused(
+        "liveness under symmetry",
         derive(&case),
-        Err("made: a liveness check under symmetry can miss a violating cycle".into())
+        "made: a liveness check under symmetry can miss a violating cycle",
     );
 }
 
 #[test]
 fn made_configurations_hold_the_setting_symmetry_and_search_rules() {
     let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
-    let derive = |case: &Case, base: &str| {
-        super::from_text(case, base.to_owned()).map_err(|e| e.to_string())
-    };
+    let derive = |case: &Case, base: &str| super::from_text(case, base.to_owned());
     let base = "SPECIFICATION Spec\nINVARIANT Safe\n";
     let symmetric = format!("{base}SYMMETRY Permute\n");
-    assert_eq!(derive(&case, &symmetric), Ok(base.to_owned()));
+    assert_eq!(derive(&case, &symmetric).unwrap(), base);
     case.symmetry = true;
-    assert_eq!(derive(&case, &symmetric), Ok(symmetric));
+    assert_eq!(derive(&case, &symmetric).unwrap(), symmetric);
     case.symmetry = false;
     case.extra = "SYMMETRY Permute\n".into();
-    assert_eq!(
-        derive(&case, base).unwrap_err(),
-        "made: the configuration holds a SYMMETRY statement the case does not declare"
+    assert_refused(
+        "undeclared symmetry",
+        derive(&case, base),
+        "made: the configuration holds a SYMMETRY statement the case does not declare",
     );
     for extra in ["INIT Init", "SPECIFICATION Other"] {
         case.extra = format!("{extra}\n");
-        assert_eq!(
-            derive(&case, base).unwrap_err(),
+        assert_refused(
+            extra,
+            derive(&case, base),
             format!(
                 "made: the configuration selects ['SPECIFICATION Spec', '{extra}'], not SPECIFICATION Spec alone"
-            )
+            ),
         );
     }
     for keyword in [
@@ -832,27 +848,39 @@ fn made_configurations_hold_the_setting_symmetry_and_search_rules() {
         "VIEW",
     ] {
         case.extra = format!("{keyword} TRUE\n");
-        assert_eq!(
-            derive(&case, base).unwrap_err(),
+        assert_refused(
+            keyword,
+            derive(&case, base),
             format!(
                 "made: search pruning, a view or a deadlock override is not allowed: ['{keyword}']"
-            )
+            ),
         );
     }
     case.extra.clear();
     case.settings = vec![("Bound".into(), "3".into())];
     let once = format!("{base}CONSTANTS\nBound = 1\n");
     assert_eq!(
-        derive(&case, &once),
-        Ok(format!("{base}CONSTANTS\nBound = 3\n"))
+        derive(&case, &once).unwrap(),
+        format!("{base}CONSTANTS\nBound = 3\n")
     );
-    assert_eq!(
-        derive(&case, base).unwrap_err(),
-        "made: expected one setting for Bound, got 0"
+    assert_refused(
+        "missing setting",
+        derive(&case, base),
+        "made: expected one setting for Bound, got 0",
     );
+    assert_refused(
+        "duplicate setting",
+        derive(&case, &format!("{once}Bound = 2\n")),
+        "made: expected one setting for Bound, got 2",
+    );
+    case.settings = vec![
+        ("Alias".into(), "Earlier".into()),
+        ("Alias".into(), "Later".into()),
+    ];
+    let substitution = format!("{base}CONSTANTS\nAlias <- Original\n");
     assert_eq!(
-        derive(&case, &format!("{once}Bound = 2\n")).unwrap_err(),
-        "made: expected one setting for Bound, got 2"
+        derive(&case, &substitution).unwrap(),
+        format!("{base}CONSTANTS\nAlias <- Later\n")
     );
 }
 
@@ -860,37 +888,29 @@ fn made_configurations_hold_the_setting_symmetry_and_search_rules() {
 fn made_configuration_refuses_the_recorded_directive_spellings() {
     let case = Case::new("put", "Small.cfg", "Small", "Small.tla", &[]);
     let base = "SPECIFICATION Spec\nINVARIANT Safe\nCONSTANTS\n    Frags = {0, 1}";
-    let derive = |suffix| {
-        super::from_text(&case, format!("{base}{suffix}")).map_err(|error| match error {
-            Error::Refused(reason) => reason.to_string(),
-            other => panic!("expected a directive refusal, got {other:?}"),
-        })
-    };
-    assert_eq!(derive("\nSYMMETRY Perms\n"), Ok(format!("{base}\n")));
+    let derive = |suffix| super::from_text(&case, format!("{base}{suffix}"));
+    assert_eq!(derive("\nSYMMETRY Perms\n").unwrap(), format!("{base}\n"));
     for suffix in [
         "\n  SYMMETRY Perms\n",
         "\nSYMMETRY\tPerms\n",
         "\nSYMMETRY Perms",
     ] {
-        assert_eq!(
+        assert_refused(
+            format!("{suffix:?}"),
             derive(suffix),
-            Err(
-                "put: the configuration holds a SYMMETRY statement the case does not declare"
-                    .into()
-            ),
-            "{suffix:?}"
+            "put: the configuration holds a SYMMETRY statement the case does not declare",
         );
     }
     for (suffix, keyword) in [
         ("\n  CONSTRAINTS Bound\n", "CONSTRAINTS"),
         ("CONSTRAINT Bound\n", "CONSTRAINT"),
     ] {
-        assert_eq!(
+        assert_refused(
+            format!("{suffix:?}"),
             derive(suffix),
-            Err(format!(
+            format!(
                 "put: search pruning, a view or a deadlock override is not allowed: ['{keyword}']"
-            )),
-            "{suffix:?}"
+            ),
         );
     }
 }

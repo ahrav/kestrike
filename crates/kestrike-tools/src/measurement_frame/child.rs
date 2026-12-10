@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::environ::{self, Environ};
 use crate::hit_gate::Refusal;
-use crate::process::refuse_ignored_sigchld;
+use crate::process::{Overlong, refuse_ignored_sigchld};
 use crate::text::text;
 
 /// `Ended` is the outcome of one start under a limit.
@@ -114,7 +114,7 @@ fn within<S: AsRef<OsStr>>(
         return Ok(Ended::Unstarted(error));
     }
     let start = |streams: &dyn Fn(&mut Command)| {
-        crate::process::spawned(program, environ, &mut |command| {
+        crate::process::spawned(program, environ, Overlong::Refused, &mut |command| {
             streams(command.args(args).current_dir(directory));
             Ok(())
         })

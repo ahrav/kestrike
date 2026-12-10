@@ -1203,7 +1203,7 @@ as no pair.
   it stood. The copy is taken behind the binder build's exit: a build that writes the same target directory
   between the two is not seen.
 - The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
-  seven: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
-  `measure::built_at_the_shipped_tick` and `measure::measure`. A later tree's ignored listing may hold cases
-  the start form lacks. The test files of `cell/` name the binding file's
+  eight: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
+  `measure::built_at_the_shipped_tick`, `measure::measure` and `merge::merge`. A later tree's ignored listing
+  may hold cases the start form lacks. The test files of `cell/` name the binding file's
   own items, so the same text runs over either form.
