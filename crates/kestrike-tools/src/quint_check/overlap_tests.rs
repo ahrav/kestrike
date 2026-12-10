@@ -1,45 +1,24 @@
-//! Each recorded case row stores the case's fields, the Git blob ID of each input, the full text of
-//! `case.qnt` and the argument vector; each scan row stores the model edits and the expected
-//! `check_model` result (`ok` or the error text).
+//! `overlap_recorded.json` records the expected cases, texts and commands from the overlap family's Python module.
+//! Each scan row stores the model edits and the expected `check_model` result (`ok` or the error text).
 #![cfg(target_os = "linux")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::super::case_tests::{array, fields, object, text};
-use super::super::{Command, DISPATCH, Dispatch, mint, recorded_tests};
+use super::super::case_tests::{array, object, text};
+use super::super::forms_tests::{probe_unbound_argv, probe_unbound_replay};
+use super::super::recorded_tests::{self, control, other_blob};
+use super::super::{Command, DISPATCH, Dispatch, mint};
 use super::*;
 use crate::json::Value;
 use crate::red_green::tree::blob_id;
 
 const RECORD: &str = "overlap-former-owner-window-bounds-admission-model";
-
-fn blob(bytes: &[u8]) -> String {
-    blob_id::<sha1::Sha1>(bytes)
-}
+const DOCUMENT: &str = include_str!("overlap_recorded.json");
 
 fn rows(member: &str) -> Vec<Value> {
-    let document = include_str!("overlap_recorded.json");
-    let blobs = [
-        (
-            "quint/overlap_check.py",
-            crate::quint_check::sweep_tests::frozen_blob("quint/overlap_check.py").to_owned(),
-        ),
-        (
-            "quint/overlap.qnt",
-            blob(include_bytes!("../../../../quint/overlap.qnt")),
-        ),
-    ];
-    let head = crate::json::parse_unique(document).unwrap();
-    let recorded = object(object(&head).get("recorded").unwrap())
-        .get("blobs")
-        .unwrap();
-    for (path, id) in blobs {
-        assert_eq!(text(object(recorded).get(path).unwrap()), id, "{path}");
-    }
-    recorded_tests::rows(document, member).unwrap()
+    recorded_tests::rows(DOCUMENT, member).unwrap()
 }
 
 fn source() -> PathBuf {
@@ -67,38 +46,19 @@ fn named(name: &str) -> &'static Case {
 }
 
 #[test]
-fn every_case_with_its_input_texts_and_argv_is_the_recorded_one() {
-    let rows = rows("cases");
-    assert_eq!(CASES.len(), 61);
-    assert_eq!(rows.len(), CASES.len());
-    for (case, row) in CASES.iter().zip(&rows) {
-        let row = object(row);
-        let recorded = row.get("fields").unwrap();
-        assert_eq!(object(recorded).len(), 16);
-        assert_eq!(case.fields(), &fields(recorded));
-        let inputs = DISPATCH.inputs(case, &source()).unwrap();
-        let named: Vec<_> = inputs
-            .iter()
-            .map(|(name, contents)| vec![name.clone(), blob(contents.as_bytes())])
-            .collect();
-        let want: Vec<Vec<String>> = array(row.get("inputs").unwrap())
-            .iter()
-            .map(|pair| array(pair).iter().map(|v| text(v).to_owned()).collect())
-            .collect();
-        assert_eq!(named, want, "{}", case.fields().name);
-        assert_eq!(inputs[1].1, text(row.get("instance").unwrap()));
-        let argv = DISPATCH
-            .command(
-                case,
-                OsStr::new("quint"),
-                Path::new("/evidence"),
-                Some(9999),
-                None,
-            )
-            .unwrap();
-        let want: Vec<_> = array(row.get("argv").unwrap()).iter().map(text).collect();
-        assert_eq!(argv, want, "{}", case.fields().name);
-    }
+fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_and_each_changed_row_fails()
+ {
+    control(DOCUMENT, "overlap", 61);
+}
+
+#[test]
+fn each_argv_takes_the_given_executable_directory_and_port() {
+    probe_unbound_argv(DOCUMENT, "overlap");
+}
+
+#[test]
+fn an_ordinary_replay_reads_the_model() {
+    probe_unbound_replay("overlap");
 }
 
 fn edited(edits: &[(&str, &str)]) -> String {
@@ -111,6 +71,19 @@ fn edited(edits: &[(&str, &str)]) -> String {
 }
 
 fn scan_rows(range: std::ops::Range<usize>) {
+    scanned(&source().join("overlap.qnt"), range);
+}
+
+fn scanned(file: &Path, range: std::ops::Range<usize>) -> bool {
+    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
+    let (path, id) = &blobs[1];
+    assert_eq!(path, "quint/overlap.qnt");
+    if let Some(found) = other_blob(file, id) {
+        println!(
+            "quint/overlap.qnt is blob {found}, recorded {id}: passed over the scan rows {range:?}"
+        );
+        return false;
+    }
     let rows = rows("scans");
     assert_eq!(rows.len(), 38);
     for row in &rows[range] {
@@ -128,6 +101,19 @@ fn scan_rows(range: std::ops::Range<usize>) {
             check_model(&edited(&edits), &TABLES).map_or_else(|e| e.to_string(), |()| "ok".into());
         assert_eq!(result, text(row.get("result").unwrap()), "{edits:?}");
     }
+    true
+}
+
+#[test]
+fn the_scan_rows_run_on_the_recorded_model_and_are_passed_over_on_another() {
+    let tree = source().join("overlap.qnt");
+    let recorded = blob_id::<sha1::Sha1>(&std::fs::read(&tree).unwrap())
+        == recorded_tests::blobs(DOCUMENT).unwrap()[1].1;
+    assert_eq!(scanned(&tree, 0..38), recorded);
+    let root = crate::paths::tests::Scratch::new("overlap-scans");
+    let other = root.0.join("overlap.qnt");
+    std::fs::write(&other, model() + "// another blob\n").unwrap();
+    assert!(!scanned(&other, 0..38));
 }
 
 #[test]

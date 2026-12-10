@@ -1,11 +1,8 @@
 //! Each mint model line beginning with `  val witness<word> =` contributes one reach case, in file order, where a
 //! word character is one of Python 3.9's `\w` over Unicode 13.0.
 
-use std::ffi::{OsStr, OsString};
-use std::path::Path;
-
 use super::dispatch::{Family, Module};
-use super::{Case, CaseFields, Command, Depth, Expected, Refusal, Settings, Traces, forms};
+use super::{Case, CaseFields, Depth, Expected, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::turned;
 use crate::json::Integer;
 
@@ -27,7 +24,7 @@ pub(super) const FAMILY: Family = Family {
         forms::framed(case, source, "mint", &bindings, turned)
     },
     argv: |case, quint, directory, port, _| {
-        argv_of(case, quint, directory, port, "mint", step(case))
+        forms::instance_argv(case, quint, directory, port, "mint")
     },
     binds_traces: Traces::None,
 };
@@ -255,42 +252,4 @@ fn mutant_case(m: &Mutant<'_>, bound: u64) -> Result<Case, Refusal> {
         }
     }
     Case::try_from(f)
-}
-
-fn step(case: &Case) -> Option<&'static str> {
-    (!case.fields().recipe.is_empty()).then_some("recipe")
-}
-
-/// Returns arguments for typechecking `<model>.qnt` when `command` is `Typecheck`, or for verifying the case's
-/// invariant on `<model>Case`.
-///
-/// # Errors
-///
-/// Verification requires `invariant`; `argv_of` returns `Refusal` when the field is `None`.
-pub(super) fn argv_of(
-    case: &Case,
-    quint: &OsStr,
-    directory: &Path,
-    port: Option<u16>,
-    model: &str,
-    step: Option<&str>,
-) -> Result<Vec<OsString>, Refusal> {
-    let f = case.fields();
-    if f.command == Command::Typecheck {
-        return Ok(forms::typecheck_argv(quint, &format!("{model}.qnt")));
-    }
-    let invariant = f.invariant.as_deref().ok_or_else(|| {
-        Refusal(format!(
-            "{}: the {model} command names no invariant",
-            f.name
-        ))
-    })?;
-    Ok(forms::verify_argv(
-        quint,
-        directory,
-        port,
-        &format!("{model}Case"),
-        invariant,
-        step,
-    ))
 }

@@ -397,8 +397,8 @@ const EIGHT: [&str; 8] = [
     "burst", "gate", "grace", "lookup", "reclaim", "register", "settle", "watchdog",
 ];
 
-const MODEL_WITNESSES: [&str; 7] = [
-    "extent", "grace", "lookup", "pool", "reclaim", "register", "report",
+const MODEL_WITNESSES: [&str; 8] = [
+    "extent", "grace", "lookup", "mint", "pool", "reclaim", "register", "report",
 ];
 
 const SEVEN: [&str; 7] = [
@@ -550,8 +550,9 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     let model = format!("{name}.qnt");
     let model_path = format!("quint/{model}");
     let reads = entry.module.witness_model.is_some();
+    let witnessed = MODEL_WITNESSES.contains(&name);
     let reach = format!("{name}-reach-");
-    let held = |f: &&CaseFields| same || !reads || !f.name.starts_with(&reach);
+    let held = |f: &&CaseFields| same || !witnessed || !f.name.starts_with(&reach);
     let loaded = DISPATCH.load_cases(&source).map_err(|e| e.to_string())?;
     let listed: Vec<_> = loaded
         .cases()
@@ -656,7 +657,7 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         }
     }
     let notice = (!same).then(|| {
-        let reach = if reads {
+        let reach = if witnessed {
             " and the reach declarations"
         } else {
             ""
@@ -890,10 +891,17 @@ pub(super) fn retired(document: &str, name: &str, count: usize) {
 }
 
 fn changed_words(name: &str) -> (&'static str, &'static str) {
-    if name == "saturation" {
-        (r#""--init", "init""#, r#""--init", "initX""#)
-    } else {
-        (r#""--step", "recipe""#, r#""--step", "recipeX""#)
+    match name {
+        "saturation" => (r#""--init", "init""#, r#""--init", "initX""#),
+        "overlap" => (r#""--main", "overlapCase""#, r#""--main", "overlapCaseX""#),
+        _ => (r#""--step", "recipe""#, r#""--step", "recipeX""#),
+    }
+}
+
+fn reach_words(name: &str) -> (&'static str, &'static str) {
+    match name {
+        "mint" => (r#""after": 1"#, r#""after": 2"#),
+        _ => (r#""expected": "violation""#, r#""expected": "ok""#),
     }
 }
 
@@ -925,13 +933,13 @@ fn controlled(
     assert_eq!(compared, passed(same), "{name}");
     let drift = drifted(document, name, tree_model);
     assert_eq!(compare(&drift, name, &top), passed(false), "{name}");
-    let violation = r#""expected": "violation""#;
-    let line = document[..document.find(violation).unwrap()]
+    let (reached, _) = reach_words(name);
+    let line = document[..document.find(reached).unwrap()]
         .rsplit('\n')
         .next()
         .unwrap();
     assert!(
-        line.contains(&format!("\"name\": \"{name}-reach-")),
+        line.contains(&format!("\"name\": \"{name}-")) && line.contains("-reach-"),
         "{name}"
     );
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -986,7 +994,10 @@ fn controlled(
             Held::WhileSame,
         ),
         (
-            |d, _| d.replacen(r#""expected": "violation""#, r#""expected": "ok""#, 1),
+            |d, name| {
+                let (words, changed) = reach_words(name);
+                d.replacen(words, changed, 1)
+            },
             "the cases differ from the recorded rows".into(),
             Held::WhileSameOrStatic,
         ),
@@ -1044,7 +1055,7 @@ fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alo
     let dir = Scratch::new("listing-models");
     for &(name, family) in DISPATCH.0 {
         let wanted = match name {
-            "mint" | "overlap" | "session" => Some(format!("{name}.qnt")),
+            "overlap" | "session" => Some(format!("{name}.qnt")),
             _ => MODEL_WITNESSES
                 .contains(&name)
                 .then(|| format!("{name}.qnt")),

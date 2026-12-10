@@ -9,7 +9,6 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::dispatch::{Family, Module};
-use super::mint::argv_of;
 use super::{Case, CaseFields, Depth, Expected, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::turned;
 use crate::json::{Integer, Value};
@@ -33,7 +32,9 @@ pub(super) const FAMILY: Family = Family {
         let bindings = forms::bindings(CONSTANTS, case);
         forms::framed(case, source, "overlap", &bindings, turned)
     },
-    argv: |case, quint, directory, port, _| argv_of(case, quint, directory, port, "overlap", None),
+    argv: |case, quint, directory, port, _| {
+        forms::instance_argv(case, quint, directory, port, "overlap")
+    },
     binds_traces: Traces::None,
 };
 
