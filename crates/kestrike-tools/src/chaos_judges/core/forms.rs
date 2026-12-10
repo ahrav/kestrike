@@ -1,8 +1,12 @@
 //! The definitions the chaos judges and the contract validator share.
 
+use std::io::Write as _;
+use std::os::fd::AsFd as _;
+
 use crate::json::{self, Object, Text, UniqueError, Value};
 use crate::python::hexdigest;
 use crate::python_errors::unicode_decode_text;
+use crate::stream::Unbuffered;
 use crate::tools::chaos_validate_contract::fallible;
 
 use super::decode::{self, Fault};
@@ -39,8 +43,40 @@ impl Code {
 /// Judges skip these status document members because their values depend on the wall clock.
 pub const WALL_CLOCK_KEYS: [&str; 4] = ["elapsed_s", "runs_per_s", "operations_per_s", "busy_us"];
 
+/// The most bytes one evidence file may hold.
+pub const EVIDENCE_BYTES: u64 = 1 << 28;
 /// The most bytes the ledger may hold.
 pub const LEDGER_BYTES: u64 = 1 << 24;
+/// The most bytes one judge source file may hold.
+pub const SOURCE_BYTES: u64 = 1 << 22;
+
+/// The nesting of arrays and objects the contract validator's reads take; [`nesting`] measures it.
+pub const NESTING: usize = 256;
+
+/// A decided exit and its detail line, by which a judge's function leaves before its own end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    code: Code,
+    detail: Text,
+}
+
+impl Verdict {
+    pub fn new(code: Code, detail: impl Into<Text>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    pub fn code(&self) -> Code {
+        self.code
+    }
+
+    pub fn detail(&self) -> &Text {
+        &self.detail
+    }
+}
+
 /// `nesting` counts the arrays and objects on the deepest path of `value`: 0 for a scalar, 1 for a flat
 /// array or object. It walks with a stack on the heap, so a value of any depth is measured.
 pub fn nesting(value: &Value) -> usize {
@@ -94,6 +130,12 @@ pub fn row_digest(row: &Object) -> String {
     hexdigest(json::text_sorted(&Value::Object(row.without("status"))).as_bytes())
 }
 
+/// `rule_digest` is the SHA-256 of the UTF-8 bytes of `text`, or `None` where `text` holds a lone
+/// surrogate, which has no UTF-8 form.
+pub fn rule_digest(text: &Text) -> Option<String> {
+    text.to_str().map(|text| hexdigest(text.as_bytes()))
+}
+
 /// `stamp` holds for a string of the form `2026-11-20T22:58:00Z`: twenty ASCII characters, a day of the
 /// Gregorian calendar in the years 1 to 9999, an hour up to 23, and a minute and a second up to 59.
 pub fn stamp(value: &Value) -> bool {
@@ -133,6 +175,62 @@ pub fn stamp(value: &Value) -> bool {
         && field(11, 2) <= 23
         && field(14, 2) <= 59
         && field(17, 2) <= 59
+}
+
+/// `same` compares the two values' texts with sorted names, so `1`, `1.0` and `true` differ, `0.0`
+/// differs from `-0.0`, and `NaN` equals `NaN`. The writer's recursion depth follows the nesting depth
+/// of each value; [`parse`] limits the values it returns to [`LEVELS`] levels.
+pub fn same(left: &Value, right: &Value) -> bool {
+    json::line_sorted(left) == json::line_sorted(right)
+}
+
+/// `unencoded` walks `value` as Python 3.9's sorted JSON encoder visits it: an array's items in
+/// order and an object's members in the order of their names. Entering an array or an object
+/// takes one of `levels`, and sorting an object of two or more members takes one more while the
+/// object is open. `unencoded` gives the words of the `RecursionError` at the first place that
+/// needs more than `levels`.
+fn unencoded(value: &Value, levels: usize) -> Option<&'static str> {
+    let mut open = vec![(value, 0usize)];
+    while let Some((value, above)) = open.pop() {
+        let depth = above + 1;
+        let sorted = match value {
+            Value::Array(_) => false,
+            Value::Object(object) => object.len() > 1,
+            _ => continue,
+        };
+        if depth > levels {
+            return Some("maximum recursion depth exceeded while encoding a JSON object");
+        }
+        if sorted && depth + 1 > levels {
+            return Some("maximum recursion depth exceeded in comparison");
+        }
+        let inner: Vec<&Value> = match value {
+            Value::Array(items) => items.iter().collect(),
+            Value::Object(object) => {
+                let mut members: Vec<(&Text, &Value)> =
+                    object.iter().map(|(n, m)| (n, m)).collect();
+                members.sort_by(|left, right| left.0.cmp(right.0));
+                members.into_iter().map(|(_, member)| member).collect()
+            }
+            _ => continue,
+        };
+        open.extend(inner.into_iter().rev().map(|inner| (inner, depth)));
+    }
+    None
+}
+
+/// `same_within` is [`same`] where the script's encoder has `levels` of the interpreter's call
+/// stack left for nested arrays and objects.
+///
+/// # Errors
+///
+/// `same_within` returns the words of the `RecursionError` that the encoder raises for `left`, or
+/// else for `right`.
+pub fn same_within(left: &Value, right: &Value, levels: usize) -> Result<bool, &'static str> {
+    match unencoded(left, levels).or_else(|| unencoded(right, levels)) {
+        Some(words) => Err(words),
+        None => Ok(same(left, right)),
+    }
 }
 
 /// A detail line writes [`ParseError::class`] before the words that `Display` gives.
@@ -257,6 +355,37 @@ pub(super) fn scanned(text: &str, fault: Fault) -> ParseError {
     }
 }
 
+/// `identity` reads a suspect key as its class, the text ahead of its first `: ` or the whole key, with
+/// an obligation code and a rule digest. A `violation` key whose rest is 88 lowercase hexadecimal digits
+/// opening `02` gives, for variant `01` or `02` in digits 3 and 4, the obligation in digits 5 and 6 and
+/// the digest in digits 15 to 78, and for variant `04` obligation 0 and no digest. Every other key gives
+/// neither.
+pub fn identity(key: &Text) -> (Text, Option<u32>, Option<String>) {
+    let codes: Vec<u32> = key.code_points().collect();
+    let at = codes.windows(2).position(|pair| pair == [0x3a, 0x20]);
+    let (class, rest) = match at {
+        Some(at) => (&codes[..at], &codes[at + 2..]),
+        None => (&codes[..], &codes[codes.len()..]),
+    };
+    let class = Text::from_code_points(class.iter().copied()).expect("the code points of a text");
+    let digits: Option<String> = rest
+        .iter()
+        .map(|&code| char::from_u32(code).filter(|c| matches!(c, '0'..='9' | 'a'..='f')))
+        .collect();
+    let Some(digits) = digits.filter(|digits| class == "violation" && digits.len() == 88) else {
+        return (class, None, None);
+    };
+    match (&digits[..2], &digits[2..4]) {
+        ("02", "01" | "02") => {
+            let obligation =
+                u32::from_str_radix(&digits[4..6], 16).expect("two hexadecimal digits");
+            (class, Some(obligation), Some(digits[14..78].to_owned()))
+        }
+        ("02", "04") => (class, Some(0), None),
+        _ => (class, None, None),
+    }
+}
+
 pub fn finite(value: &Value) -> bool {
     match value {
         Value::Integer(_) => true,
@@ -283,3 +412,21 @@ pub fn without_wall_clock(value: &Value) -> Value {
         other => other.clone(),
     }
 }
+
+/// `warn` writes `text` and a line feed to standard error in one `write(2)`, a lone surrogate as
+/// `\udXXX`. A failed or short write loses the rest of the line, and the caller goes on. A write past
+/// the soft file size limit raises `SIGXFSZ`, so a caller that goes on there first catches the signal
+/// with [`crate::stream::catch_file_size_signal`], ignores it, or blocks it with
+/// [`crate::stream::block_file_size_signal`].
+pub fn warn(text: &Text) {
+    let line = format!("{text}\n");
+    let _lost = Unbuffered(std::io::stderr().as_fd()).write(line.as_bytes());
+}
+
+#[cfg(test)]
+#[path = "forms_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "parse_rows_tests.rs"]
+mod rows_tests;

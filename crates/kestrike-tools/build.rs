@@ -96,9 +96,10 @@ fn write_lists() -> Result<(), String> {
 }
 
 /// The judges in ascending order of their names' bytes, which is the order of `OUT_DIR/judges.rs`.
-const JUDGES: [&str; 17] = [
+const JUDGES: [&str; 18] = [
     "acceptance",
     "chaos_harness",
+    "chaos_judges",
     "control_text",
     "hardware_lane",
     "hit_gate",
@@ -132,7 +133,7 @@ const PRODUCTION: &[&str] = &["src/readiness/folds_recorded.json", "src/test_run
 /// The judges of the chaos tools. Each one's digest covers its own directory, the directories of
 /// `CHAOS_DIRECTORIES` with the same `.rs` and `.json` filter and the same `test_named`, `TEST_ONLY`
 /// and `PRODUCTION` rules, the files of `CHAOS_FILES` and the build inputs of `CHAOS_INPUTS`.
-const CHAOS_JUDGES: &[&str] = &["chaos_harness"];
+const CHAOS_JUDGES: &[&str] = &["chaos_harness", "chaos_judges"];
 
 const CHAOS_DIRECTORIES: &[&str] = &[
     "src/chaos_contract",
@@ -188,6 +189,12 @@ const CHAOS_FILES: &[&str] = &[
     "src/stream.rs",
     "src/temp_dir.rs",
     "src/text.rs",
+    "src/tools/chaos_judge_figure.rs",
+    "src/tools/chaos_judge_invariant.rs",
+    "src/tools/chaos_judge_ordering_validity.rs",
+    "src/tools/chaos_judge_reach.rs",
+    "src/tools/chaos_judge_reach_validity.rs",
+    "src/tools/chaos_judge_validity.rs",
     "src/tools/chaos_reach_probe.rs",
     "src/tools/chaos_receipt_replay.rs",
     "src/tools/chaos_run_scenario.rs",

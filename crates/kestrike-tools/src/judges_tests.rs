@@ -1,4 +1,9 @@
-//! Source digest reads under a per-thread allocation limit.
+//! These tests exercise the source hasher's fallible reservations under the per-thread request limit of
+//! `crate::heap`. Under Python 3.9.25, when `chaos/judges/core/validity.py`
+//! encounters a memory refusal while listing paths, reading a file, or storing a judge-map name and digest,
+//! the script prints a traceback ending in `MemoryError` and exits with status 1
+//! (`tests/chaos_recorded/judges_hasher_rows.json`); the judge tool gives that result for a
+//! [`TreeError::Io`] of kind `OutOfMemory` without a system error number.
 
 use std::fs;
 use std::io;
@@ -36,7 +41,7 @@ fn the_digest_s_text_is_reserved_first_and_its_refusal_names_no_file() {
 #[test]
 fn each_limit_gives_the_build_s_digest_or_a_refused_reservation() {
     let top = top();
-    let judge = "chaos_harness";
+    let judge = "chaos_judges";
     let compiled = digest(judge).expect("the build's digest").to_owned();
     let hashed = files(judge).expect("the judge's files");
     assert!(

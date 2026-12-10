@@ -157,7 +157,7 @@ fn each_links_input_runs_its_checks() {
         "tla/Lifecycle.tla",
         "crates/kestrike-tools/src/links/check.rs",
         "crates/kestrike-tools/tests/model_links/runs.rs",
-        "crates/kestrike-tools/src/classes.rs",
+        "crates/kestrike-tools/src/acceptance/mod.rs",
     ] {
         repository.git(&["checkout", "-q", "--detach", &base]);
         let text = std::fs::read_to_string(repository.top.join(path)).unwrap_or_default();
@@ -185,13 +185,14 @@ fn each_links_input_runs_its_checks() {
             (&lines[4], &check),
             (&lines[5], &[Check::Links, Check::LinksSelfTest]),
             (&lines[6], &[Check::LinksSelfTest]),
-            (&lines[7], &[Check::Links, Check::Contract]),
+            (&lines[7], &check),
         ],
     );
 }
 
-/// Removing the registry selects `Links`. Removing it with the links module also selects
-/// `LinksSelfTest` and `Contract`, since the harness digest includes that module. Moving the registry unchanged selects `Links`, because the planner reads the source
+/// Removing the registry selects `Links`. Removing it with the links module selects `Links`,
+/// `LinksSelfTest` and `Contract`, since the chaos judges' digests hash the module's root. Moving the
+/// registry unchanged selects `Links`, because the planner reads the source
 /// and the destination as separate changed paths.
 #[test]
 fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_keeps_it() {
@@ -295,7 +296,7 @@ fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds
     let base = contract(&repository);
     let held = repository.commit(&[(CONTROLS, "depth, n and k\n")]);
     repository.git(&["checkout", "-q", "--detach", &base]);
-    repository.git(&["rm", "-q", "--", "chaos/tests/test_judges.py"]);
+    repository.git(&["rm", "-q", "--", super::chaos_checks::JUDGES]);
     let start = repository.commit(&[]);
     let lacking = repository.commit(&[(CONTROLS, "depth, n and k\n")]);
     assert_plan(
@@ -356,7 +357,12 @@ fn a_change_to_the_start_helper_alone_runs_the_links_and_the_host_stop_cases() {
         &[(&helper, &base), (&beside, &helper)],
         &[(
             &helper,
-            &[Check::LinksSelfTest, Check::HostStop, Check::TlaCheck],
+            &[
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::HostStop,
+                Check::TlaCheck,
+            ],
         )],
     );
 }
@@ -455,13 +461,12 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
     }
     let (repository, _) = fixture("replay");
     let base = repository.commit(&[
-        ("chaos/READINESS.md", "r\n"),
-        ("scripts/tool.sh", super::push::LAUNCHER_STUB),
-        (super::push::VALIDATOR, STUB),
+        ("chaos/survey.md", "s\n"),
+        ("scripts/tool.sh", super::chaos_checks::TOOL),
     ]);
-    let before = repository.commit(&[("chaos/READINESS.md", "r\n\n")]);
+    let before = repository.commit(&[("chaos/survey.md", "s\n\n")]);
     let held = repository.commit(&[("chaos/ledger.json", "r\n")]);
-    let head = repository.commit(&[("chaos/READINESS.md", "r\n\n\n")]);
+    let head = repository.commit(&[("chaos/survey.md", "s\n\n\n")]);
     assert_plan(
         &repository,
         &id(

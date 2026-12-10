@@ -213,18 +213,198 @@ fn an_armed_allocator_whose_line_cannot_be_written_ends_120() {
     );
 }
 
+/// `judged` forks under a limit of 256 bytes. The child puts `out` on descriptor 1 and `err` on
+/// descriptor 2, calls `arming`, and asks a [`Refusing`] for a page. `judged` gives the child's
+/// exit status: the armed ending's, 97 if either `dup2` fails, 98 if the allocator returns
+/// null, or 99 if it returns a non-null pointer.
+#[cfg(target_os = "linux")]
+fn judged(
+    out: &impl std::os::fd::AsRawFd,
+    err: &impl std::os::fd::AsRawFd,
+    arming: impl Fn(),
+) -> Option<i32> {
+    let heap = Refusing(Registered);
+    let (out, err) = (out.as_raw_fd(), err.as_raw_fd());
+    // SAFETY: the child of the fork calls `dup2`, `arming`, the allocator, which handles the
+    // over-limit request on the armed refusal path before it reaches the system allocator, and
+    // `_exit`. The page's layout has a nonzero size.
+    let child = limited(256, || unsafe {
+        let child = libc::fork();
+        if child == 0 {
+            if libc::dup2(out, 1) != 1 || libc::dup2(err, 2) != 2 {
+                libc::_exit(97);
+            }
+            arming();
+            let got = heap.alloc(page());
+            libc::_exit(if std::hint::black_box(got).is_null() {
+                98
+            } else {
+                99
+            });
+        }
+        child
+    });
+    assert!(child > 0, "the fork");
+    exit_of(child)
+}
+
+/// `unread` returns once `poll` reports `POLLERR` for `writer`, the state of a pipe whose every
+/// reading end is closed. A child that another test thread forked holds a copy of the reading
+/// end until its `execve`. `unread` panics after ten seconds without that report.
+#[cfg(target_os = "linux")]
+fn unread(writer: &std::fs::File) {
+    use std::os::fd::AsRawFd as _;
+
+    let begun = std::time::Instant::now();
+    loop {
+        let mut state = libc::pollfd {
+            fd: writer.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `state` is one initialized `pollfd` that outlives the call, and the count is 1.
+        let polled = unsafe { libc::poll(&raw mut state, 1, 10) };
+        if polled >= 0 && state.revents & libc::POLLERR != 0 {
+            return;
+        }
+        let waited = begun.elapsed();
+        assert!(waited.as_secs() < 10, "the pipe keeps a reader");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn unwritable() -> [(&'static str, std::fs::File); 2] {
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let broken = std::fs::File::from(std::os::fd::OwnedFd::from(writer));
+    unread(&broken);
+    [("full", full.expect("/dev/full opens")), ("broken", broken)]
+}
+
+#[cfg(target_os = "linux")]
+fn null() -> std::fs::File {
+    let null = std::fs::OpenOptions::new().write(true).open("/dev/null");
+    null.expect("the null device opens")
+}
+
+#[cfg(target_os = "linux")]
+const VERDICT: &str = "i-one: invalid: judge fault: MemoryError: \n";
+
+#[cfg(target_os = "linux")]
+const CANNOT: &str = "i-one: cannot report the verdict: ";
+
+/// Under Python 3.9.25 and 102,400 KiB of address space, `chaos/judges/core/validity.py` with
+/// `--receipt` and both streams on `/dev/full` removed the receipt it had created and exited
+/// 2: it unlinks the receipt and then writes `cannot report the verdict` with `warn`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_committed_record_whose_line_cannot_be_written_removes_its_file_and_ends_2() {
+    use std::os::fd::AsFd as _;
+
+    use crate::chaos_judges::core::evidence_support::Run;
+
+    for (name, sink) in unwritable() {
+        let run = Run::new("r-one");
+        run.write("receipt.json", b"{}\n");
+        let folder = std::fs::File::open(run.directory()).expect("the scratch opens");
+        let line = "i-one: cannot report the verdict: MemoryError\n";
+        let exit = judged(&null(), &sink, || {
+            let folder = folder.as_fd();
+            match super::prepare_removing(libc::STDERR_FILENO, line, 2, folder, c"receipt.json") {
+                Ok(record) => record.commit(),
+                // SAFETY: `_exit` takes an integer and does not return.
+                Err(_) => unsafe { libc::_exit(97) },
+            }
+        });
+        assert_eq!(exit, Some(2), "{name}");
+        assert!(!run.directory().join("receipt.json").exists(), "{name}");
+    }
+}
+
+/// Under Python 3.9.25, `chaos/judges/core/validity.py` writes a start line and a
+/// `cannot report the verdict` line with `warn`, one `os.write` whose `OSError` it suppresses,
+/// and exits 2 with standard error on `/dev/full` or on a pipe with no reader (rows
+/// `armed.decision.stdout-full.stderr-full` and `armed.decision.stdout-broken.stderr-broken`
+/// of `roots_command_recorded.json`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_judge_line_of_status_2_that_cannot_be_written_ends_2() {
+    for (name, sink) in unwritable() {
+        let line = "i-one: cannot report the verdict: MemoryError\n";
+        let exit = judged(&null(), &sink, || {
+            super::arm_on(libc::STDERR_FILENO, line, 2)
+        });
+        assert_eq!(exit, Some(2), "{name}");
+    }
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    let line = "i-one: cannot report the verdict: MemoryError\n";
+    let exit = judged(&null(), &writer, || {
+        super::arm_on(libc::STDERR_FILENO, line, 2);
+    });
+    assert_eq!(exit, Some(2));
+    drop(writer);
+    assert_eq!(read(reader), line);
+}
+
+/// Under Python 3.9.25, the interpreter exits 120 where it cannot write the traceback of a
+/// `MemoryError` raised in the script's digest pass on standard error, and 1 where it can (rows
+/// `armed.digest.stderr-full` and `armed.digest.stderr-broken`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_judge_line_of_status_1_that_cannot_be_written_ends_120() {
+    for (name, sink) in unwritable() {
+        let exit = judged(&null(), &sink, || {
+            super::arm_on(libc::STDERR_FILENO, "MemoryError\n", 1);
+        });
+        assert_eq!(exit, Some(120), "{name}");
+    }
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    let exit = judged(&null(), &writer, || {
+        super::arm_on(libc::STDERR_FILENO, "MemoryError\n", 1);
+    });
+    assert_eq!(exit, Some(1));
+    drop(writer);
+    assert_eq!(read(reader), "MemoryError\n");
+}
+
+/// Under Python 3.9.25, the script whose `report` cannot write the verdict line of a judge
+/// fault writes `<row>: cannot report the verdict: OSError` on standard error for `/dev/full`
+/// and `BrokenPipeError` for a pipe with no reader, and exits 2 (rows
+/// `armed.decision.stdout-full` and `armed.decision.stdout-broken`). With standard error
+/// unwritable too it exits 2.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_verdict_line_that_cannot_be_written_is_reported_on_descriptor_2_and_ends_2() {
+    let reported = || super::arm_reported(VERDICT, 2, CANNOT);
+    for ((name, sink), class) in unwritable().into_iter().zip(["OSError", "BrokenPipeError"]) {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        assert_eq!(judged(&sink, &writer, reported), Some(2), "{name}");
+        drop(writer);
+        assert_eq!(read(reader), format!("{CANNOT}{class}\n"), "{name}");
+        let [(_, other), _] = unwritable();
+        assert_eq!(judged(&sink, &other, reported), Some(2), "{name}");
+    }
+    let (verdict, out) = std::io::pipe().expect("a pipe");
+    let (report, err) = std::io::pipe().expect("a pipe");
+    assert_eq!(judged(&out, &err, reported), Some(2));
+    drop((out, err));
+    assert_eq!(read(verdict), VERDICT);
+    assert_eq!(read(report), "");
+}
+
 /// Under Python 3.9.25 and `LC_ALL=zh_TW.EUC-TW`, the interpreter of each frozen script writes
 /// its path configuration and `LookupError: unknown encoding: EUC-TW` on standard error and
-/// exits 1 (row `codec.contract.euc-tw`).
+/// exits 1 (rows `codec.contract.euc-tw`, `codec.harness.euc-tw` and `codec.probe.euc-tw`).
 #[test]
 fn a_root_names_a_codeset_in_its_own_line_unless_the_interpreter_ends_at_it() {
     use crate::chaos_contract::locale::Unknown;
 
-    let named =
-        |codeset: &str| super::unstarted(super::NAME, "validator", &Unknown(codeset.to_owned()));
+    let named = |codeset: &str| {
+        super::unstarted("chaos-reach-probe", "probe", &Unknown(codeset.to_owned()))
+    };
     let (line, fixed) = named("X-NONE");
-    let owed =
-        "chaos-validate-contract: the validator holds no codec for the locale's codeset X-NONE\n";
+    let owed = "chaos-reach-probe: the probe holds no codec for the locale's codeset X-NONE\n";
     assert_eq!((line.as_str(), fixed), (owed, None));
     let (text, fixed) = named("EUC-TW");
     assert!(text.starts_with("Python path configuration:\n"), "{text}");
@@ -232,4 +412,103 @@ fn a_root_names_a_codeset_in_its_own_line_unless_the_interpreter_ends_at_it() {
     assert!(text.contains(named), "{text}");
     assert!(text.ends_with(" (most recent call first):\n<no Python frame>\n"));
     assert_eq!(fixed, Some(1));
+}
+
+/// `mapped` gives the bytes of address space the process holds, the first field of
+/// `/proc/self/statm` in pages, read with `open` and `read` into a buffer of the frame.
+fn mapped() -> Option<usize> {
+    let mut text = [0_u8; 64];
+    // SAFETY: the path is a NUL-terminated string, `read` writes at most the buffer's length
+    // behind the pointer, and the descriptor is closed once.
+    let got = unsafe {
+        let fd = libc::open(c"/proc/self/statm".as_ptr(), libc::O_RDONLY);
+        if fd < 0 {
+            return None;
+        }
+        let got = libc::read(fd, text.as_mut_ptr().cast(), text.len());
+        libc::close(fd);
+        got
+    };
+    let digits = text.get(..usize::try_from(got).ok()?)?;
+    let mut pages = 0_usize;
+    for digit in digits.iter().take_while(|byte| byte.is_ascii_digit()) {
+        pages = pages
+            .checked_mul(10)?
+            .checked_add(usize::from(digit - b'0'))?;
+    }
+    // SAFETY: `sysconf` takes an integer and reads no memory of the caller.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    pages.checked_mul(page)
+}
+
+/// The child holds the reserve and sets its address space limit one mebibyte above what it
+/// holds, so the system refuses a request of three mebibytes until the reserve's four are
+/// unmapped. The child exits 0 where the request is granted, `short` reports the refusal once
+/// and reports none at its second call.
+#[test]
+fn a_reserve_gives_its_room_to_the_first_allocation_the_system_refuses() {
+    /// `Mapped` asks the system for each block as a mapping of its own.
+    struct Mapped;
+
+    // SAFETY: `alloc` gives a new page-aligned mapping of the layout's size or null, and
+    // `dealloc` unmaps the mapping `alloc` gave for the same layout.
+    unsafe impl GlobalAlloc for Mapped {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let (access, kind) = (
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            );
+            // SAFETY: an anonymous private mapping with no address hint reads no memory of
+            // the caller.
+            let block =
+                unsafe { libc::mmap(std::ptr::null_mut(), layout.size(), access, kind, -1, 0) };
+            match block == libc::MAP_FAILED {
+                true => std::ptr::null_mut(),
+                false => block.cast(),
+            }
+        }
+
+        unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+            // SAFETY: the caller passes a block `alloc` gave with this layout.
+            unsafe { libc::munmap(block.cast(), layout.size()) };
+        }
+    }
+
+    let heap = Refusing(Mapped);
+    let large = Layout::from_size_align(3 << 20, 8).expect("a layout");
+    // SAFETY: the child of the fork calls `mmap`, `open`, `read`, `close`, `sysconf`,
+    // `setrlimit`, `munmap`, atomic stores and `_exit`, each safe in the child of a process
+    // with other threads. The layout has a nonzero size, and the child ends without releasing
+    // the block.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        super::reserve();
+        let limit = mapped()
+            .and_then(|held| held.checked_add(1 << 20))
+            .and_then(|limit| libc::rlim_t::try_from(limit).ok());
+        let Some(limit) = limit else {
+            // SAFETY: `_exit` takes an integer and does not return.
+            unsafe { libc::_exit(97) }
+        };
+        let limit = libc::rlimit {
+            rlim_cur: limit,
+            rlim_max: limit,
+        };
+        // SAFETY: `setrlimit` reads one `rlimit` behind the pointer, which points to `limit`;
+        // `alloc` gets a layout of nonzero size; `_exit` takes an integer.
+        unsafe {
+            if libc::setrlimit(libc::RLIMIT_AS, &raw const limit) != 0 {
+                libc::_exit(97);
+            }
+            let block = std::hint::black_box(heap.alloc(large));
+            let code = match (block.is_null(), super::short(), super::short()) {
+                (false, true, false) => 0,
+                (true, _, _) => 98,
+                _ => 99,
+            };
+            libc::_exit(code);
+        }
+    }
+    assert!(child > 0, "the fork");
+    assert_eq!(exit_of(child), Some(0));
 }

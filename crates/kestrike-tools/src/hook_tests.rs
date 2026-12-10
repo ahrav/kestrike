@@ -18,7 +18,7 @@ fn checks_for<S: AsRef<str>>(
     held: Held,
 ) -> Vec<Check> {
     crate::hook::checks_for(paths, sources, links, ignore_changed, held)
-        .expect("the build lists the harness inputs")
+        .expect("the build lists both chaos input sets")
 }
 
 #[cfg(target_os = "linux")]
@@ -26,13 +26,17 @@ fn checks_for<S: AsRef<str>>(
 fn an_absent_harness_digest_list_refuses_the_push_before_its_checks() {
     const ROLE: &str = "KESTRIKE_HOOK_MISSING_DIGEST";
     if let Some(place) = started_again(ROLE) {
-        let missing = crate::hook::table::digest_inputs("absent-harness");
-        assert!(missing.is_none());
+        let missing = crate::hook::table::combined_inputs("absent-harness", "chaos_judges");
+        assert_eq!(missing.as_ref().unwrap_err(), &"chaos harness");
         crate::hook::table::CHAOS_HASHED
             .set(missing)
             .expect("a fresh hook process");
         std::process::exit(i32::from(crate::tools::pre_push_checks::run(&place, &[])));
     }
+    assert_eq!(
+        crate::hook::table::combined_inputs("chaos_harness", "absent-judges"),
+        Err("chaos judges")
+    );
     let mut command = Command::new(std::env::current_exe().expect("the test executable"));
     command
         .args([
@@ -90,7 +94,16 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "chaos/READINESS.md",
         ],
         &["bash", "scripts/tool.sh", "chaos-receipt-replay"],
-        &["python3", "-I", "chaos/tests/test_judges.py"],
+        &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--",
+            "chaos_",
+        ],
         &[
             "cargo",
             "test",
@@ -468,7 +481,10 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
             ),
             (Check::Contract, Some("chaos/ledger.json")),
             (Check::Replay, Some("chaos/ledger.json")),
-            (Check::Judges, Some("chaos/tests/test_judges.py")),
+            (
+                Check::Judges,
+                Some("crates/kestrike-tools/src/chaos_judges/mod.rs")
+            ),
             (
                 Check::Gameday,
                 Some("crates/kestrike-tools/tests/gameday_judge.rs")
@@ -849,12 +865,17 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&none)),
-            [Check::Links, Check::LinksSelfTest, Check::Gameday],
+            [
+                Check::Links,
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::Gameday
+            ],
             "{path}"
         );
         assert_eq!(
             checks_for(&[path], Some(&none), Some(&none), false, unheld),
-            [Check::Links, Check::LinksSelfTest],
+            [Check::Links, Check::LinksSelfTest, Check::Judges],
             "{path}"
         );
     }
@@ -870,6 +891,7 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
             selected(&[path], Some(&none), Some(&none)),
             [
                 Check::LinksSelfTest,
+                Check::Judges,
                 Check::Gameday,
                 Check::HostStop,
                 Check::TlaCheck
@@ -878,7 +900,12 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
         );
         assert_eq!(
             checks_for(&[path], Some(&none), Some(&none), false, unheld),
-            [Check::LinksSelfTest, Check::HostStop, Check::TlaCheck],
+            [
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::HostStop,
+                Check::TlaCheck
+            ],
             "{path}"
         );
     }
@@ -918,7 +945,7 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
         []
     );
     let chaos = checks_for(
-        &["chaos/READINESS.md"],
+        &["chaos/loop/log.md"],
         Some(&none),
         Some(&none),
         false,
@@ -926,9 +953,60 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
     );
     assert_eq!(chaos, [Check::Contract, Check::Replay]);
     assert_eq!(
-        selected(&["chaos/READINESS.md"], Some(&none), Some(&none)),
+        selected(&["chaos/loop/log.md"], Some(&none), Some(&none)),
         [Check::Contract]
     );
+}
+
+#[test]
+fn a_change_to_a_file_the_chaos_digests_hash_runs_the_contract_check_and_the_replay() {
+    let none = Members::default();
+    let held = Held {
+        replay: true,
+        ..Held::default()
+    };
+    let contract = |path: &str| {
+        checks_for(&[path], Some(&none), Some(&none), false, held)
+            .into_iter()
+            .filter(|check| matches!(check, Check::Contract | Check::Replay))
+            .collect::<Vec<_>>()
+    };
+    for path in [
+        "crates/kestrike-tools/Cargo.toml",
+        "crates/kestrike-tools/src/lib.rs",
+        ".cargo/config.toml",
+        ".github/workflows/agent-checks.yml",
+        "Cargo.lock",
+        "Cargo.toml",
+        "scripts/tool.sh",
+        "crates/kestrike-tools/src/json.rs",
+        "crates/kestrike-tools/src/chaos_replay/replay.rs",
+    ] {
+        assert_eq!(contract(path), [Check::Contract, Check::Replay], "{path}");
+    }
+    for path in [
+        "crates/kestrike-tools/src/acceptance/mod.rs",
+        "crates/kestrike-tools/src/lib_tests.rs",
+        "Cargo.toml.orig",
+    ] {
+        assert_eq!(contract(path), [], "{path}");
+    }
+}
+
+#[test]
+fn each_hashed_file_of_the_chaos_judges_selects_the_contract_check() {
+    let none = Members::default();
+    for judge in ["chaos_harness", "chaos_judges"] {
+        let files = crate::judges::files(judge).expect("a chaos judge of the build");
+        assert!(files.len() > 100, "{judge}: {}", files.len());
+        for file in files {
+            let path = crate::judges::below_top(file);
+            assert!(
+                selected(&[path.as_str()], Some(&none), Some(&none)).contains(&Check::Contract),
+                "{path}"
+            );
+        }
+    }
 }
 
 /// Each ignore attribute's span runs through the name of the next fn past the attributes between them, a

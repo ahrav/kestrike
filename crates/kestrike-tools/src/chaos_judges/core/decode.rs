@@ -8,10 +8,15 @@
 //! the hook's `ValueError` takes two, and raising a `JSONDecodeError` inside a container takes three.
 //! A step past `levels` is the interpreter's `RecursionError`.
 
+use std::collections::HashSet;
+use std::ops::Range;
+
+/// Byte ranges of a top-level member's quoted name and value in the validated UTF-8 input.
+pub(super) type MemberSpan = (Range<usize>, Range<usize>);
+
 use crate::json::Text;
 use crate::python;
 use crate::tools::chaos_validate_contract::fallible;
-use std::collections::HashSet;
 
 /// The digits of the longest integer the interpreter converts.
 const DIGITS: usize = 4300;
@@ -116,7 +121,7 @@ impl Scan<'_> {
             None => return Err(Fault::Decode(VALUE, at)),
             Some(b'"') => return self.string(at + 1, open, None),
             Some(b'{' | b'[') if open + 1 > self.levels => return Err(Fault::Deep),
-            Some(b'{') => return self.members(at + 1, open + 1),
+            Some(b'{') => return self.members(at + 1, open + 1, None),
             Some(b'[') => return self.array(at + 1, open + 1),
             Some(b'n') => constant(b"null"),
             Some(b't') => constant(b"true"),
@@ -246,7 +251,12 @@ impl Scan<'_> {
         }
     }
 
-    fn members(&self, begin: usize, open: usize) -> Result<usize, Fault> {
+    fn members(
+        &self,
+        begin: usize,
+        open: usize,
+        mut spans: Option<&mut Vec<MemberSpan>>,
+    ) -> Result<usize, Fault> {
         let s = self.s;
         let mut at = self.skip(begin);
         let mut names = HashSet::new();
@@ -258,6 +268,7 @@ impl Scan<'_> {
                 }
                 let mut name = Vec::new();
                 let wanted = twice.is_none().then_some(&mut name);
+                let start = at;
                 let end = self.string(at + 1, open, wanted)?;
                 at = self.skip(end);
                 if twice.is_none() && names.contains(&name) {
@@ -271,6 +282,10 @@ impl Scan<'_> {
                 }
                 let first = self.skip(at + 1);
                 let last = self.term(first, open)?;
+                if let Some(spans) = spans.as_deref_mut() {
+                    fallible(|| spans.try_reserve(1)).map_err(|_| Fault::Memory)?;
+                    spans.push((start..end, first..last));
+                }
                 at = self.skip(last);
                 match s.get(at) {
                     Some(b'}') => break,
@@ -309,10 +324,17 @@ impl Scan<'_> {
 /// `fault` gives what the interpreter raises on `text` with `levels` call levels left, or `None` for a
 /// text it reads.
 pub(super) fn fault(text: &str, levels: usize) -> Option<Fault> {
-    scan(text, levels).err()
+    scan(text, levels, None).err()
 }
 
-fn scan(text: &str, levels: usize) -> Result<(), Fault> {
+/// Validate the whole text with the same error order as `fault`. For an object, return
+/// each member's spans in document order; a valid scalar or array gives `None`.
+pub(super) fn members(text: &str, levels: usize) -> Result<Option<Vec<MemberSpan>>, Fault> {
+    let mut spans = Vec::new();
+    Ok(scan(text, levels, Some(&mut spans))?.then_some(spans))
+}
+
+fn scan(text: &str, levels: usize, spans: Option<&mut Vec<MemberSpan>>) -> Result<bool, Fault> {
     if text.starts_with('\u{feff}') {
         let message = "Unexpected UTF-8 BOM (decode using utf-8-sig)";
         return Err(Fault::Decode(message, 0));
@@ -322,10 +344,19 @@ fn scan(text: &str, levels: usize) -> Result<(), Fault> {
         levels,
     };
     let at = scan.skip(0);
-    let next = scan.term(at, 0)?;
+    let object = scan.s.get(at) == Some(&b'{');
+    let next = if object && spans.is_some() && levels > 0 {
+        scan.members(at + 1, 1, spans)?
+    } else {
+        scan.term(at, 0)?
+    };
     let end = scan.skip(next);
     if end != text.len() {
         return Err(Fault::Decode("Extra data", end));
     }
-    Ok(())
+    Ok(object)
 }
+
+#[cfg(test)]
+#[path = "decode_tests.rs"]
+mod tests;

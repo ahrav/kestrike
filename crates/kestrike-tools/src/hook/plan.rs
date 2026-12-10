@@ -77,9 +77,10 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// The read of `git remote` fails, or `probe` reports `Err` once it returns.
+    /// A required chaos digest has no source list, the read of `git remote` fails, or `probe`
+    /// returns `Err`.
     pub fn new(destination: &OsStr, probe: Probe) -> Result<Self, Failure> {
-        super::table::harness_inputs()?;
+        super::table::chaos_inputs()?;
         let environ = push_environ();
         let reads = Reads {
             environ: &environ,

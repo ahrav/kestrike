@@ -28,7 +28,7 @@ pub use judging::{
 };
 pub use listing::{Line, parse_listing, swept};
 pub use run::{ENVIRONMENT, Start, run_scenario};
-pub use settings::{Judged, Settings};
+pub use settings::{Judge, Judged, Settings};
 pub use stopper::{POLL, STOP_WAIT, Stopper};
 pub use sweep::{
     CHECKPOINT_BYTES, Fault, LINE_BYTES, OUTPUT_BYTES, Plan, Sweep, Swept, copy_line,

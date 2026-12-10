@@ -52,7 +52,7 @@ pub const TOOLS_TARGET: &str = "target/tools";
 pub const LAUNCHER: [&str; 2] = ["bash", "scripts/tool.sh"];
 
 const CONTRACT: &str = "chaos/ledger.json";
-const JUDGES: &str = "chaos/tests/test_judges.py";
+const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
@@ -152,9 +152,18 @@ pub const ORDER: [Row; 12] = [
     },
     Row {
         check: Check::Judges,
-        argv: &["python3", "-I", JUDGES],
+        argv: &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--",
+            "chaos_",
+        ],
         held: Some(JUDGES),
-        tools_target: false,
+        tools_target: true,
         image: false,
     },
     Row {
@@ -356,23 +365,26 @@ const RESTART: [&str; 3] = [
 const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 
 /// The directories whose change, at or under them, selects the judges' test.
-const JUDGES_DIRS: [&str; 6] = [
-    "crates/kestrike-tools/src/chaos_harness/",
-    "chaos/judges/",
-    "chaos/tests/",
-    "crates/kestrike-tools/src/chaos_contract/",
-    "crates/kestrike-tools/src/chaos_judges/",
+const JUDGES_DIRS: [&str; 9] = [
     "chaos/receipts/",
+    "crates/kestrike-tools/src/chaos_contract/",
+    "crates/kestrike-tools/src/chaos_harness/",
+    "crates/kestrike-tools/src/chaos_judges/",
+    "crates/kestrike-tools/src/chaos_replay/",
+    "crates/kestrike-tools/src/chaos_replay_tests.rs",
+    RESTART[0],
+    RESTART_CASES,
+    RESTART_CORE,
 ];
 
-const VALIDATOR: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
-const JUDGES_FILES: [&str; 6] = [
+const JUDGES_FILES: [&str; 7] = [
     CONTRACT,
     "chaos/project.yaml",
     "chaos/approval-policy.md",
-    VALIDATOR,
+    "chaos/READINESS.md",
     "crates/kestrike-tools/src/tools/chaos_run_scenario.rs",
     "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
+    "crates/kestrike-tools/src/tools/chaos_validate_contract.rs",
 ];
 
 /// The Rust sources that the judges' test reads, which select it only at a tip that holds it.
@@ -572,14 +584,14 @@ const CHAOS_LIBRARIES: [&str; 3] = [
 ];
 
 pub(super) fn contract_change<S: AsRef<str>>(paths: &[S]) -> Result<bool, Failure> {
-    let hashed = harness_inputs()?;
+    let hashed = chaos_inputs()?;
     Ok(chaos_change(paths)
         || paths.iter().any(|path| {
             at_or_under(&CHAOS_LIBRARIES, path.as_ref()) || hashed.contains(path.as_ref())
         }))
 }
 
-pub(super) static CHAOS_HASHED: OnceLock<Option<BTreeSet<String>>> = OnceLock::new();
+pub(super) static CHAOS_HASHED: OnceLock<Result<BTreeSet<String>, &'static str>> = OnceLock::new();
 
 pub(super) fn digest_inputs(library: &str) -> Option<BTreeSet<String>> {
     judges::files(library)
@@ -587,14 +599,23 @@ pub(super) fn digest_inputs(library: &str) -> Option<BTreeSet<String>> {
         .map(|files| files.iter().map(|file| judges::below_top(file)).collect())
 }
 
-pub(super) fn harness_inputs() -> Result<&'static BTreeSet<String>, Failure> {
+pub(super) fn combined_inputs(
+    harness: &str,
+    judges: &str,
+) -> Result<BTreeSet<String>, &'static str> {
+    let mut paths = digest_inputs(harness).ok_or("chaos harness")?;
+    paths.extend(digest_inputs(judges).ok_or("chaos judges")?);
+    Ok(paths)
+}
+
+pub(super) fn chaos_inputs() -> Result<&'static BTreeSet<String>, Failure> {
     CHAOS_HASHED
-        .get_or_init(|| digest_inputs("chaos_harness"))
+        .get_or_init(|| combined_inputs("chaos_harness", "chaos_judges"))
         .as_ref()
-        .ok_or_else(|| {
-            Failure::Refused(
-                "the build lists no source files for the chaos harness digest".to_owned(),
-            )
+        .map_err(|name| {
+            Failure::Refused(format!(
+                "the build lists no source files for the {name} digest"
+            ))
         })
 }
 
@@ -646,7 +667,7 @@ impl Default for Held {
 ///
 /// # Errors
 ///
-/// The build must list the inputs to the chaos harness digest.
+/// The build must list inputs for both the chaos harness digest and the judge digest.
 pub fn checks_for<S: AsRef<str>>(
     paths: &[S],
     sources: Option<&Members>,

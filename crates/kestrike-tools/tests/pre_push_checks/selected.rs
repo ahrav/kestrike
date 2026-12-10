@@ -4,7 +4,7 @@
 use std::fs;
 
 use super::admit_base::words;
-use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RAN, JUDGES_TEST};
+use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN};
 use super::push::{
     ADMISSION, ADMIT, ARGUMENTS, Fixture, RECONCILE_FAILED, VERUS_INVENTORY, VERUS_PACKAGE, ZERO,
     reconcile_line, verus_inventory,
@@ -20,7 +20,9 @@ fn strings(lines: &[&str]) -> Vec<String> {
 /// A `python3` that marks its start stands first in the part of `PATH` behind the fixture's two
 /// directories. With the stand-in gone the search ends at the guard, which records each check's
 /// arguments and fails the check. With the guard gone too the search reaches the later `python3`. The
-/// fixture's drop then panics over the guard's record.
+/// fixture's drop then panics over the guard's record. The judges' Cargo row, one of the checks, runs
+/// on Linux alone, so the case does too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     use super::push::{executable, fresh, probed_root};
@@ -33,19 +35,19 @@ fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     let host = std::env::var_os("PATH").unwrap_or_default();
     let path = format!("{}:{}", later.display(), host.to_string_lossy());
     let fx = Fixture::with(&[("PATH", &path)]);
-    let (held, head) = fx.checks("", "");
+    let (held, head) = fx.checks("");
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
     assert!(!fx.logged(".unguarded").exists() && !ran.exists());
     fx.clear();
     fs::remove_file(fx.bin.join("python3")).expect("the stand-in is removed");
     let run = fx.push(&[(&head, &held)]);
     let guarded = fs::read_to_string(fx.logged(".unguarded")).expect("the guard's record reads");
-    let record = format!("chaos/tools/{CONTRACT_CHECK}\n-I {JUDGES_TEST}\n");
+    let record = format!("chaos/tools/{CONTRACT_CHECK}\n");
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(guarded, record);
-    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert_eq!(fx.ran(), [JUDGES_RUN]);
     assert!(!ran.exists(), "the guard stands ahead of the later python3");
     fs::remove_file(fx.temp.join("guard/python3")).expect("the guard is removed");
     let run = fx.push(&[(&head, &held)]);
@@ -472,8 +474,8 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
 
 /// Each input of the links check runs it, and a model or file the registry names nowhere runs no check. A
 /// change under the links module or the tool's root runs the check and the links cases, a change to
-/// `crates/kestrike-tools/src/acceptance/mod.rs` runs the links check alone, and a change under the tool's cases
-/// runs the links cases alone. No row runs the receipt admission.
+/// `crates/kestrike-tools/src/acceptance/mod.rs` runs the links check alone, and a change under the
+/// tool's cases runs the links cases alone; each of these pushes exits 0.
 #[cfg(target_os = "linux")]
 #[test]
 fn each_links_input_runs_its_checks() {

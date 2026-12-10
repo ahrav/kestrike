@@ -65,9 +65,9 @@ block device.
   [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
   not Linux the hook prints the row's line and runs no reconcile, so run the
   command on a Linux host before the push.
-- Before pushing a change under `chaos/`, the validator or harness libraries
+- Before pushing a change under `chaos/`, the validator, harness or judge libraries
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
-  `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness build digest, run
+  `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
   It must print nothing. Then run `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence, compares the
@@ -78,16 +78,18 @@ block device.
   [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows: into a
   new file that `mktemp` makes in `chaos/`, which `chmod 644` and
   `mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
-  After a change under `chaos/judges/`, `chaos/tests/`, `chaos/receipts/`, any of those three libraries,
-  or to the validator, scenario or probe tool root, the ledger, `chaos/project.yaml`
-  or `chaos/approval-policy.md`, also run `python3 -I chaos/tests/test_judges.py`.
-  Run it too after a change to
+  After a change under `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/`,
+  `crates/kestrike-tools/src/chaos_judges/` or `chaos/receipts/`, to
+  `chaos/ledger.json`, `chaos/project.yaml`, `chaos/approval-policy.md` or
+  `chaos/READINESS.md`, the validator, scenario or probe tool root, or to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
   `crates/campaign-supervisor/src/campaign/seeds/required.rs`,
   `crates/campaign-supervisor/src/campaign/seeds.rs` or
-  `crates/campaign-supervisor/src/protocol/summary.rs`. That run checks each
-  of those files only where a test under `chaos/tests/` reads it; where none
-  does, a pass says nothing about it.
+  `crates/campaign-supervisor/src/protocol/summary.rs`, also run
+  `cargo test -p kestrike-tools --lib -- chaos_`, the cases of the chaos
+  libraries, which hold the judges' copies of the supervisor's tables to those
+  four files. The hook runs those cases on Linux alone.
   With `git config --local core.hooksPath .githooks`, the pre-push hook runs
   each of them on the pushed tips that need it; no CI job runs them. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
