@@ -316,9 +316,6 @@ static SELECTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// A change to the script selects the links check.
-pub(super) const LINKS_SCRIPTS: [&str; 1] = ["scripts/judge-rc11.py"];
-
 /// The directories of the links module, its tool root and their cases, a change at or under which runs
 /// the links cases at any tip, beside [`LINKS_UNIT_CASES`], [`RESTART`] and [`LINKS_SUPPORT`].
 const LINKS_OWN: [&str; 5] = [

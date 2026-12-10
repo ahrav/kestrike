@@ -5,8 +5,6 @@ use std::fs;
 
 use super::admit_base::words;
 use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RAN, JUDGES_TEST};
-#[cfg(target_os = "linux")]
-use super::push::STUB;
 use super::push::{
     ADMISSION, ADMIT, ARGUMENTS, Fixture, RECONCILE_FAILED, VERUS_INVENTORY, VERUS_PACKAGE, ZERO,
     reconcile_line, verus_inventory,
@@ -420,7 +418,6 @@ fn links(fx: &Fixture) -> String {
         (REGISTRY, registry.as_str()),
         ("tla/Other.tla", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
-        ("scripts/judge-rc11.py", STUB),
     ]);
     fx.commit(&files)
 }
@@ -476,19 +473,17 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
 /// Each input of the links check runs it, and a model or file the registry names nowhere runs no check. A
 /// change under the links module or the tool's root runs the check and the links cases, a change to
 /// `crates/kestrike-tools/src/classes.rs` runs the links check alone, and a change under the tool's cases
-/// runs the links cases alone. A change to a script the check loads also runs the receipt admission,
-/// whose image refuses the fixture's tree.
+/// runs the links cases alone. No row runs the receipt admission.
 #[cfg(target_os = "linux")]
 #[test]
 fn each_links_input_runs_its_checks() {
     let fx = Fixture::admitting();
     let base = links(&fx);
-    let cases: [(&str, bool, Vec<String>, bool); 9] = [
+    let cases: [(&str, bool, Vec<String>, bool); 8] = [
         (REGISTRY, false, vec![], true),
         ("tla/Lifecycle.tla", false, vec![], true),
         ("tla/Other.tla", false, vec![], false),
         ("crates/plain.rs", false, vec![], false),
-        ("scripts/judge-rc11.py", true, vec![], true),
         (
             "crates/kestrike-tools/src/links/check.rs",
             false,
