@@ -2660,24 +2660,51 @@ fn a_shape_whose_read_arrays_alone_pass_the_attach_budget_is_refused_and_one_rea
     assert_eq!(budget, 268_435_456);
 }
 
-pub(crate) const FILTERED: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::units_with_a_shape_merge_on_a_thread_whose_affinity_read_fails";
+pub(crate) const FILTERED: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::units_with_a_shape_merge_on_a_thread_whose_affinity_read_ends_the_process";
+
+fn affinity_read_ends() -> Option<libc::c_int> {
+    let quiet = super::binding::spawn_quiet();
+    // SAFETY: The child inherits only the calling thread and uses stack storage for `setrlimit` and
+    // `sched_getaffinity`.
+    let copy = unsafe { libc::fork() };
+    if copy == 0 {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        let mut mask = std::mem::MaybeUninit::<libc::cpu_set_t>::uninit();
+        // SAFETY: `none` and `mask` live through their calls, `mask` holds the byte count passed with it, and
+        // `_exit` terminates the child directly.
+        unsafe {
+            libc::setrlimit(libc::RLIMIT_CORE, &raw const none);
+            libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), mask.as_mut_ptr());
+            libc::_exit(0)
+        }
+    }
+    drop(quiet);
+    assert!(copy > 0, "{}", std::io::Error::last_os_error());
+    let mut status = 0;
+    // SAFETY: `waitpid` writes the wait status of the child `copy` to `status`, which lives through the call.
+    let waited = unsafe { libc::waitpid(copy, &raw mut status, 0) };
+    assert_eq!(waited, copy, "{}", std::io::Error::last_os_error());
+    libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status))
+}
 
 /// The merge checks a shape's buffer length against the rig's chunk length constant, so two units with a shape
-/// merge on a thread whose affinity read fails. A fresh child runs this case alone, so a host that refuses the
-/// filter ends that child.
+/// merge on a thread whose filter ends the process at `sched_getaffinity`. A forked copy of that thread that reads
+/// its affinity mask ends with `SIGSYS`.
 #[test]
-fn units_with_a_shape_merge_on_a_thread_whose_affinity_read_fails() {
+fn units_with_a_shape_merge_on_a_thread_whose_affinity_read_ends_the_process() {
     super::tools_tests::in_a_child_this_process_reaps(FILTERED, || {
+        super::tools_tests::end_at_calls(&[libc::SYS_sched_getaffinity]);
+        assert_eq!(
+            affinity_read_ends(),
+            Some(libc::SIGSYS),
+            "premise: under the filter a read of the affinity ends its process"
+        );
         let mut pair = Pair::golden();
         let shape = shape("a", 0);
         reshaped(&mut pair, &shape);
-        super::tools_tests::refuse_calls(&[libc::SYS_sched_getaffinity]);
-        let affinity = CpuSet::current().map(drop);
-        assert_eq!(
-            affinity.map_err(|error| error.raw_os_error()),
-            Err(Some(libc::EPERM)),
-            "premise: under the filter the affinity read fails"
-        );
         shape_admitted(&pair, &shape);
     });
 }
