@@ -95,15 +95,17 @@ pub fn idents(tokens: TokenStream, found: &mut Vec<Ident>) {
     }
 }
 
-/// `attributed` holds for a group with a `#` first or behind a comma: an argument list with an
-/// outer attribute on an argument.
 fn attributed(group: &Group) -> bool {
     let punct =
         |tree: &TokenTree, sign| matches!(tree, TokenTree::Punct(punct) if punct.as_char() == sign);
-    let mut first = true;
+    let (mut first, mut closure) = (true, false);
     group.stream().into_iter().any(|tree| {
         let found = first && punct(&tree, '#');
-        first = punct(&tree, ',');
+        if punct(&tree, '|') && (first || closure) {
+            closure = !closure;
+        }
+        let moved = first && matches!(&tree, TokenTree::Ident(word) if word == "move");
+        first = !closure && (punct(&tree, ',') || moved);
         found
     })
 }
@@ -217,6 +219,19 @@ fn guard(local: &Local) -> Option<String> {
     (plain && unmarked && ascii && helper(&init.expr, &[HELPER], false)).then(|| name(&bound.ident))
 }
 
+fn held(local: &Local) -> Option<String> {
+    let init = local.init.as_ref().filter(|init| init.diverge.is_none())?;
+    let bound = match &local.pat {
+        Pat::Type(typed) => &*typed.pat,
+        bound => bound,
+    };
+    let Pat::Ident(bound) = bound else {
+        return None;
+    };
+    let plain = bound.by_ref.is_none() && bound.subpat.is_none();
+    (plain && helper(&init.expr, &[HELPER], false)).then(|| name(&bound.ident))
+}
+
 fn dropped(stmt: &Stmt) -> Option<String> {
     let Stmt::Expr(Expr::Call(call), _) = stmt else {
         return None;
@@ -251,7 +266,8 @@ struct Scan {
     /// Each token level's words, and whether the level stands inside an attribute's brackets.
     levels: Vec<(Vec<String>, bool)>,
     places: BTreeMap<LineColumn, (usize, usize, Ident)>,
-    bodies: Vec<(String, Guards, bool)>,
+    bodies: Vec<(String, Guards, bool, bool)>,
+    aliases: Vec<String>,
     blocks: usize,
     value: bool,
     strict: bool,
@@ -276,6 +292,16 @@ impl Scan {
         let marked = |at: usize| hash(at) || at > 0 && words[at - 1] == "!" && hash(at - 1);
         let behind = (0..words.len()).map(|at| (member(at), marked(at), words[at] == "(#"));
         let behind: Vec<(bool, bool, bool)> = behind.collect();
+        for at in (0..words.len()).filter(|at| words[*at] == SPAWNER[2]) {
+            let typed = words[..at]
+                .iter()
+                .rposition(|word| word == "=" || word == ";");
+            let typed = typed.filter(|eq| *eq > 1 && words[*eq] == "=" && words[*eq - 2] == "type");
+            let renamed = (words.get(at + 1).map(String::as_str) == Some("as")).then_some(at + 2);
+            let alias = typed.map(|eq| eq - 1).or(renamed);
+            self.aliases
+                .extend(alias.and_then(|at| words.get(at)).cloned());
+        }
         self.levels.push((words, attribute));
         for (place, tree) in trees.into_iter().enumerate() {
             match tree {
@@ -312,8 +338,8 @@ impl Scan {
 
     fn record(&mut self, ident: &Ident, token: String, creditable: bool) {
         let body = self.bodies.last();
-        let open = body.filter(|(_, _, hushed)| !hushed);
-        let live = open.and_then(|(_, guards, _)| guards.iter().rev().find(|guard| guard.1));
+        let open = body.filter(|(_, _, hushed, _)| !hushed);
+        let live = open.and_then(|body| body.1.iter().rev().find(|guard| guard.1));
         let guard = live.filter(|_| creditable && !listed(FORKS, &token));
         let guard = guard.map(|guard| Credit::Guard(guard.0.clone()));
         self.credit(ident, token, guard);
@@ -334,7 +360,7 @@ impl Scan {
     fn body(&mut self, function: Option<&Ident>, visit: impl FnOnce(&mut Self)) {
         let outer = self.bodies.last().map(|body| body.0.clone());
         let function = function.map(name).or(outer).unwrap_or_default();
-        self.bodies.push((function, Vec::new(), false));
+        self.bodies.push((function, Vec::new(), false, false));
         visit(self);
         self.bodies.pop();
     }
@@ -379,7 +405,8 @@ impl<'ast> Visit<'ast> for Scan {
         for stmt in &block.stmts {
             let mut names = Names::default();
             names.visit_stmt(stmt);
-            let outer = self.bodies.last_mut().map(|(_, guards, hushed)| {
+            let called = self.bodies.last().is_some_and(|body| body.3);
+            let outer = self.bodies.last_mut().map(|(_, guards, hushed, _)| {
                 let outer = *hushed;
                 for (guard, alive, _) in guards {
                     let named = *alive && names.0.iter().any(|ident| name(ident) == *guard);
@@ -406,9 +433,10 @@ impl<'ast> Visit<'ast> for Scan {
                 }
             }
             if let Stmt::Local(local) = stmt
-                && let (Some(bound), Some(body)) = (guard(local), self.bodies.last_mut())
+                && let (Some(bound), Some(body)) = (held(local), self.bodies.last_mut())
             {
-                body.1.push((bound, true, true));
+                body.3 = called;
+                body.1.push((bound, guard(local).is_some(), true));
             }
         }
         if let (Some(base), Some(body)) = (base, self.bodies.last_mut()) {
@@ -425,11 +453,17 @@ impl<'ast> Visit<'ast> for Scan {
         if let Some(last) = path.path.segments.last() {
             let named = name(&last.ident);
             let [root, module, spawner] = SPAWNER;
-            let held = |body: &(String, Guards, bool)| body.1.iter().any(|guard| guard.2);
+            if let Some(body) = self.bodies.last_mut().filter(|_| named == HELPER) {
+                body.3 = true;
+            }
+            let held =
+                |body: &(String, Guards, bool, bool)| body.3 || body.1.iter().any(|guard| guard.2);
             let (spawns, held) = (listed(SPAWNS, &named), self.bodies.iter().any(held));
             let whole = ends(path, &[root, module, spawner, &named], true);
             let spawned = plain && spawns && !held && whole;
-            let waits = spawns && (held || !plain) && ends(path, &[spawner, &named], false);
+            let typed = |typed: &str| ends(path, &[typed, &named], false);
+            let typed = typed(spawner) || self.aliases.iter().any(|alias| typed(alias));
+            let waits = spawns && (held || !plain) && typed;
             let number = named == "syscall" && !self.globbed && unlisted(call.args.first());
             let exact = plain && !self.globbed && ends(path, &["libc", "syscall"], true);
             let mark = exact.then(|| self.marked(call)).flatten();

@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 39] = [
+pub const KINDS: [(&str, &str); 42] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -366,6 +366,30 @@ pub const KINDS: [(&str, &str); 39] = [
         ),
         "2|_Fork, 3|pidfd_spawn, 4|pidfd_spawnp",
     ),
+    (
+        concat!(
+            "fn control() {\n    let g = spawn_quiet();\n    c.status(x, |a, #[allow(unused)] b| a);\n    c.output(move |a, #[allow(unused)] b| a, |c| c | d, #[cfg(any())] e);\n    m!(c.spawn(x, |a, #[allow(unused)] b| a));\n}\n",
+            "fn spawner() {\n    let child = crate::exact_child::ExactChild::spawn(case, |a, #[allow(unused)] b| a);\n}\n",
+        ),
+        "4|.output(), 8|spawn|crate::exact_child",
+    ),
+    (
+        concat!(
+            "type E = crate::exact_child::ExactChild;\nuse crate::exact_child::ExactChild as Spawner;\n",
+            "fn aliased() {\n    let g = spawn_quiet();\n    let child = E::spawn(case, &env);\n    let under = Spawner::spawn_under(\"env\", &[], case, &env);\n    let other = tokio::spawn(f);\n}\n",
+        ),
+        "5|spawn, 6|spawn_under, 7|spawn|g",
+    ),
+    (
+        concat!(
+            "fn mutable() {\n    let mut g = spawn_quiet();\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n    drop(g);\n    let under = crate::exact_child::ExactChild::spawn_under(\"env\", &[], case, &env);\n}\n",
+            "fn typed() {\n    let g: MutexGuard<'static, u32> = spawn_quiet();\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n}\n",
+            "fn tuple() {\n    let (g, n) = (spawn_quiet(), 1);\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n}\n",
+            "fn matched() {\n    match spawn_quiet() {\n        g => crate::exact_child::ExactChild::spawn(case, &env),\n    };\n}\n",
+            "fn both() {\n    let both = (spawn_quiet(), crate::exact_child::ExactChild::spawn(case, &env));\n}\n",
+        ),
+        "3|spawn, 5|spawn_under|crate::exact_child, 9|spawn, 13|spawn, 17|spawn, 21|spawn",
+    ),
 ];
 
 /// [`SPAWNER_PLANTS`] uses this source as its baseline.
@@ -373,12 +397,12 @@ pub const SPAWNER: &str = concat!(
     "use kept_threads::child;\n",
     "pub(crate) use kept_threads::child::{\n    DRAINS, Outcome, credited, entered, is_child, report, signals_sent,\n};\n",
     "fn quiet(command: &mut Command) -> io::Result<Child> {\n    let quiet = spawn_quiet();\n    let child = command.spawn();\n    drop(quiet);\n    child\n}\n",
-    "pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {\n    child::run_through(quiet, id, deadline, body);\n}\n",
+    "pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {\n    fn inner() {}\n    child::run_through(quiet, id, deadline, body);\n}\n",
     "impl ExactChild {\n    pub(crate) fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {\n        child::ExactChild::spawn_through(quiet, id, env).map(Self)\n    }\n",
-    "    pub(crate) fn spawn_under(program: &str, leading: &[&str], id: &str) -> io::Result<Self> {\n        child::ExactChild::spawn_under_through(quiet, program, leading, id, &[]).map(Self)\n    }\n}\n",
+    "    pub(crate) fn spawn_under(program: &str, leading: &[&str], id: &str) -> io::Result<Self> {\n        child::ExactChild::spawn_under_through(self::quiet, program, leading, id, &[]).map(Self)\n    }\n}\n",
 );
 
-pub const SPAWNER_PLANTS: [(&str, &str, &str); 5] = [
+pub const SPAWNER_PLANTS: [(&str, &str, &str); 8] = [
     (
         "entered, is_child, report, signals_sent,\n};\n",
         "entered, enters, is_child, report, signals_sent,\n};\nfn entered() {\n    enters(quiet);\n}\n",
@@ -403,6 +427,21 @@ pub const SPAWNER_PLANTS: [(&str, &str, &str); 5] = [
         "fn quiet(",
         "use self::child::run;\nfn bare() {\n    run(id, deadline, body);\n}\nfn quiet(",
         "use self::child::run",
+    ),
+    (
+        "    child::run_through(",
+        "    let quiet = other;\n    child::run_through(",
+        "run child::run_through",
+    ),
+    (
+        "    child::run_through(",
+        "    use other::quiet;\n    child::run_through(",
+        "run child::run_through",
+    ),
+    (
+        "    drop(quiet);\n    child\n",
+        "    child\n",
+        "quiet {letquiet=spawn_quiet();letchild=command.spawn();child}",
     ),
 ];
 

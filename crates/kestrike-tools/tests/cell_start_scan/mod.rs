@@ -15,6 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::Path;
 
+use proc_macro2::Delimiter;
 use scan::Start;
 use syn::visit::{self, Visit};
 
@@ -116,7 +117,36 @@ struct Through {
     function: String,
     quiet: bool,
     blocks: usize,
+    module: bool,
+    rebound: bool,
     paths: Vec<String>,
+}
+
+#[derive(Default)]
+struct Rebound(bool);
+
+impl<'ast> Visit<'ast> for Rebound {
+    fn visit_pat_ident(&mut self, bound: &'ast syn::PatIdent) {
+        self.0 |= bound.ident == "quiet";
+        visit::visit_pat_ident(self, bound);
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.0 |= item.sig.ident == "quiet";
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_use_name(&mut self, leaf: &'ast syn::UseName) {
+        self.0 |= leaf.ident == "quiet";
+    }
+
+    fn visit_use_rename(&mut self, leaf: &'ast syn::UseRename) {
+        self.0 |= leaf.rename == "quiet";
+    }
+
+    fn visit_use_glob(&mut self, _: &'ast syn::UseGlob) {
+        self.0 = true;
+    }
 }
 
 fn tree(used: &syn::UseTree) -> String {
@@ -136,15 +166,28 @@ fn through(word: &str) -> bool {
     matches!(word, "child" | "kept_threads")
 }
 
+impl Through {
+    fn within(&mut self, sig: &syn::Signature, block: &syn::Block, visit: impl FnOnce(&mut Self)) {
+        let mut rebound = Rebound::default();
+        rebound.visit_signature(sig);
+        rebound.visit_block(block);
+        let function = std::mem::replace(&mut self.function, sig.ident.to_string());
+        let outer = self.rebound;
+        self.rebound |= rebound.0;
+        visit(self);
+        (self.function, self.rebound) = (function, outer);
+    }
+}
+
 impl<'ast> Visit<'ast> for Through {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        self.function = item.sig.ident.to_string();
-        visit::visit_item_fn(self, item);
+        self.within(&item.sig, &item.block, |it| visit::visit_item_fn(it, item));
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        self.function = item.sig.ident.to_string();
-        visit::visit_impl_item_fn(self, item);
+        self.within(&item.sig, &item.block, |it| {
+            visit::visit_impl_item_fn(it, item)
+        });
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
@@ -179,9 +222,22 @@ impl<'ast> Visit<'ast> for Through {
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-        let quiet = |first: &syn::Expr| matches!(first, syn::Expr::Path(first) if first.path.is_ident("quiet"));
+        let quiet = |first: &syn::Expr| {
+            let syn::Expr::Path(first) = first else {
+                return false;
+            };
+            let steps = first
+                .path
+                .segments
+                .iter()
+                .map(|step| step.ident.to_string());
+            let steps: Vec<String> = steps.collect();
+            let plain = first.qself.is_none() && first.path.leading_colon.is_none();
+            plain && matches!(steps.join("::").as_str(), "quiet" | "self::quiet")
+        };
+        let own = self.module && !self.rebound;
         let called = matches!(&*call.func, syn::Expr::Path(_));
-        self.quiet = called && call.args.first().is_some_and(quiet);
+        self.quiet = called && own && call.args.first().is_some_and(quiet);
         visit::visit_expr_call(self, call);
     }
 
@@ -206,9 +262,25 @@ fn read(text: &str) -> Vec<String> {
     let starts = starts
         .iter()
         .map(|start| format!("{} {} {:?}", start.function, start.token, start.credit));
-    let mut through = Through::default();
-    through.visit_file(&syn::parse_file(text).unwrap_or_else(|error| panic!("{error}")));
-    starts.chain(through.paths).collect()
+    let file = syn::parse_file(text).unwrap_or_else(|error| panic!("{error}"));
+    let quiet = |item: &syn::Item| matches!(item, syn::Item::Fn(item) if item.sig.ident == "quiet");
+    let mut through = Through {
+        module: file.items.iter().any(quiet),
+        ..Through::default()
+    };
+    through.visit_file(&file);
+    let tokens: proc_macro2::TokenStream = text.parse().unwrap_or_else(|error| panic!("{error}"));
+    let mut trees = tokens
+        .into_iter()
+        .skip_while(|tree| tree.to_string() != "quiet");
+    let body = trees.find_map(|tree| match tree {
+        proc_macro2::TokenTree::Group(body) if body.delimiter() == Delimiter::Brace => {
+            let body: String = body.stream().to_string().split_whitespace().collect();
+            Some(format!("quiet {{{body}}}"))
+        }
+        _ => None,
+    });
+    starts.chain(body).chain(through.paths).collect()
 }
 
 /// The directory scan credits the spawner by path, so this test checks `exact_child.rs` directly.
@@ -220,6 +292,7 @@ fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_gu
         " kept_threads None",
         " kept_threads None",
         "quiet .spawn() Some(Guard(\"quiet\"))",
+        "quiet {letquiet=spawn_quiet();letchild=command.spawn();drop(quiet);child}",
         "use kept_threads::child",
         "pub use kept_threads::child::{DRAINS, Outcome, credited, entered, is_child, report, signals_sent}",
         "run child::run_through quiet",
@@ -383,7 +456,7 @@ fn judged(
 /// The scan's size limit is inclusive: a source of exactly [`LIMIT`] bytes yields its guarded start.
 fn limit_tree(case: &Path) -> Vec<String> {
     let guarded = "fn f() {\n    let g = spawn_quiet();\n    c.status();\n}\n";
-    let text = format!("{guarded}{}", " ".repeat(LIMIT - guarded.len()));
+    let text = format!("{}{guarded}", " ".repeat(LIMIT - guarded.len()));
     let made = DirBuilder::new().mode(0o700).create(case);
     let written = made.and_then(|()| fs::write(case.join("at.rs"), text));
     let read = written
@@ -408,8 +481,9 @@ fn verdict_tree(case: &Path) -> Vec<String> {
     let guarded = "fn f() {\n    let g = spawn_quiet();\n    c.status();\n}\n";
     let before = check(made.and_then(|()| write("inner/a\u{FFFD}.rs", guarded)));
     let mut failed = Vec::new();
-    let other: [&[&str]; 6] = [
+    let other: [&[&str]; 7] = [
         &[],
+        &[credited[0], credited[0]],
         &[credited[0], "inner/b.rs f .status() g"],
         &["inner/a\u{FFFD}.rs f .status() h"],
         &["inner/b\u{FFFD}.rs f .status() g"],
