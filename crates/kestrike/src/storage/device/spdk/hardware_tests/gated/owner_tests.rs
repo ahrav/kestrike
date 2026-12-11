@@ -2190,3 +2190,25 @@ fn the_store_s_snapshot_reads_an_absent_store_empty_and_fails_on_any_other_entry
     assert!(read.is_err(), "a file at the store's name read as {read:?}");
     std::fs::remove_file(setup.state.join(crate::soak::STORE_DIR)).unwrap();
 }
+
+#[test]
+fn a_failed_reading_is_latched_so_a_clock_that_reads_again_gives_no_measured_time() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut sim, _) = rig(&arena);
+    let rig = std::cell::RefCell::new(&mut sim);
+    let platform = TestPlatform::heap(4096);
+    let reads = Cell::new(0_u32);
+    let ticks = || {
+        reads.set(reads.get() + 1);
+        (reads.get() != 2).then_some(5_000_000 + u64::from(reads.get()))
+    };
+    let stop = AtomicBool::new(false);
+    let patience = 10_000_000;
+    let turns = super::owner::Turns::new(&rig, &platform, &ticks, patience, &stop);
+    assert_eq!(turns.read(), Some(5_000));
+    assert_eq!(turns.read(), None);
+    assert_eq!(turns.read(), None, "a reading behind the failed one");
+    assert_eq!(reads.get(), 2, "the source is read no further");
+    assert!(turns.failed() && stop.load(Ordering::Acquire));
+    assert_eq!(turns.now(), 5_000 + 3 * (patience + 1));
+}

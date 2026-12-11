@@ -315,7 +315,11 @@ impl<'r, 'm, 'a, R: CellRig<'a>> Turns<'r, 'm, R> {
         if let Ok(mut rig) = self.rig.try_borrow_mut() {
             rig.service();
         }
-        let Some(ticks) = (self.ticks_ns)() else {
+        let sample = match self.failed.get() {
+            true => None,
+            false => (self.ticks_ns)(),
+        };
+        let Some(ticks) = sample else {
             self.failed.set(true);
             self.stop.store(true, Ordering::Release);
             let past = (self.last.get())
@@ -1138,9 +1142,10 @@ where
             .and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus))
             .map_err(|error| format!("lane {:?}", error.kind()));
         let mut duties = lane.and_then(|lane| {
+            let read = turns.read().ok_or_else(|| "capture clock".to_owned())?;
             let policy = CapturePolicy::new(
                 CAPTURE,
-                turns.now().saturating_mul(1_000),
+                read.saturating_mul(1_000),
                 &mut EngineBudget::unlimited(),
             )
             .map_err(|error| format!("capture {error:?}"))?;
@@ -1233,7 +1238,7 @@ where
     if !matches!(written, Some(Ok(()))) {
         let record = match named_at_end {
             Ok(true) => {
-                let turn_us = observed.or_else(|| turns.read().filter(|_| !turns.failed()));
+                let turn_us = observed.or_else(|| turns.read());
                 let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
                 scope.start(named, &seeded, first).err()
             }
