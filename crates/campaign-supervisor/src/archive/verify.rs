@@ -319,6 +319,9 @@ impl Archive {
         if self.identities()? != before {
             return Err(Invalid::Changed);
         }
+        if worker.current_mode().map_err(Invalid::Io)? & 0o100 == 0 {
+            return Err(Invalid::Changed);
+        }
         Ok((before, Program(worker)))
     }
 

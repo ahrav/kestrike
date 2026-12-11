@@ -800,6 +800,43 @@ fn a_permission_removed_behind_the_worker_s_digest_is_refused_ahead_of_the_listi
     assert_eq!(runs(&marker), before, "the listing ran");
 }
 
+/// `verify` returns `Invalid::Changed` when the archived executable loses
+/// owner execute permission at the final read after `verify` first checks
+/// the mode.
+#[test]
+fn a_permission_removed_behind_the_check_s_reading_of_the_mode_is_refused_as_changed() {
+    let _processes = processes();
+    let case = Case::new();
+    let (_, worker) = scripted_worker(&case, "#!/bin/sh\nexit 0\n");
+    let output = case.root.join("archive");
+    publish(&output, &built_from(&worker)).expect("it publishes");
+    let mut archive = Archive::load(&output).expect("it loads");
+    let (first, reached) = stamped(STAMP, || traced(|| archive.verify().map(drop)));
+    first.expect("it verifies");
+    let reads = reached.iter().rposition(|&step| step == Step::Read);
+    let last = reads.expect("it reads");
+    let archived = output.join("worker");
+    let identity = || stamped(STAMP, || open_host(&archived).expect("it opens").identity());
+    let before = identity();
+    let (mut step, removed) = (0, Rc::new(Cell::new(false)));
+    let (noted, changed) = (Rc::clone(&removed), archived.clone());
+    let refused = observed_stamped(
+        STAMP,
+        move |_| {
+            if step == last {
+                fs::set_permissions(&changed, fs::Permissions::from_mode(0o400))
+                    .expect("the permission is removed");
+                noted.set(true);
+            }
+            step += 1;
+        },
+        || archive.verify().map(drop),
+    );
+    assert!(removed.get(), "premise: the verification reached that read");
+    assert_eq!(identity(), before, "premise: the change keeps the identity");
+    assert!(matches!(refused, Err(Invalid::Changed)), "{refused:?}");
+}
+
 /// `count` returns a shell line that appends one byte to `marker`, so
 /// `marker`'s length counts the interpreter's runs.
 fn count(marker: &Path) -> String {

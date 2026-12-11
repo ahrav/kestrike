@@ -162,4 +162,11 @@ impl Pinned {
     pub(crate) fn pass(&self, command: &mut Command) {
         sys::pass(command, Arc::clone(&self.file));
     }
+
+    /// `current_mode` reports the pinned file's permission bits even after
+    /// another file replaces it at its original path.
+    pub(crate) fn current_mode(&self) -> io::Result<u32> {
+        let status = step::call(Step::Stat, || self.file.metadata())?;
+        Ok(status.mode() & 0o7777)
+    }
 }
