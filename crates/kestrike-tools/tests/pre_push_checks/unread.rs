@@ -459,7 +459,18 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     run.admitted(&[ADMIT]);
-    assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
+    assert_eq!(
+        run.failures(),
+        [
+            ADMIT,
+            &format!(
+                "{}: refs/heads/x: new ref, origin/main merge base unavailable",
+                super::chaos_checks::JUDGES_RUN
+            )
+        ],
+        "{}",
+        run.stderr
+    );
     assert_eq!(
         fx.ran(),
         ["cargo test --locked --package kestrike-tools --lib -- chaos_"]
@@ -481,10 +492,7 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     let input = Fixture::input(&[(&head, &held)]);
     let run = finished(fx.start_in(&fx.repo.join("crates"), &input, &[]));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["cargo test --locked --package kestrike-tools --lib -- chaos_"]
-    );
+    assert_eq!(fx.ran(), [super::chaos_checks::JUDGES_RUN; 2]);
     let form = format!("pre-push: git ls-tree at {}: the record ", &head[..12]);
     for printed in [
         "echo x",

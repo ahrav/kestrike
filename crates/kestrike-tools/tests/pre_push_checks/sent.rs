@@ -23,7 +23,7 @@ use super::push::{
 use super::repository::{child, id};
 
 /// The check a file under `chaos/` selects at a tip above the base of [`Fixture::checking`].
-const SELECTION: [&str; 1] = [CONTRACT_CHECK];
+const SELECTION: [&str; 2] = [CONTRACT_CHECK; 2];
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -853,7 +853,7 @@ fn a_failed_scan_leaves_the_later_scans_and_the_checks_to_run() {
 #[test]
 fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_run() {
     let mut fx = Fixture::new();
-    let base = fx.base.clone();
+    let base = fx.commit(&[("scripts/tool.sh", super::chaos_checks::TOOL)]);
     let head = fx.commit(&[
         ("perf.data", "\n"),
         ("chaos/tests/runs/run/run.json", "{}"),
@@ -874,10 +874,11 @@ fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_r
                 .expect("the script has a name");
             [&[script], &argv[3..]].concat().join(" ")
         })
+        .flat_map(|line| [line.clone(), line])
         .collect();
     let announcements: String = rows
         .iter()
-        .map(|argv| format!("pre-push: {}: {}\n", &head[..12], argv.join(" ")))
+        .map(|argv| super::chaos_checks::paired_lines(&head, &base, argv))
         .collect();
     let opened = format!(
         "pre-push: {}: tool.sh scan-weakened-tests --base {}\n{}\n",

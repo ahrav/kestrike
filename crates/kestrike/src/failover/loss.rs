@@ -61,8 +61,8 @@ use std::marker::PhantomData;
 
 use crate::failover::flip::next_generation;
 use crate::failover::records::{
-    CodecError, Host, Label, LabelState, Layout, Namespace, Reach, Reader, Record, ShardRecord,
-    SuccessorRule, TenureBinding, VOLUME, VolumeId, head,
+    CodecError, Host, Label, LabelState, Layout, LayoutRefusal, Namespace, Reach, Reader, Record,
+    ShardRecord, SuccessorRule, TenureBinding, VOLUME, VolumeId, head,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::evidence::InstanceState;
@@ -303,6 +303,15 @@ pub trait Provider {
     ///
     /// [`CreateError`].
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError>;
+
+    /// The provider checks `layout` against its configuration.
+    ///
+    /// # Errors
+    ///
+    /// The provider returns [`LayoutRefusal`] when it refuses `layout` under every token.
+    fn admits(&self, _layout: &Layout) -> Result<(), LayoutRefusal> {
+        Ok(())
+    }
 }
 
 pub(crate) const RECEIPT_VERSION: u16 = 1;

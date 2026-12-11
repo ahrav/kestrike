@@ -20,10 +20,10 @@ use super::ledger::{
     BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, MAX_LEDGER, Unread, streamed,
 };
 use super::measure::{
-    Admitted, IDENTITY_UNSYNCED, MARK_PAUSE, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured,
-    bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial, held_to,
-    inside, kernel_read, mark_written, marked, placed, released_then, state_rule, tagged,
-    unrecorded_read,
+    Admitted, Ahead, IDENTITY_UNSYNCED, Left, MARK_PAUSE, NO_END, NODE_POLL, NodeRead, Reads,
+    Standing, Steps, Stopped, Untenured, bind, clock_us, collides, custody_begun, custody_ended,
+    handed_back, handed_serial, held_to, inside, kernel_node, kernel_read, left_of, mark_written,
+    marked, placed, read_within, released_then, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
 use super::pattern::Pattern;
@@ -34,7 +34,7 @@ use super::tools::{Clock, children_awaited, limits_as_errors, sha256_of};
 use super::units::{
     OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
     digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
-    unit_name,
+    stop_timeout_ms, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -221,13 +221,30 @@ pub(crate) trait Owner: Steps {
     fn recorded_serial(&self) -> Result<Option<String>, String>;
 
     /// `release_under` releases the device of `serial` under `lock`, which the caller holds, and checks the standing
-    /// record against `whole` when given, as [`Steps::release`] does.
+    /// record against `whole` when given, as [`Steps::release`] does, with `left` as that release takes it.
     fn release_under(
         &self,
         lock: OwnerLock,
         serial: &str,
         whole: Option<&Recorded>,
+        left: Left<'_>,
+    ) -> Result<Recorded, String> {
+        self.release_within(lock, serial, whole, left, NO_END)
+    }
+
+    fn release_within(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+        left: Left<'_>,
+        ahead: Ahead<'_>,
     ) -> Result<Recorded, String>;
+
+    /// Whether the owner's parting hand reads the block node of the released record back, ahead of a clean end: `true`
+    /// for a kind whose release names the device by a stated serial, which a node of the record's address and
+    /// namespace confirms.
+    fn parts_by_read(&self) -> bool;
 }
 
 pub(crate) type Kind<'k> = &'k dyn Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String>;
@@ -259,13 +276,19 @@ impl Owner for Binder {
         super::binding::recorded_serial(Binder::state_dir(self))
     }
 
-    fn release_under(
+    fn release_within(
         &self,
         lock: OwnerLock,
         serial: &str,
         whole: Option<&Recorded>,
+        _: Left<'_>,
+        _: Ahead<'_>,
     ) -> Result<Recorded, String> {
         Binder::release_under(self, lock, serial, whole)
+    }
+
+    fn parts_by_read(&self) -> bool {
+        false
     }
 }
 
@@ -567,7 +590,7 @@ pub(crate) fn settled_on(
     let (mut waited, mut settled) = (tick, tick);
     let release = || {
         released_then(
-            || binder.release(serial, whole),
+            || binder.release(serial, whole, &|| left_of(tick(), limit_us)),
             || limit_us,
             |admitted| recorded(binder, serial, admitted),
             &mut waited,
@@ -834,6 +857,18 @@ pub(crate) fn returned(
     last.is_ok()
 }
 
+/// The owner's parting ends this long ahead of the unit's stop timeout, for the signal's way to the owner's first
+/// reading and the end record behind the parting: one sixteenth of the limit.
+const PARTING_RESERVE_US_PER_LIMIT_S: u64 = 62_500;
+
+/// `parting_end` is the reading at which a parting that follows a stop request read at `asked` ends: the unit's stop
+/// timeout behind `asked`, less the parting's reserve.
+pub(crate) fn parting_end(asked: Option<u64>, limit_s: u64) -> Option<u64> {
+    let timeout_us = stop_timeout_ms(limit_s).checked_mul(1_000)?;
+    let reserve_us = limit_s.checked_mul(PARTING_RESERVE_US_PER_LIMIT_S)?;
+    asked?.checked_add(timeout_us.checked_sub(reserve_us)?)
+}
+
 pub(crate) struct Hand<'a> {
     pub(crate) base: &'a Base,
     pub(crate) ordinal: u64,
@@ -841,11 +876,47 @@ pub(crate) struct Hand<'a> {
     pub(crate) binder: &'a dyn Owner,
     pub(crate) early: bool,
     pub(crate) clock: &'a dyn Fn() -> Option<u64>,
+    /// The read of a released record's block node: `kernel_node` in the owner. The call resolves the record's controller on the owner's thread, and the read it returns opens and reads the node.
+    pub(crate) read: &'a dyn Fn(&dyn Reads, &str, &Recorded) -> Option<NodeRead>,
+    /// Whether the unit's stop was requested: `Serving::requested` in the owner.
+    pub(crate) stop_asked: &'a dyn Fn() -> bool,
+    pub(crate) pause: &'a dyn Fn(Duration),
 }
 
+pub(crate) type Parting = std::cell::Cell<Option<Option<u64>>>;
+
 impl Hand<'_> {
-    /// `whole` carries the admission record when the owner has one. The node wait's window opens at the clock's
-    /// first reading after `release_under` returns.
+    /// When `stop_asked` reports a stop whose arrival time is unknown, `Some(0)` gives the parting zero remaining
+    /// time.
+    pub(crate) fn unread(&self) -> Option<u64> {
+        (self.stop_asked)().then_some(0)
+    }
+
+    pub(crate) fn looked(&self) -> Parting {
+        Parting::new(self.unread().map(Some))
+    }
+
+    pub(crate) fn asked(&self, seen: &Parting) -> bool {
+        let asked = (self.stop_asked)();
+        if asked && seen.get().is_none() {
+            seen.set(Some(parting_end((self.clock)(), self.base.limit_s)));
+        }
+        asked
+    }
+
+    pub(crate) fn until(&self, seen: &Parting) -> Option<u64> {
+        seen.get().unwrap_or_else(|| {
+            let now = (self.clock)();
+            self.unread()
+                .or_else(|| parting_end(now, self.base.limit_s))
+        })
+    }
+
+    /// `whole` carries the admission record when the owner has one. The hand-back holds no reading of a stop
+    /// request. Its release's wait behind its own bind takes no time where the stop is already requested when the
+    /// wait opens, and the span of a parting otherwise, which a stop timeout that starts behind the wait's opening
+    /// outlasts. The node wait's window of one whole limit opens at the clock's first reading after `release_under`
+    /// returns.
     pub(crate) fn back(&self, lock: OwnerLock, whole: Option<&Recorded>, took: bool) {
         let (dir, host) = (self.base.state.as_path(), self.binder.host());
         let held = || {
@@ -856,12 +927,18 @@ impl Hand<'_> {
         };
         returned(dir, self.ordinal, lock, held, |lock| {
             let (mut opened, mut now) = (|| (self.clock)(), || (self.clock)());
+            let span = || match (self.stop_asked)() {
+                true => Duration::ZERO,
+                false => {
+                    Duration::from_micros(parting_end(Some(0), self.base.limit_s).unwrap_or(0))
+                }
+            };
             let released = released_then(
-                || self.binder.release_under(lock, self.serial, whole),
+                || (self.binder).release_under(lock, self.serial, whole, &span),
                 || window(&mut opened, self.base.limit_s).unwrap_or(0),
-                |admitted| kernel_read(self.binder, self.serial, admitted),
+                |admitted| (self.read)(self.binder, self.serial, admitted).and_then(|read| read()),
                 &mut now,
-                || std::thread::sleep(NODE_POLL),
+                || (self.pause)(NODE_POLL),
             );
             if let Err(error) = released {
                 told(format_args!("{error}"));
@@ -895,16 +972,52 @@ impl Hand<'_> {
         None
     }
 
+    /// `parted` hands the device back behind the owner's stop. `until` is the clock reading at which the parting
+    /// ends: the release's wait behind its own bind takes what the clock leaves of it, and for a kind that
+    /// `parts_by_read` the read of the released record's block node ends at it too. The hand runs that read on a
+    /// thread of its own and waits for its answer what the clock leaves of `until`, so a read that the device holds
+    /// leaves the owner's thread free at `until`. A node that is unread at `until`, or whose read is still running
+    /// then, ends the parting as a failed one.
     pub(crate) fn parted(
         &self,
         boot: String,
         binding: &Recorded,
         stopped: Stopped,
-        lock: OwnerLock,
+        (lock, until): (OwnerLock, Option<u64>),
     ) -> bool {
+        let until_us = until.unwrap_or(0);
         let freed = |lock: OwnerLock| {
-            let freed = (self.binder).release_under(lock, self.serial, Some(binding));
-            freed.map(drop).map_err(|error| format!("release: {error}"))
+            let left = || left_of((self.clock)(), until_us);
+            let unended = || inside((self.clock)(), until_us);
+            let release =
+                || (self.binder).release_within(lock, self.serial, Some(binding), &left, &unended);
+            let ahead = |late: &str| match inside((self.clock)(), until_us) {
+                true => Ok(()),
+                false => Err(late.to_owned()),
+            };
+            let by_read = self.binder.parts_by_read();
+            let passed = "no device step: the parting's end has passed or is unread";
+            let freed = match by_read.then(|| ahead(passed)) {
+                None => release().map(drop),
+                Some(Err(passed)) => Err(passed),
+                Some(Ok(())) => {
+                    let mut now = || (self.clock)();
+                    let left = || {
+                        let left_us = (self.clock)().map_or(0, |now| until_us.saturating_sub(now));
+                        Duration::from_micros(left_us)
+                    };
+                    let read = |admitted: &Recorded| {
+                        let node = (self.read)(self.binder, self.serial, admitted)?;
+                        read_within(node, left()).transpose()
+                    };
+                    let pause = || (self.pause)(NODE_POLL.min(left()));
+                    let late = "the block node's read returned at or past the parting's end";
+                    released_then(release, || until_us, read, &mut now, pause)
+                        .and_then(|read| read)
+                        .and_then(|_| ahead(late))
+                }
+            };
+            freed.map_err(|error| format!("release: {error}"))
         };
         let custody = (self.ordinal, Some(boot), self.early);
         let host = self.binder.host();
@@ -1204,6 +1317,9 @@ fn tenure(
         binder,
         early: no_iommu_allowed(),
         clock: &clock_us,
+        read: &kernel_node,
+        stop_asked: &Serving::requested,
+        pause: &std::thread::sleep,
     };
     let binding = (binder.host().instance_and_boot())
         .ok_or_else(|| Refused::new("host"))
@@ -1273,6 +1389,7 @@ fn tenure(
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     reported(&mut rig.started);
     let noted = announced(base, ordinal, &record, workload_sha256);
+    let parting = hand.looked();
     let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
         serve(
             rig,
@@ -1280,7 +1397,7 @@ fn tenure(
             (shape, exercise.seed),
             (&base.run, base.cycle),
             tenure,
-            Serving::requested,
+            || hand.asked(&parting),
             (
                 clock_us,
                 || in_host_time(Path::new("/proc")).unwrap_or(false),
@@ -1303,7 +1420,8 @@ fn tenure(
             Err(unfinished) => Stopped::Unfinished(unfinished),
         },
     };
-    let parted = hand.parted(boot, &binding, stopped, lock);
+    let until = hand.until(&parting);
+    let parted = hand.parted(boot, &binding, stopped, (lock, until));
     // The announcement's diagnostics are printed here, behind the driver's stop and the hand-back, so an error
     // stream that takes no byte delays neither.
     let (Ok(deferred) | Err(deferred)) = noted;
