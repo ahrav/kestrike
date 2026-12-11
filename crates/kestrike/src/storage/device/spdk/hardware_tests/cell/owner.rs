@@ -38,6 +38,8 @@ pub(crate) const EVENTS: usize = 16;
 const GUARD_LIMIT: usize = 1 << 26;
 pub(crate) const ENGINE_BUDGET: usize = 1 << 28;
 pub(crate) const BUFFER_BYTES: u32 = 16_384;
+/// The record chunk length of the rig's volume. The attach admits a shape whose buffer length is a multiple of it.
+pub(crate) const CHUNK_LEN: u32 = 8192;
 
 /// `code` identifies the open or attach refusal; `stop` names the teardown step that failed while handling it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,6 +315,7 @@ impl Shape {
         let largest = self.largest()?;
         let slots = usize::try_from(self.keys).map_err(|_| "keys: past usize")? + 1;
         let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
+        volume.record.chunk_len = CHUNK_LEN;
         let record_units = (largest / IO_UNIT) as u64 + 2;
         volume.alloc_search_words =
             crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
