@@ -180,3 +180,126 @@ fn a_first_run_changes_no_directory_that_replaces_its_checked_parent() {
         steps.len()
     );
 }
+
+const DEFAULT_ACL: &std::ffi::CStr = c"system.posix_acl_default";
+
+/// A default ACL as the attribute stores it: version 2, then the owner
+/// with every permission, the owning group with read and search, and
+/// others with none, each entry with the undefined ID.
+const ACL: [u8; 28] = [
+    2, 0, 0, 0, 1, 0, 7, 0, 255, 255, 255, 255, 4, 0, 5, 0, 255, 255, 255, 255, 32, 0, 0, 0, 255,
+    255, 255, 255,
+];
+
+/// `default_acl` returns `None` when `path` has no default ACL. A file
+/// system that refuses the attribute fails the case.
+fn default_acl(path: &Path) -> Option<Vec<u8>> {
+    let dir = fs::File::open(path).expect("the directory opens");
+    crate::sys::xattr(&dir, DEFAULT_ACL, None).expect("the scratch file system reads a default ACL")
+}
+
+/// `planted` requires `path` to retain mode `bits` and a default ACL. A
+/// file system that refuses the attribute fails the case.
+fn planted(path: &Path, bits: u32) -> (Option<u32>, Option<Vec<u8>>) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir(path).expect("the directory is made");
+    fs::set_permissions(path, fs::Permissions::from_mode(bits)).expect("the mode is set");
+    let dir = fs::File::open(path).expect("the directory opens");
+    crate::sys::xattr(&dir, DEFAULT_ACL, Some(&ACL))
+        .expect("the scratch file system takes a default ACL");
+    let read = (mode(path), default_acl(path));
+    assert_eq!(read.0, Some(bits), "premise: the directory takes its mode");
+    assert!(
+        read.1.is_some(),
+        "premise: the directory takes a default ACL"
+    );
+    read
+}
+
+/// On a first run, the test renames a substitute directory onto
+/// `hardware` between `mkdir` and `open`. The substitute has the
+/// set-group-ID bit and a default ACL in both runs. The first substitute
+/// contains `kept`; the second is empty and grants group read and execute
+/// permissions.
+#[test]
+fn a_first_run_changes_no_directory_renamed_onto_the_entry_it_made() {
+    use crate::step::Step;
+    let probe = Case::new();
+    drop(Store::open(&probe.state).expect("the probe's state directory is marked"));
+    let (clean, steps) = scripted([], || hardware_store(&probe.state, true));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed first run opens its hardware store"
+    );
+    let made = steps.iter().position(|step| *step == Step::Mkdir);
+    let made = made.expect("a first run makes its entry");
+    assert_eq!(
+        steps.get(made + 1),
+        Some(&Step::Open),
+        "premise: the open of the made entry follows its creation"
+    );
+    for (bits, entry) in [(0o2700, true), (0o2750, false)] {
+        let case = Case::new();
+        drop(Store::open(&case.state).expect("the state directory is marked"));
+        let substitute = case.root.join("substitute");
+        let before = planted(&substitute, bits);
+        if entry {
+            fs::write(substitute.join("kept"), b"kept").expect("the substitute takes an entry");
+        }
+        let entries = store::fixture::snapshot(&substitute);
+        let hardware = case.state.join("hardware");
+        let mut reached = 0_usize;
+        let (from, onto) = (substitute, hardware.clone());
+        let result = observed(
+            move |_| {
+                if reached == made + 1 {
+                    fs::rename(&from, &onto).expect("the substitute takes the made entry's name");
+                }
+                reached += 1;
+            },
+            || hardware_store(&case.state, true),
+        );
+        let Err(error) = result else {
+            panic!("a run whose made entry was replaced opens a store (mode {bits:o})");
+        };
+        assert_eq!(
+            (mode(&hardware), default_acl(&hardware)),
+            before,
+            "the run changes the mode or default ACL of a directory it did not make (mode \
+             {bits:o}, holds an entry: {entry})"
+        );
+        assert_eq!(store::fixture::snapshot(&hardware), entries);
+        assert!(
+            matches!(
+                &error,
+                Error::Store(store::Error::Io(error))
+                    if error.kind() == std::io::ErrorKind::InvalidData
+                        && error.to_string().contains("directory entry hardware")
+            ),
+            "the run refuses with another error (mode {bits:o}): {error}"
+        );
+    }
+}
+
+/// On undisturbed creation, `create_dir_beneath` clears the inherited
+/// default ACL and sets the child's mode to 0700.
+#[test]
+fn an_undisturbed_creation_clears_the_inherited_set_group_id_bit_and_default_acl() {
+    let case = Case::new();
+    let parent = case.state.join("parent");
+    planted(&parent, 0o2700);
+    let plain = parent.join("plain");
+    fs::create_dir(&plain).expect("a plain directory is made");
+    assert!(
+        mode(&plain).is_some_and(|mode| mode & 0o2000 != 0) && default_acl(&plain).is_some(),
+        "premise: a directory made in the parent inherits its set-group-ID bit and default ACL"
+    );
+    let view = View::open(&case.state).expect("the state directory opens");
+    let beneath = view.open_dir(view.root(), &name("parent"));
+    let beneath = beneath
+        .expect("the parent reads")
+        .expect("the parent is there");
+    store::create_dir_beneath(&beneath, &name("hardware")).expect("the directory is made");
+    let made = parent.join("hardware");
+    assert_eq!((mode(&made), default_acl(&made)), (Some(0o700), None));
+}

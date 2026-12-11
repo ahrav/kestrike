@@ -119,6 +119,42 @@ pub(crate) fn open_beneath(
     openat2(dir.as_raw_fd(), name, flags, mode, CONFINED)
 }
 
+/// Sets extended attribute `name` of `file` to `value` when one is given,
+/// then returns the attribute's bytes, or `None` when `file` has no such
+/// attribute.
+#[cfg(test)]
+pub(crate) fn xattr(file: &File, name: &CStr, value: Option<&[u8]>) -> io::Result<Option<Vec<u8>>> {
+    if let Some(value) = value {
+        // SAFETY: `name` and `value` outlive the call, which reads `value.len()` bytes.
+        result(unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        })?;
+    }
+    let mut bytes = [0_u8; 256];
+    // SAFETY: `bytes` is writable for its whole length during the call.
+    let read = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            name.as_ptr(),
+            bytes.as_mut_ptr().cast(),
+            bytes.len(),
+        )
+    };
+    match usize::try_from(read) {
+        Ok(read) => Ok(Some(bytes[..read].to_vec())),
+        Err(_) => match io::Error::last_os_error() {
+            error if error.raw_os_error() == Some(libc::ENODATA) => Ok(None),
+            error => Err(error),
+        },
+    }
+}
+
 /// Opens the directory at `path`, resolved from the working directory when
 /// relative, with no symlink or procfs magic link followed in any
 /// component, so a symlink anywhere in `path` fails with `ELOOP`; the open

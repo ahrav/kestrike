@@ -240,14 +240,33 @@ pub(super) fn dispose(store: &Store, disposition: HardwareDisposition) -> Result
     Ok(creation)
 }
 
+/// `rows` returns the hardware history beneath `parent` together with the
+/// view used to read it, or no view and no rows when `parent` holds no
+/// entry `hardware`.
+///
+/// The identity check ties the path-based snapshot to the `hardware`
+/// directory opened through `parent`. It runs after [`View::snapshot`]
+/// returns and before the marker read and every row read. Equal device
+/// and inode show that both handles hold one directory at that moment. A
+/// later rename can change which directory the path names.
+///
+/// # Errors
+///
+/// `rows` returns [`crate::store::Error::Replaced`] when the snapshot's
+/// root and the directory opened through `parent` differ in device or
+/// inode. `rows` propagates errors from `parent.open_dir`,
+/// [`View::snapshot`], and `store.require_state_marker`.
 pub(crate) fn rows(
     parent: &View,
     held_rows: &mut Vec<Value>,
 ) -> Result<(Option<View>, Vec<Value>), Error> {
-    if parent.open_dir(parent.root(), &name("hardware"))?.is_none() {
+    let Some(child) = parent.open_dir(parent.root(), &name("hardware"))? else {
         return Ok((None, Vec::new()));
-    }
+    };
     let store = View::snapshot(&parent.path().join("hardware"))?;
+    if store.root().identity() != child.identity() {
+        return Err(Error::Store(crate::store::Error::Replaced));
+    }
     store.require_state_marker()?;
     let mut rows = Vec::new();
     if let Some(root) = root(&store)? {
