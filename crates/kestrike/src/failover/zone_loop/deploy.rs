@@ -126,11 +126,12 @@ pub struct Deploy {
     last: Option<TickOutcome>,
 }
 
-/// Why [`ZoneLoop::open_deploy`] kept the open phase.
+/// Why [`ZoneLoop::open_deploy`] left the deploy phase as it stood: an open phase stays open under its gate, and a
+/// closed phase stays closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenRefusal {
-    /// The loop's configuration reads [`Controller::Absent`]. The refusal latches the loop: from it on the loop
-    /// reads every host as under a move (SERVED).
+    /// The loop's validated configuration reads [`Controller::Absent`], so the loop holds no phase and the refusal
+    /// leaves it closed. The refusal latches the loop: from it on the loop reads every host as under a move (SERVED).
     Unserved,
     /// `started_s` is at or below the open phase's.
     Stale,
@@ -237,14 +238,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ///
     /// # Errors
     ///
-    /// When `ZoneConfig::controller` is [`Controller::Absent`], [`OpenRefusal::Unserved`] takes precedence over
-    /// every other refusal, and the loop reads every host as under a move from that refusal on (SERVED).
+    /// [`OpenRefusal::Unserved`] when `ZoneConfig::controller` of the loop's validated configuration is
+    /// [`Controller::Absent`], ahead of every other refusal: such a loop holds no phase, and it reads every host as
+    /// under a move from that refusal on (SERVED).
     /// [`OpenRefusal::Stale`] when `started_s` is at or below the open phase's `started_s`, and
     /// [`OpenRefusal::RetryWindow`] when one tick plus the resend interval (the larger of `deadline_us` and one report
     /// period plus one tick), rounded up to the loop's tick, reaches the gate's progress bound, so a first copy sent on
     /// the tick after its admission and delivered `Unknown` would halt before its resend. An accepted open holds one
     /// resend tick inside the bound for that copy; each copy still waits for [`Gate::deliverable`], and the bound
-    /// runs from the admission whenever the first copy leaves. A refused open keeps the open phase.
+    /// runs from the admission whenever the first copy leaves. A refused open leaves the phase as it stood: a
+    /// refused reopen keeps the open phase and its gate, and a refused first open leaves the phase closed.
     pub fn open_deploy(
         &mut self,
         _gate: &StandbyGate,
