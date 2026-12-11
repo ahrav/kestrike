@@ -3,8 +3,10 @@
 //! the module under its crate's `src`, or the one inline `mod <module> {` block there.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -29,6 +31,27 @@ static BOUND: LazyLock<Regex> = LazyLock::new(|| {
 static FUNCTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"fn ({}+)\(([^)]*)\)", *WORD)).expect("the pattern"));
 
+/// `descends` classifies an entry's type lookup for the walk: `Ok(true)` for a directory and
+/// `Ok(false)` for a leaf. A lookup that fails with `ENOENT`, `ENOTDIR`, `ELOOP`, `EBADF` or a
+/// permission error makes the entry a leaf.
+///
+/// # Errors
+///
+/// `descends` returns every other lookup error.
+fn descends(directory: io::Result<bool>) -> io::Result<bool> {
+    match directory {
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied
+            ) || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::EBADF)) =>
+        {
+            Ok(false)
+        }
+        found => found,
+    }
+}
+
 /// Every entry under `tree` that `named` takes by its name, read through directories and
 /// through no link to one. A directory that is absent, is no directory or refuses its listing
 /// by permission adds no entry.
@@ -36,7 +59,7 @@ static FUNCTION: LazyLock<Regex> =
 /// # Errors
 ///
 /// `entries` refuses a directory under `tree` whose listing fails another way.
-fn entries(tree: &Path, named: &dyn Fn(&str) -> bool) -> Result<Vec<PathBuf>, Stop> {
+fn entries(tree: &Path, named: &dyn Fn(&OsStr) -> bool) -> Result<Vec<PathBuf>, Stop> {
     let mut found = Vec::new();
     let mut pending = vec![tree.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -57,10 +80,12 @@ fn entries(tree: &Path, named: &dyn Fn(&str) -> bool) -> Result<Vec<PathBuf>, St
         for entry in listing {
             let entry = entry
                 .map_err(|error| Stop::refused(format!("{}: {error}", directory.display())))?;
-            if entry.file_name().to_str().is_some_and(named) {
+            if named(&entry.file_name()) {
                 found.push(entry.path());
             }
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let directory = descends(entry.file_type().map(|kind| kind.is_dir()))
+                .map_err(|error| Stop::refused(format!("{}: {error}", entry.path().display())))?;
+            if directory {
                 pending.push(entry.path());
             }
         }
@@ -250,10 +275,10 @@ pub(super) fn lines(
     let tree = summary.host.top.join("crates").join(crate_name).join("src");
     let file = format!("{module_name}.rs");
     let mut sources = Vec::new();
-    for path in entries(&tree, &|name| name == file)? {
+    for path in entries(&tree, &|name| name == OsStr::new(&file))? {
         sources.push(read_text(&path)?);
     }
-    for path in entries(&tree, &|name| name.ends_with(".rs"))? {
+    for path in entries(&tree, &|name| name.as_bytes().ends_with(b".rs"))? {
         let text = read_text(&path)?;
         sources.extend(blocks(&text, module_name).into_iter().map(str::to_owned));
     }
@@ -300,4 +325,57 @@ pub(super) fn lines(
     };
     line(out, &text!("- excluded fence controls: ", excluded))?;
     line(out, &Text::from("- covers the shimmed model only"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    use super::*;
+    use crate::paths::tests::Scratch;
+
+    /// A source file is found by the bytes of its name, so one whose name is no UTF-8 is read
+    /// for inline modules like any other.
+    #[test]
+    fn a_source_is_found_by_the_bytes_of_its_name() {
+        let scratch = Scratch::new("loom-names");
+        let below = scratch.0.join("below");
+        fs::create_dir(&below).expect("the directory is made");
+        let odd = below.join(OsString::from_vec(b"\xff.rs".to_vec()));
+        let plain = scratch.0.join("plain.rs");
+        for path in [&odd, &plain, &scratch.0.join("notes.txt")] {
+            fs::write(path, "").expect("the file is written");
+        }
+        let mut found = entries(&scratch.0, &|name| name.as_bytes().ends_with(b".rs"))
+            .expect("the tree lists");
+        found.sort();
+        assert_eq!(found, [odd.clone(), plain.clone()]);
+        let named = entries(&scratch.0, &|name| name == OsStr::new("plain.rs"));
+        assert_eq!(named.expect("the tree lists"), [plain]);
+    }
+
+    #[test]
+    fn a_failed_type_lookup_is_a_leaf_only_where_the_entry_is_gone_or_closed() {
+        assert_eq!(descends(Ok(true)).ok(), Some(true));
+        assert_eq!(descends(Ok(false)).ok(), Some(false));
+        for code in [
+            libc::ENOENT,
+            libc::ENOTDIR,
+            libc::ELOOP,
+            libc::EBADF,
+            libc::EACCES,
+            libc::EPERM,
+        ] {
+            let leaf = descends(Err(io::Error::from_raw_os_error(code)));
+            assert_eq!(leaf.ok(), Some(false), "{code}");
+        }
+        for code in [libc::EIO, libc::ENOMEM, libc::ENAMETOOLONG] {
+            let failed = descends(Err(io::Error::from_raw_os_error(code)));
+            assert_eq!(
+                failed.map_err(|error| error.raw_os_error()),
+                Err(Some(code))
+            );
+        }
+    }
 }
