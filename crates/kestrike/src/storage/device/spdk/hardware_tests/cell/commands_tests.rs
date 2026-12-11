@@ -500,6 +500,7 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
             clock: &|| stepped(&now),
             read: &super::measure::kernel_read,
             stop_asked: &|| false,
+            pause: &std::thread::sleep,
         };
         let host = binder.host();
         let moved = std::cell::RefCell::new(None);
@@ -569,6 +570,7 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
         clock: &|| stepped(&now),
         read: &super::measure::kernel_read,
         stop_asked: &|| false,
+        pause: &std::thread::sleep,
     };
     taken(state, 1, boot, false).unwrap();
     assert!(hand.parted(boot.to_owned(), &binding, Clean, (locked(state), None)));
@@ -597,6 +599,7 @@ fn a_hand_back_opens_the_window_of_its_node_wait_after_the_release() {
         clock: &clock,
         read: &super::measure::kernel_read,
         stop_asked: &|| false,
+        pause: &std::thread::sleep,
     };
     hand.back(locked(&bound.state), Some(&binding), false);
     assert_eq!(bound.record(), None, "the release removed the record");
@@ -638,6 +641,7 @@ fn a_hand_back_whose_window_s_opening_reading_fails_reads_no_node() {
         clock: &clock,
         read: &super::measure::kernel_read,
         stop_asked: &|| false,
+        pause: &std::thread::sleep,
     };
     hand.back(locked(&bound.state), Some(&binding), false);
     assert_eq!(bound.record(), None, "the release removed the record");
@@ -666,6 +670,7 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
         clock: &|| stepped(&now),
         read: &super::measure::kernel_read,
         stop_asked: &|| false,
+        pause: &std::thread::sleep,
     };
     hand.back(locked(&bound.state), Some(&binding), false);
     assert_eq!(bound.record(), None, "the release removed the record");
@@ -8053,6 +8058,7 @@ fn a_refused_ready_hold_stops_the_driver_and_hands_back_ahead_of_a_stalled_diagn
             clock: &|| stepped(&now),
             read: &super::measure::kernel_read,
             stop_asked: &|| false,
+            pause: &std::thread::sleep,
         };
         taken(state, 1, boot, false).unwrap();
         let shape = super::owner_tests::shape();
@@ -11213,6 +11219,7 @@ fn owner_cleanup(blocked_end: bool) -> String {
             clock: &stepped,
             read: &super::measure::kernel_read,
             stop_asked: &|| false,
+            pause: &std::thread::sleep,
         };
         owned(&exercise.base, ordinal, |lock| {
             let dir = exercise.base.state.as_path();

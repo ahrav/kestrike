@@ -2301,6 +2301,7 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
                 _ => &scripted,
             },
             stop_asked: &|| false,
+            pause: &std::thread::sleep,
         };
         let parting = (handed.cell.lock(), Some(1_000_000));
         let clean = hand.parted(
@@ -2377,6 +2378,7 @@ fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_th
             clock: &clock,
             read: &slow,
             stop_asked: &|| false,
+            pause: &std::thread::sleep,
         };
         let parting = (handed.cell.lock(), Some(END));
         let parted = hand.parted(
@@ -2396,6 +2398,59 @@ fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_th
             "{row}: the release"
         );
     }
+}
+
+/// Between node reads, `Hand::parted` pauses for the smaller of `NODE_POLL` and the time remaining until the parting deadline.
+#[test]
+fn a_parting_hand_pauses_no_longer_than_its_end_leaves() {
+    use super::super::super::commands::{Hand, taken};
+    use super::super::super::exercise::{record_name, start_record};
+    use super::super::super::measure::NODE_POLL;
+    use super::super::super::state as files;
+    let _quiet = spawn_quiet();
+    const END: u64 = 100_000;
+    let handed = Handed::new();
+    assert!(handed.local.parts_by_read());
+    let state = &handed.cell.state;
+    let base = handed.cell.inputs("nvme1n1").base();
+    let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
+    files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+    taken(state, 1, &handed.boot, false).unwrap();
+    let now = std::cell::Cell::new(0u64);
+    let clock = || {
+        now.set(now.get() + 15_000);
+        Some(now.get())
+    };
+    let paused = std::cell::RefCell::new(Vec::new());
+    let pause = |length: Duration| paused.borrow_mut().push((now.get(), length));
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: LOCAL_SERIAL,
+        binder: &handed.local,
+        early: false,
+        clock: &clock,
+        read: &|_: &dyn Reads, _: &str, _: &Recorded| None,
+        stop_asked: &|| false,
+        pause: &pause,
+    };
+    let parting = (handed.cell.lock(), Some(END));
+    let parted = hand.parted(
+        handed.boot.clone(),
+        &handed.recorded,
+        Stopped::Clean,
+        parting,
+    );
+    assert!(!parted, "a node with no answer");
+    let paused = paused.take();
+    let left = |read: u64| NODE_POLL.min(Duration::from_micros(END.saturating_sub(read)));
+    let expected: Vec<_> = (paused.iter())
+        .map(|(read, _)| (*read, left(*read)))
+        .collect();
+    assert_eq!(paused, expected);
+    let cut = |(_, length): &(u64, Duration)| !length.is_zero() && *length < NODE_POLL;
+    assert!(paused.iter().any(cut), "a pause the end cut: {paused:?}");
+    assert_eq!(paused[0].1, NODE_POLL, "a whole poll ahead of the end");
 }
 
 /// The owner's hand-back gives its release the span of a parting for the wait behind the release's own bind: seven sixteenths of the limit, half of it less one sixteenth. Where the unit's stop is already requested it gives no time, so the release reads the identity once.
@@ -2432,6 +2487,7 @@ fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_requ
             clock: &clock,
             read: &|_: &dyn Reads, _: &str, _: &Recorded| Some("ok".to_owned()),
             stop_asked: &|| asked,
+            pause: &std::thread::sleep,
         };
         hand.back(handed.cell.lock(), Some(&handed.recorded), false);
         let steps = told.steps.take();
@@ -2499,6 +2555,7 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
             clock: &clock,
             read: &counted,
             stop_asked: &|| asked,
+            pause: &std::thread::sleep,
         };
         let until = hand.until(&Parting::default());
         assert_eq!(until, end, "{row}");
@@ -2559,6 +2616,7 @@ fn a_stop_seen_under_an_unread_clock_keeps_its_unread_end_at_the_parting() {
         clock: &clock,
         read: &|_: &dyn Reads, _: &str, _: &Recorded| None,
         stop_asked: &|| stop.get(),
+        pause: &std::thread::sleep,
     };
     let fresh = |seen: &Parting| {
         let at = now.get() + 100_000;

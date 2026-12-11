@@ -866,6 +866,7 @@ pub(crate) struct Hand<'a> {
     pub(crate) read: &'a dyn Fn(&dyn Reads, &str, &Recorded) -> Option<String>,
     /// Whether the unit's stop was requested: `Serving::requested` in the owner.
     pub(crate) stop_asked: &'a dyn Fn() -> bool,
+    pub(crate) pause: &'a dyn Fn(Duration),
 }
 
 pub(crate) type Parting = std::cell::Cell<Option<Option<u64>>>;
@@ -923,7 +924,7 @@ impl Hand<'_> {
                 || window(&mut opened, self.base.limit_s).unwrap_or(0),
                 |admitted| (self.read)(self.binder, self.serial, admitted),
                 &mut now,
-                || std::thread::sleep(NODE_POLL),
+                || (self.pause)(NODE_POLL),
             );
             if let Err(error) = released {
                 told(format_args!("{error}"));
@@ -985,7 +986,10 @@ impl Hand<'_> {
                     let mut now = || (self.clock)();
                     let read =
                         |admitted: &Recorded| (self.read)(self.binder, self.serial, admitted);
-                    let pause = || std::thread::sleep(NODE_POLL);
+                    let pause = || {
+                        let left_us = (self.clock)().map_or(0, |now| until_us.saturating_sub(now));
+                        (self.pause)(NODE_POLL.min(Duration::from_micros(left_us)));
+                    };
                     let late = "the block node's read returned at or past the parting's end";
                     released_then(release, || until_us, read, &mut now, pause)
                         .and_then(|_| ahead(late))
@@ -1296,6 +1300,7 @@ fn tenure(
         clock: &clock_us,
         read: &kernel_read,
         stop_asked: &Serving::requested,
+        pause: &std::thread::sleep,
     };
     let binding = (binder.host().instance_and_boot())
         .ok_or_else(|| Refused::new("host"))
