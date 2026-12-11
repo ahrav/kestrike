@@ -2452,7 +2452,7 @@ fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_requ
 /// A stop request makes `Hand::until` return `Some(0)` regardless of clock availability.
 #[test]
 fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
-    use super::super::super::commands::{Hand, parting_end, taken};
+    use super::super::super::commands::{Hand, Parting, parting_end, taken};
     use super::super::super::exercise::{record_name, start_record};
     use super::super::super::state as files;
     let _quiet = spawn_quiet();
@@ -2500,7 +2500,7 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
             read: &counted,
             stop_asked: &|| asked,
         };
-        let until = hand.until();
+        let until = hand.until(&Parting::default());
         assert_eq!(until, end, "{row}");
         assert_eq!(hand.unread(), asked.then_some(0), "{row}");
         let before = handed.device();
@@ -2534,6 +2534,82 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
         }
         drop(handed.cell.lock());
     }
+}
+
+/// When `Hand::asked` observes a stop under an unread clock, the `Parting` retains `Some(None)` as its end, and `Hand::until` returns that end.
+#[test]
+fn a_stop_seen_under_an_unread_clock_keeps_its_unread_end_at_the_parting() {
+    use super::super::super::commands::{Hand, Parting, parting_end};
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    let mut base = handed.cell.inputs("nvme1n1").base();
+    base.limit_s = 16;
+    let (now, readable) = (std::cell::Cell::new(0u64), std::cell::Cell::new(true));
+    let clock = || {
+        now.set(now.get() + 100_000);
+        readable.get().then(|| now.get())
+    };
+    let stop = std::cell::Cell::new(false);
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: LOCAL_SERIAL,
+        binder: &handed.local,
+        early: false,
+        clock: &clock,
+        read: &|_: &dyn Reads, _: &str, _: &Recorded| None,
+        stop_asked: &|| stop.get(),
+    };
+    let fresh = |seen: &Parting| {
+        let at = now.get() + 100_000;
+        assert_eq!(
+            hand.until(seen),
+            parting_end(Some(at), 16),
+            "a fresh window"
+        );
+    };
+
+    let seen = hand.looked();
+    assert_eq!(seen.get(), None, "no stop at the look");
+    assert!(!hand.asked(&seen));
+    assert_eq!(
+        (seen.get(), now.get()),
+        (None, 0),
+        "no stop seen, no reading"
+    );
+    fresh(&seen);
+    stop.set(true);
+    assert_eq!(hand.until(&seen), Some(0), "a stop the serve did not read");
+
+    let seen = hand.looked();
+    assert_eq!(seen.get(), Some(Some(0)), "a stop that stands at the look");
+    assert!(hand.asked(&seen));
+    assert_eq!(hand.until(&seen), Some(0));
+
+    stop.set(false);
+    let seen = hand.looked();
+    stop.set(true);
+    readable.set(false);
+    assert!(hand.asked(&seen));
+    assert_eq!(seen.get(), Some(None), "a stop seen with an unread end");
+    readable.set(true);
+    assert!(hand.asked(&seen));
+    assert_eq!(seen.get(), Some(None), "a later reading opens no window");
+    assert_eq!(
+        hand.until(&seen),
+        None,
+        "the unread end stands at the parting"
+    );
+
+    stop.set(false);
+    let seen = hand.looked();
+    stop.set(true);
+    let first = now.get() + 100_000;
+    assert!(hand.asked(&seen) && hand.asked(&seen));
+    let end = parting_end(Some(first), 16);
+    assert_eq!(seen.get(), Some(end), "the first reading of the stop");
+    let read = now.get();
+    assert_eq!((hand.until(&seen), now.get()), (end, read));
 }
 
 /// A handoff copy replaced with another saved override, on a function with no driver, takes the release through its own kernel-driver bind to a refusal at the copy's override. The function ends on the kernel driver under the admitted record's saved override, the record stands, and the next release removes it.

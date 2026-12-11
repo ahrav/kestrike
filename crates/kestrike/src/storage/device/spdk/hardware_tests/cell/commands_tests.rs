@@ -7300,17 +7300,28 @@ fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
     let order = [
         "let noted = announced(base, ordinal, &record, workload_sha256);",
-        "let parting = std::cell::Cell::new(hand.unread());",
+        "let parting = hand.looked();",
         "let served = tended(&mut rig, tenure, noted.is_ok(), ",
-        "let until = (parting.get()).or_else(|| hand.until());",
+        "|| hand.asked(&parting),",
+        "let until = hand.until(&parting);",
         "let parted = hand.parted(boot, &binding, stopped, (lock, until));",
         "parted && served",
     ];
     let places = order.map(|step| tenure.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
-    assert!(tenure.ends_with(order[5]), "{tenure}");
-    let counted = tenure.matches("parting_end(clock_us(), base.limit_s)");
-    assert_eq!(counted.count(), 1, "the serve's reading alone");
+    assert!(tenure.ends_with(order[6]), "{tenure}");
+    for own in [
+        "parting_end(",
+        "Serving::requested()",
+        "parting.set(",
+        "parting.get(",
+    ] {
+        assert_eq!(
+            tenure.matches(own).count(),
+            0,
+            "{own}: the hand holds the reading"
+        );
+    }
 }
 
 #[test]

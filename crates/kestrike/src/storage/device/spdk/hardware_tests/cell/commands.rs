@@ -868,6 +868,8 @@ pub(crate) struct Hand<'a> {
     pub(crate) stop_asked: &'a dyn Fn() -> bool,
 }
 
+pub(crate) type Parting = std::cell::Cell<Option<Option<u64>>>;
+
 impl Hand<'_> {
     /// When `stop_asked` reports a stop whose arrival time is unknown, `Some(0)` gives the parting zero remaining
     /// time.
@@ -875,10 +877,24 @@ impl Hand<'_> {
         (self.stop_asked)().then_some(0)
     }
 
-    pub(crate) fn until(&self) -> Option<u64> {
-        let now = (self.clock)();
-        self.unread()
-            .or_else(|| parting_end(now, self.base.limit_s))
+    pub(crate) fn looked(&self) -> Parting {
+        Parting::new(self.unread().map(Some))
+    }
+
+    pub(crate) fn asked(&self, seen: &Parting) -> bool {
+        let asked = (self.stop_asked)();
+        if asked && seen.get().is_none() {
+            seen.set(Some(parting_end((self.clock)(), self.base.limit_s)));
+        }
+        asked
+    }
+
+    pub(crate) fn until(&self, seen: &Parting) -> Option<u64> {
+        seen.get().unwrap_or_else(|| {
+            let now = (self.clock)();
+            self.unread()
+                .or_else(|| parting_end(now, self.base.limit_s))
+        })
     }
 
     /// `whole` carries the admission record when the owner has one. The hand-back holds no reading of a stop
@@ -1348,7 +1364,7 @@ fn tenure(
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     reported(&mut rig.started);
     let noted = announced(base, ordinal, &record, workload_sha256);
-    let parting = std::cell::Cell::new(hand.unread());
+    let parting = hand.looked();
     let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
         serve(
             rig,
@@ -1356,13 +1372,7 @@ fn tenure(
             (shape, exercise.seed),
             (&base.run, base.cycle),
             tenure,
-            || {
-                let asked = Serving::requested();
-                if asked && parting.get().is_none() {
-                    parting.set(parting_end(clock_us(), base.limit_s));
-                }
-                asked
-            },
+            || hand.asked(&parting),
             (
                 clock_us,
                 || in_host_time(Path::new("/proc")).unwrap_or(false),
@@ -1385,7 +1395,7 @@ fn tenure(
             Err(unfinished) => Stopped::Unfinished(unfinished),
         },
     };
-    let until = (parting.get()).or_else(|| hand.until());
+    let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
     if let Err(Some(unheld)) = noted {
         unheld.tell();
