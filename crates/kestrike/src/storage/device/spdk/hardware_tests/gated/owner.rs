@@ -210,7 +210,7 @@ pub(crate) struct Gated<'g> {
     pub(crate) stop: &'g AtomicBool,
     pub(crate) patience_us: u64,
     pub(crate) opened: &'g dyn Fn(),
-    pub(crate) ticks: &'g dyn Fn() -> Option<u64>,
+    pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
     pub(crate) publish: &'g Publisher<'g>,
 }
 
@@ -280,7 +280,7 @@ fn record_error(error: &io::Error) -> String {
 pub(super) struct Turns<'r, 'm, R> {
     rig: &'r RefCell<&'m mut R>,
     platform: &'r TestPlatform,
-    ticks: &'r dyn Fn() -> Option<u64>,
+    ticks_ns: &'r dyn Fn() -> Option<u64>,
     patience: u64,
     last: Cell<u64>,
     failed: Cell<bool>,
@@ -291,14 +291,14 @@ impl<'r, 'm, 'a, R: CellRig<'a>> Turns<'r, 'm, R> {
     pub(super) fn new(
         rig: &'r RefCell<&'m mut R>,
         platform: &'r TestPlatform,
-        ticks: &'r dyn Fn() -> Option<u64>,
+        ticks_ns: &'r dyn Fn() -> Option<u64>,
         patience: u64,
         stop: &'r AtomicBool,
     ) -> Self {
         Self {
             rig,
             platform,
-            ticks,
+            ticks_ns,
             patience,
             last: Cell::new(0),
             failed: Cell::new(false),
@@ -310,7 +310,7 @@ impl<'r, 'm, 'a, R: CellRig<'a>> Turns<'r, 'm, R> {
         if let Ok(mut rig) = self.rig.try_borrow_mut() {
             rig.service();
         }
-        let Some(ticks) = (self.ticks)() else {
+        let Some(ticks) = (self.ticks_ns)() else {
             self.failed.set(true);
             self.stop.store(true, Ordering::Release);
             let past = (self.last.get())
@@ -842,7 +842,7 @@ where
         .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
     let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
         .map_err(Ending::named("sizing-pattern"))?;
-    if (gated.ticks)().is_none() {
+    if (gated.ticks_ns)().is_none() {
         gated.stop.store(true, Ordering::Release);
         return Err(Ending::clean("clock"));
     }
@@ -867,7 +867,13 @@ where
     let platform = storage
         .as_ref()
         .map_or(&unplanned, |storage| &storage.platform);
-    let turns = Turns::new(&rig, platform, gated.ticks, gated.patience_us, gated.stop);
+    let turns = Turns::new(
+        &rig,
+        platform,
+        gated.ticks_ns,
+        gated.patience_us,
+        gated.stop,
+    );
     let clocked = |ending: Ending| match turns.failed() {
         true => Ending {
             reason: Some(ending.code),

@@ -154,7 +154,7 @@ struct Run<'r> {
     stopped: bool,
     patience_us: u64,
     opened: &'r dyn Fn(&Setup),
-    ticks: &'r dyn Fn() -> Option<u64>,
+    ticks_ns: &'r dyn Fn() -> Option<u64>,
     publish: &'r Publisher<'r>,
     shape: Shape,
     stop: Option<&'r AtomicBool>,
@@ -170,7 +170,7 @@ impl Run<'_> {
             stopped: false,
             patience_us: 10_000_000,
             opened: &|_| {},
-            ticks: &boot_ticks,
+            ticks_ns: &boot_ticks,
             publish: &state::publish,
             shape: shape(),
             stop: None,
@@ -217,7 +217,7 @@ where
                 stop,
                 patience_us: run.patience_us,
                 opened: &opened,
-                ticks: run.ticks,
+                ticks_ns: run.ticks_ns,
                 publish: run.publish,
             },
         );
@@ -1208,7 +1208,7 @@ fn a_clock_that_fails_ends_the_tenure_with_the_clock_s_code_within_the_watchdog(
         (reads.get() < 40).then(boot_ticks).flatten()
     };
     let run = Run {
-        ticks: &ticks,
+        ticks_ns: &ticks,
         ..Run::of(1)
     };
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
@@ -1244,7 +1244,7 @@ fn a_serving_end_other_than_a_requested_stop_is_named_beside_an_accepted_open() 
     let ticks = || (!failing.get()).then(boot_ticks).flatten();
     let run = Run {
         opened: &|_| failing.set(true),
-        ticks: &ticks,
+        ticks_ns: &ticks,
         ..Run::of(2)
     };
     let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
@@ -1724,7 +1724,7 @@ fn a_clock_that_fails_ahead_of_recovery_ends_clock_with_no_bump_and_no_driver() 
     let (mut rig, drivers) = rig(&arena);
     let stop = AtomicBool::new(false);
     let run = Run {
-        ticks: &|| None,
+        ticks_ns: &|| None,
         stop: Some(&stop),
         ..Run::of(1)
     };
@@ -1748,7 +1748,7 @@ fn a_clock_that_fails_ahead_of_recovery_ends_clock_with_no_bump_and_no_driver() 
         (reads.get() < 2).then(boot_ticks).flatten()
     };
     let run = Run {
-        ticks: &ticks,
+        ticks_ns: &ticks,
         ..Run::of(1)
     };
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
@@ -1776,7 +1776,7 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
     let (mut rig, _) = rig(&arena);
     let ticks = stepped(u64::MAX);
     let run = Run {
-        ticks: &ticks,
+        ticks_ns: &ticks,
         ..Run::of(1)
     };
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
@@ -1789,7 +1789,7 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
     let (mut rig, _) = self::rig(&arena);
     let ticks = stepped(observed);
     let run = Run {
-        ticks: &ticks,
+        ticks_ns: &ticks,
         ..Run::of(1)
     };
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
