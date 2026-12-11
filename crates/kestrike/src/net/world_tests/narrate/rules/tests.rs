@@ -1803,6 +1803,19 @@ fn renamed_helper_imports_preserve_the_source_path() {
 }
 
 #[test]
+fn block_function_identity_rejects_namesake_credit() {
+    let source = r#"
+        fn run() {
+            first("selected argument");
+            second("non-rule argument");
+            fn first(rule: &str) { Failure::Violation(0, rule); }
+            fn second(_: &str) {}
+        }
+    "#;
+    assert_ast_rules(ast_scan(source), &["selected argument"]);
+}
+
+#[test]
 fn helpers_in_local_impls_are_reported_when_their_calls_are_unresolved() {
     let report = ast_scan(
         r#"

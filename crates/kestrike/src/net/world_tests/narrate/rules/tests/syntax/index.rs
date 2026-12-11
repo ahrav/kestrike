@@ -165,7 +165,7 @@ struct Index {
     observing_return: bool,
     block: Option<(super::Place, super::Place)>,
     scopes: Vec<Scope>,
-    block_functions: BTreeMap<usize, usize>,
+    block_functions: BTreeMap<*const Signature, usize>,
     attribute_owners: BTreeMap<usize, usize>,
     inline: Vec<modules::Part>,
     history_ending: bool,
@@ -357,7 +357,7 @@ impl Index {
         }
         let id = self
             .block_functions
-            .remove(&sig.ident.span().byte_range().start)
+            .remove(&std::ptr::from_ref(sig))
             .unwrap_or_else(|| self.register(sig, visible, associated));
         let previous = self.function.replace(id);
         let saved_return = std::mem::replace(&mut self.observing_return, false);
@@ -1311,8 +1311,8 @@ impl Index {
                 Stmt::Item(Item::Fn(item)) if self.active(&item.attrs) => {
                     let id =
                         self.register(&item.sig, !matches!(item.vis, Visibility::Inherited), false);
-                    let offset = item.sig.ident.span().byte_range().start;
-                    self.block_functions.insert(offset, id);
+                    self.block_functions
+                        .insert(std::ptr::from_ref(&item.sig), id);
                     self.bind(&item.sig.ident, Binding::Callable(id, true));
                 }
                 _ => {}
