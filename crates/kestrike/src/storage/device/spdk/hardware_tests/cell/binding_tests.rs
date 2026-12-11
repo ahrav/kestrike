@@ -630,7 +630,7 @@ const INSTALL_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal.
-const REPLACEMENTS: [(&str, &str, &str); 45] = [
+const REPLACEMENTS: [(&str, &str, &str); 44] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -650,11 +650,12 @@ const REPLACEMENTS: [(&str, &str, &str); 45] = [
     (ADAPTER, "mod kinds;\n\n", ""),
     (
         ADAPTER,
-        "pub(crate) struct Recorded(NvmeBinding);\n",
+        "pub(crate) struct Recorded(NvmeBinding, Mappings);\n",
         concat!(
             "pub(crate) struct Recorded {\n",
             "    nvme: NvmeBinding,\n",
             "    serial: String,\n",
+            "    whole: Mappings,\n",
             "}\n",
         ),
     ),
@@ -848,24 +849,15 @@ const REPLACEMENTS: [(&str, &str, &str); 45] = [
             "    if serial_of(&nvme.volume).as_deref() != Some(nvme.serial.as_str()) {\n",
             "        return Err(\"the mappings file records a serial of another volume ID\".to_owned());\n",
             "    }\n",
+            "    let recorded = Recorded(nvme.clone(), mappings.clone());\n",
         ),
         concat!(
             "    let serial = serial_of(&nvme.volume).ok_or(\"the mappings file records no volume ID\")?;\n",
             "    let recorded = Recorded {\n",
             "        nvme: nvme.clone(),\n",
             "        serial,\n",
+            "        whole: mappings.clone(),\n",
             "    };\n",
-        ),
-    ),
-    (
-        ADAPTER,
-        concat!(
-            "        Ok(()) => Ok((Recorded(nvme.clone()), true)),\n",
-            "        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((Recorded(nvme.clone()), false)),\n",
-        ),
-        concat!(
-            "        Ok(()) => Ok((recorded, true)),\n",
-            "        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((recorded, false)),\n",
         ),
     ),
     (
@@ -881,6 +873,9 @@ const REPLACEMENTS: [(&str, &str, &str); 45] = [
             "fn exercised(mappings: &Mappings) -> Result<String, String> {\n",
             "    if !boot_id(&mappings.boot) {\n",
             "        return Err(\"the mappings record: a stored boot ID that is empty or malformed\".to_owned());\n",
+            "    }\n",
+            "    if !instance_id(&mappings.instance) {\n",
+            "        return Err(format!(\"the mappings record: {UNFORMED_INSTANCE}\"));\n",
             "    }\n",
             "    let nvme = volume_alone(mappings)?;\n",
             "    let (held, rule) = match nvme.kind {\n",
@@ -1049,11 +1044,15 @@ const REPLACEMENTS: [(&str, &str, &str); 45] = [
     ),
     (
         ADAPTER,
-        "            Ok(mappings) => Ok(mappings.nvme.map(Recorded)),\n",
+        "            Ok(mappings) => Ok(mappings.nvme.clone().map(|nvme| Recorded(nvme, mappings))),\n",
         concat!(
-            "            Ok(mappings) => Ok(mappings\n",
-            "                .nvme\n",
-            "                .and_then(|nvme| serial_of(&nvme.volume).map(|serial| Recorded { nvme, serial }))),\n",
+            "            Ok(mappings) => Ok((mappings.nvme.clone()).and_then(|nvme| {\n",
+            "                serial_of(&nvme.volume).map(|serial| Recorded {\n",
+            "                    nvme,\n",
+            "                    serial,\n",
+            "                    whole: mappings,\n",
+            "                })\n",
+            "            })),\n",
         ),
     ),
     (
@@ -8331,6 +8330,16 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
         format_3.replace("nvme.original_driver=nvme", "nvme.original_driver="),
         format_3.replace("instance=i-0123456789abcdef0\n", ""),
         format_3.replace("nvme.capacity=68719476736", "nvme.capacity=68719476736=0"),
+        format_3.replace("instance=i-0123456789abcdef0", "instance=i-xyz"),
+        format_3.replace("boot=6f2a9a1c-0000-4000-8000-000000000001", "boot="),
+        format_3.replace(
+            "boot=6f2a9a1c-0000-4000-8000-000000000001",
+            "boot=6f2a9a1c-0000-4000-8000-00000000000",
+        ),
+        format_3.replace(
+            "boot=6f2a9a1c-0000-4000-8000-000000000001",
+            "boot=6F2A9A1C-0000-4000-8000-000000000001",
+        ),
     ];
     for text in broken {
         std::fs::write(&path, &text).unwrap();
@@ -8354,6 +8363,66 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert!(read().is_err(), "a directory at the record's path");
+}
+
+/// `recorded_serial` checks the stored boot ID's form. It refuses an empty or malformed ID with the record's bytes in place, and returns the stored serial for a well-formed ID of an earlier boot.
+#[test]
+fn recorded_serial_refuses_a_record_whose_stored_boot_id_is_empty_or_malformed() {
+    use super::commands::Owner;
+    let scratch = Scratch::new();
+    let state = scratch.path();
+    let path = mappings_path(state);
+    let binder = Binder::new(Host::system(), state.to_owned());
+    let base = super::exercise_tests::base(state);
+    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
+    super::state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let why = "the mappings record: a stored boot ID that is empty or malformed";
+    let refused = Err(why.to_owned());
+    let damaged = [
+        "",
+        "6f2a9a1c-0000-4000-8000-00000000000",
+        "6F2A9A1C-0000-4000-8000-000000000009",
+        "6f2a9a1c000040008000000000000009",
+    ];
+    for boot in damaged {
+        Record::sample().write(state);
+        rebooted(state, boot);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(super::binding::recorded_serial(state), refused, "{boot:?}");
+        assert_eq!(binder.recorded_serial(), refused, "{boot:?}");
+        let held = super::exercise::serial_held(state, &base);
+        assert_eq!(held.as_ref().map_err(String::as_str), Err(why), "{boot:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{boot:?}");
+    }
+    Record::sample().write(state);
+    rebooted(state, "6f2a9a1c-0000-4000-8000-000000000009");
+    let read = super::binding::recorded_serial(state);
+    assert_eq!(read, Ok(Some(SERIAL.to_owned())), "an earlier boot");
+
+    let why = "the mappings record: a stored instance ID that is empty or malformed";
+    let refused = Err(why.to_owned());
+    for instance in ["", "i-xyz", "i-0123456789ABCDEF0", "0123456789abcdef0"] {
+        Record::sample().write(state);
+        restated(&path, "instance", instance);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            super::binding::recorded_serial(state),
+            refused,
+            "{instance:?}"
+        );
+        assert_eq!(binder.recorded_serial(), refused, "{instance:?}");
+        let held = super::exercise::serial_held(state, &base);
+        assert_eq!(
+            held.as_ref().map_err(String::as_str),
+            Err(why),
+            "{instance:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{instance:?}");
+    }
+    Record::sample().write(state);
+    restated(&path, "instance", "i-0123456789abcdef1");
+    let read = super::binding::recorded_serial(state);
+    assert_eq!(read, Ok(Some(SERIAL.to_owned())), "another host's instance");
 }
 
 pub(crate) fn restated(path: &std::path::Path, field: &str, value: &str) {
@@ -8557,10 +8626,8 @@ fn a_record_of_a_malformed_or_empty_boot_id_is_refused_and_stands_with_its_volum
         let before = unmoved();
         let lock = locked(&bound.state);
         let unread = held(&lock, pair).unwrap_err();
-        assert!(
-            unread.starts_with("the mappings file: "),
-            "{boot:?}: {unread}"
-        );
+        let unformed = "the mappings file: a stored boot ID that is empty or malformed";
+        assert_eq!(unread, unformed, "{boot:?}");
         assert_eq!(probed(&base, &bound.host, &lock), Err(unread), "{boot:?}");
         let admitted = admitted_volume(&lock, pair, SERIAL, None);
         assert_eq!(admitted, Err(Refused::new("mappings")), "{boot:?}");
@@ -8680,6 +8747,14 @@ fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_
         planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
         refused_as("release: the admitted serial: Duplicate");
         std::fs::remove_dir_all(class.join("nvme3")).unwrap();
+        if include_str!("binding.rs") != include_str!("binding_start.rs") {
+            let aside = bound.host.sys().join("aside");
+            std::fs::rename(&class, &aside).unwrap();
+            std::fs::write(&class, "").unwrap();
+            refused_as("release: the admitted serial: Unverifiable(\"controllers\")");
+            std::fs::remove_file(&class).unwrap();
+            std::fs::rename(&aside, &class).unwrap();
+        }
 
         std::fs::remove_dir_all(class.join("nvme2")).unwrap();
         assert_eq!(bound.host.resolved(SERIAL), Err("NotFound".to_owned()));
@@ -8957,6 +9032,36 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     stated(&bound.host, "nvme1", SERIAL);
     fresh.written(&bound.restored, RESTORED).unwrap();
     assert_eq!(std::fs::read_to_string(&bound.restored).unwrap(), RESTORED);
+
+    let another = "the recorded address holds another volume than the recorded one";
+    let held_back = |row: &str| {
+        std::fs::write(&bound.restored, UNRESTORED).unwrap();
+        let found = Restoring::of(&bound.host, &bound.recorded);
+        let refused = found.written(&bound.restored, RESTORED).expect_err(row);
+        assert_eq!(refused.to_string(), another, "{row}");
+        assert_eq!(
+            bound.overrides(),
+            overrides(UNRESTORED, UNRESTORED),
+            "{row}"
+        );
+    };
+    let namespace = bound.host.sys().join("class/nvme/nvme1/nvme1n1");
+    for (attribute, other) in [("nsid", "2\n"), ("size", "8\n")] {
+        let kept = std::fs::read_to_string(namespace.join(attribute)).unwrap();
+        std::fs::write(namespace.join(attribute), other).unwrap();
+        held_back(attribute);
+        std::fs::write(namespace.join(attribute), kept).unwrap();
+    }
+    stated(&bound.host, "nvme1", THIRD_SERIAL);
+    planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
+    let shown = bound.host.resolved(SERIAL).unwrap();
+    assert_eq!(shown.bdf(), "0000:00:1d.0");
+    held_back("the serial at another address");
+    std::fs::remove_dir_all(bound.host.sys().join("class/nvme/nvme3")).unwrap();
+    stated(&bound.host, "nvme1", SERIAL);
+    let found = Restoring::of(&bound.host, &bound.recorded);
+    found.written(&bound.restored, RESTORED).unwrap();
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
 }
 
 #[test]
@@ -8977,11 +9082,17 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     let source = include_str!("measure.rs");
     let read = concat!(
         "    let controller = returned(host, serial, whole)?;\n",
-        "    node_read(host, controller.namespace(), |rdev| {\n",
-        "        same_node(host.host().sys(), rdev, serial, whole)\n",
-        "    })\n",
+        "    let (host, namespace) = (host.host().clone(), controller.namespace().to_owned());\n",
+        "    let (serial, whole) = (serial.to_owned(), whole.clone());\n",
+        "    Some(Box::new(move || {\n",
+        "        node_read(&host, &namespace, |rdev| {\n",
+        "            same_node(host.sys(), rdev, &serial, &whole)\n",
+        "        })\n",
+        "    }))\n",
     );
     assert_eq!(source.matches(read).count(), 1);
+    let whole = "    kernel_node(host, serial, whole)?()\n";
+    assert_eq!(source.matches(whole).count(), 1);
     let opened = &source[source.find("\nfn node_read(").unwrap()..];
     let opened = &opened[..opened.find("\n}\n").unwrap()];
     let steps = [
