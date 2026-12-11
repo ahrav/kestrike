@@ -2258,6 +2258,125 @@ fn a_release_ends_its_wait_at_an_answer_that_no_later_listing_changes() {
     }
 }
 
+/// Behind its own bind a release polls an answer that a controller the kernel driver is still listing gives: a model, a PCI pair or a serial that is unread, and a namespace attribute that its entry does not hold yet. Each row completes the listing at the first poll with one attribute missing and puts it back at the third, where the release finishes.
+#[test]
+fn a_release_waits_out_an_attribute_that_a_controller_still_listing_has_yet_to_show() {
+    let _quiet = spawn_quiet();
+    let pair = format!("bus/pci/devices/{BDF}/vendor");
+    let rows = [
+        ("an unread model", "class/nvme/nvme1/model"),
+        ("an unread PCI pair", pair.as_str()),
+        ("an unread serial", "class/nvme/nvme1/serial"),
+        ("no namespace ID yet", "class/nvme/nvme1/nvme1n1/nsid"),
+        (
+            "no block size yet",
+            "class/nvme/nvme1/nvme1n1/queue/logical_block_size",
+        ),
+    ];
+    for (row, attribute) in rows {
+        let handed = Handed::new();
+        handed.relinked(None);
+        let late = Late::hidden(&handed);
+        let sys = handed.cell.host.sys();
+        let (shown, aside) = (sys.join(attribute), sys.join("aside"));
+        let settles = std::cell::Cell::new(0);
+        let listed = |settle: u32| {
+            settles.set(settle);
+            match settle {
+                1 => {
+                    (1..=3).for_each(|step| late.step(step));
+                    std::fs::rename(&shown, &aside).unwrap();
+                }
+                2 => {}
+                3 => std::fs::rename(&aside, &shown).unwrap(),
+                _ => panic!("{row}: a poll behind the read that shows the recorded device"),
+            }
+        };
+        let kernel = handed.settling(true, &listed);
+        let lock = handed.cell.lock();
+        let whole = Some(&handed.recorded);
+        let released =
+            (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, ONE_SECOND));
+        assert_eq!(released.as_ref(), Ok(&handed.recorded), "{row}");
+        assert_eq!(settles.get(), 3, "{row}: one poll for each step");
+        let back = handed.device();
+        assert_eq!((back.0, back.2.as_str()), (None, "\n"), "{row}");
+        assert_eq!(handed.driver().as_deref(), Some("nvme"), "{row}");
+    }
+}
+
+/// An answer that states what the listing holds, and that is not the recorded device, ends the wait behind the release's own bind at the read that gives it, with that answer in the refusal and no limit named: a second namespace, a namespace ID or a serial that its entry holds and that is malformed, a model or a PCI pair read as another kind's, and the stated serial at another address than the record's.
+#[test]
+fn a_release_ends_its_wait_at_an_answer_that_states_another_device_than_the_recorded_one() {
+    let _quiet = spawn_quiet();
+    type Spoil = fn(&Handed);
+    fn class(handed: &Handed) -> PathBuf {
+        handed.cell.host.sys().join("class/nvme/nvme1")
+    }
+    let rows: [(&str, bool, Spoil); 6] = [
+        ("Namespaces(2)", true, |handed| {
+            std::fs::create_dir(class(handed).join("nvme1n2")).unwrap();
+        }),
+        ("Attribute(\"nsid\")", true, |handed| {
+            std::fs::write(class(handed).join("nvme1n1/nsid"), "one\n").unwrap();
+        }),
+        ("Attribute(\"serial\")", true, |handed| {
+            std::fs::write(class(handed).join("serial"), [0xff, b'\n']).unwrap();
+        }),
+        (
+            "KindModel { kind: nvme, read: Some(\"Another model\") }",
+            true,
+            |handed| std::fs::write(class(handed).join("model"), "Another model\n").unwrap(),
+        ),
+        (
+            "KindPci { kind: nvme, read: Some((4660, 52481)) }",
+            true,
+            |handed| {
+                let function = handed.cell.host.sys().join("bus/pci/devices").join(BDF);
+                std::fs::write(function.join("vendor"), "0x1234\n").unwrap();
+            },
+        ),
+        ("another address", false, |handed| {
+            planted(
+                &handed.cell.host,
+                "nvme3",
+                "0000:00:1d.0",
+                LOCAL_SERIAL,
+                INSTANCE_STORAGE,
+            );
+        }),
+    ];
+    for (answer, lists, spoil) in rows {
+        let handed = Handed::new();
+        handed.relinked(None);
+        let late = Late::hidden(&handed);
+        let state = &handed.cell.state;
+        let before = (handed.cell.record(), listing(state));
+        let settles = std::cell::Cell::new(0);
+        let spoiled = |settle: u32| {
+            settles.set(settle);
+            assert!(settle <= 1, "a poll behind {answer}");
+            if lists {
+                (1..=3).for_each(|step| late.step(step));
+            }
+            spoil(&handed);
+        };
+        let kernel = handed.settling(true, &spoiled);
+        let lock = handed.cell.lock();
+        let whole = Some(&handed.recorded);
+        let refused =
+            (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, ONE_SECOND));
+        let refused = refused.unwrap_err();
+        assert_eq!(settles.get(), 1, "{answer}: {refused}");
+        let named =
+            format!("release: override failed: {UNSHOWN}: the read answered {answer}; device now");
+        assert!(refused.starts_with(&named), "{answer}: {refused}");
+        assert!(before.0.is_some());
+        assert_eq!((handed.cell.record(), listing(state)), before, "{answer}");
+        assert_eq!(handed.device().2, "nvme", "{answer}");
+    }
+}
+
 /// A read of a block node that answers `label` at once.
 fn answering(label: &'static str) -> NodeRead {
     Box::new(move || Some(label.to_owned()))
@@ -3023,11 +3142,7 @@ fn a_release_finishes_where_the_recorded_device_shows_inside_the_limit_behind_it
 fn a_release_refuses_with_its_record_where_the_recorded_device_shows_at_no_poll_of_its_limit() {
     let _quiet = spawn_quiet();
     let named = "release: override failed: the recorded address does not show the recorded device inside the 1000 ms its caller had left behind the release's own bind: the last read answered";
-    let answers = [
-        "NotFound",
-        "Namespaces(0)",
-        "another address, namespace or geometry",
-    ];
+    let answers = ["NotFound", "Namespaces(0)", "another namespace or geometry"];
     let polls = Duration::from_secs(1).as_millis() / NODE_POLL.as_millis();
     let refused_behind = |listed: u32| {
         let handed = Handed::new();

@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::super::commands::{Owner, owner_of, start_of, stop_of};
@@ -217,21 +217,63 @@ impl Local {
         }
     }
 
-    /// `sighted` resolves the stated serial once and returns `Ok` when the controller is the stated one and sits at the address, namespace and geometry of `record`. An `Err` holds the read's answer and whether a controller that the kernel driver is still listing gives that answer: no controller of the serial, a controller with no namespace yet, an attribute that is missing, or another address, namespace or geometry. Every other answer, such as a listing that cannot be read whole or a second controller of the serial, stays as it is at a later read.
+    /// `sighted` resolves the stated serial once and returns `Ok` when the controller is the stated one and sits at the address, namespace and geometry of `record`. An `Err` holds the read's answer and whether a later read can answer otherwise while the kernel driver lists the recorded function's controller. Such a listing gives these answers: no controller of the serial, a model or a PCI pair that is unread, a controller with no namespace, an attribute that its entry has yet to hold (`unlisted`), and another namespace or geometry at the recorded address. Every other answer states what the listing holds and stays as it is at a later read: a model or a PCI pair read as another kind's, more than one namespace, an attribute that its entry holds, a second controller of the serial, another address, a listing that cannot be read whole.
     fn sighted(&self, record: &Recorded) -> Result<(), (String, bool)> {
-        let listing = |error: &IdentityError| {
-            matches!(
-                error,
-                IdentityError::NotFound
-                    | IdentityError::Namespaces(_)
-                    | IdentityError::Attribute(_)
-            )
+        let listing = |error: &IdentityError| match error {
+            IdentityError::NotFound
+            | IdentityError::Namespaces(0)
+            | IdentityError::KindModel { read: None, .. }
+            | IdentityError::KindPci { read: None, .. } => true,
+            IdentityError::Attribute(name) => self.unlisted(name, record.bdf()),
+            _ => false,
         };
         match self.located(record.serial()) {
             Ok(live) if live.sits_at(record) => Ok(()),
-            Ok(_) => Err(("another address, namespace or geometry".to_owned(), true)),
+            Ok(live) if live.bdf() != record.bdf() => Err(("another address".to_owned(), false)),
+            Ok(_) => Err(("another namespace or geometry".to_owned(), true)),
             Err(Unlocated::Identity(error)) => Err((format!("{error:?}"), listing(&error))),
             Err(Unlocated::Stated(why)) => Err((why, false)),
+        }
+    }
+
+    /// Whether the controller listing holds an entry without the attribute `name` of an `Attribute` answer: a controller without its `serial`, or a namespace of the controller at `bdf` without its `nsid`, `size` or `queue/logical_block_size`. The kernel driver adds an entry ahead of its attributes, so such an answer changes at a later read. An attribute that every such entry holds is unreadable or malformed and stays so, and so does a controller's function link or its own listing, which stand with its entry. `unlisted` reads the listing's names alone, and an entry whose own read fails counts as one that holds the attribute.
+    fn unlisted(&self, name: &str, bdf: &str) -> bool {
+        let absent = |path: &Path| {
+            let read = fs::symlink_metadata(path);
+            read.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        };
+        let listed = |dir: &Path| -> Vec<PathBuf> {
+            let entries = fs::read_dir(dir).into_iter().flatten();
+            entries.flatten().map(|entry| entry.path()).collect()
+        };
+        let at_record = |controller: &PathBuf| {
+            let function = fs::canonicalize(controller.join("device")).ok();
+            function.as_deref().and_then(Path::file_name) == Some(bdf.as_ref())
+        };
+        let namespaces = |controller: PathBuf| {
+            let prefix = controller.file_name().map(|name| {
+                let mut prefix = name.to_os_string();
+                prefix.push("n");
+                prefix
+            });
+            let named = move |entry: &PathBuf| {
+                let (name, prefix) = (entry.file_name(), prefix.as_deref());
+                let id = name.zip(prefix).and_then(|(name, prefix)| {
+                    name.as_encoded_bytes()
+                        .strip_prefix(prefix.as_encoded_bytes())
+                });
+                id.is_some_and(|id| !id.is_empty() && id.iter().all(u8::is_ascii_digit))
+            };
+            listed(&controller).into_iter().filter(named)
+        };
+        let mut controllers = listed(&self.host().sys().join("class/nvme")).into_iter();
+        match name {
+            "serial" => controllers.any(|entry| absent(&entry.join(name))),
+            "nsid" | "size" | "queue/logical_block_size" => controllers
+                .filter(at_record)
+                .flat_map(namespaces)
+                .any(|entry| absent(&entry.join(name))),
+            _ => false,
         }
     }
 
