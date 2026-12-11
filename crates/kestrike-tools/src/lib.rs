@@ -8,6 +8,10 @@ pub mod acceptance;
 pub mod args;
 #[cfg(target_os = "linux")]
 pub mod bounded_start;
+pub mod chaos_contract;
+#[cfg(target_os = "linux")]
+pub mod chaos_harness;
+pub mod chaos_judges;
 #[cfg(target_os = "linux")]
 pub mod chaos_replay;
 pub mod classes;
@@ -41,6 +45,7 @@ pub mod host_stop;
 pub mod host_stop_controller;
 pub mod install_digest;
 pub mod json;
+#[cfg(target_os = "linux")]
 pub mod judge_quint;
 pub mod judge_tlc;
 pub mod judges;
@@ -61,12 +66,15 @@ pub mod peak_rss;
 #[cfg(target_os = "linux")]
 pub mod plants;
 #[cfg(target_os = "linux")]
+pub mod plants_due;
+#[cfg(target_os = "linux")]
 pub mod process;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/process_support/mod.rs"]
 mod process_support;
 pub mod production_text;
 pub mod python;
+pub mod python_errors;
 pub mod qualified_envelope;
 pub mod quint_check;
 #[cfg(target_os = "linux")]
@@ -89,6 +97,9 @@ pub mod selector;
 pub mod shell;
 #[cfg(target_os = "linux")]
 pub mod sizing_worksheet;
+#[cfg(test)]
+#[path = "../tests/stand_in/mod.rs"]
+mod stand_in;
 pub mod stream;
 #[cfg(target_os = "linux")]
 pub mod temp_dir;

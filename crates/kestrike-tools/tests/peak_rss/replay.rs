@@ -285,6 +285,10 @@ pub(super) fn outcome(case: &Case, arm: &Arm) -> Object {
                 .mode(0o755)
                 .create(dir.join(path))
                 .unwrap(),
+            Entry::File(path, mode, data) if mode & 0o111 != 0 => {
+                let path = dir.join(path);
+                crate::stand_in::executable_mode(&path, data, *mode);
+            }
             Entry::File(path, mode, data) => drop(made(&dir.join(path), *mode, data)),
             Entry::Link(path, target) => symlink(at(target), dir.join(path)).unwrap(),
         }

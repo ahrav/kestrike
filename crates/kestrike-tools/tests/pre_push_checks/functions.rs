@@ -1,8 +1,6 @@
 //! These self-test cases call the hook's functions directly.
 
 use std::fs;
-#[cfg(target_os = "linux")]
-use std::io::ErrorKind;
 use std::path::Path;
 
 use kestrike_tools::hook::{
@@ -18,59 +16,128 @@ const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/cont
 /// `selected` is `checks_for` of one path with no Verus source, no links input and `held`.
 fn selected(path: &str, held: Held) -> Vec<Check> {
     let none = Members::default();
-    checks_for(&[path], Some(&none), Some(&none), false, held)
+    checks_for(&[path], Some(&none), Some(&none), false, false, held)
+}
+
+#[test]
+fn each_shared_input_alone_selects_contract_and_judges() {
+    let project = fs::read_to_string(super::push::top().join("chaos/project.yaml"))
+        .expect("the project reads");
+    let frozen =
+        kestrike_tools::chaos_contract::yaml_list(&Text::from(project), "frozen_paths", None);
+    let mut paths = std::collections::BTreeSet::new();
+    for library in ["chaos_harness", "chaos_judges"] {
+        for file in kestrike_tools::judges::files(library).expect("the build lists the inputs") {
+            paths.insert(kestrike_tools::judges::below_top(file));
+        }
+    }
+    for entry in &frozen {
+        let path = entry.to_str().expect("a project path is UTF-8");
+        paths.insert(path.trim_end_matches('/').to_owned());
+        if path.ends_with('/') {
+            paths.insert(format!("{path}coverage-fixture.rs"));
+        }
+    }
+    paths.extend(
+        [
+            ".cargo/config",
+            "chaos/ledger.json",
+            "chaos/READINESS.md",
+            "chaos/runs/example/run.json",
+            "chaos/receipts/example/row.json",
+            "chaos/tests/runs/example/run.json",
+            "crates/kestrike-tools/tests/chaos_recorded/judges_limit_command_recorded.json",
+            "crates/kestrike-tools/tests/chaos_contract_streams/recorded.json",
+            CONTROLS,
+            "crates/campaign-supervisor/src/campaign/seeds/required.rs",
+            "crates/campaign-supervisor/src/campaign/seeds.rs",
+            "crates/campaign-supervisor/src/protocol/summary.rs",
+        ]
+        .map(str::to_owned),
+    );
+    for entry in &paths {
+        let path = entry.as_str();
+        let changed =
+            kestrike_tools::hook::validator_change(&[path], &frozen).expect("the build inventory");
+        let none = Members::default();
+        let checks = checks_for(
+            &[path],
+            Some(&none),
+            Some(&none),
+            false,
+            changed,
+            Held {
+                replay: true,
+                ..Held::default()
+            },
+        );
+        assert!(
+            checks.contains(&Check::Contract) && checks.contains(&Check::Judges),
+            "{path}: {checks:?}"
+        );
+        assert_eq!(
+            checks.contains(&Check::Replay),
+            path.starts_with("chaos/"),
+            "{path}"
+        );
+        println!("{path}: {checks:?}");
+    }
 }
 
 fn argv(check: Check) -> Vec<&'static str> {
     check.row().argv.to_vec()
 }
 
-/// Each path under `chaos/` runs the contract check, and each input the judges' test reads also runs that
-/// test; a path that only starts like such an input runs the contract check alone, and the controls run
-/// the judges' test only at a tip that holds it.
+fn on_contract(path: &str, held: Held) -> Vec<Check> {
+    let none = Members::default();
+    let affected = kestrike_tools::hook::validator_change(&[path], &[]).expect("the build inputs");
+    checks_for(&[path], Some(&none), Some(&none), false, affected, held)
+}
+
 #[test]
 fn each_contract_input_selects_its_checks() {
     let contract = vec![Check::Contract];
     let both = vec![Check::Contract, Check::Judges];
+    let judges = "crates/kestrike-tools/src/chaos_judges/core/forms.rs";
+    let judged = vec![Check::Links, Check::Contract, Check::Judges];
     for (path, expected) in [
-        ("chaos/READINESS.md", &contract),
-        ("chaos/harness/run_scenario.py", &both),
-        ("chaos/judges/core/common.py", &both),
-        ("chaos/tests/test_judges.py", &both),
+        ("chaos/READINESS.md", &both),
+        (judges, &judged),
+        ("crates/kestrike-tools/src/chaos_judges", &judged),
+        ("crates/kestrike-tools/src/chaos_harness/run.rs", &judged),
+        ("crates/kestrike-tools/src/chaos_contract/run.rs", &judged),
+        ("crates/kestrike-tools/src/chaos_contracts/run.rs", &judged),
         ("chaos/tests/runs/fixture/run.json", &both),
-        ("chaos/tools/validate_contract.py", &both),
         ("chaos/receipts/run/row.json", &both),
         ("chaos/ledger.json", &both),
         ("chaos/project.yaml", &both),
         ("chaos/approval-policy.md", &both),
-        ("chaos/judges", &both),
-        ("chaos/harness", &both),
         ("chaos", &contract),
         ("chaos/ledger.json.old", &contract),
         ("chaos/project.yaml.example", &contract),
-        ("chaos/approval-policy.md.bak", &contract),
+        ("chaos/READINESS.md.bak", &contract),
         ("chaos/survey.md", &contract),
-        ("chaos/runs/run/run.json", &contract),
+        ("chaos/runs/run/run.json", &both),
         ("crates/plain.rs", &vec![]),
-        (CONTROLS, &vec![Check::Judges]),
+        (CONTROLS, &both),
         (
             &CONTROLS.replace("controls.rs", "controls_tests.rs"),
             &vec![],
         ),
     ] {
-        assert_eq!(&selected(path, Held::default()), expected, "{path}");
+        assert_eq!(&on_contract(path, Held::default()), expected, "{path}");
     }
     let unheld = Held {
         judges: false,
         ..Held::default()
     };
-    assert_eq!(selected(CONTROLS, unheld), []);
+    assert_eq!(on_contract(CONTROLS, unheld), [Check::Contract]);
     assert_eq!(
         argv(Check::Contract),
         [
-            "python3",
-            "-I",
-            "chaos/tools/validate_contract.py",
+            "bash",
+            "scripts/tool.sh",
+            "chaos-validate-contract",
             "chaos/ledger.json",
             "--root",
             ".",
@@ -84,8 +151,6 @@ fn each_contract_input_selects_its_checks() {
     );
 }
 
-/// Each source the judges' test reads beside the controls runs it at a tip that holds it and not
-/// elsewhere, and a file beside them that it does not read runs nothing.
 #[test]
 fn each_rust_source_beside_the_controls_runs_the_judges_test_of_a_tip_that_holds_it() {
     let crate_ = "crates/campaign-supervisor/src";
@@ -96,14 +161,26 @@ fn each_rust_source_beside_the_controls_runs_the_judges_test_of_a_tip_that_holds
     for (path, held) in [
         (
             format!("{crate_}/campaign/seeds/required.rs"),
-            vec![Check::Judges],
+            vec![Check::Contract, Check::Judges],
         ),
-        (format!("{crate_}/campaign/seeds.rs"), vec![Check::Judges]),
-        (format!("{crate_}/protocol/summary.rs"), vec![Check::Judges]),
+        (
+            format!("{crate_}/campaign/seeds.rs"),
+            vec![Check::Contract, Check::Judges],
+        ),
+        (
+            format!("{crate_}/protocol/summary.rs"),
+            vec![Check::Contract, Check::Judges],
+        ),
         (format!("{crate_}/campaign/seeds/pen.rs"), vec![]),
     ] {
-        assert_eq!(selected(&path, Held::default()), held, "{path}");
-        assert_eq!(selected(&path, unheld), [], "{path}");
+        assert_eq!(on_contract(&path, Held::default()), held, "{path}");
+        assert_eq!(
+            on_contract(&path, unheld),
+            held.into_iter()
+                .filter(|c| *c != Check::Judges)
+                .collect::<Vec<_>>(),
+            "{path}"
+        );
     }
 }
 
@@ -369,11 +446,13 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
     for path in &inputs {
         assert!(!selected(path, unheld).contains(&Check::TlaCheck), "{path}");
     }
-    // A source of the tools crate also selects the links check, which reads the crate's library.
+    // A source of the tools crate also selects the links check, which reads the crate's library, and
+    // a source of the TLC runner's library the test selection and the receipt admission, which
+    // reads that library's cases.
     for path in own {
         assert_eq!(
             selected(path, unheld),
-            if path.starts_with("crates/kestrike-tools/src/tla_check/") {
+            if path.starts_with("crates/kestrike-tools/src/tla_check") {
                 vec![
                     Check::SelectTests,
                     Check::Admit,
@@ -407,7 +486,7 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "tla/check.py",
         "tla/check.py.orig",
         "tla/Lifecycle.cfg.orig",
-        "quint/check.py",
+        "quint/session.qnt",
         "verification/quint/expected.json",
         "verification/tlc",
         "scripts/rust-lane.sh",
@@ -459,30 +538,54 @@ fn fleet_bound_paths() -> Vec<String> {
     paths
 }
 
-/// `owning_paths` returns `scripts/<name>` for each name of `OWNING.scripts`, then `scripts/<key>.py`
-/// for each key of `OWNING.judges` whose file exists and whose path is new to the list.
+/// `owning_paths` returns, for each judge of `OWNING.judges`, its script's path, its module's
+/// directory and every entry below that directory.
 #[cfg(target_os = "linux")]
 fn owning_paths() -> Vec<String> {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut owning: Vec<String> = OWNING
-        .scripts
-        .iter()
-        .map(|name| format!("scripts/{name}"))
-        .collect();
-    for (key, _) in OWNING.judges {
-        let path = format!("scripts/{key}.py");
-        let held = match fs::metadata(top.join(&path)) {
-            Ok(status) if status.is_file() => true,
-            Err(error) if error.kind() == ErrorKind::NotFound => false,
-            other => panic!("{path} is a file or absent, not {other:?}"),
-        };
-        if held && !owning.contains(&path) {
-            owning.push(path);
-        }
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut owning = Vec::new();
+    for (key, module) in OWNING.judges {
+        let directory = format!("crates/kestrike-tools/src/{module}");
+        let mut entries = Vec::new();
+        entries_below(&sources.join(module), &directory, &mut entries);
+        assert!(
+            entries.contains(&format!("{directory}/mod.rs")),
+            "{directory} holds the judge's module"
+        );
+        owning.push(format!("scripts/{key}.py"));
+        owning.push(directory);
+        owning.append(&mut entries);
     }
-    // An absent script adds no path, so the exact count is what fails when a held script drops out.
-    assert_eq!(owning.len(), 3, "{owning:?}");
+    assert!(!owning.is_empty(), "OWNING.judges names a judge");
+    owning.sort_unstable();
+    let listed = owning.len();
+    owning.dedup();
+    assert_eq!(
+        owning.len(),
+        listed,
+        "a path stands for one judge: {owning:?}"
+    );
     owning
+}
+
+#[cfg(target_os = "linux")]
+fn entries_below(directory: &Path, prefix: &str, found: &mut Vec<String>) {
+    let entries = fs::read_dir(directory).unwrap_or_else(|error| panic!("{prefix}: {error}"));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|error| panic!("{prefix}: {error}"));
+        let name = entry
+            .file_name()
+            .into_string()
+            .unwrap_or_else(|name| panic!("{prefix}: {name:?}"));
+        let path = format!("{prefix}/{name}");
+        let kind = entry
+            .file_type()
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        if kind.is_dir() {
+            entries_below(&entry.path(), &path, found);
+        }
+        found.push(path);
+    }
 }
 
 /// `OWNING` is Linux-only, so `owning_paths` returns an empty vector on other targets.
@@ -532,6 +635,8 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
                         | Check::Suite
                         | Check::LinksSelfTest
                         | Check::TlaCheck
+                        | Check::Judges
+                        | Check::Contract
                 ))
     );
     let own = [
@@ -569,11 +674,28 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
             "{path}"
         );
     }
+    let hashed = |path: &str| {
+        ["chaos_harness", "chaos_judges"].into_iter().any(|judge| {
+            kestrike_tools::judges::files(judge)
+                .expect("a chaos judge of the build")
+                .iter()
+                .any(|file| kestrike_tools::judges::below_top(file) == path)
+        })
+    };
     for path in own {
         let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
-            &[Check::Links, Check::HostStop]
+            if hashed(path) {
+                &[Check::Links, Check::Contract, Check::HostStop]
+            } else {
+                &[Check::Links, Check::HostStop]
+            }
         } else if path.starts_with("crates/kestrike-tools/tests/restart/") {
-            &[Check::LinksSelfTest, Check::HostStop, Check::TlaCheck]
+            &[
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::HostStop,
+                Check::TlaCheck,
+            ]
         } else if path.starts_with("crates/kestrike-tools/tests/process_support/") {
             &[Check::LinksSelfTest, Check::HostStop]
         } else {
@@ -784,11 +906,6 @@ fn the_scan_places_each_name_of_a_grouped_import() {
     }
 }
 
-/// Each file of another case module that the links cases name selects the links cases' row. Each
-/// such file that the host stop cases name selects the host stop row, apart from the three the guide
-/// lists as exempt from `Check::HostStop`. One of those files, `pre_push_checks/push.rs`, selects
-/// `Check::LinksSelfTest`. The scan reads `crate::` paths, grouped imports included, as [`placed`]
-/// states.
 #[test]
 fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
     let unheld = Held {
@@ -948,11 +1065,11 @@ fn the_ignore_spans_reuse_a_search_that_still_holds() {
 /// admission beside the links check, as the runner script selects the first two; a file whose name only
 /// starts like that directory selects the links check alone.
 #[test]
-fn the_quint_runner_s_library_and_script_select_the_admission() {
+fn the_quint_runner_s_library_and_models_select_the_admission() {
     let admission = [Check::SelectTests, Check::Admit, Check::Links];
     for path in [
         "crates/kestrike-tools/src/quint_check",
-        "crates/kestrike-tools/src/quint_check/bridge.rs",
+        "crates/kestrike-tools/src/quint_check/command.rs",
         "crates/kestrike-tools/src/quint_check/names_recorded.json",
     ] {
         assert_eq!(selected(path, Held::default()), admission, "{path}");
@@ -962,7 +1079,29 @@ fn the_quint_runner_s_library_and_script_select_the_admission() {
         [Check::Links]
     );
     assert_eq!(
-        selected("quint/check.py", Held::default()),
+        selected("quint/session.qnt", Held::default()),
         [Check::SelectTests, Check::Admit]
+    );
+}
+
+/// A path at or under the Quint judge's library directory selects the test selection and the receipt
+/// admission beside the links check; a file whose name only starts like that directory selects the
+/// links check alone.
+#[test]
+fn the_quint_judge_s_library_selects_the_admission() {
+    for path in [
+        "crates/kestrike-tools/src/judge_quint",
+        "crates/kestrike-tools/src/judge_quint/command.rs",
+        "crates/kestrike-tools/src/judge_quint/registry_recorded.json",
+    ] {
+        assert_eq!(
+            selected(path, Held::default()),
+            [Check::SelectTests, Check::Admit, Check::Links],
+            "{path}"
+        );
+    }
+    assert_eq!(
+        selected("crates/kestrike-tools/src/judge_quint.rs", Held::default()),
+        [Check::Links]
     );
 }

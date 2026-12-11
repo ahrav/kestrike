@@ -7,8 +7,9 @@
 //! A JSON value stands for the Python value `json.loads` gives for it: an object is a `dict`, an array
 //! a `list`, `null` is `None`, and an integer, a float, a boolean and a string are Python's own.
 
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::cmp::Ordering;
+use std::collections::TryReserveError;
 use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
@@ -20,7 +21,9 @@ use sha2::{Digest, Sha256};
 
 use crate::classes::{Class, is_digit};
 use crate::json::{Integer, MAX_INTEGER_DIGITS, Object, Value};
-use crate::text::{Text, is_space, push_backslashed, push_repr};
+use crate::text::{
+    Text, is_space, no_memory, push_backslashed, push_repr, try_format, try_join_str,
+};
 
 /// The smallest positive `f64` is 2⁻¹⁰⁷⁴, giving `MAX_ROUND_DIGITS` = ⌊1074 × log10(2)⌋.
 pub const MAX_ROUND_DIGITS: usize = 323;
@@ -108,12 +111,38 @@ pub(crate) fn int_space(code: u32) -> bool {
     matches!(code, 0x9..=0xd | 0x20) || (code >= 0x80 && is_space(code))
 }
 
+/// The class name Python 3 gives an `OSError` of the error number `code`: the subclass its fixed
+/// table maps the number to, else `OSError`.
+pub(crate) fn os_error_class(code: i32) -> &'static str {
+    match code {
+        libc::EAGAIN | libc::EALREADY | libc::EINPROGRESS => "BlockingIOError",
+        libc::ECHILD => "ChildProcessError",
+        libc::EPIPE | libc::ESHUTDOWN => "BrokenPipeError",
+        libc::ECONNABORTED => "ConnectionAbortedError",
+        libc::ECONNREFUSED => "ConnectionRefusedError",
+        libc::ECONNRESET => "ConnectionResetError",
+        libc::EEXIST => "FileExistsError",
+        libc::ENOENT => "FileNotFoundError",
+        libc::EISDIR => "IsADirectoryError",
+        libc::ENOTDIR => "NotADirectoryError",
+        libc::EINTR => "InterruptedError",
+        libc::EACCES | libc::EPERM => "PermissionError",
+        libc::ESRCH => "ProcessLookupError",
+        libc::ETIMEDOUT => "TimeoutError",
+        _ => "OSError",
+    }
+}
+
 /// `repr_float` follows Python's `repr` of a float: the shortest digits that read back to the value, in
 /// fixed notation for decimal exponents -4 to 15 with at least one digit after the point (`53.0`, `-0.0`,
 /// `0.0001`), else in scientific notation with a signed exponent of at least two digits (`1e+16`, `1e-05`,
 /// `1.5e-07`); `nan`, `inf` and `-inf` for the non-finite floats.
 pub fn repr_float(value: f64) -> String {
-    with_float_text(value, str::to_owned)
+    try_repr_float(value).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_repr_float(value: f64) -> Result<String, TryReserveError> {
+    with_float_text(value, |s| try_format(format_args!("{s}")))
         .expect("a float's text holds at most `FLOAT_TEXT_BYTES` bytes")
 }
 
@@ -262,7 +291,11 @@ fn float_text(value: f64) -> Result<FloatText, Overlong> {
 }
 
 pub fn format_g(value: f64) -> String {
-    format_general(value, SIX)
+    try_format_g(value).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_format_g(value: f64) -> Result<String, TryReserveError> {
+    try_format_general(value, SIX)
 }
 
 const SIX: NonZeroUsize = NonZeroUsize::new(6).expect("6 is above 0");
@@ -278,11 +311,15 @@ const ENOUGH: usize = 1100;
 /// `1e-05`, `-0`).
 /// It writes `nan`, `inf` and `-inf` for the non-finite floats.
 pub fn format_general(value: f64, digits: NonZeroUsize) -> String {
-    if value.is_nan() {
-        return "nan".to_owned();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "inf" } else { "-inf" }.to_owned();
+    try_format_general(value, digits).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_format_general(
+    value: f64,
+    digits: NonZeroUsize,
+) -> Result<String, TryReserveError> {
+    if !value.is_finite() {
+        return try_repr_float(value);
     }
     // A finite double's exact decimal holds at most 767 significant digits and a decimal exponent from
     // -324 to 308, so every count from `ENOUGH` writes the text that `ENOUGH` writes.
@@ -290,7 +327,7 @@ pub fn format_general(value: f64, digits: NonZeroUsize) -> String {
     let sign = if value.is_sign_negative() { "-" } else { "" };
     let magnitude = value.abs();
     let places = digits - 1;
-    let scientific = format!("{magnitude:.places$e}");
+    let scientific = try_format(format_args!("{magnitude:.places$e}"))?;
     let (mantissa, exponent) = scientific
         .split_once('e')
         .expect("`{:e}` writes an exponent");
@@ -299,15 +336,15 @@ pub fn format_general(value: f64, digits: NonZeroUsize) -> String {
     if (-4..count).contains(&exponent) {
         let decimals =
             usize::try_from(count - 1 - exponent).expect("the exponent is below the count");
-        let fixed = format!("{magnitude:.decimals$}");
-        return format!("{sign}{}", without_trailing_zeros(&fixed));
+        let fixed = try_format(format_args!("{magnitude:.decimals$}"))?;
+        return try_join_str("", [sign, without_trailing_zeros(&fixed)]);
     }
     let exponent_sign = if exponent < 0 { '-' } else { '+' };
-    format!(
+    try_format(format_args!(
         "{sign}{}e{exponent_sign}{:02}",
         without_trailing_zeros(mantissa),
         exponent.abs()
-    )
+    ))
 }
 
 fn without_trailing_zeros(digits: &str) -> &str {
@@ -323,39 +360,45 @@ fn without_trailing_zeros(digits: &str) -> &str {
 /// `{'k': v}`, members in document order.
 pub fn repr(value: &Value) -> String {
     let mut out = String::new();
-    push_value_repr(value, &mut out);
+    write_value_repr(value, &mut out, |_| false).expect("a string takes every write");
     out
 }
 
-fn push_value_repr(value: &Value, out: &mut String) {
+fn write_value_repr(
+    value: &Value,
+    out: &mut dyn fmt::Write,
+    unassigned: fn(char) -> bool,
+) -> fmt::Result {
     match value {
-        Value::Null => out.push_str("None"),
-        Value::Bool(true) => out.push_str("True"),
-        Value::Bool(false) => out.push_str("False"),
-        Value::Integer(integer) => out.push_str(&integer.to_string()),
-        Value::Float(value) => out.push_str(&repr_float(*value)),
-        Value::String(text) => out.push_str(&text.repr()),
+        Value::Null => out.write_str("None"),
+        Value::Bool(true) => out.write_str("True"),
+        Value::Bool(false) => out.write_str("False"),
+        Value::Integer(integer) => write!(out, "{integer}"),
+        Value::Float(number) => {
+            with_float_text(*number, |piece| out.write_str(piece)).expect("a float fits its buffer")
+        }
+        Value::String(text) => text.write_repr(out, unassigned),
         Value::Array(items) => {
-            out.push('[');
+            out.write_char('[')?;
             for (at, item) in items.iter().enumerate() {
                 if at > 0 {
-                    out.push_str(", ");
+                    out.write_str(", ")?;
                 }
-                push_value_repr(item, out);
+                write_value_repr(item, out, unassigned)?;
             }
-            out.push(']');
+            out.write_char(']')
         }
         Value::Object(object) => {
-            out.push('{');
+            out.write_char('{')?;
             for (at, (key, member)) in object.iter().enumerate() {
                 if at > 0 {
-                    out.push_str(", ");
+                    out.write_str(", ")?;
                 }
-                out.push_str(&key.repr());
-                out.push_str(": ");
-                push_value_repr(member, out);
+                key.write_repr(out, unassigned)?;
+                out.write_str(": ")?;
+                write_value_repr(member, out, unassigned)?;
             }
-            out.push('}');
+            out.write_char('}')
         }
     }
 }
@@ -367,14 +410,23 @@ static UNASSIGNED: LazyLock<Class> = LazyLock::new(|| Class::new(r"[\p{Cn}\P{age
 /// `value` as Python 3.9's `repr` writes it: [`repr`] with each [`UNASSIGNED`] code point
 /// written as its `\u` or `\U` escape.
 pub fn repr_3_9(value: &Value) -> String {
-    repr(value)
-        .chars()
-        .map(|c| match u32::from(c) {
-            _ if !UNASSIGNED.contains(c) => c.to_string(),
-            code @ ..=0xFFFF => format!("\\u{code:04x}"),
-            code => format!("\\U{code:08x}"),
-        })
-        .collect()
+    try_repr_3_9(value).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn prepare_repr() {
+    LazyLock::force(&UNASSIGNED);
+}
+
+fn unassigned(c: char) -> bool {
+    !c.is_ascii() && UNASSIGNED.contains(c)
+}
+
+pub(crate) fn try_repr_3_9(value: &Value) -> Result<String, TryReserveError> {
+    crate::text::try_written(|out| write_value_repr(value, out, unassigned))
+}
+
+pub(crate) fn try_quoted_3_9(text: &Text) -> Result<String, TryReserveError> {
+    crate::text::try_written(|out| text.write_repr(out, unassigned))
 }
 
 /// `type_name` is the name Python gives the type of the value, `type(value).__name__`: `dict`, `list`,
@@ -400,28 +452,47 @@ pub fn str_of(value: &Value) -> Text {
     }
 }
 
+/// Python 3.9's `str`, which escapes the code points of [`UNASSIGNED`] inside a list or an object.
+pub fn str_3_9(value: &Value) -> Text {
+    try_str_3_9(value).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_str_3_9(value: &Value) -> Result<Text, TryReserveError> {
+    match value {
+        Value::String(text) => text.try_clone(),
+        _ => Ok(Text::from(try_repr_3_9(value)?)),
+    }
+}
+
 /// `iterated` is the members a Python iteration over the JSON value `value` gives: an array's elements,
 /// borrowed, an object's keys as strings, or a string's code points as strings of one each; `None` for a
 /// number, a boolean or null, which Python cannot iterate.
 pub fn iterated(value: &Value) -> Option<std::borrow::Cow<'_, [Value]>> {
-    use std::borrow::Cow;
+    try_iterated(value).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_iterated(value: &Value) -> Result<Option<Cow<'_, [Value]>>, TryReserveError> {
+    let mut items = Vec::new();
     match value {
-        Value::Array(items) => Some(Cow::Borrowed(items)),
-        Value::Object(object) => Some(Cow::Owned(
-            object
-                .iter()
-                .map(|(key, _)| Value::String(key.clone()))
-                .collect(),
-        )),
-        Value::String(text) => Some(Cow::Owned(
-            text.code_points()
-                .map(|code| {
-                    Value::String(Text::from_code_points([code]).expect("a code point of a text"))
-                })
-                .collect(),
-        )),
-        _ => None,
+        Value::Array(items) => return Ok(Some(Cow::Borrowed(items))),
+        Value::Object(object) => {
+            items.try_reserve_exact(object.len())?;
+            for (key, _) in object.iter() {
+                items.push(Value::String(key.try_clone()?));
+            }
+        }
+        Value::String(text) => {
+            items.try_reserve_exact(text.len())?;
+            for code in text.code_points() {
+                let mut item = Text::new();
+                item.try_reserve(4)?;
+                item.push_code_point(code).expect("a code point of a text");
+                items.push(Value::String(item));
+            }
+        }
+        _ => return Ok(None),
     }
+    Ok(Some(Cow::Owned(items)))
 }
 
 /// `truthy` follows Python's truth of the value: `None`, `False`, a zero integer, a zero float of either
@@ -480,7 +551,18 @@ pub fn hexdigest(bytes: &[u8]) -> String {
 
 /// `hex` writes each byte as two lowercase hexadecimal digits.
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    try_hex(bytes).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_hex(bytes: &[u8]) -> Result<String, TryReserveError> {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::new();
+    text.try_reserve_exact(bytes.len().saturating_mul(2))?;
+    for &byte in bytes {
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 15)]));
+    }
+    Ok(text)
 }
 
 pub fn returncode(status: ExitStatus) -> i32 {
@@ -492,15 +574,15 @@ pub fn returncode(status: ExitStatus) -> i32 {
 }
 
 /// A JSON number as Python compares it: an integer, with `false` as 0 and `true` as 1, or a float.
-enum Number {
-    Whole(Integer),
+enum Number<'a> {
+    Whole(Cow<'a, Integer>),
     Real(f64),
 }
 
-fn number(value: &Value) -> Option<Number> {
+fn number(value: &Value) -> Option<Number<'_>> {
     match value {
-        Value::Bool(flag) => Some(Number::Whole(Integer::from(u64::from(*flag)))),
-        Value::Integer(integer) => Some(Number::Whole(integer.clone())),
+        Value::Bool(flag) => Some(Number::Whole(Cow::Owned(Integer::from(u64::from(*flag))))),
+        Value::Integer(integer) => Some(Number::Whole(Cow::Borrowed(integer))),
         Value::Float(float) => Some(Number::Real(*float)),
         _ => None,
     }
@@ -508,35 +590,42 @@ fn number(value: &Value) -> Option<Number> {
 
 /// The order of the integer `whole` against the float `real` by their exact values: the float's whole
 /// part is compared as an integer of every digit, then its fraction. `None` where `real` is `NaN`.
-fn whole_against(whole: &Integer, real: f64) -> Option<Ordering> {
+fn whole_against(whole: &Integer, real: f64) -> Result<Option<Ordering>, TryReserveError> {
     if real.is_nan() {
-        return None;
+        return Ok(None);
     }
     if real.is_infinite() {
-        return Some(if real > 0.0 {
+        return Ok(Some(if real > 0.0 {
             Ordering::Less
         } else {
             Ordering::Greater
-        });
+        }));
     }
-    let truncated = int(&Value::Float(real)).expect("a finite float truncates to an integer");
-    Some(whole.cmp(&truncated).then(if real.fract() > 0.0 {
-        Ordering::Less
-    } else if real.fract() < 0.0 {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
-    }))
+    let (negative, digits) = whole.parts();
+    let magnitude = real.trunc().abs();
+    let truncated = crate::text::try_format(format_args!("{magnitude:.0}"))?;
+    let order = match (negative, real <= -1.0) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (negative, _) => {
+            let cmp = (digits.len(), digits).cmp(&(truncated.len(), truncated.as_str()));
+            if negative { cmp.reverse() } else { cmp }
+        }
+    };
+    Ok(Some(order.then_with(|| {
+        0.0_f64
+            .partial_cmp(&real.fract())
+            .expect("a finite fraction")
+    })))
 }
 
-/// The order of two numbers by their exact values, `None` where either is `NaN`.
-fn compare(left: &Number, right: &Number) -> Option<Ordering> {
+fn compare(left: &Number<'_>, right: &Number<'_>) -> Result<Option<Ordering>, TryReserveError> {
     match (left, right) {
-        (Number::Whole(left), Number::Whole(right)) => Some(left.cmp(right)),
-        (Number::Real(left), Number::Real(right)) => left.partial_cmp(right),
+        (Number::Whole(left), Number::Whole(right)) => Ok(Some(left.cmp(right))),
+        (Number::Real(left), Number::Real(right)) => Ok(left.partial_cmp(right)),
         (Number::Whole(left), Number::Real(right)) => whole_against(left, *right),
         (Number::Real(left), Number::Whole(right)) => {
-            whole_against(right, *left).map(Ordering::reverse)
+            Ok(whole_against(right, *left)?.map(Ordering::reverse))
         }
     }
 }
@@ -550,6 +639,10 @@ fn compare(left: &Number, right: &Number) -> Option<Ordering> {
 /// The comparison holds the containers it has entered on the heap, so two values of any nesting
 /// compare on the same stack.
 pub fn equal(left: &Value, right: &Value) -> bool {
+    try_equal(left, right).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_equal(left: &Value, right: &Value) -> Result<bool, TryReserveError> {
     alike(left, right, false)
 }
 
@@ -557,6 +650,10 @@ pub fn equal(left: &Value, right: &Value) -> bool {
 /// `in`: one object equals itself before any comparison, and [`equal`] decides the rest. `json.loads`
 /// gives every `NaN` of its documents as one float object, so two `NaN` members are the same.
 pub fn same(left: &Value, right: &Value) -> bool {
+    try_same(left, right).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_same(left: &Value, right: &Value) -> Result<bool, TryReserveError> {
     alike(left, right, true)
 }
 
@@ -572,7 +669,7 @@ enum Pairs<'a, Members> {
 /// containers are compared as the same, each pair in the order of the left container, and the first
 /// pair that differs decides. `open` holds the containers entered and not yet compared to their end,
 /// the innermost last.
-fn alike(left: &Value, right: &Value, member: bool) -> bool {
+fn alike(left: &Value, right: &Value, member: bool) -> Result<bool, TryReserveError> {
     let nan = |value: &Value| matches!(value, Value::Float(float) if float.is_nan());
     let mut open = Vec::new();
     let (mut left, mut right, mut member) = (left, right, member);
@@ -582,6 +679,7 @@ fn alike(left: &Value, right: &Value, member: bool) -> bool {
             (Value::Object(left), Value::Object(right)) => {
                 let matched = left.len() == right.len();
                 if matched && !left.is_empty() {
+                    open.try_reserve(1)?;
                     open.push(Pairs::Members(left.iter(), right));
                 }
                 matched
@@ -589,6 +687,7 @@ fn alike(left: &Value, right: &Value, member: bool) -> bool {
             (Value::Array(left), Value::Array(right)) => {
                 let matched = left.len() == right.len();
                 if matched && !left.is_empty() {
+                    open.try_reserve(1)?;
                     open.push(Pairs::Items(left.iter().zip(right)));
                 }
                 matched
@@ -596,22 +695,22 @@ fn alike(left: &Value, right: &Value, member: bool) -> bool {
             (Value::String(left), Value::String(right)) => left == right,
             (Value::Null, Value::Null) => true,
             _ => match (number(left), number(right)) {
-                (Some(left), Some(right)) => compare(&left, &right) == Some(Ordering::Equal),
+                (Some(left), Some(right)) => compare(&left, &right)? == Some(Ordering::Equal),
                 _ => false,
             },
         };
         if !matched {
-            return false;
+            return Ok(false);
         }
         member = true;
         (left, right) = loop {
             let pair = match open.last_mut() {
-                None => return true,
+                None => return Ok(true),
                 Some(Pairs::Items(items)) => items.next(),
                 Some(Pairs::Members(members, other)) => match members.next() {
                     Some((key, value)) => match other.get_text(key) {
                         Some(found) => Some((value, found)),
-                        None => return false,
+                        None => return Ok(false),
                     },
                     None => None,
                 },
@@ -632,21 +731,31 @@ fn alike(left: &Value, right: &Value, member: bool) -> bool {
 /// lesser. A pair with an object or `null` on either side, and a pair of two different groups among
 /// number, text and array, raise the type error.
 pub fn less(left: &Value, right: &Value) -> Option<bool> {
+    try_less(left, right).unwrap_or_else(no_memory)
+}
+
+pub(crate) fn try_less(left: &Value, right: &Value) -> Result<Option<bool>, TryReserveError> {
     let (mut left, mut right) = (left, right);
-    loop {
+    'pair: loop {
         match (left, right) {
-            (Value::String(left), Value::String(right)) => return Some(left < right),
+            (Value::String(left), Value::String(right)) => return Ok(Some(left < right)),
             (Value::Array(items), Value::Array(others)) => {
-                let differing = items
-                    .iter()
-                    .zip(others)
-                    .find(|(one, other)| !same(one, other));
-                match differing {
-                    Some(pair) => (left, right) = pair,
-                    None => return Some(items.len() < others.len()),
+                for (one, other) in items.iter().zip(others) {
+                    if !try_same(one, other)? {
+                        (left, right) = (one, other);
+                        continue 'pair;
+                    }
                 }
+                return Ok(Some(items.len() < others.len()));
             }
-            _ => return Some(compare(&number(left)?, &number(right)?) == Some(Ordering::Less)),
+            _ => {
+                return match (number(left), number(right)) {
+                    (Some(left), Some(right)) => {
+                        Ok(Some(compare(&left, &right)? == Some(Ordering::Less)))
+                    }
+                    _ => Ok(None),
+                };
+            }
         }
     }
 }

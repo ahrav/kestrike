@@ -15,17 +15,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::ownership::{SHARED, real_uid, shared_directories_for};
 use crate::paths::{
     DEPTH, Leaves, Outside, confined, plain, reached, realpath, realpath_spelled, resolve,
-    resolve_spelled, resolve_spelled_text, single, within,
+    resolve_naming, resolve_spelled, resolve_spelled_text, single, within,
 };
 use crate::text::Text;
 
 const MAIN_THREAD_STACK: usize = 8 << 20;
 
-/// `on_main_thread_stack` runs `body` on a thread of [`MAIN_THREAD_STACK`] bytes that carries the calling
-/// thread's name, and resumes a panic of `body` on the caller. In an unoptimized build the walk of
-/// [`DEPTH`] nested links overflows a thread's default 2 MiB stack.
+pub(crate) const SMALL_STACK: usize = 256 << 10;
+
 pub(crate) fn on_main_thread_stack(body: impl FnOnce() + Send + 'static) {
-    let mut builder = std::thread::Builder::new().stack_size(MAIN_THREAD_STACK);
+    on_stack(MAIN_THREAD_STACK, body);
+}
+
+/// `on_stack` runs `body` on a thread of `bytes` bytes of stack that carries the calling thread's
+/// name, and resumes a panic of `body` on the caller.
+pub(crate) fn on_stack(bytes: usize, body: impl FnOnce() + Send + 'static) {
+    let mut builder = std::thread::Builder::new().stack_size(bytes);
     if let Some(name) = std::thread::current().name() {
         builder = builder.name(name.to_owned());
     }
@@ -90,7 +95,8 @@ impl Scratch {
     ///
     /// `new` panics where [`exposed`] returns a member of the temporary directory's lineage: an
     /// account that renames the scratch directory's entry, or one above it, chooses what a case then
-    /// writes and reads by name.
+    /// writes and reads by name. `new` panics if the canonical temporary directory path contains `:`,
+    /// which splits a `PATH` entry.
     pub(crate) fn new(label: &str) -> Self {
         let parent = std::env::temp_dir()
             .canonicalize()
@@ -102,6 +108,13 @@ impl Scratch {
                  that you own and only you can write",
                 parent.display(),
                 member.display()
+            );
+        }
+        if std::env::join_paths([&parent]).is_err() {
+            panic!(
+                "the temporary directory {} holds ':', which splits a PATH value into two entries; \
+                 set TMPDIR to a directory whose path holds no ':'",
+                parent.display()
             );
         }
         Self::under(&parent, label)
@@ -288,7 +301,7 @@ fn a_walk_reads_on_behind_a_component_whose_lookup_fails() {
 #[test]
 fn links_nested_past_the_depth_are_refused() {
     assert_eq!(DEPTH, 993);
-    on_main_thread_stack(|| {
+    on_stack(SMALL_STACK, || {
         let scratch = Scratch::new("paths-depth");
         let base = &scratch.0;
         for at in 0..=DEPTH {
@@ -867,7 +880,7 @@ fn a_spelled_entry_refuses_a_text_without_bytes_and_walks_a_nul_as_a_name() {
 /// `in_directory` runs `call` on a thread whose working directory is `directory`, which leaves the
 /// test process's own working directory as it is.
 #[cfg(target_os = "linux")]
-fn in_directory<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
+pub(crate) fn in_directory<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -935,7 +948,7 @@ fn a_relative_text_starts_at_the_working_directory_as_its_bytes_decode() {
 /// U+FFFD. The byte entry stops at the ring's end for the bytes of both spellings.
 #[test]
 fn a_ring_of_the_depth_ends_at_its_first_key_or_one_link_deeper_by_the_spelling_of_its_start() {
-    on_main_thread_stack(|| {
+    on_stack(SMALL_STACK, || {
         let scratch = Scratch::new("paths-ring");
         let ring = scratch.0.join(OsStr::from_bytes(b"r\xff"));
         DirBuilder::new()
@@ -1058,6 +1071,36 @@ fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_
 }
 
 #[test]
+fn a_temporary_directory_whose_path_holds_the_path_separator_is_refused_before_mkdir() {
+    let scratch = Scratch::new("paths-separator");
+    let parent = scratch.0.join("prefix:suffix");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .expect("the directory is made");
+    let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
+        .args(["--exact", ROLE_FILTER, "--test-threads=1"])
+        .env(ROLE, &parent)
+        .env("TMPDIR", &parent)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the role starts");
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sentence = format!(
+        "the temporary directory {} holds ':', which splits a PATH value into two entries; set \
+         TMPDIR to a directory whose path holds no ':'",
+        parent.display()
+    );
+    assert!(!output.status.success(), "{printed}");
+    assert!(printed.contains(&sentence), "{printed}");
+    assert_eq!(names_in(&parent), Vec::<String>::new());
+}
+
+#[test]
 fn role_that_makes_a_scratch() {
     let started: Vec<String> = std::env::args().skip(1).collect();
     if started != ["--exact", ROLE_FILTER, "--test-threads=1"] {
@@ -1093,4 +1136,66 @@ fn a_sticky_directory_of_another_account_is_refused() {
     assert_eq!(exposed(&scratch.0, uid, root), None);
     assert_eq!(first(other, other), uid != 0);
     assert!(!first(other, uid));
+}
+
+#[test]
+fn resolve_naming_resolves_as_resolve_does_and_names_the_path_of_a_loop() {
+    let scratch = Scratch::new("paths-naming");
+    let top = fs::canonicalize(&scratch.0).expect("the scratch resolves");
+    let plain = scratch.0.join("missing/name");
+    assert_eq!(
+        resolve_naming(&plain, DEPTH).map_err(|(_, link)| link),
+        resolve(&plain).map_err(|_| None)
+    );
+    symlink("loop", scratch.0.join("loop")).expect("a link to itself");
+    let (looped, link) = resolve_naming(&scratch.0.join("loop/x"), DEPTH).expect_err("a loop");
+    let end = top.join("loop/x");
+    assert_eq!(
+        (looped.raw_os_error(), link.as_deref()),
+        (None, Some(end.as_os_str().as_bytes()))
+    );
+}
+
+#[test]
+fn the_limit_counts_the_links_under_resolution_and_frees_a_link_at_its_end() {
+    let scratch = tree();
+    let base = fs::canonicalize(&scratch.0).expect("the scratch resolves");
+    let behind = resolve_naming(&base.join("link/../down/x"), 1).map_err(|(error, _)| error);
+    assert_eq!(behind.expect("two links in turn"), base.join("real/deep/x"));
+    let (nested, _) = resolve_naming(&base.join("real/up/x"), 1).expect_err("a link in a link");
+    let inner = nested.get_ref().expect("a nesting error");
+    assert!(inner.is::<super::Nested>(), "{nested}");
+    let within = resolve_naming(&base.join("real/up/x"), 2).map_err(|(error, _)| error);
+    assert_eq!(within.expect("two nested links"), base.join("real/x"));
+}
+
+/// `/proc/1/cwd` is a link whose `readlink` the kernel denies a user who may not inspect the
+/// process with PID 1. The test runs its assertions when `lstat` identifies the symlink and
+/// `readlink` fails with `EACCES`, and prints that it skipped elsewhere.
+#[cfg(target_os = "linux")]
+#[test]
+fn resolve_naming_names_the_link_the_walk_cannot_read_and_resolve_keeps_its_error() {
+    let unreadable = Path::new("/proc/1/cwd");
+    let link = fs::symlink_metadata(unreadable).is_ok_and(|status| status.is_symlink());
+    let denied = match fs::read_link(unreadable) {
+        Err(denied) if link && denied.raw_os_error() == Some(libc::EACCES) => denied,
+        _ => {
+            println!("skipped: /proc/1/cwd is no link this user is denied");
+            return;
+        }
+    };
+    let scratch = Scratch::new("paths-unread");
+    symlink(unreadable, scratch.0.join("through")).expect("a link to the link");
+    for path in [
+        unreadable.to_owned(),
+        unreadable.join("below"),
+        scratch.0.join("through/below"),
+    ] {
+        let plain = resolve(&path).expect_err("the link is unread");
+        assert_eq!(plain.raw_os_error(), denied.raw_os_error(), "{path:?}");
+        assert!(plain.get_ref().is_none(), "{path:?}");
+        let (error, link) = resolve_naming(&path, DEPTH).expect_err("the link is unread");
+        assert_eq!(error.raw_os_error(), denied.raw_os_error(), "{path:?}");
+        assert_eq!(link.as_deref(), Some(&b"/proc/1/cwd"[..]), "{path:?}");
+    }
 }

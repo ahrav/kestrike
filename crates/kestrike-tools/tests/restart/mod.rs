@@ -18,31 +18,31 @@ mod own;
 mod ran;
 #[cfg(target_os = "linux")]
 mod run;
-mod sigchld;
 #[path = "../../../kestrike/src/restart/token.rs"]
 mod token;
 #[cfg(target_os = "linux")]
 mod traced;
+#[cfg(target_os = "linux")]
 mod writer;
 
 use std::fs;
 use std::path::Path;
 
+pub use crate::stand_in::executable;
 #[cfg(target_os = "linux")]
-pub(crate) use bounded::{bounded, nonblocking, read_once};
+pub(crate) use crate::stand_in::waitable;
+#[cfg(target_os = "linux")]
+pub(crate) use bounded::{bounded, bounded_started, nonblocking, read_once};
 #[cfg(target_os = "linux")]
 pub(crate) use run::{
     Start, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,
     without_token, without_token_under, without_token_with, wrapper_starts_its_role,
 };
 #[cfg(target_os = "linux")]
-pub(crate) use sigchld::waitable;
-#[cfg(target_os = "linux")]
 pub(crate) use token::{TOKEN, claimed, claimed_by};
 pub(crate) use token::{expect_child, started_again, unclaimed};
 #[cfg(target_os = "linux")]
 pub(crate) use traced::try_trace_me;
-pub use writer::executable;
 
 #[test]
 fn a_relative_directory_takes_no_token() {

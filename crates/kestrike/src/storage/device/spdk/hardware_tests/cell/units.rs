@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
 use super::exercise::{ending, entered, last_start, opening, ordinals, record_name, started};
-use super::inputs::Base;
+use super::inputs::{Base, Reader};
 use super::measure::{clock_us, inside};
 use super::owner::{FORM, Opened};
 use super::rules::Opening;
@@ -141,6 +141,18 @@ pub(crate) fn ready_digest(
     Ok(read.and_then(|(digest, confirmed)| confirmed.then_some(digest)))
 }
 
+pub(crate) fn loaded_another(ordinal: u64) -> String {
+    let name = Reader::name("WORKLOAD");
+    format!("{name}: the owner of start {ordinal} loaded another workload")
+}
+
+/// `digest_formed` reports whether `text` spells a SHA-256 as the cell's records and launch data do: 64 lowercase
+/// hexadecimal digits.
+pub(crate) fn digest_formed(text: &str) -> bool {
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    text.len() == 64 && text.bytes().all(hex)
+}
+
 pub(crate) fn ready_state(
     dir: &Path,
     ordinal: u64,
@@ -154,8 +166,7 @@ pub(crate) fn ready_state(
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|_| format!("{name} is no record"))?;
     let digest = value["workload_sha256"].as_str().unwrap_or("");
-    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    let formed = digest.len() == 64 && digest.bytes().all(hex);
+    let formed = digest_formed(digest);
     if formed && ready_record(base, ordinal, digest) == text {
         return Ok(Some((digest.to_owned(), true)));
     }
@@ -332,14 +343,14 @@ pub(crate) fn run_words(
     env: &[(String, String)],
     executable: &str,
 ) -> Vec<String> {
-    cased_words(unit, limit_s, env, executable, OWNER_CASE)
+    cased_words(unit, limit_s, (env, &[]), executable, OWNER_CASE)
 }
 
 /// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
 pub(crate) fn cased_words(
     unit: &str,
     limit_s: u64,
-    env: &[(String, String)],
+    (env, unset): (&[(String, String)], &[String]),
     executable: &str,
     case: &str,
 ) -> Vec<String> {
@@ -354,6 +365,8 @@ pub(crate) fn cased_words(
         env.iter()
             .map(|(name, value)| format!("--setenv={name}={value}")),
     );
+    let unset = unset.iter();
+    words.extend(unset.map(|name| format!("--property=UnsetEnvironment={name}")));
     words.push(executable.to_owned());
     let lane = [
         "--exact",
@@ -700,20 +713,25 @@ impl Units for Systemd {
 /// stand inside the limit" where a reading is at or past `limit_us` or the clock cannot be read.
 pub(crate) fn awaited(
     at: (&Path, &Base, u64),
+    workload_sha256: &str,
     units: &mut dyn Units,
     clock: Clock<'_>,
 ) -> Result<Option<(Opening, String)>, String> {
-    awaited_by(at, units, clock, &mut std::thread::sleep)
+    awaited_by(at, workload_sha256, units, clock, &mut std::thread::sleep)
 }
 
 pub(crate) fn awaited_by(
     (dir, base, ordinal): (&Path, &Base, u64),
+    workload_sha256: &str,
     units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
     pause: &mut dyn FnMut(Duration),
 ) -> Result<Option<(Opening, String)>, String> {
     let unit = unit_name(base, ordinal);
-    let ready = || ready_digest(dir, ordinal, base).map(|digest| digest.is_some());
+    let ready = || match ready_digest(dir, ordinal, base)? {
+        Some(loaded) if loaded != workload_sha256 => Err(loaded_another(ordinal)),
+        loaded => Ok(loaded.is_some()),
+    };
     let late = || "the open record did not stand inside the limit".to_owned();
     loop {
         let found = if ready()? {
@@ -722,9 +740,10 @@ pub(crate) fn awaited_by(
             None
         } else {
             let ended = opening(dir, ordinal, base)?;
+            let confirmed = ready()?;
             if let Some((open, _)) = &ended
                 && open.open != Opened::Refused
-                && !ready()?
+                && !confirmed
             {
                 return Err(format!(
                     "the owner of start {ordinal} ended and left no ready record behind its open"

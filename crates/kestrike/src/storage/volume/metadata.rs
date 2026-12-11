@@ -95,8 +95,9 @@ pub(super) struct Metadata<'a> {
     /// retry.
     pub(super) delta: Option<(u64, bool)>,
     /// The earliest time the delta writer tries a sealed block it could not stage for want of a maintenance buffer
-    /// or of the serving table's admission, and the failed writes of the block at the head of the queue.
-    pub(super) delta_retry: (u64, u32),
+    /// or of the serving table's admission, and the failed writes of the block at the head of the queue. The count
+    /// is a `u64`, so it holds `retries + 1` for every `u32` value of `retries`.
+    pub(super) delta_retry: (u64, u64),
 }
 
 /// `Copies` owns the boxed bytes from the last checkpoint-unit read-back, the root-area copy, and its read marks. Boxing `Copies` preserves the size of `Metadata` and the offsets of its other fields. The attach plan budgets `size_of::<Copies>()` (32 bytes) per attach.
@@ -138,8 +139,8 @@ pub(super) struct Command<'a> {
     pub(super) target: Target,
     pub(super) recorded: Recorded,
     pub(super) buffer: Option<Buffer<'a>>,
-    /// `Failed` terminals this command's writes took.
-    failures: u32,
+    /// `Failed` terminals after which this command's write was staged again, at most `metadata_retries`.
+    pub(super) failures: u32,
 }
 
 impl<'a> Command<'a> {
@@ -778,10 +779,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
             (Terminal::Failed { buffer, .. }, Target::Root) => {
-                command.failures += 1;
-                if command.failures <= metadata.retries
+                // The count rises only while it is below `retries`, so it stays within `u32`, and a `Failed`
+                // terminal that finds it equal to `retries` is failure number `retries + 1` of this write.
+                if command.failures < metadata.retries
                     && metadata.outcome != MetadataOutcome::MetadataFailed
                 {
+                    command.failures += 1;
                     command.buffer = Some(buffer);
                     metadata.staged += 1;
                 } else {

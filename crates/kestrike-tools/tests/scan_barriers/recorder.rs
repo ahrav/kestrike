@@ -25,7 +25,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use super::replay::{
-    RECORDED, WITHIN, array, document, entry, laid, object, shared, snapshot, string,
+    RECORDED, WITHIN, array, document, entry, laid, marked_stream, object, shared, snapshot, string,
 };
 use super::tree;
 use crate::restart::bounded;
@@ -864,8 +864,8 @@ fn recorded_case(case: &Case, top_files: &Object) -> Value {
     let output = bounded(command, WITHIN);
     let after = super::replay::changed(snapshot(&laid.work), &case.files);
     let _ = fs::remove_dir_all(&laid.case);
-    row.insert("stdout", entry(&output.stdout));
-    row.insert("stderr", entry(&output.stderr));
+    row.insert("stdout", entry(&marked_stream(&output.stdout, &laid.case)));
+    row.insert("stderr", entry(&marked_stream(&output.stderr, &laid.case)));
     let code = output
         .status
         .code()

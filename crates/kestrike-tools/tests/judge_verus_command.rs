@@ -18,9 +18,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::red_green::tree::blob_id;
 use kestrike_tools::temp_dir::make_temp_dir;
-use sha1::Sha1;
 
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
@@ -132,13 +130,16 @@ impl Drop for Root {
     }
 }
 
-/// `write` creates `path` exclusively with `mode`, making its missing parents with mode 0700.
 fn write(path: &Path, bytes: &[u8], mode: u32) {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path.parent().expect("a file has a parent"))
         .expect("the parents are made");
+    if mode & 0o111 != 0 {
+        crate::stand_in::executable_mode(path, bytes, mode);
+        return;
+    }
     OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -485,11 +486,9 @@ fn committed_blob(commit: &str, path: &str) -> String {
         .unwrap_or_else(|fault| panic!("{commit}:{path}: {fault}"))
 }
 
-/// Each recorded blob is the blob of its path at the head's commit, and the checkout's file at each
-/// path the script loads has that blob. The checkout's `scripts/judge-verus.py` holds the functions
-/// other judges load, so the case compares that path's recorded blob with [`committed_blob`] alone.
+/// Each recorded blob is the blob of its path at the head's commit.
 #[test]
-fn the_recorded_scripts_are_the_commit_s_and_the_loaded_files_the_tree_s() {
+fn the_recorded_scripts_are_the_commit_s() {
     let commit = utf8(at(head(), "commit"));
     let scripts = members(at(head(), "scripts"));
     let names: Vec<&str> = scripts
@@ -507,9 +506,5 @@ fn the_recorded_scripts_are_the_commit_s_and_the_loaded_files_the_tree_s() {
     for (name, blob) in scripts.iter() {
         let name = name.to_str().expect("UTF-8");
         assert_eq!(committed_blob(commit, name), utf8(blob), "{name}");
-        if name != "scripts/judge-verus.py" {
-            let bytes = fs::read(checkout().join(name)).expect("the loaded file reads");
-            assert_eq!(blob_id::<Sha1>(&bytes), utf8(blob), "{name}");
-        }
     }
 }

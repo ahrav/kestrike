@@ -9,7 +9,6 @@ use super::super::{Case, CaseFields, Command, DISPATCH, Depth, forms, recorded_t
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
-use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("fill_put_recorded.json");
 
@@ -29,7 +28,7 @@ fn the_recorded_family_files_hold_the_trees_blobs() {
     let head = object(object(&document).get("recorded").unwrap());
     assert_eq!(
         text(head.get("blob").unwrap()),
-        blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/fill_check.py")),
+        crate::quint_check::sweep_tests::frozen_blob("quint/fill_check.py"),
         "quint/fill_check.py"
     );
     let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
@@ -49,8 +48,8 @@ fn the_recorded_family_files_hold_the_trees_blobs() {
         .into_iter()
         .filter(|(path, _)| path != "quint/check.py")
     {
-        let bytes = fs::read(top().join(&path)).unwrap();
-        assert_eq!(blob_id::<sha1::Sha1>(&bytes), blob, "{path}");
+        let found = crate::quint_check::sweep_tests::source_blob(&top(), &path).unwrap();
+        assert_eq!(found, blob, "{path}");
     }
 }
 
@@ -207,7 +206,7 @@ fn made_inputs_and_commands_give_the_recorded_texts_and_refusals() {
         match (script, label) {
             ("ok", "temporal") => assert_eq!(
                 refusal.unwrap_err(),
-                format!("stray: the {family} command checks an invariant, and the case names none"),
+                format!("stray: the {family} command needs an invariant"),
                 "{label}: the recorded argv holds null at the invariant"
             ),
             ("ok", _) => assert_eq!(refusal.unwrap(), get("value"), "{family}: {label}"),

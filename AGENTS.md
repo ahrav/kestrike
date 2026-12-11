@@ -35,10 +35,11 @@ block device.
 - Before pushing changes to the test inventory, test registry, test selector
   (`crates/kestrike-tools/src/selector/`), obligation catalog, its list of control-less records
   (`verification/control-less.json`), intake register (`verification/intake/`), or
-  receipt validation scripts, run
+  the receipt verifier (`crates/kestrike-tools/src/verify_receipts/`), run
   `bash scripts/tool.sh select-tests check` and
-  `python3 scripts/verify-receipts.py admit`. Both must pass; Cargo checks do
-  not exercise these contracts. `check` runs the selector's rules and none of
+  `bash scripts/tool.sh verify-receipts admit`. Both must pass; Cargo checks do
+  not exercise these contracts. `admit` runs on Linux alone: from another host,
+  run it on a Linux host before the push. `check` runs the selector's rules and none of
   its library's cases, which compare the inventory with the sources: after a
   change to the inventory or under `crates/kestrike-tools/src/selector/`, also
   run
@@ -52,7 +53,7 @@ block device.
   `verification/control-less.json`, as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
   state. After a change to an `invariant` of the catalog, name the base:
-  `python3 scripts/verify-receipts.py admit --base origin/main` refuses a
+  `bash scripts/tool.sh verify-receipts admit --base origin/main` refuses a
   changed `invariant` that no new `contract-change` row names, as
   [the intake rules](docs/agents/ci.md#intake) state.
 - Before pushing changes to `verification/verus/inventory.json` or any source
@@ -64,9 +65,19 @@ block device.
   [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
   not Linux the hook prints the row's line and runs no reconcile, so run the
   command on a Linux host before the push.
-- Before pushing a change under `chaos/`, run
-  `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
-  It must print nothing. Then run `bash scripts/tool.sh chaos-receipt-replay`,
+- Before pushing a change under `chaos/`, the validator, harness or judge libraries
+  (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
+  `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
+  `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
+  A pass prints nothing and exits 0. At a tip with a contract, shared inputs are the
+  tools crate's sources and build inputs and the files in the harness and judge digests, including the launcher, manifests, lockfile,
+  Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
+  run, receipt and fixture data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`,
+  `crates/kestrike-tools/tests/chaos_recorded/` and `crates/kestrike-tools/tests/chaos_contract_streams/`,
+  the four supervisor tables below, and all paths covered by `frozen_paths` in that tip's `chaos/project.yaml`. After a change to
+  any shared input, run the validator where the tip holds the ledger and
+  `cargo test -p kestrike-tools --lib -- chaos_` where it holds the judges' library.
+  For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence, compares the
   receipt it writes with the stored one and must exit 0. It runs on Linux
   alone; from another host, run it on a Linux host on the same tree.
@@ -75,22 +86,23 @@ block device.
   [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows: into a
   new file that `mktemp` makes in `chaos/`, which `chmod 644` and
   `mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
-  After a change under `chaos/harness/`, `chaos/judges/`, `chaos/tests/`,
-  `chaos/tools/` or `chaos/receipts/`, or to the ledger, `chaos/project.yaml`
-  or `chaos/approval-policy.md`, also run `python3 -I chaos/tests/test_judges.py`.
-  Run it too after a change to
+  After a change under `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/`,
+  `crates/kestrike-tools/src/chaos_judges/` or `chaos/receipts/`, to
+  `chaos/ledger.json`, `chaos/project.yaml`, `chaos/approval-policy.md` or
+  `chaos/READINESS.md`, the validator, scenario or probe tool root, or to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
   `crates/campaign-supervisor/src/campaign/seeds/required.rs`,
   `crates/campaign-supervisor/src/campaign/seeds.rs` or
-  `crates/campaign-supervisor/src/protocol/summary.rs`. That run checks each
-  of those files only where a test under `chaos/tests/` reads it; where none
-  does, a pass says nothing about it.
+  `crates/campaign-supervisor/src/protocol/summary.rs`, also run
+  `cargo test -p kestrike-tools --lib -- chaos_`, the cases of the chaos
+  libraries, which hold the judges' copies of the supervisor's tables to those
+  four files. The hook runs those cases on Linux alone.
   With `git config --local core.hooksPath .githooks`, the pre-push hook runs
   each of them on the pushed tips that need it; no CI job runs them. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
 - Before pushing a change to `verification/models/links.json`, a model it
-  enrolls, a file one of its rows names,
-  `scripts/judge-verus.py`, `scripts/judge-rc11.py` or the tools crate's
+  enrolls, a file one of its rows names or the tools crate's
   library sources under `crates/kestrike-tools/src/`, run
   `bash scripts/tool.sh model-links check`. After a change to the links module
   under `crates/kestrike-tools/src/links/`, its unit cases in
@@ -163,7 +175,7 @@ Apply these rules to every commit and PR.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
-- Write every new script, helper and tool in Rust: a tool of `crates/kestrike-tools` run through `scripts/tool.sh`, or a test of its crate. `bash scripts/tool.sh python-rise --base <base commit>` checks each commit on the first-parent line after the base by itself, so a later commit does not mend an earlier one; the hosted job runs it on pull requests and on pushes to `main` ([the Python rise check](docs/agents/tools.md#the-python-rise-check)). A commit needs an exception to add a `.py` file, to add more lines to a `.py` file than it removes, to add a Python row file or raise its count, to add a shell file (a `.sh` file, or a file whose first line names a shell), or to raise the count of lines that start a Python interpreter in a `.sh` file, a workflow or action file under `.github/` or a file whose first line is a `#!` line that starts a program. The exception is an entry of `verification/python-exceptions.json` that names the path, the reason in one sentence, the heading of the entry of `docs/DECISIONS.md` that rules it, the issue that tracks the file's deletion and the date by which the file leaves. The check reads that file as the base commit holds it, so the entry lands on `main` in an earlier pull request than the change that uses it, and a reviewer reports every pull request that adds or changes one. The reason says why the work cannot be Rust now; that Python or shell is quicker to write is none. A Python file that stays until its port is under the same rule: a commit that grows it needs its entry first and sets the file's row file to the file's count in the same commit. No entry admits a file that is no `.py` file and whose first line names a Python interpreter. A new helper written into an existing shell file breaks this rule as well; the check does not read that, and it stays the reviewer's.
+- Write every new script, helper and tool in Rust: a tool of `crates/kestrike-tools` run through `scripts/tool.sh`, or a test of its crate. `bash scripts/tool.sh python-rise --base <base commit>` checks each commit on the first-parent line after the base by itself, so a later commit does not mend an earlier one; the hosted job runs it on pull requests and on pushes to `main` ([the Python rise check](docs/agents/tools.md#the-python-rise-check)). A commit on `main`'s first-parent line needs a covering entry of `verification/python-exceptions.json` in the tree of its base to change a `.py` file in any way but deleting it (to add it, to rename it, to add, remove or change a line, or to change its mode), to add a row file or raise its count, to add a shell file, or to raise a file's count of lines that start a Python interpreter. The exception is an entry of `verification/python-exceptions.json` that names the path, the reason in one sentence, the heading of the entry of `docs/DECISIONS.md` that rules it, the issue that tracks the file's deletion and the date by which the file leaves. The check reads that file as the base commit holds it, so the entry lands on `main` in an earlier pull request than the change that uses it, and a reviewer reports every pull request that adds or changes one. The reason says why the work cannot be Rust now; that Python or shell is quicker to write is none. A `.py` file that stays until its port is under the same rule: its entry stands on `main` before the commit that changes it, and a commit that grows it also sets the file's row file to its new count in the same commit. A fix of a gate that fails on `main` and has to change a `.py` file is recorded as such an entry, whose reason names the gate. No entry admits a file that is no `.py` file and whose first line names a Python interpreter. A new helper written into an existing shell file breaks this rule as well; the check does not read that, and it stays the reviewer's.
 
 ## Documentation
 
@@ -280,7 +292,7 @@ End each run with a short report for a reader who saw none of your work: what
 changed, what you decided and why, what you tried that failed, and what comes
 next. List every behavior change, including small ones.
 
-**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason. A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here. This repository is public, so no spend figure, account number, host name or credential is written into it; `docs/SPEND.md` says where the spend record is kept and who holds the sum. The roadmap is kept in the tracker, as the parent specifications and their tickets. Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` lists, which the chaos contract freezes, and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it. A run or a step that a safety classifier stops is blocked on purpose: it stays stopped, you report it as stopped with the path of its record, and you go on with other work.
+**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason. A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here. This repository is public, so no spend figure, account number, host name or credential is written into it; `docs/SPEND.md` says where the spend record is kept and who holds the sum. The roadmap is kept in the tracker, as the parent specifications and their tickets. Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` covers, each file it lists and each file under a directory it lists, which the chaos contract freezes and which changes by one route, the one that the entry of 2026-12-10 under "Guidance" in `docs/DECISIONS.md` states (a sitting of three judges, of two model families or more, approves the change's exact diff by name under that entry's vote rule, the lead of its ticket marks its pull request ready, and the driver of the campaign that works the ticket merges it by hand, behind the driver's gate on `main`'s tip and a passing secret scan of the pull request's exact head; the full commit id of that merge is the freeze), and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it. A run or a step that a safety classifier stops is blocked on purpose: it stays stopped, you report it as stopped with the path of its record, and you go on with other work.
 
 Beside the section, three rules hold:
 

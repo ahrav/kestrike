@@ -269,14 +269,22 @@ pub enum IdentityError {
     /// sysfs device number is unreadable, or that device number is not
     /// `major:minor`, or the pNFS block layout client is in use, built into
     /// the kernel, or its use count or the kernel's symbol table is
-    /// unreadable, so the device's use or identity is unknown. Resolution
-    /// answers `Unverifiable("controllers")` when a mount covers the
-    /// controller listing, its open fails with an error other than not
-    /// found, or its read fails to yield an entry.
+    /// unreadable, so the device's use or identity is unknown; or the
+    /// count of the namespace's open files has no answer, at the step
+    /// [`recount`](super::count::recount) names. Resolution answers
+    /// `Unverifiable("controllers")` when a mount covers the controller
+    /// listing, its open fails with an error other than not found, or its
+    /// read fails to yield an entry.
     Unverifiable(&'static str),
     /// The descriptor the exclusive open returned is not the block device
-    /// the namespace's sysfs entry names; the string names the namespace.
+    /// the namespace's sysfs entry names, or an open the count made is not
+    /// the device the check claimed; the string names the namespace.
     Substituted(String),
+    /// The kernel counted an open file of the namespace's block device or
+    /// of one of its partitions at the binder's last open before the move,
+    /// where the check's readings showed no use; the string names the
+    /// namespace.
+    OpenFile(String),
 }
 
 pub(crate) fn format_pci((vendor, device): (u16, u16)) -> String {
@@ -325,6 +333,7 @@ impl fmt::Display for IdentityError {
             Self::InUse(device) => write!(f, "in-use device={device}"),
             Self::Unverifiable(what) => write!(f, "unverifiable what={what}"),
             Self::Substituted(namespace) => write!(f, "substituted namespace={namespace}"),
+            Self::OpenFile(namespace) => write!(f, "open-file namespace={namespace}"),
         }
     }
 }
@@ -514,7 +523,10 @@ impl Host {
     /// it returns an
     /// exclusive claim on the whole namespace, which the kernel grants only
     /// while no partition is claimed and which blocks later mounts, swap and
-    /// claims of it or any partition; the caller holds it across the unbind.
+    /// claims of it or any partition while it is held. The caller holds it
+    /// up to the count ([`recount`](super::count::recount)), which closes it
+    /// and takes the claim again, and holds that second claim across the
+    /// unbind; between the two no claim stands.
     /// The returned descriptor is a block device whose device number is the
     /// one `sys/class/block/<namespace>/dev` names, whatever file the node
     /// path names after the check resolved it.
@@ -605,6 +617,7 @@ impl Host {
     /// processes' start ticks or the kernel's symbol table for the check.
     pub fn check_unused(&self, namespace: &str) -> Result<File, IdentityError> {
         self.check_unused_through(namespace, true)
+            .map(|(claim, _)| claim)
     }
 
     /// [`check_unused`](Self::check_unused) when `closing`. Otherwise the
@@ -613,6 +626,10 @@ impl Host {
     /// of a table held whose task the host had yet to enter. A bind makes
     /// such a check early, to refuse before it changes anything, and the
     /// full check again before the controller leaves its kernel driver.
+    ///
+    /// Returns the claim with the path of the node it was opened at, so a
+    /// caller that opens the node again names it without building the path
+    /// a second time.
     ///
     /// # Errors
     ///
@@ -625,7 +642,7 @@ impl Host {
         &self,
         namespace: &str,
         closing: bool,
-    ) -> Result<File, IdentityError> {
+    ) -> Result<(File, Box<Path>), IdentityError> {
         let block = self.sys.join("block").join(namespace);
         let mounts = self
             .mount_table()
@@ -672,7 +689,7 @@ impl Host {
             uncovered()?;
             image.begin();
         }
-        let checked = (|| -> Result<File, IdentityError> {
+        let checked = (|| -> Result<(File, Box<Path>), IdentityError> {
             // A gadget LUN, an RNBD export, a heartbeat region, a Xen backend
             // and an NVMe target namespace or passthrough each hold the device
             // inside the kernel with no descriptor and no exclusive claim. A use
@@ -907,10 +924,16 @@ impl Host {
             // of its partitions.
             // `O_NONBLOCK` keeps a FIFO substituted at the node path from
             // blocking the open; the descriptor check below refuses it.
+            // The capacity is the path's own length where `dev` ends in no
+            // separator, so the path takes one request of the heap and its
+            // boxing none, where `Path::join` made two.
+            let mut node = PathBuf::with_capacity(self.dev.as_os_str().len() + 1 + namespace.len());
+            node.push(&self.dev);
+            node.push(namespace);
             let claim = OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_EXCL | libc::O_NONBLOCK)
-                .open(self.dev.join(namespace))
+                .open(&node)
                 .map_err(|_| IdentityError::InUse(namespace.to_owned()))?;
             let opened = claim
                 .metadata()
@@ -924,7 +947,7 @@ impl Host {
             if !claimed {
                 return Err(IdentityError::Substituted(namespace.to_owned()));
             }
-            Ok(claim)
+            Ok((claim, node.into_boxed_path()))
         })();
         // A step between the two layout readings that refused did so after
         // the first reading, so the first reading's refusal comes first.

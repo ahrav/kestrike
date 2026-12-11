@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use kestrike_tools::git::{caller_environ, push_environ};
 
-use super::chaos_checks::{CONTROLS, JUDGES_RAN, JUDGES_TEST};
-use super::push::{BINARY, Fixture, Run, STUB, executable, finished, spawn_with_input, which};
+use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN};
+use super::push::{BINARY, Fixture, Run, SELECTED, executable, finished, spawn_with_input, which};
 use crate::exec_support::raw;
 
 fn directory(fx: &Fixture, name: &str) -> PathBuf {
@@ -99,15 +99,14 @@ fn push(fx: &Fixture, environ: &[(OsString, OsString)], head: &str, base: &str) 
     ))
 }
 
-/// When `PATH` occurs twice, its first value governs both program lookup and the child's `PATH`.
+/// When `PATH` occurs twice, its first value governs both program lookup and the child's `PATH`. The
+/// judges' Cargo row, one of the checks, runs on Linux alone, so the case does too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
-    let fx = Fixture::new();
-    let held = fx.commit(&[(JUDGES_TEST, STUB)]);
-    let head = fx.commit(&[
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
-        (CONTROLS, "edited\n"),
-    ]);
+    let fx = Fixture::checking();
+    let held = fx.base.clone();
+    let head = fx.commit(&SELECTED);
     let (a, b) = (directory(&fx, "a"), directory(&fx, "b"));
     let git = which("git");
     let python = fx.bin.join("python3");
@@ -136,8 +135,8 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
         let (gits, checks): (Vec<&String>, Vec<&String>) =
             ran.iter().partition(|logged| **logged == line("git"));
         assert!(!gits.is_empty(), "{ran:?}");
-        assert_eq!(checks, [&line("python3"), &line("python3")], "{ran:?}");
-        assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RAN]);
+        assert_eq!(checks, [&line("python3")], "{ran:?}");
+        assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         fx.clear();
     }
@@ -146,7 +145,7 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_git_without_an_interpreter_line_in_the_first_path_entry_fails_the_start() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     let (bare, b) = (directory(&fx, "bare"), directory(&fx, "b"));
     let git = which("git");
@@ -175,10 +174,10 @@ fn a_git_without_an_interpreter_line_in_the_first_path_entry_fails_the_start() {
         );
         assert_eq!(which_log(&fx), Vec::<String>::new());
     }
-    let checked = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
+    let checked = fx.commit(&[SELECTED[0]]);
     let unread = directory(&fx, "unread");
     executable(
-        &unread.join("python3"),
+        &unread.join("bash"),
         "printf 'shell\\n' >> \"$STUB_LOG.which\"\n",
     );
     for environ in [searched(&fx, &[&unread, &b]), searched(&fx, &[&unread])] {
@@ -186,7 +185,7 @@ fn a_git_without_an_interpreter_line_in_the_first_path_entry_fails_the_start() {
         assert_eq!(run.code, Some(1), "{}", run.stderr);
         assert!(
             run.stderr
-                .ends_with("pre-push-checks: python3: Exec format error (os error 8)\n"),
+                .ends_with("pre-push-checks: bash: Exec format error (os error 8)\n"),
             "{}",
             run.stderr
         );
@@ -223,7 +222,7 @@ fn a_locked_check_starts_from_the_first_path_read_against_its_own_directory() {
     let fixture = ("scripts/host-stop-fixtures/operator.json", "{}\n");
     let own = "#!/bin/sh\nprintf 'own %s %s\\n' \"$0\" \"${GIT_NOGLOB_PATHSPECS-unset}\" \
                >> \"$STUB_LOG.which\"\n";
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     fx.commit(&[fixture, ("own/cargo", own)]);
     fs::set_permissions(
@@ -294,7 +293,7 @@ impl Drop for Reopened {
 #[test]
 fn a_git_that_is_missing_its_interpreter_or_denied_in_the_first_path_entry_is_passed_over() {
     use std::os::unix::fs::PermissionsExt;
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     let (b, later) = (directory(&fx, "b"), directory(&fx, "later"));
     let git = which("git");
@@ -334,53 +333,6 @@ fn a_git_that_is_missing_its_interpreter_or_denied_in_the_first_path_entry_is_pa
     }
 }
 
-/// A check that holds no lock is found along the first `PATH` of the tool's environment, with a
-/// relative entry read against the check's own directory, the tip's worktree. The control arm
-/// pushes a tip whose tree lacks the program, and the next entry's program runs.
-#[test]
-fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
-    let selected = [
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
-        (CONTROLS, "edited\n"),
-    ];
-    let own = "#!/bin/sh\nprintf 'own %s\\n' \"$0\" >> \"$STUB_LOG.which\"\n";
-    let fx = Fixture::new();
-    let held = fx.commit(&[("crates/plain.rs", "held\n"), (JUDGES_TEST, STUB)]);
-    fx.commit(&[selected[0], selected[1], ("own/python3", own)]);
-    fs::set_permissions(
-        fx.repo.join("own/python3"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .expect("the mode is set");
-    fx.git(&["update-index", "--chmod=+x", "own/python3"]);
-    fx.git(&["commit", "-q", "-m", "mode"]);
-    let head = fx.git(&["rev-parse", "HEAD"]);
-    fx.git(&["checkout", "-q", "--detach", &held]);
-    let plain = fx.commit(&selected);
-    fx.git(&["checkout", "-q", "--detach", &held]);
-    let b = directory(&fx, "b");
-    for environ in [
-        searched(&fx, &[Path::new("own")]),
-        searched(&fx, &[Path::new("own"), &b]),
-    ] {
-        let run = push(&fx, &environ, &head, &held);
-        assert_eq!(run.code, Some(0), "{}", run.stderr);
-        assert_eq!(
-            which_log(&fx),
-            ["own own/python3", "own own/python3"],
-            "{}",
-            run.stderr
-        );
-        assert!(fx.ran().is_empty(), "{:?}", fx.ran());
-        fs::remove_file(fx.logged(".which")).expect("the log is removed");
-        let run = push(&fx, &environ, &plain, &held);
-        assert_eq!(run.code, Some(0), "{}", run.stderr);
-        assert_eq!(which_log(&fx), Vec::<String>::new());
-        assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RAN]);
-        fx.clear();
-    }
-}
-
 /// `last_of_each` keeps the last entry of each name of `environ` and every entry of `PATH`, so the
 /// block repeats no name a start would have to set for another reason than `PATH`.
 fn last_of_each(environ: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
@@ -403,20 +355,20 @@ fn last_of_each(environ: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_check_s_environment_holds_no_entry_without_a_name() {
-    let fx = Fixture::new();
-    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
+    let fx = Fixture::checking();
+    let head = fx.commit(&SELECTED);
     let counts = directory(&fx, "counts");
-    executable(
-        &counts.join("python3"),
-        r#"#!/bin/sh
+    let counter = r#"#!/bin/sh
 if records=$(tr '\n\000' '\001\n' < "/proc/$$/environ"); then
   count=$(printf '%s\n' "$records" | grep -cxF -e '=NAMELESS')
 fi
 printf 'nameless %s\n' "${count-}" >> "$STUB_LOG.which"
-"#,
-    );
+"#;
+    for program in ["bash", "cargo"] {
+        executable(&counts.join(program), counter);
+    }
     let b = directory(&fx, "b");
-    let stand_in = counts.join("python3");
+    let stand_in = counts.join("bash");
     for mut environ in [searched(&fx, &[&counts]), searched(&fx, &[&counts, &b])] {
         environ.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
         environ.push((OsString::new(), "NAMELESS".into()));
@@ -430,7 +382,12 @@ printf 'nameless %s\n' "${count-}" >> "$STUB_LOG.which"
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         let run = push(&fx, &environ, &head, &fx.base);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
-        assert_eq!(which_log(&fx), ["nameless 0"], "{}", run.stderr);
+        assert_eq!(
+            which_log(&fx),
+            ["nameless 0", "nameless 0"],
+            "{}",
+            run.stderr
+        );
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         fx.clear();
     }
@@ -505,18 +462,18 @@ fn the_push_environment_holds_the_first_of_each_name_and_no_pathspec_mode() {
 
 /// A check that holds the build lock starts behind a hook and every other check through the shared
 /// start. Wrappers named `cargo` and `python3` stand in the first `PATH` entry, which ends in a
-/// slash, and log the path each was started by: the locked Cargo check and the two unlocked
-/// Python checks each read the entry, one slash and the name.
+/// slash, and log the path each was started by: the two locked Cargo checks and the unlocked
+/// Python check each read the entry, one slash and the name.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_locked_check_and_an_unlocked_check_read_one_spelling_of_a_path_entry() {
     use super::chaos_checks::HOST_STOP_CASES;
-    let fx = Fixture::new();
-    let held = fx.commit(&[(HOST_STOP_CASES, ""), (JUDGES_TEST, STUB)]);
+    let fx = Fixture::checking();
+    let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     let head = fx.commit(&[
         ("scripts/host-stop-fixtures/operator.json", "{}\n"),
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
-        (CONTROLS, "edited\n"),
+        SELECTED[0],
+        SELECTED[1],
     ]);
     fx.git(&["checkout", "-q", "--detach", &held]);
     let a = directory(&fx, "a");
@@ -532,7 +489,7 @@ fn a_locked_check_and_an_unlocked_check_read_one_spelling_of_a_path_entry() {
     ran.sort();
     assert_eq!(
         ran,
-        [spelled("cargo"), spelled("python3"), spelled("python3")],
+        [spelled("cargo"), spelled("cargo"), spelled("python3")],
         "{}",
         run.stderr
     );

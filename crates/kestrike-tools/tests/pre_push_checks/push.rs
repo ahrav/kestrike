@@ -5,8 +5,8 @@
 //! The stand-in is a POSIX `sh` program named `python3`. A script
 //! missing in the working directory exits 2, as the interpreter does. A script that holds a line
 //! `sys.exit(N)` exits `N` and logs nothing. Any other script appends `NAME ARGUMENT...` to the file
-//! `STUB_LOG` names, `NAME` being the script's file name, appends the same line to `STUB_LOG.isolated`
-//! when the first argument is `-I`, and exits with the value of `STUB_<NAME>`, the name upper-cased
+//! `STUB_LOG` names, `NAME` being the script's file name, and exits with the value of `STUB_<NAME>`,
+//! the name upper-cased
 //! without `.py` and with each `-` as `_`, or 0. A script that holds the line `# hang` first starts a
 //! child that writes its process id to `STUB_LOG.child` and sleeps, writes its own process id to
 //! `STUB_LOG.leader`, and waits for the child; one that holds `# linger` starts the same child, writing
@@ -22,7 +22,8 @@
 //! a line of its own to `STUB_LOG.argv`.
 //!
 //! A stand-in `cargo`, first on `PATH` beside it, appends `cargo ARGUMENT...` to the file `STUB_LOG`
-//! names, the value of `CARGO_TARGET_DIR` to `STUB_LOG.target`, the values of `CARGO_BUILD_BUILD_DIR`
+//! names, `CARGO_TARGET_DIR` to `STUB_LOG.target` and `KESTRIKE_TOOLS_IMAGE` to `STUB_LOG.image`
+//! (`unset` for either absent variable), the values of `CARGO_BUILD_BUILD_DIR`
 //! and `CARGO_CACHE_RUSTC_INFO` with the state of its working directory's `Cargo.lock` (`absent`,
 //! `checkout` for the bytes of the lock under `STUB_TOP`, the checkout's top, or `own`) to
 //! `STUB_LOG.build`, the count of its arguments and each argument on a line of its own to
@@ -34,6 +35,10 @@
 //! A second directory of the fixture follows the stand-ins' directory on `PATH`. Its `python3` appends its
 //! arguments to `STUB_LOG.unguarded` and exits 126. Unless the thread is already panicking,
 //! [`Fixture::drop`] panics if it finds an entry at that name.
+//!
+//! The hook starts its own image for the receipt admission at a tip that holds [`ADMISSION`], and the
+//! hook's output records the admission. [`Run::admitted`] checks the hook's announcement, the crash
+//! document the image writes for the fixture's tree and the hook's failure line.
 //!
 //! [`records`] and [`cases`] supply the record and test file contents for `tests/agent_hooks.rs`.
 //! [`hunks`] returns the worktree and staged text of both files.
@@ -54,11 +59,36 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::chaos_checks::{CONTROLS, JUDGES};
+
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 pub const ZERO: &str = "0000000000000000000000000000000000000000";
 
 /// The stub every check script of the fixtures holds: the interpreter would run it as the stand-in does.
 pub const STUB: &str = "import os, sys\nname = os.path.basename(sys.argv[0])\nwith open(os.environ[\"STUB_LOG\"], \"a\") as log:\n    log.write(\" \".join([name, *sys.argv[1:]]) + \"\\n\")\nsys.exit(int(os.environ.get(\"STUB_\" + name.replace(\"-\", \"_\").replace(\".py\", \"\").upper(), \"0\")))\n";
+
+/// The file of the receipt verifier's argument rules. A tip that holds it runs the receipt admission,
+/// and the admission of a tip whose file holds `--base` between double quotes takes a base.
+pub const ADMISSION: &str = "crates/kestrike-tools/src/tools/verify_receipts.rs";
+
+/// [`Fixture::admitting`] commits this text at [`ADMISSION`]. The hook announces the admission of a
+/// tip that holds it as [`ADMIT`] alone.
+pub const ARGUMENTS: &str = "// The receipt verifier's argument rules.\n";
+
+/// The receipt admission's command, as the hook announces it and lists it among a push's failures.
+pub const ADMIT: &str = "bash scripts/tool.sh verify-receipts admit";
+
+/// The contract check's stand-in script, which [`LAUNCHER_STUB`] starts through `python3`. A tip that
+/// holds it as [`STUB`] logs the check's line, and any change under `chaos/` selects the check.
+pub const VALIDATOR: &str = "chaos/tools/chaos-validate-contract";
+
+/// The `scripts/tool.sh` of [`Fixture::checking`]: `python3` on the file of `chaos/tools/` that its
+/// first argument names, with its other arguments.
+pub const LAUNCHER_STUB: &str = "name=$1\nshift\nexec python3 \"chaos/tools/$name\" \"$@\"\n";
+
+/// The changed files that select both checks at a tip that holds [`VALIDATOR`] and [`JUDGES`]: the
+/// first selects the contract check and the second the judges' cases.
+pub const SELECTED: [(&str, &str); 2] = [("chaos/notes.md", "n\n"), (CONTROLS, "edited\n")];
 
 /// The Verus source that [`VERUS_DECLARATION`] declares and [`verus_inventory`] digests.
 pub const VERUS_SOURCE: &str = "crates/v.rs";
@@ -97,6 +127,28 @@ pub const RUN_LIMIT: Duration = Duration::from_secs(120);
 #[cfg(target_os = "linux")]
 pub const ROW_LOCK: &str = "target/tools/pre-push.lock";
 
+/// After a locked row's announcement the tool prints a line holding `ABOVE` for each toolchain file in
+/// an ancestor directory of the row's worktree, and one holding `DIFFERS` for each toolchain file of the
+/// working copy that differs from the tip's.
+pub const ABOVE: &str =
+    "stands above the tip's worktree, where the row's Cargo and rustup look for configuration";
+pub const DIFFERS: &str = "differs from the tip's; the row's build reads the working copy's configuration beside the tip's";
+
+pub fn last_announced(stderr: &str, announced: &str) -> bool {
+    let mut kept = stderr;
+    while let Some(body) = kept.strip_suffix('\n') {
+        let start = body.rfind('\n').map_or(0, |at| at + 1);
+        if ![ABOVE, DIFFERS]
+            .iter()
+            .any(|words| body[start..].contains(words))
+        {
+            break;
+        }
+        kept = &kept[..start];
+    }
+    kept.ends_with(announced)
+}
+
 /// The stand-in creates `STUB_LOG.reached` to mark the point where the case can signal the tool, and
 /// polls for `STUB_LOG.signalled` with at most 3000 sleeps of 0.01 seconds each. If the final check
 /// finds the marker absent, the stand-in appends a diagnostic to `STUB_LOG.unsent`. The case sends the
@@ -119,8 +171,7 @@ const LOCK: &str = "# the checkout's lock\nversion = 4\n";
 /// no `python3` it can start. It appends its arguments to `STUB_LOG.unguarded` and exits 126.
 const GUARD: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG.unguarded\"\nexit 126\n";
 
-const PYTHON: &str = r#"isolated=no
-if [ "$1" = -I ]; then isolated=yes; shift; fi
+const PYTHON: &str = r#"if [ "$1" = -I ]; then shift; fi
 script=$1
 shift
 if [ ! -f "$script" ]; then
@@ -133,7 +184,6 @@ name=${script##*/}
 line=$name
 for arg; do line="$line $arg"; done
 printf '%s\n' "$line" >> "$STUB_LOG"
-if [ "$isolated" = yes ]; then printf '%s\n' "$line" >> "$STUB_LOG.isolated"; fi
 if grep -qx '# argv' "$script"; then printf '%s\n' "$#" "$@" >> "$STUB_LOG.argv"; fi
 child() {
   sh -c 'printf "%s\n" "$$" > "$1.tmp" && mv "$1.tmp" "$1" && exec sleep 600' sh "$1" > /dev/null 2>&1 < /dev/null &
@@ -179,6 +229,7 @@ line=cargo
 for arg; do line="$line $arg"; done
 printf '%s\n' "$line" >> "$STUB_LOG"
 printf '%s\n' "${CARGO_TARGET_DIR-unset}" >> "$STUB_LOG.target"
+printf '%s\n' "${KESTRIKE_TOOLS_IMAGE-unset}" >> "$STUB_LOG.image"
 if [ ! -e Cargo.lock ]; then lock=absent
 elif cmp -s Cargo.lock "$STUB_TOP/Cargo.lock"; then lock=checkout
 else lock=own; fi
@@ -375,6 +426,9 @@ pub struct Run {
     pub stderr: String,
 }
 
+/// The head of the document the tool's image writes to standard output for an `admit` that exits 2.
+pub const CRASHED: &str = r#"{"command": "admit", "code": 2, "#;
+
 pub const RECONCILE_FAILED: &str = "failed: bash scripts/tool.sh judge-verus reconcile";
 
 pub fn reconcile_line(tip: &str) -> String {
@@ -394,6 +448,52 @@ pub fn links_line(tip: &str) -> String {
 }
 
 impl Run {
+    /// `admissions` lists the receipt admission's commands the hook announced, in order. Each is the
+    /// text behind `pre-push: TIP: ` of a line of standard error whose `TIP` is twelve hexadecimal
+    /// digits and whose command equals [`ADMIT`] or starts with [`ADMIT`] followed by a space.
+    pub fn admissions(&self) -> Vec<&str> {
+        self.stderr
+            .lines()
+            .filter_map(|line| {
+                let (tip, command) = line.strip_prefix("pre-push: ")?.split_once(": ")?;
+                let named = tip.len() == 12 && tip.bytes().all(|byte| byte.is_ascii_hexdigit());
+                let admits = command
+                    .strip_prefix(ADMIT)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
+                (named && admits).then_some(command)
+            })
+            .collect()
+    }
+
+    pub fn failures(&self) -> Vec<&str> {
+        self.stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("pre-push: failed: "))
+            .collect()
+    }
+
+    /// `answers` counts the lines of standard output that start with [`CRASHED`], the head of the
+    /// document the tool's image writes when its `admit` ends in a crash, as it does at a tree whose
+    /// test inventory it cannot read.
+    pub fn answers(&self) -> usize {
+        self.stdout
+            .lines()
+            .filter(|line| line.starts_with(CRASHED))
+            .count()
+    }
+
+    /// `admitted` asserts that the hook announced the receipt admissions `commands`, in order, that
+    /// [`Run::answers`] equals their count, and that `commands` are the failure lines that name the
+    /// admission. A case asserts the exit code and the other failures itself.
+    #[track_caller]
+    pub fn admitted(&self, commands: &[&str]) {
+        assert_eq!(self.admissions(), commands, "{}", self.stderr);
+        assert_eq!(self.answers(), commands.len(), "{}", self.stdout);
+        let mut failed = self.failures();
+        failed.retain(|command| command.starts_with(ADMIT));
+        assert_eq!(failed, commands, "{}", self.stderr);
+    }
+
     pub fn linked(&self, tip: &str) -> bool {
         self.stderr.contains(&links_line(tip))
     }
@@ -458,18 +558,44 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    /// `new` builds the self-test's repository: the admission script and `scripts/judge-verus.py` as
-    /// stubs, a Verus declaration and an inventory whose digest matches `crates/v.rs`, and a plain Rust
-    /// file, with `origin/main` at that commit. The admission is the one check of this tree that starts
-    /// `python3`. The tool's own image runs the Verus reconciliation on this tree, and the test
-    /// selection's check only at a tip to which a case commits a test inventory.
+    /// `new` builds the self-test's repository: `scripts/judge-verus.py` as a stub, a Verus declaration
+    /// and an inventory whose digest matches `crates/v.rs`, and a plain Rust file, with `origin/main`
+    /// at that commit. This tree holds no script of a check that starts `python3`. The tool's own
+    /// image runs the Verus reconciliation on this tree, the test selection's check only at a tip to
+    /// which a case commits a test inventory, and the receipt admission only at a tip that holds
+    /// [`ADMISSION`].
     pub fn new() -> Self {
         Self::with(&[])
+    }
+
+    /// `admitting` is [`Fixture::new`] with [`ADMISSION`] in the base commit, holding [`ARGUMENTS`], so
+    /// each tip a case commits above the base holds the receipt admission's row.
+    pub fn admitting() -> Self {
+        Self::based(&[], &[(ADMISSION, ARGUMENTS)])
+    }
+
+    /// `checking` is [`Fixture::new`] with [`LAUNCHER_STUB`] as `scripts/tool.sh`, [`VALIDATOR`]
+    /// holding [`STUB`] and [`JUDGES`] in the base commit. At a tip above the base a change of
+    /// `chaos/notes.md` selects the contract check, and a change of [`CONTROLS`] the judges' cases.
+    pub fn checking() -> Self {
+        Self::based(
+            &[],
+            &[
+                ("scripts/tool.sh", LAUNCHER_STUB),
+                (VALIDATOR, STUB),
+                (JUDGES, "j\n"),
+            ],
+        )
     }
 
     /// `with` is [`Fixture::new`] with `extra` added to the caller's environment before the fixture drops
     /// its `GIT_` and `GITHUB_` variables.
     pub fn with(extra: &[(&str, &str)]) -> Self {
+        Self::based(extra, &[])
+    }
+
+    /// `based` is [`Fixture::with`] with each file of `held` added to the base commit.
+    fn based(extra: &[(&str, &str)], held: &[(&str, &str)]) -> Self {
         subreaper();
         let temp = fresh(probed_root(), "pre-push-tool-");
         assert!(
@@ -552,16 +678,18 @@ impl Fixture {
         };
         fixture.git(&["init", "-q", "-b", "main", "--template="]);
         unpacked(&fixture.repo);
-        fixture.base = fixture.commit(&[
-            ("scripts/verify-receipts.py", STUB),
+        let inventory = verus_inventory(b"v\n");
+        let mut files = vec![
             ("scripts/judge-verus.py", STUB),
             ("verification/verus/expected.json", VERUS_DECLARATION),
-            (VERUS_INVENTORY, &verus_inventory(b"v\n")),
+            (VERUS_INVENTORY, inventory.as_str()),
             (VERUS_PACKAGE, ""),
             ("crates/v.rs", "v\n"),
             ("crates/plain.rs", "p\n"),
             ("Cargo.toml", "[workspace]\n"),
-        ]);
+        ];
+        files.extend_from_slice(held);
+        fixture.base = fixture.commit(&files);
         let base = fixture.base.clone();
         fixture.git(&["update-ref", "refs/remotes/origin/main", &base]);
         fixture
@@ -598,6 +726,19 @@ impl Fixture {
     /// `commit` writes and stages each file, commits, and returns the commit.
     pub fn commit(&self, files: &[(&str, &str)]) -> String {
         self.commit_with(files, "change")
+    }
+
+    /// `checks` commits [`LAUNCHER_STUB`], the contract check's script holding `first`, a marker line
+    /// before the stub, and [`JUDGES`], then the files of [`SELECTED`]. It returns the two commits:
+    /// the remote side and the tip of a push whose changed files select both checks, the contract
+    /// check first.
+    pub fn checks(&self, first: &str) -> (String, String) {
+        let held = self.commit(&[
+            ("scripts/tool.sh", LAUNCHER_STUB),
+            (VALIDATOR, &format!("{first}\n{STUB}")),
+            (JUDGES, "j\n"),
+        ]);
+        (held, self.commit(&SELECTED))
     }
 
     /// `commit_with` is [`Fixture::commit`] with `message` as the commit message.
@@ -637,12 +778,11 @@ impl Fixture {
         self.env.retain(|(key, _)| key != name);
     }
 
-    /// `clear` removes the log, its `-I` record, the stand-ins' process id files, the target directories the
-    /// stand-in `cargo` logged and the `git` wrapper's log.
+    /// `clear` removes the log, the stand-ins' process ID files, the stand-in `cargo`'s
+    /// target-directory log, and the `git` wrapper's log.
     pub fn clear(&self) {
         for suffix in [
             "",
-            ".isolated",
             ".argv",
             ".child",
             ".leader",
@@ -653,6 +793,7 @@ impl Fixture {
             ".where",
             ".release",
             ".target",
+            ".image",
             ".build",
             ".args",
             ".cwd",
@@ -707,11 +848,6 @@ impl Fixture {
     #[cfg(target_os = "linux")]
     pub fn cargo_dirs(&self) -> Vec<String> {
         self.lines(".cwd")
-    }
-
-    /// `isolated` lists the lines of the runs whose first argument was `-I`.
-    pub fn isolated(&self) -> Vec<String> {
-        self.lines(".isolated")
     }
 
     pub fn lines(&self, suffix: &str) -> Vec<String> {

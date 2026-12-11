@@ -21,8 +21,8 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::path::Path;
 
     use crate::environ::Environ;
-    use crate::hardware_host::{BOOT_ID, Kernel, git_revision, registry_rows};
-    use crate::hardware_lane::judge;
+    use crate::hardware_host::{BOOT_ID, Kernel, git_revision};
+    use crate::hardware_lane::{judge, registry_rows};
     use crate::hardware_run::{self, RoleHost};
     use crate::process::ignore_file_size_signal;
 

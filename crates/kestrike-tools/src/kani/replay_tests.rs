@@ -39,6 +39,8 @@ use crate::tools::judge_kani::NAME;
 
 const COMMIT: &str = "db18ff4326c17afd40a04306a15c3aaf24d5a175";
 const SCRIPT: &str = "646590eec03f521ef7f496dc1bf937ece955fc7b";
+/// `KIT_HOME` supplies the value of the mark `{kit}`.
+const KIT_HOME: &str = "/home";
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("replay_recorded.json"))
@@ -168,7 +170,7 @@ fn blob(name: &str) -> Checked<&'static Content> {
 }
 
 /// `Places` supplies the values of the marks `{base}`, `{top}` and `{revision}` in one case's
-/// scratch directory.
+/// scratch directory. [`KIT_HOME`] supplies the value of `{kit}`.
 struct Places {
     base: String,
     top: String,
@@ -187,6 +189,9 @@ impl Places {
                 rest = after;
             } else if let Some(after) = rest.strip_prefix("{top}") {
                 out.push_str(&self.top);
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("{kit}") {
+                out.push_str(KIT_HOME);
                 rest = after;
             } else if let Some(after) = rest.strip_prefix("{revision}") {
                 out.push_str(&self.revision);
@@ -314,7 +319,8 @@ fn entries(recorded: &Value, places: &Places) -> Checked<BTreeMap<String, Option
     object(recorded)?
         .iter()
         .map(|(key, spec)| {
-            let key = key.to_str().ok_or("an entry's name is UTF-8")?.to_owned();
+            let key = key.to_str().ok_or("an entry's name is UTF-8")?;
+            let key = key.replace("{kit}", KIT_HOME);
             Ok((key, entry_of(spec, places)?))
         })
         .collect()
@@ -330,35 +336,9 @@ fn path_of(places: &Places, key: &str) -> PathBuf {
     Path::new(root).join(below)
 }
 
-/// `executable` creates the file at `path` with `bytes` and then sets `mode`. A writer child
-/// holds the file's one descriptor for writing and has exited when `executable` returns, so a
-/// child that another thread of the test process forks inherits no such descriptor and a later
-/// `execve` of the file avoids `ETXTBSY` from an inherited writer descriptor. `executable` calls
-/// `forked` after `write_all` returns and before `wait_with_output`.
 fn executable(path: &Path, bytes: &[u8], mode: u32, forked: &dyn Fn()) {
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", "set -C; cat > \"$1\"", "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the writer starts");
-    let sent = writer
-        .stdin
-        .take()
-        .expect("the writer's standard input is a pipe")
-        .write_all(bytes);
-    forked();
-    let output = writer.wait_with_output().expect("the writer is reaped");
-    assert!(
-        sent.is_ok() && output.status.success(),
-        "{} is not written: {sent:?}, {}: {}",
-        path.display(),
-        output.status,
-        shown(&output.stderr)
-    );
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    use crate::stand_in::{assert_written, install};
+    assert_written(path, install(path, bytes, mode, |_| forked()));
 }
 
 /// `placed` applies a row's changes: it removes each entry recorded as null, a directory's
@@ -385,6 +365,7 @@ fn placed(edits: &BTreeMap<String, Option<Entry>>, places: &Places, forked: &dyn
                 fs::remove_dir(&path).expect("the directory is replaced");
                 false
             }
+            Some(_) if matches!(entry, Entry::File { mode, .. } if mode & 0o111 != 0) => false,
             Some(_) => {
                 fs::remove_file(&path).expect("the entry is replaced");
                 false
@@ -1388,6 +1369,14 @@ replays! {
 /// or a case that leaves the document fails this case as well as its own.
 #[test]
 fn the_document_names_its_recording_and_holds_the_listed_cases() {
+    let recorded_text = include_str!("replay_recorded.json");
+    for local in ["/home/", "/data/", "amzn2023"] {
+        assert_eq!(
+            recorded_text.find(local),
+            None,
+            "the byte offset of {local} in the recording"
+        );
+    }
     assert_eq!(text(member(head(), "commit").unwrap()), Ok(COMMIT));
     let scripts = object(member(head(), "scripts").unwrap()).unwrap();
     assert_eq!(

@@ -1,9 +1,10 @@
 //! Each case runs `bash scripts/rust-lane.sh quarantine` from the directory `work` of its [`Lane`],
-//! which holds copies of the selector, the inventory and the obligation catalog, the test registry
+//! which holds copies of the inventory and the obligation catalog, the test registry
 //! the case writes, and a launcher `scripts/tool.sh`. The stand-ins [`CARGO`] and [`RUSTC`] play
 //! Cargo and `rustc`, and [`EXECUTABLE`] plays each test executable. [`CARGO`] logs its build
 //! arguments and [`EXECUTABLE`] its attempts in the state directory that `FAKE_STATE`
-//! names. The lane's inline program runs under the host's `python3` and loads the copied selector.
+//! names. The lane's inline program runs under the host's `python3` and starts the selector through
+//! that launcher.
 
 use std::fs;
 use std::io;
@@ -131,7 +132,6 @@ impl Quarantine {
             made(directory);
         }
         for name in [
-            "scripts/select-tests.py",
             "scripts/test-inventory.json",
             "verification/obligations.json",
         ] {

@@ -5,11 +5,14 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
-use std::sync::mpsc;
-use std::thread;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, TryLockError, mpsc};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::{
@@ -139,11 +142,13 @@ pub(super) fn read_limited(
         .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err(RunFailure::Limit(format!(
-            "{name} is larger than {limit} bytes"
-        )));
+        return Err(over_limit(name, limit));
     }
     Ok(bytes)
+}
+
+fn over_limit(name: &str, limit: u64) -> RunFailure {
+    RunFailure::Limit(format!("{name} is larger than {limit} bytes"))
 }
 
 fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Object, RunFailure> {
@@ -176,13 +181,12 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
         let written = (&copy)
             .write_all(&bytes)
             .and_then(|()| copy.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o777)));
-        let digest = python::hexdigest(&bytes);
         if written.is_ok() && case.mutation.is_some() && name == OsStr::new(&case.target) {
             target = Some((bytes, copy));
         } else {
             written.and(close(copy)).map_err(at(&output))?;
+            digests.insert(key, string(python::hexdigest(&bytes)));
         }
-        digests.insert(key, digest);
     }
     if let Some((old, new)) = &case.mutation {
         let (bytes, copy) = target.ok_or_else(|| {
@@ -204,14 +208,10 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
         rewritten.and(close(copy).map_err(at(&path)))?;
         digests.insert(
             Text::from(case.target.as_str()),
-            python::hexdigest(text.as_bytes()),
+            string(python::hexdigest(text.as_bytes())),
         );
     }
-    let mut inputs = Object::new();
-    for (file, digest) in digests {
-        inputs.insert(file, string(digest));
-    }
-    Ok(inputs)
+    Ok(Object::from(digests))
 }
 
 fn rewrite_copy(path: &Path, copy: &File, bytes: &[u8]) -> Result<(), RunFailure> {
@@ -281,70 +281,344 @@ pub(super) struct Java<'a> {
     pub(super) expiry: &'a str,
 }
 
+const CAPTURE_JOIN: Duration = Duration::from_secs(1);
+
+type CaptureEnd = (Instant, Result<Vec<u8>, RunFailure>);
+type CaptureResult = Arc<Mutex<Option<CaptureEnd>>>;
+
+struct Capture {
+    cancel: Arc<AtomicBool>,
+    task: JoinHandle<()>,
+    result: CaptureResult,
+}
+
+impl Capture {
+    fn start(
+        reader: impl Read + AsRawFd + Send + 'static,
+        limit: u64,
+        name: String,
+        before_read: impl FnOnce() + Send + 'static,
+    ) -> io::Result<Self> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&cancel);
+        let result: CaptureResult = Arc::default();
+        let publish = Arc::clone(&result);
+        let supervisor = thread::current();
+        let task = thread::Builder::new().spawn(move || {
+            before_read();
+            let result = drain(reader, limit, &name, &stopped);
+            let finished = Instant::now();
+            *publish
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((finished, result));
+            supervisor.unpark();
+        })?;
+        Ok(Self {
+            cancel,
+            task,
+            result,
+        })
+    }
+
+    fn cancel(self) -> bool {
+        self.cancel.store(true, Ordering::Relaxed);
+        let ended = process::polled(CAPTURE_JOIN, process::POLL, &|| false, || {
+            Ok(self.task.is_finished().then_some(()))
+        });
+        if matches!(ended, Ok(Some(()))) {
+            let _ = self.task.join();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// An empty acquired slot with one owner means the worker dropped its handle before publishing.
+fn capture_end(result: &CaptureResult) -> Option<CaptureEnd> {
+    let mut slot = match result.try_lock() {
+        Ok(slot) => slot,
+        Err(TryLockError::Poisoned(slot)) => slot.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    slot.take().or_else(|| {
+        (Arc::strong_count(result) == 1).then(|| {
+            (
+                Instant::now(),
+                Err(io::Error::other("the Java capture reader exited without a result").into()),
+            )
+        })
+    })
+}
+
+fn drain(
+    mut reader: impl Read + AsRawFd,
+    limit: u64,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, RunFailure> {
+    let mut bytes = Vec::new();
+    let mut buf = [0; 8192];
+    while !cancel.load(Ordering::Relaxed) {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(count) if (bytes.len() as u64).saturating_add(count as u64) > limit => {
+                return Err(over_limit(name, limit));
+            }
+            Ok(count) => bytes.extend_from_slice(&buf[..count]),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => wait_for_pipe(&reader)?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(bytes)
+}
+
+fn wait_for_pipe(reader: &impl AsRawFd) -> io::Result<()> {
+    let mut ready = libc::pollfd {
+        fd: reader.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let time = poll_timeout(process::POLL)?;
+    // SAFETY: ppoll gets one live writable pollfd, one live timespec, and a null sigmask.
+    if unsafe { libc::ppoll(&mut ready, 1, &time, std::ptr::null()) } == -1 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+fn poll_timeout(pause: Duration) -> io::Result<libc::timespec> {
+    // SAFETY: Every field of libc::timespec accepts zero as a valid integer value.
+    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+    time.tv_sec = pause.as_secs().try_into().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "capture poll timeout is too long",
+        )
+    })?;
+    time.tv_nsec = pause.subsec_nanos() as _;
+    Ok(time)
+}
+
+struct LaunchedJava {
+    child: Child,
+    descriptor: OwnedFd,
+    started: Instant,
+}
+
+impl LaunchedJava {
+    /// `end` sends SIGKILL through `descriptor` because the descriptor identifies the launched
+    /// Java process across PID reuse, then reaps Java through it. If the kernel refuses that
+    /// signal while this process holds Java unreaped, `end` kills and reaps Java through `child`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the signal's error when the id names no child of this process, an error of the
+    /// kill or the reap, or `TimedOut` when Java stays unreaped five seconds after the SIGKILL.
+    fn end(&mut self) -> io::Result<()> {
+        match process::killed_through(&self.descriptor) {
+            Err(error) if java_ended(&error) => return Ok(()),
+            Err(error) => {
+                return match process::held(self.child.id()) {
+                    Ok(process::Held::Gone) => Err(error),
+                    _ => ended_by_id(&mut self.child),
+                };
+            }
+            Ok(()) => {}
+        }
+        let reaped = || match reap_java(&self.descriptor) {
+            Ok(status) => Ok(status.map(drop)),
+            Err(error) if java_ended(&error) => Ok(Some(())),
+            Err(error) => Err(error),
+        };
+        process::polled(Duration::from_secs(5), process::POLL, &|| false, reaped)?
+            .ok_or_else(unended)
+    }
+}
+
+/// `ended_by_id` sends SIGKILL to `child` by its process id and reaps it. The caller holds `child`
+/// unreaped, which keeps the id bound to it.
+///
+/// # Errors
+///
+/// Returns an error of the kill or the reap, or `TimedOut` when `child` stays unreaped five
+/// seconds after the SIGKILL.
+fn ended_by_id(child: &mut Child) -> io::Result<()> {
+    child.kill()?;
+    process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
+        child.try_wait().map(|status| status.map(drop))
+    })?
+    .ok_or_else(unended)
+}
+
+fn unended() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "Java did not end after SIGKILL")
+}
+
+fn reap_java(descriptor: &OwnedFd) -> io::Result<Option<ExitStatus>> {
+    let id = libc::id_t::try_from(descriptor.as_raw_fd()).map_err(io::Error::other)?;
+    // SAFETY: `descriptor` stays open for the call, and `info` is live writable `siginfo_t` storage.
+    let (found, code, status) = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let found = libc::waitid(libc::P_PIDFD, id, &mut info, libc::WEXITED | libc::WNOHANG);
+        (found, info.si_code, info.si_status())
+    };
+    if found == -1 {
+        let error = io::Error::last_os_error();
+        return match error.kind() {
+            io::ErrorKind::Interrupted => Ok(None),
+            _ => Err(error),
+        };
+    }
+    let raw = match code {
+        libc::CLD_EXITED => status << 8,
+        libc::CLD_KILLED => status,
+        libc::CLD_DUMPED => status | 0x80,
+        _ => return Ok(None),
+    };
+    Ok(Some(ExitStatus::from_raw(raw)))
+}
+
+fn java_ended(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ESRCH | libc::ECHILD))
+}
+
 impl Java<'_> {
-    fn execute(
+    fn spawn(&self, stdout: impl Fn() -> io::Result<Stdio>) -> Result<LaunchedJava, RunFailure> {
+        self.spawn_with(stdout, process::pidfd)
+    }
+
+    fn spawn_with(
         &self,
         stdout: impl Fn() -> io::Result<Stdio>,
-        capture: impl FnMut() -> Result<(), RunFailure>,
-    ) -> Result<(ExitStatus, Instant), RunFailure> {
+        pin: impl FnOnce(u32) -> io::Result<OwnedFd>,
+    ) -> Result<LaunchedJava, RunFailure> {
         check_interrupt(self.interrupt)?;
         process::refuse_ignored_sigchld().map_err(RunFailure::Sigchld)?;
-        let mut child = process::spawned(OsStr::new("java"), self.environ, &mut |command| {
-            command.args(self.args).stdout(stdout()?).stderr(stdout()?);
-            if let Some(directory) = self.directory {
-                command.current_dir(directory);
-            }
-            Ok(())
-        })
+        let mut child = process::spawned(
+            OsStr::new("java"),
+            self.environ,
+            process::Overlong::Refused,
+            &mut |command| {
+                command.args(self.args).stdout(stdout()?).stderr(stdout()?);
+                if let Some(directory) = self.directory {
+                    command.current_dir(directory);
+                }
+                Ok(())
+            },
+        )
         .map_err(at(Path::new("java")))?;
-        drop(stdout);
-        self.supervise(&mut child, capture)
+        let started = Instant::now();
+        let descriptor = match pin(child.id()) {
+            Ok(descriptor) => descriptor,
+            Err(error) => {
+                ended_by_id(&mut child)?;
+                return Err(at(Path::new("java"))(error));
+            }
+        };
+        Ok(LaunchedJava {
+            child,
+            descriptor,
+            started,
+        })
+    }
+
+    fn execute(&self, stdout: impl Fn() -> io::Result<Stdio>) -> Result<ExitStatus, RunFailure> {
+        self.supervise(&mut self.spawn(stdout)?, None)
+            .map(|(status, _)| status)
     }
 
     fn supervise(
         &self,
-        child: &mut Child,
-        mut capture: impl FnMut() -> Result<(), RunFailure>,
-    ) -> Result<(ExitStatus, Instant), RunFailure> {
-        let started = Instant::now();
-        let poll = |child: &mut Child| match process::held(child.id())? {
-            process::Held::Running => Ok(None),
-            process::Held::Ended(_) => child.try_wait(),
-            process::Held::Gone => Err(io::Error::from_raw_os_error(libc::ECHILD)),
-        };
-        let interrupted = || {
-            self.interrupt
-                .is_some_and(|record| record.recorded().is_some())
-        };
-        loop {
-            let slice = self
-                .limit
-                .saturating_sub(started.elapsed())
-                .min(Duration::from_millis(10));
-            let status = process::polled(slice, process::POLL, &interrupted, || poll(child))?;
-            let observed = Instant::now();
-            let acceptance = check_interrupt(self.interrupt)
-                .and_then(|()| capture())
-                .and_then(|()| self.completed_by(started, observed));
-            if let Some(status) = status {
-                acceptance?;
-                return Ok((status, started));
+        launched: &mut LaunchedJava,
+        capture: Option<&CaptureResult>,
+    ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
+        let mut status = None;
+        let outcome = self.observe(
+            launched.started,
+            &mut status,
+            || reap_java(&launched.descriptor),
+            capture,
+            (Instant::now, |pending, pause| {
+                if pending {
+                    thread::park_timeout(pause);
+                } else {
+                    thread::sleep(pause);
+                }
+            }),
+        );
+        if outcome.is_err() {
+            if status.is_none() {
+                launched.end()?;
             }
-            let left = self.limit.saturating_sub(observed.duration_since(started));
-            if acceptance.is_err() || left.is_zero() {
-                child.kill()?;
-                process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
-                    poll(child)
-                })?
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::TimedOut, "Java did not end after SIGKILL")
-                })?;
-                check_interrupt(self.interrupt)?;
-                return Err(acceptance
-                    .err()
-                    .unwrap_or_else(|| RunFailure::Limit(self.expiry.to_owned())));
-            }
+            check_interrupt(self.interrupt)?;
         }
+        outcome
+    }
+
+    fn observe(
+        &self,
+        started: Instant,
+        status: &mut Option<(ExitStatus, Instant)>,
+        mut poll: impl FnMut() -> io::Result<Option<ExitStatus>>,
+        capture: Option<&CaptureResult>,
+        (mut now, mut wait): (impl FnMut() -> Instant, impl FnMut(bool, Duration)),
+    ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
+        let mut pause = process::FIRST_PAUSE;
+        let mut bytes = None;
+        loop {
+            if status.is_none() {
+                *status = poll()?.map(|status| (status, now()));
+            }
+            check_interrupt(self.interrupt)?;
+            if let Some((_, observed)) = *status {
+                self.completed_by(started, observed)?;
+            }
+            if bytes.is_none() {
+                bytes = self.capture_bytes(capture, started)?;
+                if bytes.is_some() {
+                    pause = process::FIRST_PAUSE;
+                }
+            }
+            let pending = capture.is_some() && bytes.is_none();
+            if let Some((exit, _)) = *status
+                && !pending
+            {
+                return Ok((exit, bytes));
+            }
+            let left = self
+                .limit
+                .saturating_sub(now().saturating_duration_since(started));
+            if left.is_zero() {
+                break;
+            }
+            wait(pending, pause.min(left));
+            pause = (pause * 2).min(process::POLL);
+        }
+        check_interrupt(self.interrupt)?;
+        if bytes.is_none() {
+            bytes = self.capture_bytes(capture, started)?;
+        }
+        if let (Some((exit, _)), Some(bytes)) = (*status, bytes) {
+            return Ok((exit, Some(bytes)));
+        }
+        Err(RunFailure::Limit(self.expiry.to_owned()))
+    }
+
+    fn capture_bytes(
+        &self,
+        capture: Option<&CaptureResult>,
+        started: Instant,
+    ) -> Result<Option<Vec<u8>>, RunFailure> {
+        let Some((finished, result)) = capture.and_then(capture_end) else {
+            return Ok(None);
+        };
+        self.completed_by(started, finished)?;
+        result.map(Some)
     }
 
     fn completed_by(&self, started: Instant, observed: Instant) -> Result<(), RunFailure> {
@@ -359,46 +633,47 @@ impl Java<'_> {
         bytes: u64,
         name: &str,
     ) -> Result<(ExitStatus, Vec<u8>), RunFailure> {
+        self.captured_with(bytes, name, std::convert::identity, drop)
+    }
+
+    fn captured_with<R: Read + AsRawFd + Send + 'static>(
+        &self,
+        bytes: u64,
+        name: &str,
+        wrap: impl FnOnce(io::PipeReader) -> R,
+        release: impl FnOnce(io::PipeWriter) + Send + 'static,
+    ) -> Result<(ExitStatus, Vec<u8>), RunFailure> {
         let (reader, writer) = io::pipe()?;
-        let (send, receive) = mpsc::sync_channel(1);
-        let name = name.to_owned();
-        thread::Builder::new().spawn(move || {
-            let result = read_limited(reader, bytes, &name);
-            let _ = send.send((Instant::now(), result));
-        })?;
-        let mut completed = None;
-        let (status, started) = self.execute(
-            move || writer.try_clone().map(Stdio::from),
-            || {
-                if let Ok((observed, result)) = receive.try_recv() {
-                    completed = Some((observed, result?));
-                }
-                Ok(())
-            },
-        )?;
-        if let Some((eof, bytes)) = completed {
-            self.completed_by(started, eof)?;
-            return Ok((status, bytes));
+        // SAFETY: The new reader owns its descriptor, and F_SETFL takes an integer flag mask.
+        if unsafe {
+            libc::fcntl(
+                reader.as_raw_fd(),
+                libc::F_SETFL,
+                libc::c_ulong::from(libc::O_NONBLOCK.cast_unsigned()),
+            )
+        } == -1
+        {
+            return Err(io::Error::last_os_error().into());
         }
-        loop {
-            check_interrupt(self.interrupt)?;
-            let remaining = self.limit.saturating_sub(started.elapsed());
-            let slice = remaining.min(Duration::from_millis(20));
-            let event = receive.recv_timeout(slice);
-            check_interrupt(self.interrupt)?;
-            match event {
-                Ok((eof, payload)) => {
-                    let bytes = payload?;
-                    self.completed_by(started, eof)?;
-                    return Ok((status, bytes));
+        let (launching, handoff) = mpsc::channel::<()>();
+        // Reverse drop order also releases the launcher's writer before the sender on unwind.
+        let writer = Arc::new(writer);
+        let held_writer = Arc::clone(&writer);
+        let capture = Capture::start(wrap(reader), bytes, name.to_owned(), move || {
+            let _ = handoff.recv();
+            release(Arc::into_inner(held_writer).expect("the launcher released the writer"));
+        })?;
+        let launched = self.spawn(|| writer.try_clone().map(Stdio::from));
+        drop(writer);
+        drop(launching);
+        match launched.and_then(|mut child| self.supervise(&mut child, Some(&capture.result))) {
+            Ok((status, bytes)) => Ok((status, bytes.expect("a completed capture has bytes"))),
+            Err(mut error) => {
+                let joined = capture.cancel();
+                if !joined && let RunFailure::Limit(text) = &mut error {
+                    text.push_str("; Java capture reader did not stop after cancellation");
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) if slice == remaining => {
-                    return Err(RunFailure::Limit(self.expiry.to_owned()));
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(io::Error::other("Java output reader stopped").into());
-                }
+                Err(error)
             }
         }
     }
@@ -598,7 +873,7 @@ pub(super) fn run_with(
         .write(true)
         .open(&path)
         .map_err(at(&path))?;
-    let (status, _) = Java {
+    let status = Java {
         args: &tlc,
         directory: Some(&directory),
         environ,
@@ -611,7 +886,7 @@ pub(super) fn run_with(
             shown(&path)
         ),
     }
-    .execute(|| log.try_clone().map(Stdio::from), || Ok(()))?;
+    .execute(|| log.try_clone().map(Stdio::from))?;
     let created = log.metadata().map_err(at(&path))?;
     let named = fs::symlink_metadata(&path).map_err(at(&path))?;
     if (created.dev(), created.ino()) != (named.dev(), named.ino()) {

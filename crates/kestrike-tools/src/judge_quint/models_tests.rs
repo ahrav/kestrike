@@ -11,7 +11,7 @@ use std::time::Duration;
 use sha1::Sha1;
 
 use super::models::digests_by;
-use super::{Listing, MODELS, WRITER, model_digests, model_files};
+use super::{Listing, MODELS, WRITER, judge_files, model_digests, model_files};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
 use crate::git::{caller_environ, git_spawned};
@@ -548,11 +548,8 @@ fn tracked(roots: &[&str]) -> Vec<PathBuf> {
     names
 }
 
-/// On the checkout, the listing names each `.qnt` and `.py` file directly under `quint/` in name
-/// order, then the three manifests, then every file Git tracks under the two crates; each listed
-/// file reads.
 #[test]
-fn the_checkout_lists_every_model_and_script_under_quint_the_manifests_and_the_tracked_files() {
+fn the_checkout_lists_every_model_under_quint_the_manifests_and_the_tracked_files() {
     let top = checkout();
     let files = model_files(&top, &caller_environ()).expect("the checkout lists");
     let mut quint: Vec<PathBuf> = fs::read_dir(top.join(MODELS))
@@ -565,11 +562,11 @@ fn the_checkout_lists_every_model_and_script_under_quint_the_manifests_and_the_t
         .map(|name| Path::new(MODELS).join(name))
         .collect();
     quint.sort_by_cached_key(|path| Text::from_os(path.as_os_str()));
-    assert!(quint.iter().any(|path| path.ends_with("check.py")));
+    assert_eq!(quint.len(), 47);
     assert!(
         quint
             .iter()
-            .any(|path| path.ends_with("creation_fixtures.py"))
+            .all(|path| path.extension() == Some(OsStr::new("qnt")))
     );
     assert!(quint.iter().any(|path| path.ends_with("detect.qnt")));
     let mut wanted = quint;
@@ -648,28 +645,6 @@ fn the_listing_keeps_each_failed_read_and_digests_returns_the_first() {
             (Text::from("z"), Text::from(hexdigest(b"z\n").as_str())),
             (Text::from("a"), Text::from(hexdigest(b"a\n").as_str())),
         ])
-    );
-}
-
-#[test]
-fn the_writer_paths_are_the_ones_the_script_hands_the_listing() {
-    let script = match fs::read_to_string(checkout().join("scripts/judge-quint.py")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => panic!("scripts/judge-quint.py: {error}"),
-    };
-    let lines: Vec<&str> = script
-        .lines()
-        .filter(|line| line.starts_with("WRITER = tuple(ROOT / name for name in ("))
-        .collect();
-    assert_eq!(lines.len(), 1);
-    let names: Vec<&str> = lines[0].split('"').skip(1).step_by(2).collect();
-    assert_eq!(names, WRITER);
-    assert_eq!(
-        script
-            .matches("*(str(root) for root in WRITER)], capture_output=True")
-            .count(),
-        1
     );
 }
 
@@ -790,6 +765,32 @@ fn each_distinct_path_is_read_once_in_the_order_of_its_first_place() {
             ("z".to_owned(), Ok("first read of z".to_owned())),
         ]
     );
+}
+
+/// `holds` answers for a name whose read gave a digest and for one whose read failed, and for no
+/// other name; the listing of the checkout holds each source of the judge, so the receipt takes
+/// each from the listing's one read and its own loop over those sources reads none of them.
+#[test]
+fn the_listing_holds_each_name_it_read_and_each_source_of_the_judge_on_the_checkout() {
+    let files = [PathBuf::from("a"), PathBuf::from("missing")];
+    let listing = digests_by(&files, &mut |path| match path.to_str() {
+        Some("missing") => Err(Error::Os(std::io::Error::from_raw_os_error(libc::ENOENT))),
+        _ => Ok("read".to_owned()),
+    });
+    let held: Vec<bool> = ["a", "missing", "z", "a/b", ""]
+        .iter()
+        .map(|name| listing.holds(&Text::from(*name)))
+        .collect();
+    assert_eq!(held, [true, true, false, false, false]);
+    let top = checkout();
+    let files = model_files(&top, &caller_environ()).expect("the checkout lists");
+    let listing = digests_by(&files, &mut |_| Ok(String::new()));
+    let sources = judge_files();
+    assert!(sources.len() > 1);
+    for path in sources {
+        let name = Text::from_os(path.as_os_str());
+        assert!(listing.holds(&name), "{name}");
+    }
 }
 
 /// A failed reservation carries a kind and no system error code; `digests` gives it back with

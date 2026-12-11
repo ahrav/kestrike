@@ -572,8 +572,9 @@ fn put_census(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 }
 
 const CELL: &str = "storage::device::spdk::hardware_tests::cell::";
-const CELL_FILES: [(&str, &str); 3] = [
+const CELL_FILES: [(&str, &str); 4] = [
     ("measure", "measure.rs"),
+    ("merge", "merge.rs"),
     ("commands", "commands.rs"),
     ("binding::kinds", "binding/kinds.rs"),
 ];
@@ -582,6 +583,7 @@ fn cell_cases() -> Vec<String> {
     let mut cases = vec![
         format!("{CELL}measure::measure"),
         format!("{CELL}measure::built_at_the_shipped_tick"),
+        format!("{CELL}merge::merge"),
     ];
     cases.extend(
         ["owner", "start", "stop", "fill", "check"].map(|case| format!("{CELL}commands::{case}")),

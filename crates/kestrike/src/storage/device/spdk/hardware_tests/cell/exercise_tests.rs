@@ -1274,6 +1274,27 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
 }
 
 #[test]
+fn the_usage_text_says_stop_can_recover_state_paths_with_control_characters() {
+    let (_, after_state) = USAGE.split_once("  KESTRIKE_CELL_STATE ").unwrap();
+    let (state, _) = after_state.split_once("  KESTRIKE_CELL_LIMIT_S ").unwrap();
+    assert!(state.contains(
+        "stop accepts control characters in the state path for recovery; other commands refuse them."
+    ));
+}
+
+#[test]
+fn the_usage_text_says_which_commands_refuse_noncharacters_in_state_paths() {
+    assert!(
+        USAGE.contains("Commands other than stop refuse Unicode noncharacters in the state path.")
+    );
+}
+
+#[test]
+fn the_usage_text_says_a_failed_open_write_exits_one() {
+    assert!(USAGE.contains("start exits 1 if writing or flushing its OPEN line fails."));
+}
+
+#[test]
 fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     assert!(
         USAGE.contains("The owner runs from the kestrike test build under a fixture authority")
@@ -1304,7 +1325,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it",
         "Where the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and writes the mark again each second, and ending it there is a killed owner",
         "Over a state directory of another identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's end failed, and 2 where it ended none and no custody mark holds it at 1",
-        "While a start of the state directory runs, stop ends the cycle's units and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases nothing",
+        "While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing.",
         "appends each acknowledged refill to the ledger and reads those keys again",
         "An owner whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a replace then exits 1.",
         "answers an accepted open under another session than its open record's",
@@ -1342,7 +1363,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "or standard output refuses RESULT or CLOCK",
         "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
-        "2 for a unit of the cycle still active or a start or stop of the state directory still running",
+        "2 if a unit of the cycle is still active or the state directory's lifecycle lock is held",
         "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a standing identity record is a refused state directory, exit 2, and so is an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync",
         "its path spelled as its components, with no parent step, no final link",
         "/var/run as spelled and as resolved",
@@ -1351,13 +1372,14 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "check exits 2 too behind a warm or cold open with no pattern record, which it reads ahead of the end record",
         "start exits 1 where the test executable's path is unreadable or not UTF-8.",
+        "start's wait for the open record fails where the owner's confirmed ready record holds another digest than the SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.",
         "fill and check exit 2 too where the pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count",
         "The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit, which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole limit for the unit's end",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }
     let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
-    let unnamed = "107 bytes at most; for start, on a file system that gives an unnamed file (O_TMPFILE), with /proc mounted: start links the identity record from such a file and takes its lifecycle lock through /proc/self/fd; a scan of its records";
+    let unnamed = "107 bytes at most; for start, on a file system that gives an unnamed file (O_TMPFILE), with /proc mounted: start links the identity record from such a file through /proc/self/fd and takes its lifecycle lock through /proc/thread-self/fd; a scan of its records";
     assert!(words.contains(unnamed), "{unnamed}");
     let scan = format!(
         "a scan of its records counts each of its entries but its two lock files, cell-lifecycle.lock and bind.lock, and refuses past {}: start, fill and check then exit 2, and stop exits 1 behind the unit's end and the release, a refused release included",
@@ -1379,6 +1401,12 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         budget = super::exercise::SCAN_ENTRIES
     );
     assert!(words.contains(&unbounded), "{unbounded}");
+    let stable = "a regular file of 1 MiB at most. Keep the file unchanged from start's read through the owner's open: an owner that reads a file of another digest than start read refuses ahead of its entry.";
+    assert!(words.contains(stable), "{stable}");
+    let chosen = "KESTRIKE_CELL_WORKLOAD_SHA256 the SHA-256 of the workload file as start read it and chose the owner by, 64 lowercase hexadecimal digits. The owner exits 2 where the variable is unset, is not 64 lowercase hexadecimal digits or differs from the SHA-256 of the workload file the owner read. It refuses ahead of its entry, so it writes no record of the start, binds and attaches nothing, opens nothing and leaves the owner file as it stood; start's wait then ends on a unit with no open record or at its limit";
+    assert!(words.contains(chosen), "{chosen}");
+    let digest = "The owner records the SHA-256 of the file it loaded in its ready record, which stays pending until the owner confirms it. start's wait fails on a confirmed record of another digest than the file start read, and fill and check refuse a file of another digest than the last start's owner recorded";
+    assert!(words.contains(digest), "{digest}");
     let unspelled = "failed(\"the test executable's path is unreadable or not UTF-8\")";
     assert_eq!(include_str!("commands.rs").matches(unspelled).count(), 1);
     for name in [
@@ -1394,6 +1422,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     ] {
         assert!(USAGE.contains(&format!("KESTRIKE_CELL_{name} ")), "{name}");
     }
+    assert!(USAGE.contains("  KESTRIKE_CELL_WORKLOAD_SHA256\n"));
     for name in ["SEED", "KEYS", "EVENT", "PEER_OPEN", "PEER_LEDGER"] {
         assert!(USAGE.contains(&format!("KESTRIKE_CELL_{name}")), "{name}");
     }
@@ -2990,7 +3019,8 @@ fn a_record_of_another_length_reaches_check_as_a_hit_that_fails_rule_1() {
 #[test]
 fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_clause() {
     use super::exercise::successor_pattern;
-    use super::rules::{Answer, Boundary, Case, Six};
+    use super::rules::{Answer, Case};
+    use super::rules_tests::{B, takeover};
     let former = Cycle::new();
     let (first, second) = (arena(), arena());
     let (mut old, mut new) = (rig(&first), rig(&second));
@@ -3024,15 +3054,21 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         answers: &answers,
         event: Event::Successor,
         peer: beside(&before, &theirs),
-        boundary: Some(Boundary {
-            former: before.session.unwrap(),
-            successor: after.session.unwrap(),
-            last_seq: theirs.lines.last().map(|line| line.seq),
-            replies: &[],
-        }),
+        boundary: Some(
+            takeover(
+                (before.session.unwrap(), after.session.unwrap()),
+                theirs.lines.last().map(|line| line.seq),
+                &[],
+            )
+            .boundary(B)
+            .unwrap(),
+        ),
     };
-    let judged = case.successor().unwrap();
-    assert_ne!(judged, Err(Six::Version), "{judged:?}");
+    assert_eq!(
+        case.successor(),
+        Ok(Ok(())),
+        "two ledgers filled on their whole patterns pass rule 6"
+    );
     assert_eq!(
         successor_pattern(pattern(), &before, beside(&after, &own)).unwrap(),
         pattern(),
@@ -3088,12 +3124,15 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         answers: &answers,
         event: Event::Successor,
         peer: beside(&before, &cut),
-        boundary: Some(Boundary {
-            former: before.session.unwrap(),
-            successor: after.session.unwrap(),
-            last_seq: cut.lines.last().map(|line| line.seq),
-            replies: &[],
-        }),
+        boundary: Some(
+            takeover(
+                (before.session.unwrap(), after.session.unwrap()),
+                cut.lines.last().map(|line| line.seq),
+                &[],
+            )
+            .boundary(B)
+            .unwrap(),
+        ),
     };
     assert_eq!(case.successor(), Ok(Ok(())));
 }
@@ -3649,10 +3688,10 @@ fn a_book_one_byte_short_of_a_row_s_room_sends_no_request_in_fill_and_in_check()
     let first = pattern.acts()[0];
     let len = MAX_LEDGER - row(first.key, first.version, COUNTED);
     let mut counted = Counted(0);
-    let mut short = Book::unlocked(file(), KEYS, len + 1);
+    let mut short = Book::unlocked(file(), &path, KEYS, len + 1);
     let sent = super::exercise::filled(&mut counted, &mut short, COUNTED, &pattern);
     assert_eq!((sent, counted.0), (size.clone(), 0));
-    let mut exact = Book::unlocked(file(), KEYS, len);
+    let mut exact = Book::unlocked(file(), &path, KEYS, len);
     let sent = super::exercise::filled(&mut counted, &mut exact, COUNTED, &pattern);
     assert_eq!(
         (sent, counted.0),
@@ -3679,7 +3718,7 @@ fn a_book_one_byte_short_of_a_row_s_room_sends_no_request_in_fill_and_in_check()
             .unwrap();
         let version = filled(&ledger, key).unwrap();
         let len = MAX_LEDGER - row(key, version, noted.session.unwrap()) + 1;
-        let mut short = Book::unlocked(file(), KEYS, len);
+        let mut short = Book::unlocked(file(), &path, KEYS, len);
         let scene = Scene {
             pattern: &pattern,
             open: &noted,
@@ -3998,7 +4037,7 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
     note();
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
-    assert!(announced(&base, 1, &record, "a digest"));
+    assert!(announced(&base, 1, &record, "a digest").is_ok());
     note();
     let mut client = one_fill(dir, key_of(Fate::Once));
     let requested = || {

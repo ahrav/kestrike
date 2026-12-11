@@ -12,7 +12,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use super::sigchld::waitable;
+use super::waitable;
 
 /// The longest pause between two looks at the child.
 const PAUSE: Duration = Duration::from_millis(10);
@@ -72,7 +72,29 @@ pub(super) fn bounded_with(
     let Some(deadline) = now().checked_add(limit) else {
         panic!("{shown} is not started: the clock cannot represent a deadline {limit:?} ahead");
     };
-    let (mut held, mut streams) = Held::start(&mut command, open);
+    let (held, streams) = Held::start(&mut command, open);
+    finish(held, streams, &shown, limit, deadline, now)
+}
+
+/// `bounded_started` collects the process-group leader's piped stdout and stderr under one deadline.
+/// The caller transfers its sole wait right while the child remains unreaped.
+pub(crate) fn bounded_started(child: Child, limit: Duration) -> Output {
+    let shown = format!("child {}", child.id());
+    let deadline = Instant::now()
+        .checked_add(limit)
+        .expect("capture deadline fits");
+    let (held, streams) = Held::of(child, &watch);
+    finish(held, streams, &shown, limit, deadline, &Instant::now)
+}
+
+fn finish(
+    mut held: Held,
+    mut streams: Streams,
+    shown: &str,
+    limit: Duration,
+    deadline: Instant,
+    now: &dyn Fn() -> Instant,
+) -> Output {
     let mut unread = streams.nonblocking().err();
     let unwatched = |held: &Held| {
         let gave = held.watch.as_ref().err();
@@ -108,6 +130,26 @@ pub(super) fn bounded_with(
     let reaped = held.reaped_within(REAP);
     let reason = unwatched(&held).unwrap_or(reason);
     panic!("{shown} {reason}; {}", Cleanup { killed, reaped });
+}
+
+#[test]
+fn an_already_started_child_drains_more_than_one_pipe_buffer_on_each_stream() {
+    waitable().unwrap();
+    let child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "head -c 262144 /dev/zero && head -c 262144 /dev/zero >&2",
+        ])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = bounded_started(child, Duration::from_secs(5));
+    assert!(output.status.success());
+    assert_eq!(output.stdout, vec![0u8; 262144]);
+    assert_eq!(output.stderr, vec![0u8; 262144]);
 }
 
 /// `watch` opens a pidfd for the process `id` by its number. The kernel sets close-on-exec on
@@ -176,13 +218,17 @@ impl Held {
         open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>,
     ) -> (Self, Streams) {
         at_parent_death(command);
-        let mut child = command
+        let child = command
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("the binary starts");
+        Self::of(child, open)
+    }
+
+    fn of(mut child: Child, open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>) -> (Self, Streams) {
         let streams = Streams {
             out: child.stdout.take(),
             err: child.stderr.take(),

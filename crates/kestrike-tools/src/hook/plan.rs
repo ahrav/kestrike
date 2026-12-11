@@ -14,12 +14,13 @@ use crate::text::{Text, words};
 
 use super::guard::{pushed_records, read_accounts, record_pathspecs, tip_records};
 use super::reads::{
-    Admission, Probe, Reads, admission, changes_ignore, comparison_base, destination_refs, git,
-    holds, holds_check, links, null_id, sent_commits, sources,
+    Probe, Reads, admission_base, changes_ignore, comparison_base, contract_paths,
+    destination_refs, git, holds_check, holds_links_registry, links, null_id, sent_commits,
+    sources,
 };
 use super::table::{
-    JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
-    selection_input, suite_input, suite_own, tla_check_input, tla_check_own,
+    JUDGES_SOURCES, chaos_change, gameday_input, host_stop_input, host_stop_own, selection_input,
+    suite_input, suite_own, tla_check_input, tla_check_own, validator_change,
 };
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
@@ -46,7 +47,7 @@ pub struct Plan {
     probe: Probe,
     tracked: Vec<OsString>,
     remote: bool,
-    planned: Vec<(Text, Vec<Check>, Admission)>,
+    planned: Vec<(Text, Vec<Check>, Option<Text>)>,
     scans: Vec<(Text, Text)>,
     guarded: Vec<Text>,
     pushed: Vec<Text>,
@@ -79,6 +80,7 @@ impl Plan {
     ///
     /// The read of `git remote` fails, or `probe` reports `Err` once it returns.
     pub fn new(destination: &OsStr, probe: Probe) -> Result<Self, Failure> {
+        super::table::build_inputs()?;
         let environ = push_environ();
         let reads = Reads {
             environ: &environ,
@@ -154,18 +156,10 @@ impl Plan {
     /// lowercase object id that [`Plan::checks`] gives. `None` stands for a tip the plan holds no entry
     /// for, a tip whose checks hold no `Check::Admit`, or a first admitting line that read no base.
     pub fn admission_base(&self, tip: &Text) -> Option<&Text> {
-        self.admission(tip).and_then(|row| row.base.as_ref())
-    }
-
-    pub(crate) fn admission_builds(&self, tip: &Text) -> bool {
-        self.admission(tip).is_some_and(|row| row.builds)
-    }
-
-    fn admission(&self, tip: &Text) -> Option<&Admission> {
         self.planned
             .iter()
             .find(|(planned, _, _)| planned == tip)
-            .map(|(_, _, row)| row)
+            .and_then(|(_, _, base)| base.as_ref())
     }
 
     /// `object_ids` reads the local and the remote object id of one ref line, as the hook's caller decoded
@@ -226,24 +220,37 @@ impl Plan {
         }
         let reads = self.reads();
         let base = comparison_base(reads, &local, &remote)?;
+        let (ledger, frozen) = contract_paths(reads, &local)?;
         let (checks, guard) = match &base {
             None => {
-                let registry = holds(reads, &local, LINKS_REGISTRY)?;
+                let registry = holds_links_registry(reads, &local)?;
                 note(Skipped(local.clone()));
                 (reads.probe)().map_err(Failure::Cancelled)?;
-                (unbased_checks(reads, &local, registry)?, true)
+                (unbased_checks(reads, &local, registry, ledger)?, true)
             }
             Some(base) => {
                 let links = links(reads, &local)?;
                 let paths = changed_paths(reads, base, &local)?;
-                let checks = based_checks(reads, base, &local, &paths, links.as_ref())?;
+                let affected = match frozen {
+                    Some(frozen) => validator_change(&paths, &frozen)?,
+                    None => false,
+                };
+                let checks = based_checks(
+                    reads,
+                    base,
+                    &local,
+                    &paths,
+                    links.as_ref(),
+                    affected,
+                    ledger,
+                )?;
                 (checks, chaos_change(&paths))
             }
         };
         let mut admitted = if checks.contains(&Check::Admit) {
-            admission(reads, &local)?
+            admission_base(reads, &local)?
         } else {
-            Admission::default()
+            None
         };
         let known = base.as_ref() == Some(&remote);
         let held = known.then_some(&remote);
@@ -274,18 +281,18 @@ impl Plan {
             self.sent_once.insert(commit.clone());
             self.sent.push(commit);
         }
-        let (_, planned, planned_admission) =
+        let (_, planned, planned_base) =
             match self.planned.iter().position(|(tip, _, _)| *tip == local) {
                 Some(at) => &mut self.planned[at],
                 None => {
-                    self.planned.push((local, Vec::new(), Admission::default()));
+                    self.planned.push((local, Vec::new(), None));
                     self.planned.last_mut().expect("a tip was just added")
                 }
             };
         for check in checks {
             if !planned.contains(&check) {
                 if check == Check::Admit {
-                    *planned_admission = std::mem::take(&mut admitted);
+                    *planned_base = admitted.take();
                 }
                 planned.push(check);
             }
@@ -361,23 +368,32 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
 
 /// For a tip with no comparison base, `unbased_checks` always includes `Admit` and `Reconcile`, behind
 /// `SelectTests` where `holds_check` returns true for it. It includes `Links` when `registry` is true,
-/// which says the tip holds `LINKS_REGISTRY`, or the tip holds the links tool. It includes each of
+/// or the tip holds the links tool. `registry` is true when the tip contains an entry at `LINKS_REGISTRY`
+/// or a symlink at an ancestor of `LINKS_REGISTRY`. It includes each of
 /// `LinksSelfTest`, `Judges`, `Gameday`, `HostStop`, `Suite` and `TlaCheck` when `holds_check` returns
 /// true for that check. When `holds_check` returns true for `Contract`, `unbased_checks` includes
 /// `Contract` followed immediately by `Replay`.
-fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<Check>, Failure> {
+fn unbased_checks(
+    reads: Reads<'_>,
+    local: &Text,
+    registry: bool,
+    ledger: bool,
+) -> Result<Vec<Check>, Failure> {
     let mut checks = Vec::new();
     if holds_check(reads, local, Check::SelectTests)? {
         checks.push(Check::SelectTests);
     }
-    checks.extend([Check::Admit, Check::Reconcile]);
+    if holds_check(reads, local, Check::Admit)? {
+        checks.push(Check::Admit);
+    }
+    checks.push(Check::Reconcile);
     if registry || holds_check(reads, local, Check::Links)? {
         checks.push(Check::Links);
     }
     if holds_check(reads, local, Check::LinksSelfTest)? {
         checks.push(Check::LinksSelfTest);
     }
-    if holds_check(reads, local, Check::Contract)? {
+    if ledger {
         checks.extend([Check::Contract, Check::Replay]);
     }
     for check in [
@@ -402,6 +418,8 @@ fn based_checks(
     local: &Text,
     paths: &[String],
     links: Option<&Members>,
+    validator_changed: bool,
+    ledger: bool,
 ) -> Result<Vec<Check>, Failure> {
     let changed = |list: &[&str]| paths.iter().any(|path| list.contains(&path.as_str()));
     let any = |test: fn(&str) -> bool| paths.iter().any(|path| test(path));
@@ -409,9 +427,12 @@ fn based_checks(
     let ignore_changed = changes_ignore(reads, base, local, paths)?;
     let selected = ignore_changed || any(selection_input);
     let held = Held {
+        contract: ledger,
         select_tests: selected && holds_check(reads, local, Check::SelectTests)?,
-        judges: changed(&JUDGES_SOURCES) && holds_check(reads, local, Check::Judges)?,
-        replay: chaos_change(paths) && holds_check(reads, local, Check::Replay)?,
+        admit: selected && holds_check(reads, local, Check::Admit)?,
+        judges: (validator_changed || changed(&JUDGES_SOURCES))
+            && holds_check(reads, local, Check::Judges)?,
+        replay: chaos_change(paths) && ledger,
         gameday: any(gameday_input) && holds_check(reads, local, Check::Gameday)?,
         host_stop: !any(host_stop_own)
             && any(host_stop_input)
@@ -426,6 +447,7 @@ fn based_checks(
         sources.as_ref(),
         links,
         ignore_changed,
+        validator_changed,
         held,
     ))
 }
