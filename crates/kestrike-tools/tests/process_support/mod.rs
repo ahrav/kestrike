@@ -240,6 +240,16 @@ unsafe fn adopted(call: &str, returned: libc::c_long) -> io::Result<fs::File> {
             format!("`{call}` returned {returned}, which is refused as a descriptor number"),
         )
     })?;
+    let words = [number.into(), libc::F_GETFD.into(), 0, 0, 0, 0];
+    // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
+    let flags = unsafe { raw(libc::SYS_fcntl, words) };
+    if flags < 0 {
+        let error = io::Error::last_os_error();
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("`{call}` returned {number}, which names no open descriptor: {error}"),
+        ));
+    }
     // SAFETY: the caller's contract makes `number` the descriptor the open returned, which
     // this value alone owns where the kernel answered the open.
     Ok(unsafe { fs::File::from_raw_fd(number) })
@@ -1540,6 +1550,51 @@ fn an_answered_open_that_names_a_held_pipe_is_refused_and_closes_that_number() {
     assert!(
         left,
         "{leg}: the refused open left the returned number {held} open"
+    );
+}
+
+#[test]
+fn an_answered_open_that_names_no_descriptor_is_refused_ahead_of_its_adoption() {
+    let name = "an_answered_open_that_names_no_descriptor_is_refused_ahead_of_its_adoption";
+    let Some(leg) = leg(name, &["root", "record"]) else {
+        return;
+    };
+    let call = if leg == "root" {
+        libc::SYS_openat
+    } else {
+        libc::SYS_openat2
+    };
+    let (reader, _writer) = piped();
+    // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least number by value.
+    let dead = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 1000) };
+    assert!(
+        dead >= 1000,
+        "premise: the pipe is duplicated at a high number"
+    );
+    // SAFETY: `dead` is the descriptor the duplication just returned, which this case alone
+    // holds.
+    let shut = unsafe { libc::close(dead) };
+    assert_eq!(shut, 0, "premise: the duplicate closes");
+    assert!(closed(dead), "premise: the number names no descriptor");
+    let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
+    let answers = answering(call, move |index| match index {
+        0 => value(dead.into()),
+        _ => continued(),
+    });
+    let refused = opened(own);
+    let answered = answers.recv_timeout(Duration::from_secs(10));
+    assert!(answered.is_ok(), "premise: the listener answered the open");
+    let refused = refused.expect_err("an open answered with a number of no descriptor passes");
+    assert_eq!(
+        refused.kind(),
+        io::ErrorKind::InvalidData,
+        "{leg}: {refused}"
+    );
+    let told = format!("returned {dead}, which names no open descriptor");
+    assert!(refused.to_string().contains(&told), "{leg}: {refused}");
+    assert!(
+        closed(dead),
+        "{leg}: the refusal left a descriptor at {dead}"
     );
 }
 

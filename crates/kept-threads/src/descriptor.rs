@@ -541,6 +541,16 @@ pub(crate) fn identifies(
 /// gave is a new descriptor with no other owner.
 unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<File> {
     let number = returned(call, result)?;
+    let words = [Word::from(number), Word::from(libc::F_GETFD), 0, 0, 0, 0];
+    // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
+    let flags = unsafe { raw(libc::SYS_fcntl, words) };
+    if flags < 0 {
+        let error = io::Error::last_os_error();
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("`{call}` returned {number}, which names no open descriptor: {error}"),
+        ));
+    }
     // SAFETY: the caller's contract makes `number` the descriptor the
     // open returned, which this value alone owns where the kernel
     // answered the open. Where another party answered in the kernel's

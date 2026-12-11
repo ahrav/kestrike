@@ -2186,6 +2186,49 @@ fn an_open_answered_with_a_held_number_is_refused_and_that_number_closed() {
     });
 }
 
+fn unopened() -> RawFd {
+    let (read, _write) = io::pipe().expect("premise: the case makes a pipe");
+    // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least number
+    // by value.
+    let high = unsafe { libc::fcntl(read.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 1000) };
+    assert!(
+        high >= 1000,
+        "premise: the pipe is duplicated at a high number"
+    );
+    // SAFETY: `high` is the descriptor the duplication just returned, which
+    // this function alone holds.
+    let shut = unsafe { libc::close(high) };
+    assert_eq!(shut, 0, "premise: the duplicate closes");
+    assert!(closed(high), "premise: the number names no descriptor");
+    high
+}
+
+#[test]
+fn an_open_answered_with_a_number_that_names_no_descriptor_adopts_nothing() {
+    let id = "child::tests::descriptor::an_open_answered_with_a_number_that_names_no_descriptor_adopts_nothing";
+    run(id, DEADLINE, || {
+        check_proc().expect("premise: `/proc` numbers the case");
+        let dead = unopened();
+        compared(
+            libc::SYS_close,
+            0,
+            (libc::BPF_JEQ, u32::try_from(dead).unwrap()),
+            libc::SECCOMP_RET_TRAP,
+            libc::SECCOMP_RET_ALLOW,
+        );
+        let listener = listened(libc::SYS_openat2);
+        let forger = answering(listener, libc::SYS_openat2, 1, move |_| {
+            Ok(Some(value(i64::from(dead))))
+        });
+        let refused = check_proc().expect_err("a number with no descriptor passes as a record");
+        forger.join().unwrap().unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        let told = format!("returned {dead}, which names no open descriptor");
+        assert!(refused.to_string().contains(&told), "{refused}");
+        assert!(closed(dead), "the refusal left a descriptor at {dead}");
+    });
+}
+
 /// A mount over the caller's `fdinfo` directory leaves the caller's
 /// status readable beneath `/proc`.
 #[test]

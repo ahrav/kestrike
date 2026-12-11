@@ -104,6 +104,16 @@ unsafe fn owned(fd: libc::c_long) -> io::Result<File> {
     }
     let fd =
         libc::c_int::try_from(fd).map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
+    let words = [Word::from(fd), Word::from(libc::F_GETFD), 0, 0, 0, 0];
+    // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
+    let flags = unsafe { raw(libc::SYS_fcntl, words) };
+    if flags < 0 {
+        let error = io::Error::last_os_error();
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("an open returned {fd}, which names no open descriptor: {error}"),
+        ));
+    }
     // SAFETY: the caller's contract.
     Ok(unsafe { File::from_raw_fd(fd) })
 }
@@ -1554,6 +1564,41 @@ pub(crate) mod tests {
     /// filter's error action carries error number 0.
     fn pidfd_open_returns_zero() {
         answers(libc::SYS_pidfd_open, libc::SECCOMP_RET_ERRNO);
+    }
+
+    #[test]
+    fn a_number_that_names_no_descriptor_is_refused_ahead_of_its_adoption() {
+        use std::os::fd::AsRawFd;
+        const ID: &str =
+            "sys::tests::a_number_that_names_no_descriptor_is_refused_ahead_of_its_adoption";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        let held = std::fs::File::open("/dev/null").expect("premise: a file opens");
+        // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least
+        // number by value.
+        let dead = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 1000) };
+        assert!(
+            dead >= 1000,
+            "premise: the file is duplicated at a high number"
+        );
+        // SAFETY: `dead` is the descriptor the duplication just returned,
+        // which this case alone holds.
+        let shut = unsafe { libc::close(dead) };
+        assert_eq!(shut, 0, "premise: the duplicate closes");
+        // SAFETY: The test closed `dead` before calling `owned`, and it
+        // forgets a value that adopts the number.
+        let refused = match unsafe { super::owned(libc::c_long::from(dead)) } {
+            Ok(adopted) => {
+                std::mem::forget(adopted);
+                panic!("the number {dead}, which names no descriptor, is adopted");
+            }
+            Err(refused) => refused,
+        };
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        let told = format!("returned {dead}, which names no open descriptor");
+        assert!(refused.to_string().contains(&told), "{refused}");
     }
 
     /// A process descriptor opens for a running child and reads it as
