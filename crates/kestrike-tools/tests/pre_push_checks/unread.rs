@@ -466,14 +466,15 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     );
     assert!(run.reconciled(&head), "{}", run.stderr);
     let [tree, away] = gone("verification");
-    let refused = sentence(fx.command("git"), &listing(&head, REGISTRY));
+    let registry = listed(&head, &[REGISTRY, "verification", "verification/models"]).join(" ");
+    let refused = sentence(fx.command("git"), &registry);
     fx.clear();
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(
         (run.code, run.stderr),
         (Some(2), format!("pre-push: {refused}\n"))
     );
-    assert_eq!(fx.lines(".git").last(), Some(&listing(&head, REGISTRY)));
+    assert_eq!(fx.lines(".git").last(), Some(&registry));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     fs::rename(&away, &tree).expect("the tree is put back");
     fx.clear();
@@ -680,6 +681,7 @@ fn a_line_that_adds_and_removes_rust_files_lists_its_base_and_then_its_tip_once_
     let expected = [
         listed(&tip, &["chaos/ledger.json", "chaos/project.yaml"]),
         listed(&tip, &[REGISTRY]),
+        listed(&tip, &["verification", "verification/models"]),
         listed(&two, &["crates/a1.rs", "crates/a2.rs"]),
         listed(&tip, &["crates/r1.rs", "crates/r2.rs"]),
     ];

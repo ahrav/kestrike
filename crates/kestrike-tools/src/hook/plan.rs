@@ -15,11 +15,12 @@ use crate::text::{Text, words};
 use super::guard::{pushed_records, read_accounts, record_pathspecs, tip_records};
 use super::reads::{
     Probe, Reads, admission_base, changes_ignore, comparison_base, contract_paths,
-    destination_refs, git, holds, holds_check, links, null_id, sent_commits, sources,
+    destination_refs, git, holds_check, holds_links_registry, links, null_id, sent_commits,
+    sources,
 };
 use super::table::{
-    JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
-    selection_input, suite_input, suite_own, tla_check_input, tla_check_own, validator_change,
+    JUDGES_SOURCES, chaos_change, gameday_input, host_stop_input, host_stop_own, selection_input,
+    suite_input, suite_own, tla_check_input, tla_check_own, validator_change,
 };
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
@@ -222,7 +223,7 @@ impl Plan {
         let (ledger, frozen) = contract_paths(reads, &local)?;
         let (checks, guard) = match &base {
             None => {
-                let registry = holds(reads, &local, LINKS_REGISTRY)?;
+                let registry = holds_links_registry(reads, &local)?;
                 note(Skipped(local.clone()));
                 (reads.probe)().map_err(Failure::Cancelled)?;
                 (unbased_checks(reads, &local, registry, ledger)?, true)
@@ -367,7 +368,8 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
 
 /// For a tip with no comparison base, `unbased_checks` always includes `Admit` and `Reconcile`, behind
 /// `SelectTests` where `holds_check` returns true for it. It includes `Links` when `registry` is true,
-/// which says the tip holds `LINKS_REGISTRY`, or the tip holds the links tool. It includes each of
+/// or the tip holds the links tool. `registry` is true when the tip contains an entry at `LINKS_REGISTRY`
+/// or a symlink at an ancestor of `LINKS_REGISTRY`. It includes each of
 /// `LinksSelfTest`, `Judges`, `Gameday`, `HostStop`, `Suite` and `TlaCheck` when `holds_check` returns
 /// true for that check. When `holds_check` returns true for `Contract`, `unbased_checks` includes
 /// `Contract` followed immediately by `Replay`.
