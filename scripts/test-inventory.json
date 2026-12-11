@@ -4868,6 +4868,11 @@
         "kept_threads"
       ]
     },
+    "no-python": {
+      "targets": [
+        "no_python"
+      ]
+    },
     "source-anchors": {
       "targets": [
         "source_anchors"
