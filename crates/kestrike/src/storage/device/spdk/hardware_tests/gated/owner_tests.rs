@@ -2070,7 +2070,7 @@ fn the_driver_goes_back_to_the_rig_ahead_of_the_store_lane_s_end() {
 }
 
 #[test]
-fn a_stored_page_past_its_cap_or_another_page_count_is_refused_sizing_pages_with_no_driver() {
+fn a_stored_page_past_its_cap_or_a_record_of_other_pages_is_refused_sizing_pages_with_no_driver() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -2094,6 +2094,16 @@ fn a_stored_page_past_its_cap_or_another_page_count_is_refused_sizing_pages_with
     let tenured = refused_with_no_driver(&setup, Run::of(2), "sizing-pages");
     assert!(
         (tenured.reason.as_deref()).is_some_and(|why| why.contains("saturated false")),
+        "{tenured:?}"
+    );
+
+    let setup = owner_setup();
+    let past = u32::try_from(crate::storage::store::ITEM_LIMIT + 1).unwrap();
+    let wide = |record: &mut ShardRecord| record.page_cap = past.try_into().unwrap();
+    seeded_for(&setup, wide, true);
+    let tenured = refused_with_no_driver(&setup, Run::of(1), "sizing-pages");
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains(&past.to_string())),
         "{tenured:?}"
     );
 

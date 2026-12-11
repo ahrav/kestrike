@@ -58,7 +58,7 @@ use crate::storage::device::spdk::connect::ConnectError;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::suffix::SuffixLimits;
-use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
     BootClock, CaptureConfig, CapturePolicy, CpuSet, Disk, EngineBudget, OpenReason, PoolKind,
     QuiesceProgress, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError, Storage,
@@ -677,7 +677,8 @@ fn prepared(
         sizing::carried(&recorded.layout, &sized.layout)
             .map_err(Ending::named("sizing-carried"))?;
     }
-    if ours && (record.pages != sized.pages || record.page_cap < sized.page_cap) {
+    let over = record.page_cap.get() as usize > ITEM_LIMIT;
+    if ours && (record.pages != sized.pages || record.page_cap < sized.page_cap || over) {
         let why = format!(
             "pattern: the shard record's {} pages of {} bytes carry no tenure that needs {} of {}",
             record.pages, record.page_cap, sized.pages, sized.page_cap
