@@ -152,9 +152,7 @@ impl Checkout {
             "#!/bin/sh\ncase \" $* \" in *\" {word} \"*) {body} ;; esac\nexec '{}' \"$@\"\n",
             host_git().display()
         );
-        fs::write(bin.join("git"), script).expect("the stand-in is written");
-        fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o700))
-            .expect("the stand-in is executable");
+        crate::stand_in::executable_private(&bin.join("git"), &script);
         let mut path = OsString::from(bin);
         path.push(":/usr/bin:/bin");
         environ::set(&mut self.environ, "PATH", path);
