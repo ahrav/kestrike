@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -105,7 +105,7 @@ its entry at the record's tenure reads `entries.phase` held: where that ticket f
 RB-blocker at step 1 for the shard, whose step 3 sends the entry to
 [its single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one). An entry read by
 hand with no ticket opens that section directly. Neither label alone shows which device stands behind the name:
-retain the root slots and the record.
+retain both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the record.
 
 ## An owner entry that reads `entries.metadata` `unsupported`
 
@@ -155,18 +155,29 @@ version is unread, with any request it raised standing and the volume retained, 
 An entry that reads `entries.metadata` `format-mismatch` holds a volume a cold attach refused for its recorded
 layout: a root slot records another block length or prefix than the attach derived, or the two slots hold roots of
 two format IDs; on a sealed area the label also reads for a root of this version under a longer unit, in slot A
-or at a longer layout's slot B position, whose crc matched. On a shard of shared reach a warm attach's root gate
+or at a longer layout's slot B position, whose crc matched. On a shard of single reach whose metadata area is
+admitted as atomic the label also reads where a root at another layout's position in the root area, the device's
+first 32,768 bytes, verifies and carries the format ID of the record's pending or committed label: a cold attach
+that would format or reset, a warm attach over two invalid nominal slots and a warm attach under a committed
+label whose valid nominal root carries the label's format ID each check those positions first, as
+[RB-blocker's single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states. On
+a shard of shared reach a warm attach's root gate
 does not refuse on it and goes on to its load. On a shard of single reach a warm attach refuses on it at the two
 nominal slots under no label or a pending label, and under a committed label where neither nominal slot holds a
-valid root; two valid roots of two format IDs under a committed label read `other-device`. Under a committed label
-the warm attach goes on to its load where a valid nominal root carries the label's format ID. Where its two nominal
+valid root; two valid roots of two format IDs under a committed label read `other-device`. Under a committed label,
+where a valid nominal root carries the label's format ID, the warm attach on a sealed area goes on to its load; on
+an atomic area it first checks the root area's other positions and goes on to its load only where no position
+ends the attach. Where its two nominal
 slots read invalid on a sealed area, the warm attach reads slot A's longer root where slot A's header records
 one. A whole root there sends one probe to slot B at that layout's offset, and the gate decides the pair again;
 with no longer root held, or one that decodes invalid, the attach reads the longer layouts' slot B positions as
 a cold attach's scan does. It refuses on such a root at either read. The attach writes nothing, the bring-up holds and raises no retirement request. The shard
 counts in `shard-blocked` while the entry reads `entries.phase` held. Open RB-blocker at step 1 for the shard the
-same way: its step 3 sends the entry to step M1, which says what the label shows on each area and ends at an
-escalation.
+same way: its step 3 sends the entry of a shard whose record states single reach (`Reach::Instance` or
+`Reach::Attached`) to [its single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one),
+which lists the label's causes on such a shard, retains both root slots (on an atomic area the whole root area,
+the device's first 32,768 bytes) and the record, and ends at an escalation; it sends every other entry to step M1,
+which says what the label shows on each area and ends at an escalation.
 
 An entry that reads `entries.metadata` `slot-unreadable` holds a volume whose root slot could not be read: the
 slot's probe read failed, which shows nothing about what the slot holds. A cold attach ends so at the first slot
