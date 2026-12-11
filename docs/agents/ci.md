@@ -3829,6 +3829,20 @@ incomplete comparison, or unreadable, ambiguous or incomplete result also
 refuses the push. An unavailable old tip cannot be replaced by
 `origin/main` for either comparison.
 
+The hook runs the row at a base only where `git merge-base --is-ancestor`
+reads the base as a commit of the tip's history and the base's tree holds the
+row's marker file wherever the tip's tree holds it (`chaos/ledger.json` for
+the contract check, `crates/kestrike-tools/src/chaos_judges/mod.rs` for the
+judges' row), so the base's launcher, Cargo and build scripts start only from
+commits the pushed history holds. For any other base the hook prints the
+reason and compares the tip's report with an empty one: each finding at the
+tip is new, and each failing case leaves the comparison incomplete. A history
+read that exits with another status than 0 or 1, as it does for a base this
+clone lacks, refuses the push. Both judges' Cargo commands also start with
+`CARGO_TERM_QUIET=false` and without `RUST_TEST_NOCAPTURE`, so libtest prints
+one outcome line for each case whatever the pusher's Cargo configuration and
+environment hold.
+
 The test selection's check, the receipt
 admission, receipt replay, links check and Verus reconciliation start
 as the hook's own image, as `/proc/self/exe <worktree> select-tests check`,
@@ -3840,6 +3854,8 @@ that running image with `.` and the ledger row's judge words. Checks run in the
 worktree with the push's environment and the build settings described above.
 The hook captures standard output for the two comparisons; other checks inherit
 all three standard streams.
+For a comparison row that adds a failure, the hook writes the tip's captured
+output to its own standard output.
 
 Before the worktree checks, the tool guards the chaos records: the receipts
 (each `.json` path under `chaos/receipts/` or `chaos/tests/receipts/`) and the

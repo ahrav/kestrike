@@ -115,6 +115,10 @@ block device.
   an incomplete comparison refuses the push, as does a missing base or a
   report from either side that is cut short. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
+  The row runs at a base that the tip's history holds and whose tree holds
+  the row's marker file wherever the tip's tree holds it; against any other
+  base every finding at the tip is new and a failing case leaves the
+  comparison incomplete.
   The Linux integration case
   `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
   is not a hook row. It runs in `cargo test -p kestrike-tools --test tools`,
