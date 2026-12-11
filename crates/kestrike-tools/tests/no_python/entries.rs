@@ -1110,7 +1110,20 @@ fn a_range_that_only_removes_rows_passes_the_hosted_step_commit_by_commit() {
     let repo = passing("no-python-range-port");
     let base = repo.git(&["rev-parse", "HEAD"]);
     assert_eq!(read(step(&repo, &base)), passed(&base));
-    assert_eq!(read(step(&repo, &repo.base)), passed(&base));
+    let mut shells: Vec<String> = LEFT
+        .iter()
+        .map(|(path, _)| *path)
+        .chain([LANE])
+        .filter(|path| path.ends_with(".sh"))
+        .map(|path| format!("{path}: the commit adds a shell file"))
+        .collect();
+    shells.sort();
+    shells.dedup();
+    let shells: Vec<&str> = shells.iter().map(String::as_str).collect();
+    assert_eq!(
+        read(step(&repo, &repo.base)),
+        (Some(1), String::new(), lines(&base, &shells))
+    );
     let (path, line) = LEFT[0];
     let ported: String = LEFT[1..]
         .iter()
@@ -1166,4 +1179,39 @@ fn a_range_the_tool_cannot_read_has_no_verdict() {
         read(tool(&repo, &["--commit", &root, "--since", &head], "")),
         passed(&root)
     );
+}
+
+#[test]
+fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
+    let repo = passing("no-python-range-shell");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    added(&repo, "tools/helper.sh", "echo done\n");
+    added(&repo, "bin/run", "#!/usr/bin/env bash\necho done\n");
+    added(&repo, "bin/tool", "#!/usr/bin/env node\n");
+    added(&repo, "notes.txt", "#!/bin/sh\necho done\n");
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    let shell = |path: &str| format!("{path}: the commit adds a shell file");
+    let faults = [
+        shell("bin/run"),
+        shell("notes.txt"),
+        shell("tools/helper.sh"),
+    ];
+    let faults: Vec<&str> = faults.iter().map(String::as_str).collect();
+    assert_eq!(
+        read(step(&repo, &base)),
+        (Some(1), String::new(), lines(&tip, &faults))
+    );
+    repo.git(&["mv", "tools/helper.sh", "tools/moved.sh"]);
+    let moved = repo.commit(&[("tools/moved.sh", "echo done\necho more\n")]);
+    assert_eq!(
+        read(step(&repo, &tip)),
+        (
+            Some(1),
+            String::new(),
+            lines(&moved, &[&shell("tools/moved.sh")])
+        )
+    );
+    let kept = repo.commit(&[("tools/moved.sh", "echo done\n")]);
+    assert_eq!(read(step(&repo, &moved)), passed(&kept));
 }

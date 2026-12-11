@@ -140,19 +140,88 @@ fn each_starting_line_of_a_scanned_file_is_a_finding_and_no_line_of_another_file
     let line = |text: &str| Finding::Starts(b"run".to_vec(), text.as_bytes().to_vec());
     assert_eq!(
         findings(b"run", Some(held)),
-        [line("python3 a"), line("  env python3 c")]
+        [
+            line("python3 a"),
+            line("  env python3 c"),
+            Finding::Shell(b"run".to_vec())
+        ]
     );
     assert_eq!(findings(b"notes.md", Some(b"python3 a\n")), []);
     // A shell script names no interpreter in its first line and starts the free-threaded one.
     let threaded = b"#!/bin/sh\nexec python3.13t -m tool\n";
     assert_eq!(
         findings(b"tools/run.sh", Some(threaded)),
-        [Finding::Starts(
-            b"tools/run.sh".to_vec(),
-            b"exec python3.13t -m tool".to_vec()
-        )]
+        [
+            Finding::Starts(
+                b"tools/run.sh".to_vec(),
+                b"exec python3.13t -m tool".to_vec()
+            ),
+            Finding::Shell(b"tools/run.sh".to_vec())
+        ]
     );
-    assert_eq!(findings(b"run.sh", None), []);
+    assert_eq!(
+        findings(b"run.sh", None),
+        [Finding::Shell(b"run.sh".to_vec())]
+    );
+}
+
+#[test]
+fn a_file_is_a_shell_file_by_its_path_or_by_a_piece_of_its_first_line() {
+    for (path, held, shell) in [
+        ("a.sh", "", true),
+        ("a.sh", "python3 a.py\n# python3\npython3\n", true),
+        ("tools/run", "#!/bin/sh\npython3 a.py\n", true),
+        ("tools/run", "#!/usr/bin/env bash\n", true),
+        ("tools/run", "#! /usr/bin/env -S bash -e\n", true),
+        ("tools/run", "#!/usr/bin/env -i PATH=/bin dash\n", true),
+        ("tools/run", "#!/bin/zsh -f\r\n", true),
+        ("tools/run", "#!/bin/sh", true),
+        ("tools/run", "#!/usr/bin/env 'bash'\n", true),
+        ("tools/run", "#!/usr/bin/env -S FOO='a b' bash\n", true),
+        ("tools/run", "#!/usr/bin/env -S ruby --with-ksh=yes\n", true),
+        ("tools/run", "#!/opt/zsh/bin/tool\n", true),
+        ("tools/run", "#!/usr/bin/env -iSbash\npython3 a.py\n", true),
+        ("tools/run", "#!/usr/bin/wish\n", true),
+        ("tools/run", "#!/usr/bin/env -S ruby --flush\n", true),
+        ("tools/run", "#!/usr/bin/env -S-i bash\n", true),
+        (
+            "tools/run",
+            "#!/usr/bin/env --split-string='bash' -e\n",
+            true,
+        ),
+        ("tools/run", "#!/usr/bin/env -u ENV sh\n", true),
+        ("tools/run", "#!/usr/bin/env --chdir /tmp dash\n", true),
+        ("tools/run", "#!/usr/bin/env -Sbash -e\n", true),
+        ("tools/run", "#!/usr/bin/env -C sh perl\n", true),
+        ("tools/run", "#!/bin/SH\n", false),
+        ("tools/run", "#!/usr/share/shed/tool\n", false),
+        ("tools/run", "#!/usr/bin/python3\nimport os\n", false),
+        ("tools/run", "#!/usr/bin/env --split-string=\n", false),
+        ("tools/run", "#!/usr/bin/env -S\n", false),
+        ("tools/run", "#!/usr/bin/perl\nsystem('sh a');\n", false),
+        ("tools/run", "#!/usr/bin/env node\n", false),
+        ("tools/run", "#! \nsh a\n", false),
+        ("tools/run", "#!\nsh a\n", false),
+        (
+            "src/lib.rs",
+            "#![allow(dead_code)]\nconst A: &str = \"sh\";\n",
+            false,
+        ),
+        ("src/lib.rs", "#! [cfg(feature = \"sh\")]\n", false),
+        ("tools/run", "#!/bin/shell\n", false),
+        ("tools/run", "\n#!/bin/sh\n", false),
+        ("tools/run", " #!/bin/sh\n", false),
+        ("tools/run", "sh a\n", false),
+        ("a.sh.txt", "sh a\n", false),
+    ] {
+        let found = findings(path.as_bytes(), Some(held.as_bytes()));
+        assert_eq!(
+            found.contains(&Finding::Shell(path.as_bytes().to_vec())),
+            shell,
+            "{path} {held:?}"
+        );
+    }
+    assert_eq!(findings(b"tools/run", None), []);
 }
 
 fn starting(path: &str, line: &str) -> Finding {

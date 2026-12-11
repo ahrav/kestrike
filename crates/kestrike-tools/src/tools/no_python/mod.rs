@@ -85,9 +85,11 @@ fn help() -> String {
          tree with no such file has no verdict.\n\n\
          With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
          that BASE does not reach, and COMMIT's own tree where BASE reaches it. Such a commit\n\
-         also fails for each row of its port list that the list of its first parent lacks.\n\
-         A commit with no parent, or whose first parent holds no port list, is read by its\n\
-         tree alone.\n\n\
+         also fails for each row of its port list that the list of its first parent lacks,\n\
+         where that parent holds a list, and for each shell file it adds against its first\n\
+         parent: a path that ends in .sh, or a file whose first line opens with #! and a word\n\
+         and holds a piece that ends in sh, cut at white space, /, = and quote marks. A\n\
+         commit with no parent is read by its tree alone.\n\n\
          Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails,\n\
          where a reply of Git has another form than the tool reads, where COMMIT or BASE names\n\

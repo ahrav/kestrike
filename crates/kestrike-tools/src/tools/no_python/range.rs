@@ -2,13 +2,14 @@
 //!
 //! It checks each commit's tree against the rule and reports each port-list row that the
 //! list of the commit's first parent lacks. When the first parent has a port list, a passing
-//! commit preserves or reduces each row's count. A commit whose first parent holds no port
-//! list, or that has no parent, gets the tree check alone.
+//! commit preserves or reduces each row's count. `ranged` also reports each shell path the
+//! commit adds relative to its first parent. A commit that has no parent gets the tree check
+//! alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::rule::shown;
-use super::tree::{LEFT_PATH, Start, Tree, is_object_id, output, read, rows, verdict};
+use super::rule::{Finding, shown};
+use super::tree::{Held, LEFT_PATH, Start, Tree, is_object_id, output, read, rows, verdict};
 
 /// The rows of one port list: a path and a line each.
 type Rows = Vec<(String, String)>;
@@ -75,16 +76,27 @@ pub fn gained(list: &[(String, String)], parent: &[(String, String)]) -> Vec<Str
     faults
 }
 
-/// `held` reads `commit`'s tree and returns its rule faults and its port-list rows.
-fn held(start: Start<'_>, commit: &str) -> Result<(Vec<String>, Rows), String> {
-    let held = read(start, Tree::Commit(commit))?;
-    let list = rows(&held)?.ok_or_else(|| format!("the tree holds no port list at {LEFT_PATH}"))?;
-    Ok((verdict(&held, &list), list))
+/// `ranged` retains `Kept` for first-parent comparisons.
+struct Kept {
+    list: Option<Rows>,
+    shells: BTreeSet<Vec<u8>>,
+}
+
+fn kept(held: &Held) -> Result<Kept, String> {
+    let shells = held.found.iter().filter_map(|finding| match finding {
+        Finding::Shell(path) => Some(path.clone()),
+        _ => None,
+    });
+    Ok(Kept {
+        list: rows(held)?,
+        shells: shells.collect(),
+    })
 }
 
 /// `ranged` returns each commit of [`chain`], oldest first, with its faults: the tree's rule
-/// faults, then the lines of [`gained`] against the first parent's list. For an empty chain it
-/// returns `head` with its tree's faults.
+/// faults, then the lines of [`gained`] against the first parent's list, then one line per
+/// shell path the commit adds relative to its first parent. For an empty chain it returns
+/// `head` with its tree's faults.
 ///
 /// # Errors
 ///
@@ -96,24 +108,35 @@ pub fn ranged(
     base: &str,
 ) -> Result<Vec<(String, Vec<String>)>, String> {
     let commits = chain(start, head, base)?;
+    let missing = || format!("the tree holds no port list at {LEFT_PATH}");
     if commits.is_empty() {
-        return Ok(vec![(head.to_owned(), held(start, head)?.0)]);
+        let held = read(start, Tree::Commit(head))?;
+        let list = rows(&held)?.ok_or_else(missing)?;
+        return Ok(vec![(head.to_owned(), verdict(&held, &list))]);
     }
     let mut judged = Vec::new();
-    // `below` holds the previous commit's rows, which serve the next commit when it names that
-    // commit as its first parent.
-    let mut below: Option<(String, Rows)> = None;
+    // `below` lets `ranged` reuse the previous commit's `Kept` when that commit is the next
+    // commit's first parent.
+    let mut below: Option<(String, Kept)> = None;
     for (commit, parent) in commits {
-        let (mut faults, list) = held(start, &commit)?;
+        let held = read(start, Tree::Commit(&commit))?;
+        let now = kept(&held)?;
+        let list = now.list.as_ref().ok_or_else(missing)?;
+        let mut faults = verdict(&held, list);
         let before = match (parent, below.take()) {
-            (Some(parent), Some((id, list))) if id == parent => Some(list),
-            (Some(parent), _) => rows(&read(start, Tree::Commit(&parent))?)?,
+            (Some(parent), Some((id, tree))) if id == parent => Some(tree),
+            (Some(parent), _) => Some(kept(&read(start, Tree::Commit(&parent))?)?),
             (None, _) => None,
         };
         if let Some(before) = before {
-            faults.extend(gained(&list, &before));
+            if let Some(earlier) = &before.list {
+                faults.extend(gained(list, earlier));
+            }
+            let added = now.shells.difference(&before.shells);
+            faults
+                .extend(added.map(|path| format!("{}: the commit adds a shell file", shown(path))));
         }
-        below = Some((commit.clone(), list));
+        below = Some((commit.clone(), now));
         judged.push((commit, faults));
     }
     Ok(judged)

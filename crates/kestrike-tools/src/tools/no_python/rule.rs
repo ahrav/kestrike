@@ -23,6 +23,7 @@ pub enum Finding {
     /// A line that [`starts`] takes, in a regular file that [`scanned`] takes: the path and the
     /// line without its line feed.
     Starts(Vec<u8>, Vec<u8>),
+    Shell(Vec<u8>),
 }
 
 /// `script` tells whether `first`, a file's first line, is a script's: `#!` and a word that
@@ -32,6 +33,12 @@ fn script(first: &[u8]) -> bool {
         let word = rest.trim_ascii_start();
         !word.is_empty() && !word.starts_with(b"[")
     })
+}
+
+pub fn shell(path: &[u8], first: &[u8]) -> bool {
+    let cut = |byte: &u8| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'=' | b'\'' | b'"');
+    let named = || first[2..].split(cut).any(|piece| piece.ends_with(b"sh"));
+    path.ends_with(b".sh") || (script(first) && named())
 }
 
 /// `scanned` tells whether the rule reads the lines of the file at `path` whose first line is
@@ -92,6 +99,9 @@ pub fn findings(path: &[u8], held: Option<&[u8]>) -> Vec<Finding> {
         found.push(Finding::Named(path.to_vec()));
     }
     let Some(held) = held else {
+        if shell(path, b"") {
+            found.push(Finding::Shell(path.to_vec()));
+        }
         return found;
     };
     let mut lines = held.split(|&byte| byte == b'\n');
@@ -106,6 +116,9 @@ pub fn findings(path: &[u8], held: Option<&[u8]>) -> Vec<Finding> {
                 found.push(Finding::Starts(path.to_vec(), line.to_vec()));
             }
         }
+    }
+    if shell(path, first) {
+        found.push(Finding::Shell(path.to_vec()));
     }
     found
 }
@@ -136,6 +149,7 @@ pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
     let mut lines = Vec::new();
     for finding in found {
         let (path, fault) = match finding {
+            Finding::Shell(_) => continue,
             Finding::Named(path) => (path, "the file's name is a Python file's".to_owned()),
             Finding::Interpreter(path) => (
                 path,

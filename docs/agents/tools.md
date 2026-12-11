@@ -1357,9 +1357,11 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   here-document that writes a helper, which the rule reads as a comment line;
 - a start of Python in a file outside the classes above, as a Rust source that starts `python3` through
   `Command::new`;
-- a new helper written in shell that starts no Python: the rule fails no file for being a shell file,
-  and [What gets committed](../../AGENTS.md#what-gets-committed) has every new script, helper and tool
-  written in Rust.
+- a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
+  tree fails no file for being a shell file, and
+  [What gets committed](../../AGENTS.md#what-gets-committed) has every new script, helper and tool
+  written in Rust. The hosted step fails the commit that adds a shell file, as
+  [Where the rule runs](#where-the-rule-runs) states.
 
 ### The port list
 
@@ -1401,8 +1403,13 @@ the push adds to `main`'s first-parent chain, after the push. Each commit of the
 rule by its own tree, so a Python file that one commit of a push adds and a later one deletes fails
 the step. Each is also held to its first parent's port list: a row of the commit's list that the
 parent's list lacks is a fault, where each occurrence in the parent's list matches one in the
-commit's, so the list only loses rows along the chain. A commit with no parent, and a commit whose
-first parent holds no port list, as the commit that brought the rule, is read by its tree alone. A
+commit's, so the list only loses rows along the chain. Each is held to its first parent's shell files
+as well: a shell file of the commit at a path where the parent's tree holds no shell file is the
+fault `the commit adds a shell file`. A shell file is an entry whose path ends in `.sh`, or a regular
+file whose first line opens with `#!` and a word that does not open with `[` and holds a piece that
+ends in `sh`, the line behind `#!` cut at white space, `/`, `=` and quote marks. A commit whose first
+parent holds no port list, as the commit that brought the rule, is held to no list but its own, and a
+commit with no parent is read by its tree alone. A
 commit that a merge brings in behind its second parent is outside the range. Two kinds of change get no run of the step: a
 pull request from a fork, which the job's condition leaves out, and a push to `main` whose run GitHub
 replaces while it waits behind a running one of the workflow's concurrency group; the run of the later
@@ -1437,8 +1444,8 @@ The tool replaces no script and has no row in [Rules held twice](#rules-held-twi
 names an interpreter, a workflow line that starts one and a new starting line in
 `scripts/rust-lane.sh`, and hold the checkout's index and head to the rule through the tool. They
 run the hosted step's command line, read from the workflow, on a range whose earlier commit adds a
-Python file that a later one deletes, and on a commit that adds a starting line together with its
-row.
+Python file that a later one deletes, on a commit that adds a starting line together with its
+row, and on a commit that adds a shell file with no Python.
 
 ## The readiness word tables
 
