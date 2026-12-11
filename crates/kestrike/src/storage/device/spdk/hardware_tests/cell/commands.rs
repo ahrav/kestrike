@@ -1195,6 +1195,7 @@ fn tenure(
     shape: &Shape,
     binder: &dyn Owner,
 ) -> bool {
+    let _held = super::held_log::HeldLog::begin();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut state::publish);
     let hand = Hand {

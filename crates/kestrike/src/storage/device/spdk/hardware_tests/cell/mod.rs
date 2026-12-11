@@ -12,6 +12,7 @@ pub(super) mod device;
 mod device_tests;
 pub(super) mod exercise;
 mod exercise_tests;
+pub(super) mod held_log;
 pub(super) mod inputs;
 mod inputs_tests;
 pub(super) mod json;
