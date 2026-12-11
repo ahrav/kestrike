@@ -237,13 +237,6 @@ fn an_ignored_sigchld_refuses_the_call_before_any_child_starts() {
         );
         let place = std::path::PathBuf::from(std::env::var_os(PLACE).expect("the place is given"));
         let bin = place.join("bin");
-        fs::create_dir(&bin).expect("the directory is made");
-        fs::write(bin.join("aws"), super::launch::STANDIN).expect("the stand-in is written");
-        fs::set_permissions(
-            bin.join("aws"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .expect("the mode is set");
         let pid = place.join("pid");
         let env = vec![
             ("PATH".into(), bin.into_os_string()),
@@ -283,11 +276,11 @@ fn an_ignored_sigchld_refuses_the_call_before_any_child_starts() {
         );
         return;
     }
-    let scratch = super::Scratch::new("signals-chld");
+    let standin = Standin::new("signals-chld");
     let output = start_window_with(
         CHILD_CASE,
         "chld",
-        &scratch.0,
+        &standin.scratch.0,
         "",
         &["--ignore-signal=CHLD"],
     )

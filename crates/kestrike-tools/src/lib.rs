@@ -97,6 +97,9 @@ pub mod selector;
 pub mod shell;
 #[cfg(target_os = "linux")]
 pub mod sizing_worksheet;
+#[cfg(test)]
+#[path = "../tests/stand_in/mod.rs"]
+mod stand_in;
 pub mod stream;
 #[cfg(target_os = "linux")]
 pub mod temp_dir;

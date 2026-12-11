@@ -62,10 +62,10 @@
         reason = "unit tests can exercise host code outside the simulation harness"
     )
 )]
-// The crate's unit tests build as three test targets from this one module
+// The crate's unit tests build as four test targets from this one module
 // tree, so that no one compiler holds them all: this library target,
-// `net_unit`, whose root is `net_unit.rs`, and `failover_unit`, whose root
-// is `failover_unit.rs`. Under `cfg(test)` the attribute
+// `net_unit`, whose root is `net_unit.rs`, `failover_unit`, whose root
+// is `failover_unit.rs`, and `storage_unit`, whose root is `storage_unit.rs`. Under `cfg(test)` the attribute
 // brought in below stands ahead of the standard `#[test]` in every module
 // and hands each test function to the `unit_test!` macro in scope where the
 // function stands. `mod.rs` defines that macro for the tree, and a module
@@ -84,7 +84,7 @@
         dead_code,
         unused_imports,
         unused_macros,
-        reason = "the fixtures of the tests `net_unit` and `failover_unit` keep compile here without those tests"
+        reason = "the fixtures of the tests `net_unit`, `failover_unit` and `storage_unit` keep compile here without those tests"
     )
 )]
 
@@ -129,6 +129,18 @@ macro_rules! failover_unit_test {
 }
 #[cfg(test)]
 pub(crate) use failover_unit_test;
+
+#[cfg(all(test, not(clippy)))]
+macro_rules! storage_unit_test {
+    ($($test:tt)*) => {};
+}
+
+#[cfg(all(test, clippy))]
+macro_rules! storage_unit_test {
+    ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
+}
+#[cfg(test)]
+pub(crate) use storage_unit_test;
 
 // `cargo fmt` formats only modules declared outside macros, so this
 // declaration, which no build compiles, gives it the module tree the

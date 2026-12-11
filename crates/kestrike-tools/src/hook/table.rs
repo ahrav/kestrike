@@ -358,11 +358,15 @@ const RESTART_CASES: &str = "crates/kestrike-tools/tests/restart/";
 
 const RESTART_CORE: &str = "crates/kestrike/src/restart/";
 
+/// The tools library test build and the `tools` test executable both include `stand_in`.
+const STAND_IN: &str = "crates/kestrike-tools/tests/stand_in/";
+
 /// The tools library’s restart module, the tools test executable’s restart module and their shared token code.
-const RESTART: [&str; 3] = [
+const RESTART: [&str; 4] = [
     "crates/kestrike-tools/src/restart/",
     RESTART_CASES,
     RESTART_CORE,
+    STAND_IN,
 ];
 
 /// The directory of the tools crate's library sources, which holds the links module, its tool root and
@@ -372,7 +376,7 @@ const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 const VALIDATOR: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
 
 /// The directories whose change, at or under them, selects the judges' test.
-const JUDGES_DIRS: [&str; 9] = [
+const JUDGES_DIRS: [&str; 10] = [
     "chaos/receipts/",
     "crates/kestrike-tools/src/chaos_contract/",
     "crates/kestrike-tools/src/chaos_harness/",
@@ -382,6 +386,7 @@ const JUDGES_DIRS: [&str; 9] = [
     RESTART[0],
     RESTART_CASES,
     RESTART_CORE,
+    STAND_IN,
 ];
 
 const JUDGES_FILES: [&str; 7] = [
@@ -419,7 +424,7 @@ const GAMEDAY_FIXTURES: &str = "scripts/gameday-fixtures/";
 /// These directories cover the host stop controller's Rust modules, tool root, cases, and test
 /// support, including the helper that launches the test executable. A change at or under any listed
 /// directory runs the host stop cases at any tip.
-const HOST_STOP_OWN: [&str; 12] = [
+const HOST_STOP_OWN: [&str; 13] = [
     "crates/kestrike-tools/src/host_stop/",
     "crates/kestrike-tools/src/host_stop_controller/",
     "crates/kestrike-tools/src/gameday/",
@@ -432,6 +437,7 @@ const HOST_STOP_OWN: [&str; 12] = [
     "crates/kestrike-tools/tests/fis_support/",
     RESTART_CASES,
     RESTART_CORE,
+    STAND_IN,
 ];
 
 /// The files of the tree the host stop controller's cases read: its fixtures, the held fixture, the
@@ -460,8 +466,9 @@ const SUITE_READS: [&str; 3] = [
 
 const TLA_RUNNER: &str = "crates/kestrike-tools/src/tla_check/";
 
-/// A change to a TLC library, tool root or case selects the runner, judge and verifier tests.
-const TLA_CHECK_OWN: [&str; 9] = [
+/// A change to a TLC library, tool root or case, the restart helper or the stand-in writer selects
+/// the runner, judge and verifier tests.
+const TLA_CHECK_OWN: [&str; 10] = [
     "crates/kestrike-tools/src/judge_tlc/",
     TLA_RUNNER,
     "crates/kestrike-tools/src/tools/judge_tlc.rs",
@@ -470,6 +477,7 @@ const TLA_CHECK_OWN: [&str; 9] = [
     "crates/kestrike-tools/tests/tla_check.rs",
     RESTART_CASES,
     RESTART_CORE,
+    STAND_IN,
     "crates/kestrike-tools/tests/verify_tlc/",
 ];
 
