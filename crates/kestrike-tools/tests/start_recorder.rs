@@ -36,6 +36,15 @@ const RECORDED: [&str; 3] = [
     "src/tools/chaos_validate_contract.rs: a link_section names .init_array on # [cfg(target_os = \"linux\")] # [used] # [unsafe(link_section = \".init_array\")] static RECORD : extern \"C\" fn () = record ;",
 ];
 
+/// The test expects [`GATED`] before [`RECORDED`] in the sorted output of [`registered`].
+const GATED: [&str; 3] = [
+    "src/lib.rs: a module restart is declared on # [cfg(test)] mod restart ;",
+    "src/restart/mod.rs: a module watcher is declared on # [cfg(all(target_os = \"linux\", not(miri)))] mod watcher ;",
+    "src/restart/watcher.rs: a link_section names .init_array on # [used] # [unsafe(link_section = \".init_array\")] static ARRANGE : extern \"C\" fn () = arrange ;",
+];
+
+const GATES: [(&str, &str); 2] = [("src/lib.rs", "restart"), ("src/restart/mod.rs", "watcher")];
+
 /// A raw identifier's text also holds the word, so [`sources`] selects each source that can hold
 /// either identifier by the word's presence in its text.
 const WORDS: [&str; 2] = ["link_section", "closed_at_start"];
@@ -95,7 +104,12 @@ impl<'a> Source<'a> {
             .direct_entries(None)?
             .map(|(index, _)| index)
             .collect();
-        let mut ahead = top.get(..entries[attribute].place().checked_sub(1)?)?;
+        self.item(&top, entries[attribute].place().checked_sub(1)?)
+    }
+
+    fn item(&self, top: &[usize], before: usize) -> Option<String> {
+        let entries = self.tokens.entries();
+        let mut ahead = top.get(..before)?;
         loop {
             ahead = match ahead {
                 [rest @ .., doc] if matches!(entries[*doc].kind(), Kind::DocComment) => rest,
@@ -120,6 +134,19 @@ impl<'a> Source<'a> {
             }
         }
         Some(item.join(" "))
+    }
+
+    fn declaration(&self, at: usize) -> Option<String> {
+        let entry = &self.tokens.entries()[at];
+        if entry.group().is_some() {
+            return None;
+        }
+        let top: Vec<usize> = self
+            .tokens
+            .direct_entries(None)?
+            .map(|(index, _)| index)
+            .collect();
+        self.item(&top, entry.place())
     }
 
     fn section(&self, at: usize) -> String {
@@ -231,6 +258,49 @@ fn report(sources: &[(String, String)]) -> Vec<String> {
     report
 }
 
+fn declared(text: &str, module: &str) -> Vec<String> {
+    let tokens = match rust_tokens::read(text) {
+        Ok(tokens) => tokens,
+        Err(refused) => {
+            return vec![format!(
+                "line {} does not lex: {}",
+                refused.line(),
+                refused.reason()
+            )];
+        }
+    };
+    let source = Source {
+        text,
+        tokens: &tokens,
+    };
+    (0..tokens.entries().len())
+        .filter(|at| source.word(*at) == Some("mod") && source.word(at + 1) == Some(module))
+        .map(|at| match source.declaration(at) {
+            Some(item) => format!("a module {module} is declared on {item}"),
+            None => format!("a module {module} is declared inside a group"),
+        })
+        .collect()
+}
+
+fn registered(
+    sources: &[(String, String)],
+    gate: impl Fn(&str) -> Result<String, String>,
+) -> Vec<String> {
+    let mut lines = report(sources);
+    for (path, module) in GATES {
+        match gate(path) {
+            Ok(text) => lines.extend(
+                declared(&text, module)
+                    .into_iter()
+                    .map(|line| format!("{path}: {line}")),
+            ),
+            Err(refused) => lines.push(format!("{path}: {refused}")),
+        }
+    }
+    lines.sort();
+    lines
+}
+
 fn read_source(path: &Path) -> Result<String, String> {
     let mut file = fs::OpenOptions::new()
         .read(true)
@@ -301,15 +371,110 @@ fn sources(package: &Path) -> Result<Vec<(String, String)>, String> {
 
 #[test]
 fn the_package_registers_one_initializer_and_defines_closed_at_start_once() {
-    let sources = sources(Path::new(env!("CARGO_MANIFEST_DIR")))
-        .unwrap_or_else(|refused| panic!("{refused}"));
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sources = sources(package).unwrap_or_else(|refused| panic!("{refused}"));
     assert!(
         sources
             .iter()
             .any(|(_, text)| text.contains(WORDS[1]) && !text.contains(WORDS[0])),
         "the selection reaches a source that holds the reader's name alone"
     );
-    assert_eq!(report(&sources), RECORDED);
+    assert_eq!(
+        registered(&sources, |path| read_source(&package.join(path))),
+        [GATED, RECORDED].concat()
+    );
+}
+
+const ARRANGE: &str = "extern \"C\" fn arrange() {}\n#[used]\n\
+     #[unsafe(link_section = \".init_array\")]\nstatic ARRANGE: extern \"C\" fn() = arrange;\n";
+
+#[test]
+fn the_test_executable_s_initializer_is_recorded_under_its_two_declarations_alone() {
+    let source = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let recorded = [
+        source("src/restart/watcher.rs", ARRANGE),
+        source("src/tools/chaos_validate_contract.rs", RECORDER),
+    ];
+    let gates = |restart: &'static str, watcher: &'static str| {
+        move |path: &str| match path {
+            "src/lib.rs" => Ok(restart.to_owned()),
+            "src/restart/mod.rs" => Ok(watcher.to_owned()),
+            other => Err(format!("{other} is no gate")),
+        }
+    };
+    let restart = "pub mod red_green;\n#[cfg(test)]\nmod restart;\npub mod rust_text;\n";
+    let watcher = "#[cfg(all(target_os = \"linux\", not(miri)))]\nmod watcher;\n";
+    let whole = [GATED, RECORDED].concat();
+    assert_eq!(registered(&recorded, gates(restart, watcher)), whole);
+
+    let second = [
+        source("src/restart/watcher.rs", ARRANGE),
+        source("src/second.rs", ARRANGE),
+        source("src/tools/chaos_validate_contract.rs", RECORDER),
+    ];
+    let mut with_second = whole.clone();
+    with_second.insert(3, "src/second.rs: a link_section names .init_array on # [used] # [unsafe(link_section = \".init_array\")] static ARRANGE : extern \"C\" fn () = arrange ;");
+    assert_eq!(
+        registered(&second, gates(restart, watcher)),
+        with_second,
+        "a second initializer outside the two declarations gives a line of its own"
+    );
+
+    let rows: [(&str, &str, usize, &[&str]); 6] = [
+        (
+            "mod restart;\n",
+            watcher,
+            0,
+            &["src/lib.rs: a module restart is declared on mod restart ;"],
+        ),
+        (
+            "#[cfg(test)]\npub mod restart;\n",
+            watcher,
+            0,
+            &["src/lib.rs: a module restart is declared on mod restart ;"],
+        ),
+        (
+            "#[cfg(test)]\nmod restart;\n#[cfg(not(test))]\nmod restart;\n",
+            watcher,
+            0,
+            &[
+                "src/lib.rs: a module restart is declared on # [cfg(not(test))] mod restart ;",
+                GATED[0],
+            ],
+        ),
+        ("pub mod red_green;\n", watcher, 0, &[]),
+        (
+            restart,
+            "mod watcher;\n",
+            1,
+            &["src/restart/mod.rs: a module watcher is declared on mod watcher ;"],
+        ),
+        (
+            restart,
+            "mod inner {\n    mod watcher;\n}\n",
+            1,
+            &["src/restart/mod.rs: a module watcher is declared inside a group"],
+        ),
+    ];
+    for (restart, watcher, at, lines) in rows {
+        let mut changed = whole.clone();
+        changed.splice(at..=at, lines.iter().copied());
+        assert_ne!(changed, whole, "{restart}{watcher}");
+        assert_eq!(
+            registered(&recorded, gates(restart, watcher)),
+            changed,
+            "{restart}{watcher}"
+        );
+    }
+    let unread = |path: &str| match path {
+        "src/lib.rs" => Err("the source is unread".to_owned()),
+        _ => Ok(watcher.to_owned()),
+    };
+    assert_eq!(
+        registered(&recorded, unread)[0],
+        "src/lib.rs: the source is unread",
+        "a declaring source that is not read gives its refusal in the place of its line"
+    );
 }
 
 const RECORDER: &str = "extern \"C\" fn record() {\n    for fd in 0..3 {\n        \

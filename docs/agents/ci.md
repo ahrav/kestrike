@@ -138,6 +138,11 @@ Pull requests and pushes to `main` run, in dependency order:
    delegated scope opens. A real launcher build needs `rustup` and the workflow's
    pinned toolchain. The Linux pre-push judges row runs the library cases
    (`--lib -- chaos_`); this delegated-scope case runs in `--test tools`.
+   A host of `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the
+   library test executable's close-on-exec marking and Linux 6.9 for its
+   watcher's group signal: on an older kernel the cases of
+   `restart::watcher::tests` that end a role and require its stand-ins' end
+   fail ([the tools guide](tools.md#adding-a-tool) states the arrangement).
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
@@ -3446,6 +3451,20 @@ require:
   open file description. An explicit unlock through any copy releases it for
   all holders; otherwise it lasts until the last copy closes. The cleanup below determines which
   release applies.
+  Before `main`, each process of the package's library test executable asks
+  the kernel to close on `exec` the descriptors above 2 it was started with
+  (`CLOSE_RANGE_CLOEXEC`, Linux 5.11). Once that call has succeeded, the
+  process holds the lock's descriptor itself and a program its cases start
+  holds no copy of it. When the kernel or a policy refuses the call, such a
+  program inherits the descriptor and holds a copy of the lock while it runs. After
+  the abrupt end of a test process, a watcher ends the stand-ins that the
+  process forked and, with `PIDFD_SIGNAL_PROCESS_GROUP` (Linux 6.9), the
+  process groups they lead; on an older kernel it ends each stand-in alone.
+  The row's filter `chaos_` selects the case
+  `restart::watcher::tests::the_process_that_runs_the_chaos_cases_is_arranged_before_main`,
+  which fails the row when the marking, the fork handlers or the watcher's
+  start failed in the process that runs the row's cases; it does not read
+  the group signal (`crates/kestrike-tools/src/restart/watcher.rs`).
   Before `cargo` starts the row requires that the file it holds is the
   entry `pre-push.lock` of the resolved build directory, by device and
   inode, and fails with
