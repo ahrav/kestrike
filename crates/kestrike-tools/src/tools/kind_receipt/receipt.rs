@@ -72,6 +72,19 @@ impl Place {
     fn receipt(&self) -> PathBuf {
         self.shown.join(&self.receipt)
     }
+
+    fn directory(&self) -> Result<File, String> {
+        let kind = self.kind();
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        open_at(self.parent.as_raw_fd(), &self.kind, flags).map_err(|error| {
+            match error.raw_os_error() {
+                Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR) => {
+                    format!("{} is no directory", kind.display())
+                }
+                _ => unread(&kind, &error),
+            }
+        })
+    }
 }
 
 fn unread(path: &Path, error: &io::Error) -> String {
@@ -90,22 +103,39 @@ fn open_at(dir: RawFd, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(opened) })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `READ_OPENS` counts read-open attempts after `regular` verifies the entry's type, including attempts that fail.
+    pub(super) static READ_OPENS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(super) static DIGESTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// `regular` checks the entry's type on an `O_PATH | O_NOFOLLOW` descriptor and opens that inode for reading through `/proc/self/fd`, so a read open runs on a regular file alone.
 fn regular(dir: &File, name: &OsStr, shown: &Path) -> Result<(File, Metadata), String> {
     let no_file = || format!("{} is no regular file", shown.display());
-    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let file =
+    let flags = libc::O_PATH | libc::O_NOFOLLOW;
+    let held =
         open_at(dir.as_raw_fd(), name, flags).map_err(|error| match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ELOOP) => no_file(),
+            Some(libc::ENOENT) => no_file(),
             _ => unread(shown, &error),
         })?;
-    let meta = file.metadata().map_err(|error| unread(shown, &error))?;
-    match meta.is_file() {
-        true => Ok((file, meta)),
-        false => Err(no_file()),
+    let entry = held.metadata().map_err(|error| unread(shown, &error))?;
+    if !entry.is_file() {
+        return Err(no_file());
     }
+    #[cfg(test)]
+    READ_OPENS.set(READ_OPENS.get() + 1);
+    let link = format!("/proc/self/fd/{}", held.as_raw_fd());
+    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let file =
+        open_at(libc::AT_FDCWD, OsStr::new(&link), flags).map_err(|error| unread(shown, &error))?;
+    let meta = file.metadata().map_err(|error| unread(shown, &error))?;
+    Ok((file, meta))
 }
 
 fn digest(mut file: &File, shown: &Path) -> Result<String, String> {
+    #[cfg(test)]
+    DIGESTS.set(DIGESTS.get() + 1);
     let mut hasher = Sha256::new();
     let mut block = [0_u8; 65536];
     loop {
@@ -119,24 +149,16 @@ fn digest(mut file: &File, shown: &Path) -> Result<String, String> {
     Ok(crate::python::hex(hasher.finalize().as_slice()))
 }
 
+/// `check` requires, in order, a regular receipt, a `kind` directory, and regular `LOCK` and `LISTING` files. The receipt must have exactly one link and `mode & 0o022 == 0`. After validating the `seeded <commit>\n` header (40 or 64 hex digits), `check` hashes the descriptors `regular` opened and compares the remaining receipt bytes with the `LOCK` and `LISTING` digest lines in that order.
 pub(super) fn check(kind: &Path) -> Result<(), String> {
     let place = Place::of(kind)?;
     let (kind, seed) = (place.kind(), place.receipt());
     let (receipt, meta) = regular(&place.parent, &place.receipt, &seed)?;
-    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
-    let dir = open_at(place.parent.as_raw_fd(), &place.kind, flags).map_err(|error| match error
-        .raw_os_error()
-    {
-        Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR) => {
-            format!("{} is no directory", kind.display())
-        }
-        _ => unread(&kind, &error),
-    })?;
-    let mut sums = String::new();
-    for name in [LOCK, LISTING] {
-        let shown = kind.join(name);
-        let (file, _) = regular(&dir, OsStr::new(name), &shown)?;
-        sums += &format!("{}  {name}\n", digest(&file, &shown)?);
+    let dir = place.directory()?;
+    let kept = [LOCK, LISTING].map(|name| (name, kind.join(name)));
+    let mut files = Vec::new();
+    for (name, shown) in &kept {
+        files.push(regular(&dir, OsStr::new(name), shown)?.0);
     }
     if meta.nlink() != 1 || meta.mode() & 0o022 != 0 {
         return Err(format!(
@@ -144,6 +166,13 @@ pub(super) fn check(kind: &Path) -> Result<(), String> {
             seed.display()
         ));
     }
+    let unreceipted = || {
+        format!(
+            "{} is not the receipt of {LOCK} and {LISTING} in {}",
+            seed.display(),
+            kind.display()
+        )
+    };
     let mut text = Vec::new();
     (&receipt)
         .take(READ_LIMIT as u64 + 1)
@@ -155,19 +184,23 @@ pub(super) fn check(kind: &Path) -> Result<(), String> {
     let seeded = commit
         .and_then(|commit| std::str::from_utf8(commit).ok())
         .is_some_and(|commit| hexadecimal(commit, &[40, 64]));
-    if seeded && rest == sums.as_bytes() {
-        return Ok(());
+    if !seeded {
+        return Err(unreceipted());
     }
-    Err(format!(
-        "{} is not the receipt of {LOCK} and {LISTING} in {}",
-        seed.display(),
-        kind.display()
-    ))
+    let mut sums = String::new();
+    for ((name, shown), file) in kept.iter().zip(&files) {
+        sums += &format!("{}  {name}\n", digest(file, shown)?);
+    }
+    match rest == sums.as_bytes() {
+        true => Ok(()),
+        false => Err(unreceipted()),
+    }
 }
 
 pub(super) fn seed(kind: &Path, receipt: &Receipt) -> Result<(), String> {
     let place = Place::of(kind)?;
     let seed = place.receipt();
+    place.directory()?;
     let mut staged = open_at(
         place.parent.as_raw_fd(),
         OsStr::new("."),

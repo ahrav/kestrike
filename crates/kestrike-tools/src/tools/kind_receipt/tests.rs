@@ -2,7 +2,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::receipt::{LISTING, LOCK, Receipt, check, seed};
+use super::receipt::{DIGESTS, LISTING, LOCK, READ_OPENS, Receipt, check, seed};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 
@@ -394,4 +394,155 @@ fn check_passes_where_the_kind_s_directory_and_the_directory_that_holds_it_grant
     let searched = check(&kind);
     modes(0o755);
     assert_eq!(searched, Ok(()));
+}
+
+#[test]
+fn seed_refuses_a_kind_that_is_no_directory_and_links_no_receipt() {
+    let scratch = Scratch::new("kind-receipt-unkind");
+    let kind = scratch.0.join("kestrike-kind");
+    let digest = hexdigest(b"x");
+    let receipt = Receipt::new(COMMIT, &digest, &digest).unwrap();
+    let no_directory = Err(format!("{} is no directory", kind.display()));
+    assert_eq!(seed(&kind, &receipt), no_directory, "no kind");
+    assert!(listed(&scratch.0).is_empty(), "no kind");
+    fs::write(&kind, "no directory\n").unwrap();
+    assert_eq!(seed(&kind, &receipt), no_directory, "a file");
+    fs::remove_file(&kind).unwrap();
+    fs::create_dir(scratch.0.join("elsewhere")).unwrap();
+    symlink("elsewhere", &kind).unwrap();
+    assert_eq!(seed(&kind, &receipt), no_directory, "a link to a directory");
+    assert_eq!(
+        listed(&scratch.0),
+        ["elsewhere", "kestrike-kind"],
+        "a refused seeding links no receipt"
+    );
+    fs::remove_file(&kind).unwrap();
+    fs::create_dir(&kind).unwrap();
+    assert_eq!(seed(&kind, &receipt), Ok(()), "a directory with no file");
+    assert_eq!(
+        fs::read_to_string(seed_of(&kind)).unwrap(),
+        format!("seeded {COMMIT}\n{digest}  {LOCK}\n{digest}  {LISTING}\n"),
+        "the receipt holds the caller's digests"
+    );
+}
+
+#[test]
+fn check_opens_for_reading_a_regular_file_alone_and_refuses_a_socket_at_each_of_its_three_names() {
+    let scratch = Scratch::new("kind-receipt-special");
+    let kind = kind_of(&scratch, KEPT.0, KEPT.1);
+    let own = text(COMMIT, KEPT.0, KEPT.1);
+    let places = [
+        (seed_of(&kind), own.as_str()),
+        (kind.join(LOCK), KEPT.0),
+        (kind.join(LISTING), KEPT.1),
+    ];
+    for (ahead, (place, bytes)) in places.iter().enumerate() {
+        let no_file = Err(format!("{} is no regular file", place.display()));
+        receipted(&kind, own.as_bytes());
+        let opened = |row: &str| {
+            READ_OPENS.set(0);
+            assert_eq!(check(&kind), no_file, "{row}");
+            assert_eq!(
+                READ_OPENS.get(),
+                ahead as u32,
+                "{row}: the read opens are those of the regular files ahead of it"
+            );
+        };
+        fs::remove_file(place).unwrap();
+        let socket = std::os::unix::net::UnixListener::bind(place).unwrap();
+        opened("a socket");
+        drop(socket);
+        fs::remove_file(place).unwrap();
+        let path = std::ffi::CString::new(place.to_str().unwrap()).unwrap();
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o644) }, 0);
+        opened("a FIFO with no writer");
+        fs::remove_file(place).unwrap();
+        symlink("/dev/null", place).unwrap();
+        opened("a link to a device");
+        fs::remove_file(place).unwrap();
+        fs::write(place, bytes).unwrap();
+        READ_OPENS.set(0);
+        assert_eq!(check(&kind), Ok(()), "the entry back");
+        assert_eq!(READ_OPENS.get(), 3, "one read open a regular file");
+    }
+}
+
+#[test]
+fn check_refuses_an_entry_s_type_ahead_of_the_receipt_s_mode_and_hashes_behind_its_refusals() {
+    let scratch = Scratch::new("kind-receipt-order");
+    let kind = kind_of(&scratch, KEPT.0, KEPT.1);
+    let seed = seed_of(&kind);
+    let own = text(COMMIT, KEPT.0, KEPT.1);
+    let shared = format!(
+        "{} has a second name, or its group or others may write it",
+        seed.display()
+    );
+    let judged = |row: &str, refusal: String| {
+        DIGESTS.set(0);
+        assert_eq!(check(&kind), Err(refusal), "{row}");
+        assert_eq!(DIGESTS.get(), 0, "{row}: no digest is taken");
+    };
+    receipted(&kind, own.as_bytes());
+    DIGESTS.set(0);
+    assert_eq!(check(&kind), Ok(()));
+    assert_eq!(DIGESTS.get(), 2, "a passing check takes both digests");
+    fs::set_permissions(&seed, Permissions::from_mode(0o664)).unwrap();
+    judged("a receipt its group may write", shared);
+    fs::remove_file(kind.join(LISTING)).unwrap();
+    let listing = kind.join(LISTING);
+    judged(
+        "no listing beside a receipt its group may write",
+        format!("{} is no regular file", listing.display()),
+    );
+    fs::set_permissions(&seed, Permissions::from_mode(0o644)).unwrap();
+    judged(
+        "no listing",
+        format!("{} is no regular file", listing.display()),
+    );
+    fs::write(&listing, KEPT.1).unwrap();
+    receipted(&kind, own.replacen("seeded", "SEEDED", 1).as_bytes());
+    judged("a first line of another form", unreceipted(&kind));
+}
+
+#[test]
+fn check_takes_the_digest_of_a_file_longer_than_one_read_block() {
+    let scratch = Scratch::new("kind-receipt-blocks");
+    let block = 65536;
+    let lock = "l".repeat(block + 1);
+    let listing = "c".repeat(2 * block);
+    let kind = kind_of(&scratch, &lock, &listing);
+    receipted(&kind, text(COMMIT, &lock, &listing).as_bytes());
+    assert_eq!(check(&kind), Ok(()));
+    for (name, kept, at) in [(LOCK, &lock, block), (LISTING, &listing, 2 * block - 1)] {
+        let mut changed = kept.clone().into_bytes();
+        changed[at] = b'x';
+        fs::write(kind.join(name), &changed).unwrap();
+        assert_eq!(
+            check(&kind),
+            Err(unreceipted(&kind)),
+            "{name}: one byte changed at offset {at}"
+        );
+        fs::write(kind.join(name), kept).unwrap();
+        assert_eq!(check(&kind), Ok(()), "{name} back");
+    }
+}
+
+#[test]
+fn a_kind_whose_name_ends_at_a_line_end_is_held_to_its_own_receipt_beside_a_sibling_s() {
+    let scratch = Scratch::new("kind-receipt-line-end");
+    let sibling = kind_of(&scratch, KEPT.0, KEPT.1);
+    receipted(&sibling, text(COMMIT, KEPT.0, KEPT.1).as_bytes());
+    let ended = scratch.0.join("kestrike-kind\n");
+    fs::create_dir(&ended).unwrap();
+    fs::write(ended.join(LOCK), KEPT.0).unwrap();
+    fs::write(ended.join(LISTING), KEPT.1).unwrap();
+    assert_eq!(
+        check(&ended),
+        Err(format!("{} is no regular file", seed_of(&ended).display())),
+        "the sibling's receipt is not this kind's"
+    );
+    receipted(&ended, text(COMMIT, KEPT.0, KEPT.1).as_bytes());
+    assert_eq!(check(&ended), Ok(()));
+    assert_eq!(check(&sibling), Ok(()));
 }
