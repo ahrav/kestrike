@@ -92,11 +92,24 @@ fn the_default_configuration_validates() {
     assert_eq!((c.standbys_per_host_max, HOST_ROLES_MAX), (6, 10));
     assert_eq!(c.population_cap, 8);
     assert_eq!((c.writes_per_tick, c.calls_per_tick), (32, 8));
+    assert_eq!(c.controller, Controller::Absent);
     assert_eq!(bounds.fresh_us(), 30_000_000);
     assert_eq!(bounds.silent_us(), 60_000_000);
     assert_eq!(bounds.cap_below_shards(&directory(4, 8)), None);
     assert_eq!(*bounds.bounds(), Bounds::new(8, 2, 36, 10, 20, 5).unwrap());
     assert_eq!(bounds.bounds().pair_cap(), 8);
+}
+
+/// A configuration that names a deploy controller validates to bounds that differ from the default's in that
+/// value alone.
+#[test]
+fn a_configuration_that_names_a_deploy_controller_validates_with_every_other_bound_unchanged() {
+    let mut config = config_of(8);
+    config.controller = Controller::Serves;
+    let served = config.validate().unwrap();
+    assert_eq!(served.config().controller, Controller::Serves);
+    assert_eq!(served, bounds().served());
+    assert_ne!(served, bounds());
 }
 
 #[test]

@@ -151,8 +151,8 @@
 //!   the tick's other starts, and its entry counts as no place a release frees. Its other steps and its state stay
 //!   as `Zone::assess` gives them.
 //! - MOVE-EXCLUDED: only hosts outside a move qualify for new standby, fresh-host or replacement roles. `Zone::choose`
-//!   applies this to a host that a census entry fixes as well, and while the open phase's gate awaits its rebuild
-//!   every host counts as moving.
+//!   applies this to a host that a census entry fixes as well, and every host counts as moving while
+//!   `ZoneLoop::moving` reads `Moves::Unknown` (SERVED in `zone_loop::deploy`).
 //! - REPLACE: one `Replace` per shard that reads `Replacing` or `ReplacementHeld` with no held receipt, in shard
 //!   order after the releases. Each unheld receipt of a later generation at an issued or created attempt holds one
 //!   of `replacements_inflight_max` units, also when a release puts the count above the limit; an open receipt over
@@ -2390,7 +2390,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
-        let moving = super::deploy::moving(self.deploy.as_ref());
+        let moving = self.moving();
         let config = self.bounds.config();
         let memory = &mut self.survey;
         let started_us = *memory.started_us.get_or_insert(now_us);

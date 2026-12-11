@@ -649,7 +649,40 @@ impl<'c> Fleet<'c> {
         })
     }
 
-    /// The controller's turn before reconciler `r`'s actuation: it opens the deploy phase on the loop once, queues the
+    /// The controller's turn at the start of reconciler `r`'s loop, ahead of the loop's first survey, in a wave or
+    /// planned-handoff scenario: it opens the zone's deploy phase once and rebuilds the gate from an empty action log
+    /// with no standing move, so the loop's first survey reads the known empty set of moves (SERVED in
+    /// `failover::zone_loop::deploy`). A planned handoff's phase caps one host in flight, and its deadline fault cell
+    /// gives each request a deadline of 1 us. The fleet's controller keeps no action log, so a later loop of the
+    /// zone takes no open from it and reads every host as under a move.
+    pub(super) fn control_open(&mut self, r: usize) {
+        let scenario = self.config.scenario;
+        let (hosts, deadline_us) = match (scenario.hands_off(), scenario.wave()) {
+            (Some(_), _) => {
+                let unarmed = self.config.planted(super::Plant::FaultUnarmed);
+                match scenario.handoff_fault() {
+                    Some(super::handoff_faults::HandoffFault::Deadline) if !unarmed => (1, 1),
+                    _ => (1, DEADLINE_US),
+                }
+            }
+            (None, Some((hosts, _))) => (hosts, DEADLINE_US),
+            (None, None) => return,
+        };
+        let zone = self.reconcilers[r].zone;
+        let now = loop_now(self.round);
+        let controller = self.waves.controllers.entry(zone.0).or_default();
+        if controller.opened {
+            return;
+        }
+        let zone_loop = self.reconcilers[r]
+            .zone_loop
+            .as_mut()
+            .expect("an open loop");
+        open(zone_loop, hosts, now, deadline_us);
+        controller.opened = true;
+    }
+
+    /// The controller's turn before reconciler `r`'s actuation: it queues the
     /// release's first `Start` once the run has booted, and queues the `Start` of each later color once the gate's
     /// last outcome reads `Done`. On the wide wave it first sends [`PARTNER`]'s owner a planned restart of its own, and
     /// starts the first color once a report the loop read shows that exit.
@@ -663,7 +696,6 @@ impl<'c> Fleet<'c> {
             return;
         };
         let zone = self.reconcilers[r].zone;
-        let now = loop_now(self.round);
         let booted = self.booted_all() && self.cells.iter().all(|cell| cell.acknowledged);
         let wide = case.is_none() && hosts > 1 && zone == self.cells[PARTNER].placement.zone;
         if booted && wide && !self.controller(zone).injected {
@@ -699,10 +731,6 @@ impl<'c> Fleet<'c> {
             .zone_loop
             .as_mut()
             .expect("an open loop");
-        if !controller.opened {
-            open(zone_loop, hosts, now, DEADLINE_US);
-            controller.opened = true;
-        }
         let done = zone_loop
             .deployed()
             .is_some_and(|outcome| outcome.state == State::Done);
@@ -733,14 +761,13 @@ impl<'c> Fleet<'c> {
         (self.waves.log.borrow_mut().colors).push((round, zone.0, COLORS[next].0));
     }
 
-    /// The planned handoff's controller before reconciler `r`'s actuation: it opens the deploy phase on the loop once
-    /// and, once every owner has acknowledged its workload and every zone has left its warm-up, queues a `Handoff` of
+    /// The planned handoff's controller before reconciler `r`'s actuation: once every owner has acknowledged its
+    /// workload and every zone has left its warm-up, it queues a `Handoff` of
     /// [`HANDED`](super::hosts::HANDED) at its record's tenure on each tick until the gate's outcome admits it.
     fn control_handoff(&mut self, r: usize) {
         use crate::failover::rollout::{Decision, Reason};
         let fault = self.config.scenario.handoff_fault();
         let zone = self.reconcilers[r].zone;
-        let now = loop_now(self.round);
         let booted = self.booted_all() && self.cells.iter().all(|cell| cell.acknowledged);
         let record = self.record_now(super::hosts::HANDED);
         let controller = self.waves.controllers.entry(zone.0).or_default();
@@ -748,15 +775,6 @@ impl<'c> Fleet<'c> {
             .zone_loop
             .as_mut()
             .expect("an open loop");
-        if !controller.opened {
-            let unarmed = self.config.planted(super::Plant::FaultUnarmed);
-            let deadline_us = match fault {
-                Some(super::handoff_faults::HandoffFault::Deadline) if !unarmed => 1,
-                _ => DEADLINE_US,
-            };
-            open(zone_loop, 1, now, deadline_us);
-            controller.opened = true;
-        }
         let admitted = (zone_loop.deployed()).is_some_and(|outcome| {
             (outcome.decisions.iter()).any(|decision| {
                 matches!(decision, Decision::Admitted(action) if action.id == handoff_id())

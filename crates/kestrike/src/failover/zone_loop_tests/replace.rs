@@ -1060,7 +1060,7 @@ fn a_replacement_flips_onto_its_attaching_host_only_after_that_host_s_move_ends(
     let gate = StandbyGate::qualified();
     let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
     let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
-    assert_eq!(cell.zone.open_deploy(&gate, bounds, deadline, 100), Ok(()));
+    assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
     let id = MoveId::new([7; 16]);
     let restored = cell
         .zone
@@ -1077,7 +1077,7 @@ fn a_replacement_flips_onto_its_attaching_host_only_after_that_host_s_move_ends(
             .collect();
         assert_eq!(standing, [(attacher, None)]);
     }
-    assert_eq!(cell.zone.open_deploy(&gate, bounds, deadline, 200), Ok(()));
+    assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 200), Ok(()));
     for _ in 0..2 {
         let (_, outcomes) = cell.tick();
         assert_eq!(replace_verdict(&outcomes), waits, "{outcomes:?}");
@@ -1091,6 +1091,55 @@ fn a_replacement_flips_onto_its_attaching_host_only_after_that_host_s_move_ends(
     let (_, outcomes) = cell.tick();
     assert_eq!(replace_verdict(&outcomes), waits, "{outcomes:?}");
     assert_eq!(cell.shard(1), named);
+    let ended = Command::HostMoved { host: attacher, id };
+    cell.zone.command(ended).unwrap();
+    cell.run_until(4, |cell| flipped(cell, &lost));
+    replaced_once(&cell, &lost, false).unwrap();
+    let now = cell.shard(1);
+    assert_eq!((now.owner, now.active), (attacher, spare));
+}
+
+/// SERVED, for a replacement's flip. A loop names the spare of a draining owner's shard on a host that owns no shard,
+/// and the controller's record holds a standing move of that host. A successor loop in a new process under
+/// `Controller::Serves` flips nothing from its start: each `Replace` step it runs waits `Attacher` with the stored
+/// shard record unchanged, with its phase closed, then open and unrebuilt, then rebuilt with the move restored. The
+/// ticks after the move's `HostMoved` flip the shard to the spare on that host.
+#[test]
+fn a_served_successor_defers_a_flip_onto_a_moved_host_until_its_rebuild_and_the_move_s_end() {
+    use crate::failover::rollout::{Bounds, Command, MoveId};
+    let (mut cell, lost) = lost_zone();
+    cell.drain(lost.owner);
+    let spare = named(&mut cell);
+    let (_, attacher) = cell.shard(1).spare.unwrap();
+    let owns = |host| (1..=cell.fixture.shards).any(|number| cell.shard(number).owner == host);
+    assert!(!owns(attacher));
+    cell.bounds = cell.bounds.clone().served();
+    cell.restart();
+    let named = cell.shard(1);
+    let waits = Some(Verdict::Wait(Reason::Attacher));
+    let waited = |cell: &mut Cell, ticks: usize| {
+        let mut last = None;
+        for tick in 0..ticks {
+            let (_, outcomes) = cell.tick();
+            last = replace_verdict(&outcomes);
+            assert!(last.is_none() || last == waits, "tick {tick}: {outcomes:?}");
+            assert_eq!(cell.shard(1), named, "tick {tick}");
+        }
+        last
+    };
+    assert_eq!(waited(&mut cell, 12), waits);
+    assert!(cell.zone.gate().is_none());
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
+    assert_eq!(cell.zone.open_deploy(&gate, bounds, deadline, 100), Ok(()));
+    assert_eq!(waited(&mut cell, 2), waits);
+    let id = MoveId::new([7; 16]);
+    let restored = cell
+        .zone
+        .rebuild_deploy(Vec::new(), vec![(attacher, id)], cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
+    assert_eq!(waited(&mut cell, 2), waits);
     let ended = Command::HostMoved { host: attacher, id };
     cell.zone.command(ended).unwrap();
     cell.run_until(4, |cell| flipped(cell, &lost));

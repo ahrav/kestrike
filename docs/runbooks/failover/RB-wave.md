@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 44 |
+| Revision | 45 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -98,7 +98,15 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   replacement host, also where a census entry or the named standby names it (MOVE-EXCLUDED in the loop's plan),
   and defers a replacement's flip onto the host (`ZoneLoop::promote`). While the gate of an open phase has not
   rebuilt, the loop reads every host as under a move: it flips no replacement and chooses no host for a new role until `ZoneLoop::rebuild_deploy` succeeds, while a replacement whose attach event already names its host goes on to its attach and its naming as spare, as it does beside a standing move of that host, and it discards at its actuation a survey whose reading of the moves
-  an `open_deploy` or a `rebuild_deploy` behind it changed. `Gate::host_moves` lists each standing move with its host, its identity and the time of
+  an `open_deploy` or a `rebuild_deploy` behind it changed. The loop's configuration states whether a deploy
+  controller serves it (`controller` of the loop's `ZoneConfig`; SERVED in the loop's deploy phase). A loop whose
+  configuration names a controller reads every host as under a move from its start, while its phase is still
+  closed, in the same way and for the same writes, until the gate of the phase its controller opened has rebuilt;
+  a successor loop in a new process starts so again. Such a loop shows a shard that needs a new standby or a
+  fresh takeover host as `NoCandidate` with `NoEligibleHost`, and its status holds no `gate` until the open;
+  the controller's open and rebuild end that state, so refer it to the controller's owner. A loop whose
+  configuration names no controller refuses `ZoneLoop::open_deploy` with `Unserved`: it holds no gate, reads
+  no host as under a move and enrolls with its phase closed. `Gate::host_moves` lists each standing move with its host, its identity and the time of
   the last tick that read the zone's store whole, with that inventory, and no shard record naming the host
   owner. A gate that has not rebuilt stamps no move and lists each with no time. A move stands until its `HostMoved`. A tick that reads a record naming the host owner and a tick
   whose view does not list the host each lapse the move, and a rebuild that restores an unreleased row or
@@ -410,6 +418,16 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `standby-in-flight` (step 4), and a restart that would add a host to a flight that already holds
   `{wave_hosts}` hosts waits `host-cap`. A host that gained a shard is not moved outside the gate: it stays in
   place and takes the gate's path, a restart that the wave admits.
+  The order at the controller's start: a controller that starts, and a controller that finds the loop in a new
+  process, first opens the deploy phase of the loop it serves and rebuilds it from its action log and its
+  standing moves (`ZoneLoop::open_deploy`, then `ZoneLoop::rebuild_deploy` until it succeeds), and only then
+  sends a command or moves a host outside the gate. The loop holds its side of that order by itself: a loop
+  whose configuration names the controller gives no host a new role and flips no replacement from its own
+  start until that rebuild has succeeded (What the code does), so a host under a standing move gains no shard
+  from a loop that has yet to take the move. A loop whose configuration names no controller refuses the open
+  `Unserved`; the controller serves no such loop and moves no host of its zone outside the gate. The evidence
+  that the loop's configuration names the controller is `TBD - BLOCKS EXECUTION`: the reconciler service's
+  configuration file takes no field for a controller, and the service opens no deploy phase (step 2).
 - **Expected invariant:** each admitted restart is a same-host restart that loads warm; an owner and its standby
   are never in flight together.
 - **Timeout:** `{wave_progress_us}` from its admission, per unreleased action that has not resumed in place; a

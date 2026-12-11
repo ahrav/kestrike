@@ -117,11 +117,20 @@ so is a `null` in place of any field's value.
 | `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. |
 
 Every other field of `ZoneConfig` in
-`crates/kestrike/src/failover/zone_loop/config.rs` may be given under its
-own name (`tick_us`, `loss_ticks`, `host_hold` as
+`crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
+given under its own name (`tick_us`, `loss_ticks`, `host_hold` as
 `{"numerator": 1, "denominator": 4}`, and so on). An absent field takes the
 owner default the constant of the same name states, and an absent
 `population_cap` is the directory's shard count when the service starts.
+The file takes no `controller` field and refuses one as an unknown field.
+`ZoneConfig::controller` states whether a deploy controller serves the
+loop. The service opens no deploy phase, so its loop runs with
+`Controller::Absent`: it refuses `ZoneLoop::open_deploy` with `Unserved`
+and reads no host as under a move. A loop under `Controller::Serves` gives
+no host a new role and flips no replacement until its controller has opened
+the deploy phase and rebuilt it from its action log and standing moves
+(SERVED in `crates/kestrike/src/failover/zone_loop/deploy.rs`). The change
+that gives the service a deploy controller adds the field to the file.
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
 and 4), so that the enrollments' attach requests leave a call of every tick
 to the detaches and to a volume replacement; the service refuses to start

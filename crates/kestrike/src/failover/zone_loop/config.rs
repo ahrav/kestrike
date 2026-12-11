@@ -9,6 +9,7 @@
 //!   layout meets [`Layout::check_floor`], whose entry cap may be zero. The configuration meets every relation a
 //!   [`ConfigRefusal`] names, and each derived window fits `u64`.
 //! - A population cap below the zone's shard count passes validation; [`ZoneBounds::cap_below_shards`] reports it.
+//! - [`ZoneConfig::validate`] accepts both [`Controller`] variants for [`ZoneConfig::controller`].
 
 use std::path::PathBuf;
 
@@ -120,6 +121,20 @@ pub struct OwnerBounds {
     pub clock_error: u64,
 }
 
+/// Whether a deploy controller serves the loop. A deploy controller is the one caller of the loop's deploy phase
+/// (`ZoneLoop::open_deploy`, `ZoneLoop::rebuild_deploy`, `ZoneLoop::command`): it keeps the log of the actions the
+/// phase's gate admitted and the record of the hosts it moves outside that gate, and hands both to each gate it
+/// opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Controller {
+    /// The loop runs with its deploy phase closed: `ZoneLoop::open_deploy` refuses, and the loop reads the hosts
+    /// under a move as the known empty set.
+    Absent,
+    /// One deploy controller serves the loop. From `ZoneLoop::new` until the deploy gate rebuilds from the
+    /// controller's record, the loop reads every host as under a move.
+    Serves,
+}
+
 /// One zone's reconciler configuration, as an operator writes it. [`ZoneConfig::validate`] turns it into the
 /// [`ZoneBounds`] the loop is built with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +148,8 @@ pub struct ZoneConfig {
     pub replacement: Layout,
     /// Where the zone's fleet directory is read from, an absolute path.
     pub directory: PathBuf,
+    /// Whether a deploy controller serves the loop (SERVED in `zone_loop::deploy`).
+    pub controller: Controller,
     /// The host report producer's sealing period.
     pub report_period_us: u64,
     pub tick_us: u64,
@@ -282,7 +299,7 @@ impl ZoneConfig {
     /// The configuration of `zone` named `name` serving `shards` shards, with the owners' bounds `owner`, the
     /// replacement layout `replacement`, the directory at `directory` and the host report period
     /// `report_period_us`. The census cap defaults to `shards`; timers and limits with fixed defaults use their
-    /// matching constants.
+    /// matching constants, and `controller` defaults to [`Controller::Absent`].
     ///
     /// With the timer defaults, [`ZoneConfig::validate`] accepts only `shards` from 1 to [`MAX_SLOTS`] and a report
     /// period from [`TICK_US`] to below [`STANDBY_TARGET_US`] / [`SILENT_PERIODS`], 10 s to under 100 s. These are
@@ -302,6 +319,7 @@ impl ZoneConfig {
             owner,
             replacement,
             directory,
+            controller: Controller::Absent,
             report_period_us,
             tick_us: TICK_US,
             fresh_periods: FRESH_PERIODS,
@@ -341,6 +359,7 @@ impl ZoneConfig {
             owner: _,
             replacement: _,
             directory: _,
+            controller: _,
             report_period_us,
             tick_us,
             fresh_periods,
@@ -539,6 +558,12 @@ impl ZoneBounds {
     pub(crate) fn with_calls(mut self, calls: u32) -> Self {
         assert!(calls > 0);
         self.config.calls_per_tick = calls;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn served(mut self) -> Self {
+        self.config.controller = Controller::Serves;
         self
     }
 

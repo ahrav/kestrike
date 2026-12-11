@@ -161,6 +161,7 @@ macro_rules! config_file {
                     owner: _,
                     replacement: _,
                     directory: _,
+                    controller: _,
                     report_period_us: _,
                     $($field,)+
                     host_hold,
