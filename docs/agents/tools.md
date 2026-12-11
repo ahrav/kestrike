@@ -790,10 +790,15 @@ limit applies to two extents of the image. At `execve` the kernel maps the first
 position-independent image over the span from the first segment's page to the end of the furthest
 segment's page, and then unmaps what lies past that segment. After `execve` the image keeps the
 pages of its `LOAD` segments at the host's page size: a page two segments share counts once and the
-pages between segments count as none. A segment of no memory size covers no page on Linux 6.7 and
-later, and on an older kernel the page that holds its start where it starts inside a page; the
-image's read takes the running kernel's release from `/proc/sys/kernel/osrelease` and counts as that
-kernel maps. The older rule is read from the kernel's source and was run on no such kernel. That file's
+pages between segments count as none. A segment of no memory size covers no page on Linux from 6.7
+on, from 6.6.92 on in the 6.6 series and from 6.1.140 on in the 6.1 series, and in every other
+release the page that holds its start where it starts inside a page; the image's read takes the
+running kernel's release from `/proc/sys/kernel/osrelease` and counts as that kernel maps. The
+cutoffs are read from the kernel's stable tags: the loader that maps file bytes only where a segment
+has some stands in 6.7, 6.6.92 and 6.1.140, and in no release of 5.4, 5.10, 5.15 or 6.2 to 6.5 up to
+5.4.302, 5.10.276, 5.15.227, 6.2.16, 6.3.13, 6.4.16 and 6.5.13. The other releases' rule was run on
+no such kernel, and a vendor kernel that carries the loader under another number is counted by its
+number. That file's
 `tool_room` holds both extents of the image the rows were checked against, the sizes the limits are
 counted from: `base_kept_kib`, 24,156 KiB of kept pages, and `base_span_kib`, 24,296 KiB of span,
 on Linux AArch64, pages of 4 KiB, Rust 1.99.0, the `workspace` lane's profile values. The moved

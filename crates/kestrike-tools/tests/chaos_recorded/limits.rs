@@ -248,17 +248,29 @@ impl Image {
 }
 
 /// `empty_page` returns whether Linux of `release` maps the page that holds the start of a
-/// `LOAD` segment of length zero. Linux before 6.7 maps that page, and Linux 6.7 and later maps
-/// zero pages. `empty_page` requires a decimal `major.minor` prefix with both components in the
-/// `u32` range; otherwise it returns `None`.
+/// `LOAD` segment of length zero. Linux maps zero pages for that segment from 6.7 on, from
+/// 6.6.92 on in the 6.6 series and from 6.1.140 on in the 6.1 series, and maps that page in
+/// every other release. `empty_page` requires a decimal `major.minor` prefix, and a decimal
+/// patch number where a second dot follows, each in the `u32` range; otherwise it returns
+/// `None`.
 fn empty_page(release: &str) -> Option<bool> {
-    let number = |text: &str| {
-        let digits = text.bytes().all(|byte| byte.is_ascii_digit());
-        digits.then(|| text.parse::<u32>().ok()).flatten()
+    let number = |text: &str| -> Option<(u32, usize)> {
+        let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        Some((text[..digits].parse().ok()?, digits))
     };
-    let (major, rest) = release.split_once('.')?;
-    let minor = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    Some((number(major)?, number(&rest[..minor])?) < (6, 7))
+    let (major, at) = number(release)?;
+    let rest = release[at..].strip_prefix('.')?;
+    let (minor, at) = number(rest)?;
+    let patch = match rest[at..].strip_prefix('.') {
+        Some(rest) => number(rest)?.0,
+        None => 0,
+    };
+    let none = match (major, minor) {
+        (6, 6) => patch >= 92,
+        (6, 1) => patch >= 140,
+        _ => (major, minor) >= (6, 7),
+    };
+    Some(!none)
 }
 
 /// `kept` gives the bytes of the pages of `page` bytes that the segments of `loads` cover, each
@@ -866,14 +878,44 @@ fn the_mapped_size_counts_each_kept_page_once_and_no_page_between_segments() {
 }
 
 #[test]
-fn a_kernel_before_6_7_maps_the_page_of_a_segment_of_length_zero() {
-    assert_eq!(empty_page("6.12.115-140.213.amzn2023.aarch64"), Some(false));
-    assert_eq!(empty_page("6.7.0"), Some(false));
-    assert_eq!(empty_page("6.7-rc1"), Some(false));
-    assert_eq!(empty_page("7.0.0"), Some(false));
-    assert_eq!(empty_page("6.6.87"), Some(true));
-    assert_eq!(empty_page("5.10.0-28-arm64"), Some(true));
-    for release in ["", "6", "6.", ".7", "6.x", "x.7", "+6.7", "6.99999999999"] {
+fn a_kernel_without_the_newer_loader_maps_the_page_of_a_segment_of_length_zero() {
+    for release in [
+        "6.12.115-140.213.amzn2023.aarch64",
+        "6.7.0",
+        "6.7-rc1",
+        "7.0.0",
+        "6.6.92",
+        "6.6.164-generic",
+        "6.1.140",
+        "6.1.194-1.amzn2023",
+    ] {
+        assert_eq!(empty_page(release), Some(false), "{release:?}");
+    }
+    for release in [
+        "6.6.91",
+        "6.6.87",
+        "6.6",
+        "6.1.139",
+        "6.1.0-rc3",
+        "6.5.13",
+        "6.2.16",
+        "5.15.227",
+        "5.10.0-28-arm64",
+    ] {
+        assert_eq!(empty_page(release), Some(true), "{release:?}");
+    }
+    for release in [
+        "",
+        "6",
+        "6.",
+        ".7",
+        "6.x",
+        "x.7",
+        "+6.7",
+        "6.99999999999",
+        "6.6.",
+        "6.6.x",
+    ] {
         assert_eq!(empty_page(release), None, "{release:?}");
     }
     assert_eq!(kept(&[(0x1538, 0)], 0x1000, true), Some(0x1000));
