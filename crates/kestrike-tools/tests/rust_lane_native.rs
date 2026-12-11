@@ -5,8 +5,9 @@
 //! `TMPDIR` naming the lane's `tmp`; every other start of the install script
 //! or of the lane script takes the lane's environment through [`Lane::run`] or
 //! [`Lane::run_within`]. The cases need `cc`, `ar`, `readelf` and `nproc` on `PATH`, and each
-//! record's target line names the machine `uname -m` prints. The lineage case also needs `python3`
-//! on `PATH`, which the lane's `preflight` starts. In the lineage, build and record cases
+//! record's target line names the machine `uname -m` prints. The lineage case also needs the
+//! pinned toolchain, with which the checkout's launcher builds the tool `lane-read` that the
+//! lane's `preflight` starts. In the lineage, build and record cases
 //! [`stand_in_pkg_config`] panics unless the install path is a shell word of ASCII letters, ASCII
 //! digits and `_@%+=:,./-`, because the stand-in `pkg-config` prints that path bare and both
 //! scripts split its flags on whitespace.
@@ -301,8 +302,9 @@ fn preflight_in(
     let scripts = root.join("scripts");
     made(&scripts);
     copied(&top().join(SCRIPT), &scripts.join("rust-lane.sh"));
-    let inventory = "scripts/test-inventory.json";
-    linked(&top().join(inventory), &root.join(inventory));
+    for shared in ["scripts/test-inventory.json", "scripts/tool.sh"] {
+        linked(&top().join(shared), &root.join(shared));
+    }
     let native = root.join("crates/spdk-sys/native");
     made(&native);
     linked(&top().join(INSTALL), &native.join("install.sh"));
