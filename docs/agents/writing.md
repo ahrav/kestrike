@@ -38,8 +38,10 @@ cargo test -p kestrike-tools --test tools -- review_workflow::
 ```
 
 `git config --local core.hooksPath .githooks` enables the tracked hooks. The
-pre-commit hook runs the marker check on staged additions; the pre-push hook
-runs [the pre-push checks](ci.md#pre-push-checks) through the tool
+pre-commit hook runs the marker check on staged additions and holds the index
+to [the no-Python rule](tools.md#the-no-python-rule); the pre-push hook holds
+each pushed tip to that rule, runs
+[the pre-push checks](ci.md#pre-push-checks) through the tool
 `pre-push-checks`, then a configured global
 pre-push hook. Inspect existing hooks before
 changing the hook path and keep their checks. Workstation steering hooks review
