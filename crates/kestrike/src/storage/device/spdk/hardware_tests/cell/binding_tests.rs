@@ -1,4 +1,5 @@
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
@@ -1641,7 +1642,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"exec 9>> "$kind/.publish.lock""#,
         r#"flock -n 9 || { echo "another run holds $kind" >&2; false; }"#,
     ];
-    let mut keys = vec!["(", "set -e -o pipefail"];
+    let mut keys = vec!["(", "set -e -o pipefail", "hash -r"];
     keys.extend(CLEARED);
     keys.extend([
         &unset,
@@ -2075,6 +2076,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ("unset -v \"$@\"\n", "unset \"$@\"\n", key),
         ("set -- IFS name exported names ", "set -- IFS names ", key),
         ("set -- IFS name ", "set -- name ", key),
+        ("set -e -o pipefail\nhash -r\n", "set -e -o pipefail\n", key),
         (
             "unset -v \"$@\"\ntest -z",
             "test -z \"${KESTRIKE_MEASURE_INSTALL_RUN+set}\"\nunset -v \"$@\"\ntest -z",
@@ -2868,6 +2870,15 @@ fn os(text: &str) -> &std::ffi::OsStr {
     std::ffi::OsStr::new(text)
 }
 
+fn ahead_on_path(dirs: &[&std::path::Path]) -> Option<std::ffi::OsString> {
+    if dirs.iter().any(|dir| !dir.is_absolute()) {
+        return None;
+    }
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let ahead = dirs.iter().map(|dir| dir.to_path_buf());
+    std::env::join_paths(ahead.chain(std::env::split_paths(&inherited))).ok()
+}
+
 fn executable(path: &std::path::Path, text: &str) {
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
@@ -3358,6 +3369,22 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
                 "{row}, the check taken out, the first block: {own}"
             );
         }
+        let table = "hash -t grep > /dev/null 2>&1 && echo remembered || echo cleared\n";
+        let started = script.replacen("echo passed\n", table, 1);
+        assert_ne!(started, script);
+        let caller = format!("hash -p /nonexistent/grep grep\n{started}");
+        assert_eq!(
+            ran(dir, &caller, &[]),
+            (Some(0), "cleared\n".to_owned()),
+            "a location the caller's shell holds for grep, the first block: {own}"
+        );
+        let open = caller.replacen("set -e -o pipefail\nhash -r\n", "set -e -o pipefail\n", 1);
+        assert_ne!(open, caller);
+        assert_eq!(
+            ran(dir, &open, &[]),
+            (Some(0), "remembered\n".to_owned()),
+            "a location the caller's shell holds for grep, the table's line taken out, the first block: {own}"
+        );
         for held in [
             "readonly name",
             "readonly exported",
@@ -3908,7 +3935,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
     let from = later.find(check).expect("the check of the kind's listing");
     let to = later[from..].find(&build).expect("the first build") + from + build.len();
     let script = [
-        "set -e -o pipefail\nkind=\"$PWD\"\nlisted=\"$LISTED\"\nPATH=\"$PWD/bin:$PATH\"\n",
+        "set -e -o pipefail\nkind=\"$PWD\"\nlisted=\"$LISTED\"\n",
         function(later, "regular"),
         function(later, "built"),
         &later[from..to],
@@ -3917,7 +3944,16 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
     let scratch = Scratch::new();
     let dir = scratch.path();
     let mark = dir.join("built");
-    std::fs::create_dir(dir.join("bin")).unwrap();
+    let (bin, locale) = (dir.join("bin"), dir.join("locale"));
+    let (Some(standin), Some(stated)) = (ahead_on_path(&[&bin]), ahead_on_path(&[&locale, &bin]))
+    else {
+        println!(
+            "not run: the filters' case, whose stand-in Cargo stands under {}, a path that PATH cannot name",
+            dir.display()
+        );
+        return;
+    };
+    std::fs::create_dir(&bin).unwrap();
     let cargo =
         "#!/bin/sh\n: > \"$MARK\"\necho '  Executable unittests src/lib.rs (target/lane)'\n";
     executable(&dir.join("bin/cargo"), cargo);
@@ -3928,10 +3964,11 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
         listed.extend(added);
         listed.sort_unstable();
         let listed = std::ffi::OsString::from_vec(listed.join(&b'\n'));
-        let mut set = set.to_vec();
-        set.extend([("LISTED", listed.as_os_str()), ("MARK", mark.as_os_str())]);
+        let mut all = vec![("PATH", standin.as_os_str())];
+        all.extend(set);
+        all.extend([("LISTED", listed.as_os_str()), ("MARK", mark.as_os_str())]);
         let _ = std::fs::remove_file(&mark);
-        let (code, output) = ran(dir, script, &set);
+        let (code, output) = ran(dir, script, &all);
         let differ = output.contains("closure.txt differ: ");
         ((code, differ, mark.exists()), output)
     };
@@ -4056,12 +4093,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
             shadowed,
         ),
     ] {
-        let caller = [
-            "PATH=\"$PWD/bin:$PATH\"\nshopt -s expand_aliases\n",
-            caller,
-            &script,
-        ]
-        .concat();
+        let caller = ["shopt -s expand_aliases\n", caller, &script].concat();
         let (found, output) = found(&caller, &fourth, &[("SEEN", seen.as_os_str())]);
         assert_eq!(
             (found, used().as_deref()),
@@ -4069,7 +4101,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
             "{row}: {output}"
         );
     }
-    std::fs::create_dir(dir.join("locale")).unwrap();
+    std::fs::create_dir(&locale).unwrap();
     let states = concat!(
         "#!/bin/sh\nprintf '%s\\n' \"${LC_ALL-unset}\" >> \"$SEEN\"\n",
         "PATH=\"${PATH#*:}\" exec grep \"$@\"\n",
@@ -4080,9 +4112,8 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
     let own = script
         .strip_prefix("set -e -o pipefail\n")
         .expect("the options");
-    let stated = own.replacen("PATH=\"$PWD/bin:", "PATH=\"$PWD/locale:$PWD/bin:", 1);
-    assert_ne!(stated, own);
-    let block = format!("{}{stated})\n", &later[..to]);
+    let block = format!("{}{own})\n", &later[..to]);
+    let recorded = [("PATH", stated.as_os_str()), ("SEEN", seen.as_os_str())];
     let scoped = "a calling scope declares a name this block sets\n";
     let named: Vec<&[u8]> = fourth[..3].to_vec();
     for (row, caller, passes) in [
@@ -4105,7 +4136,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
             false,
         ),
     ] {
-        let (found, output) = found(&caller, &named, &[("SEEN", seen.as_os_str())]);
+        let (found, output) = found(&caller, &named, &recorded);
         let wanted = match passes {
             true => ((Some(0), false, true), Some("C\nC\nC\n"), false),
             false => ((Some(1), false, false), None, true),
@@ -4116,6 +4147,22 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
             "{row}: {output}"
         );
     }
+    let caller = format!("hash -p \"$PWD/bin/lenient\" grep\n{block}");
+    let (held, output) = found(&caller, &fourth, &recorded);
+    assert_eq!(
+        (held, used().as_deref()),
+        ((Some(1), true, false), Some("C\nC\nC\n")),
+        "a fourth crate under a location the caller's shell holds for grep: {output}"
+    );
+    let open = caller.replacen("set -e -o pipefail\nhash -r\n", "set -e -o pipefail\n", 1);
+    assert_ne!(open, caller);
+    let (found, output) = found(&open, &fourth, &recorded);
+    let stood_in = used().map(|log| log.lines().filter(|line| *line == "grep").count());
+    assert_eq!(
+        (found, stood_in),
+        ((Some(0), false, true), Some(3)),
+        "a fourth crate under a location the caller's shell holds for grep, the table's line taken out: {output}"
+    );
 }
 
 #[test]
@@ -4123,6 +4170,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let [first, later] = blocks();
     let scratch = Scratch::new();
     let dir = scratch.path();
+    if ahead_on_path(&[dir]).is_none() {
+        println!(
+            "not run: the functions' case, whose stand-ins stand under {}, a path that PATH cannot name",
+            dir.display()
+        );
+        return;
+    }
     let strict = "set -e -o pipefail\n";
     let package = |name: &str| format!("[[package]]\nname = \"{name}\"\nversion = \"1\"\n\n");
     let exits_2 = "#!/bin/sh\nexit 2\n";
@@ -4240,31 +4294,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let further: String = (0..1000).map(|at| bulky(&format!("more{at}"))).collect();
     let grown = format!("{held}{further}");
     let unwritable = "cannot create temp file for here-document";
-    for (row, tracked, own, step, code) in [
-        ("a thousand packages left out", &grown, &held, None, Some(0)),
-        ("a thousand packages added", &held, &grown, None, Some(1)),
-        (
-            "the comparison's two inputs cannot be written",
-            &held,
-            &grown,
-            Some("  change=\"$("),
-            Some(1),
-        ),
-        (
-            "the comparison's rows cannot be written",
-            &held,
-            &grown,
-            Some("  rows=\"$("),
-            Some(1),
-        ),
-        (
-            "the added rows cannot be written",
-            &held,
-            &grown,
-            Some("  added=\"$("),
-            Some(1),
-        ),
-    ] {
+    let planted = |row: &str, tracked: &str, own: &str, step: Option<&str>| {
         std::fs::write(adapted.join("tracked.lock"), tracked).unwrap();
         std::fs::write(adapted.join("Cargo.lock"), own).unwrap();
         let limited = match step {
@@ -4276,12 +4306,56 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             }
             None => script.clone(),
         };
-        let (found, output) = ran(&adapted, &limited, &[("STUBS", os(""))]);
-        let refused = output.contains(unwritable);
+        ran(&adapted, &limited, &[("STUBS", os(""))])
+    };
+    let (code, output) = planted("a thousand packages left out", &grown, &held, None);
+    assert_eq!(
+        (code, output.contains(unwritable)),
+        (Some(0), false),
+        "a thousand packages left out"
+    );
+    let (code, output) = planted("a thousand packages added", &held, &grown, None);
+    assert_eq!(
+        (code, output.contains(unwritable)),
+        (Some(1), false),
+        "a thousand packages added"
+    );
+    let added: Vec<&str> = (output.lines())
+        .filter(|line| line.starts_with("> "))
+        .collect();
+    assert_eq!(added.len(), 1000, "the rows of the packages added");
+    let rows: usize = added.iter().map(|line| line.len() + 1).sum();
+    let listing = rows - 2 * added.len();
+    let capacity = {
+        let (_reader, writer) = io::pipe().expect("a pipe");
+        // SAFETY: `fcntl` with `F_GETPIPE_SZ` takes a descriptor and touches no memory of the caller.
+        let size = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
+        usize::try_from(size).expect("the capacity of a pipe")
+    };
+    for (row, step, bytes) in [
+        (
+            "the comparison's two inputs cannot be written",
+            "  change=\"$(",
+            listing,
+        ),
+        (
+            "the comparison's rows cannot be written",
+            "  rows=\"$(",
+            rows,
+        ),
+        ("the added rows cannot be written", "  added=\"$(", rows),
+    ] {
+        if bytes <= capacity {
+            println!(
+                "not run: {row}: the rows of its here-string hold {bytes} bytes, no more than the {capacity} bytes of a pipe"
+            );
+            continue;
+        }
+        let (code, output) = planted(row, &held, &grown, Some(step));
         assert_eq!(
-            (found, refused),
-            (code, step.is_some()),
-            "{row}: {}",
+            (code, output.contains(unwritable)),
+            (Some(1), true),
+            "{row}, a here-string whose rows hold {bytes} bytes, above a pipe of {capacity}: {}",
             output.lines().rev().take(3).collect::<Vec<_>>().join("\n")
         );
     }
@@ -4378,12 +4452,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     }
 
     let depends = dir.join("depends");
+    let standin = ahead_on_path(&[&depends.join("bin")]).expect("a directory that PATH names");
     std::fs::create_dir_all(depends.join("bin")).unwrap();
     let cargo = "#!/bin/sh\ntest -n \"$ROWS\" || exit 101\ncat \"$ROWS\"\n";
     executable(&depends.join("bin/cargo"), cargo);
     let script = [
         strict,
-        "PATH=\"$PWD/bin:$PATH\"\nlisted=\"$LISTED\"\n",
+        "listed=\"$LISTED\"\n",
         function(later, "depends"),
         DEPENDS[1],
         "\n",
@@ -4459,7 +4534,11 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             true => listed.as_os_str(),
             false => os(""),
         };
-        let set = [("LISTED", os(names)), ("ROWS", read)];
+        let set = [
+            ("PATH", standin.as_os_str()),
+            ("LISTED", os(names)),
+            ("ROWS", read),
+        ];
         let (code, output) = ran(&depends, &script, &set);
         let said = (output.split_once("with the dependencies: ")).map(|(_, read)| read.trim_end());
         match wanted {

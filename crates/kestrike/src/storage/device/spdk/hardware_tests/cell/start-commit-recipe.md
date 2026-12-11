@@ -207,7 +207,17 @@ operator's to keep empty.
 
 Run them in bash from the root of a checkout of the commit that holds this file. `head` is that commit. Each
 block is one parenthesized command, which runs in a subshell: paste or run it whole, as a command of its
-own. It sets `set -e -o pipefail` inside the parentheses, so it ends at the first failure that its own text
+own. The run form of a block is a fresh, non-interactive bash that reads no startup file, under an
+environment that its command line names, with the block's text in a file:
+`env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 TMPDIR="$TMPDIR" bash --noprofile --norc <block-file>`.
+What this text states of a block's byte comparisons holds for a block run in that form. A block pasted into
+another shell runs under that shell's options, functions, signal handlers, hash table of command locations
+and aliases, and this text bounds none of them. The guards in a block's own lines (`hash -r` at its opening,
+the unsets of its names, `command` and the `LC_ALL=C` prefixes) stay as a second defense behind the run form.
+The opening `hash -r` empties bash's table of remembered command locations, so a location that the calling
+shell held for a name starts no command of the block; in a shell whose hashing is turned off (`set +h`) that
+line fails and ends the block. A block sets
+`set -e -o pipefail` inside the parentheses, so it ends at the first failure that its own text
 does not handle, a command that feeds a pipeline included, and nothing of the block runs behind such a
 refusal: a `cargo tree` that fails ends its block ahead of the listing's hash and comparison, and the one
 inside `depends` ends it ahead of the filters. A block handles some failures itself, in an `if` or with
@@ -243,6 +253,7 @@ it ends.
 ```bash
 (
 set -e -o pipefail
+hash -r
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
   listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \
   second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
@@ -570,6 +581,7 @@ stands beside the kind's directory as the first build's checkout does:
 ```bash
 (
 set -e -o pipefail
+hash -r
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
   listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \
   second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
@@ -1056,8 +1068,10 @@ as no pair.
   commands stands in a group that reads its here-strings and turns the command's status 1 into 0, so a step
   that ends with another status than 0 ends the block: a here-string that bash cannot write leaves status 1
   and starts no command, and the block ends there as it does at a command that failed. `diff` and both `grep`
-  commands start through `command`, so the program on the `PATH` runs where the calling shell holds an alias
-  or a function of that name. Each of those two
+  commands start through `command`, which passes over an alias and a function of that name in the calling
+  shell and runs the program bash finds for the name, at a location its hash table of commands holds or
+  else on the `PATH`; the block's opening `hash -r` emptied that table, and under the run form it starts
+  empty. Each of those two
   `grep` commands runs under `LC_ALL=C` and so reads a row by its bytes: under another locale GNU grep prints
   no line whose bytes are no text of that locale's encoding and still exits 0, and a package added under such
   a name would be counted as none. Ahead of any read
@@ -1105,9 +1119,12 @@ as no pair.
   another locale GNU grep prints no line whose bytes are no text of that locale's encoding and still exits 0,
   so such a line would leave the listing ahead of the `cmp`. Each filter starts `grep` through `command`: bash
   expands an alias where it reads a command, and it reads a block whole ahead of the block's first line, so a
-  line of the block clears no alias of the shell the block is pasted into, and `command` runs the program on
-  the `PATH` where that shell holds an alias or a function named `grep`. An alias or a function named
-  `command` stands outside the recipe. Another version, path or feature of one of the three crates
+  line of the block clears no alias of the shell the block is pasted into, and `command` passes over an alias
+  and a function named `grep` in that shell and runs the program bash finds for the name, at a location its
+  hash table of commands holds or else on the `PATH`. The block's opening `hash -r` emptied that table. Under
+  the run form the table starts empty and the
+  shell holds no alias and no function; an alias or a function named `command` stands outside the recipe.
+  Another version, path or feature of one of the three crates
   leaves a line that no filter takes, and so does a fourth crate's line, so the `cmp` ends the build there. A
   dependency one of the crates gains is held by the lock file: the listing holds each package once, so a
   dependency on a package it already names with the features it lists, such as `quote`, leaves every line as
