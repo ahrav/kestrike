@@ -17,9 +17,9 @@ use crate::tools::json_field::document::{Stop, backslashed, finish};
 pub const USAGE: &str =
     "usage: genmc-record PREFIX RECIPE COMMIT TOOLCHAIN NAME LLVM_CONFIG CLANG CXX";
 
-/// How a started command ended: its exit code, or a signal's number below zero, and its
-/// standard output.
-pub type Ended = io::Result<(i32, Vec<u8>)>;
+/// How a started command ended: its exit code, or a signal's number below zero, its standard
+/// output and its standard error.
+pub type Ended = io::Result<(i32, Vec<u8>, Vec<u8>)>;
 
 /// The surroundings of a record: the directory relative paths start from and the start of a
 /// command.
@@ -29,7 +29,7 @@ pub struct Host<'h> {
 }
 
 /// `started` runs `words` in `top` with this process's environment and standard input and
-/// captures its standard output.
+/// captures its standard output and its standard error.
 ///
 /// # Errors
 ///
@@ -40,7 +40,7 @@ pub fn started(top: &Path, words: &[&OsStr]) -> Ended {
         .current_dir(top)
         .stdin(Stdio::inherit())
         .output()?;
-    Ok((returncode(output.status), output.stdout))
+    Ok((returncode(output.status), output.stdout, output.stderr))
 }
 
 /// `path` in the form Python's `pathlib` writes, with `below` joined behind it.
@@ -84,18 +84,21 @@ fn sha256(path: &Path) -> Result<Value, Stop> {
 ///
 /// # Errors
 ///
-/// `output` refuses a command that cannot start or exits other than 0, and an output that is
-/// no UTF-8.
+/// `output` refuses a command that cannot start or exits other than 0, and a standard output
+/// or a standard error that is no UTF-8.
 fn output(host: &Host<'_>, words: &[&OsStr]) -> Result<String, Stop> {
     let named = shown(Path::new(words[0]));
-    let (code, stdout) = (host.start)(words)
+    let (code, stdout, stderr) = (host.start)(words)
         .map_err(|error| Stop::refused(format!("{named} cannot start: {error}")))?;
     if code != 0 {
         return Err(Stop::refused(format!("{named} exited {code}")));
     }
-    String::from_utf8(stdout)
-        .map(newlines)
-        .map_err(|_| Stop::refused(format!("{named} printed bytes that are no UTF-8")))
+    let decoded = |bytes: Vec<u8>| {
+        String::from_utf8(bytes)
+            .map_err(|_| Stop::refused(format!("{named} printed bytes that are no UTF-8")))
+    };
+    decoded(stderr)?;
+    decoded(stdout).map(newlines)
 }
 
 /// The first line a command prints, without the white space around it.
