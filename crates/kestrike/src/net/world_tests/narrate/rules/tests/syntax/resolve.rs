@@ -291,8 +291,20 @@ impl<'a> Solver<'a> {
                 Event::Opaque {
                     name: macro_name,
                     constants,
+                    words,
+                    item,
+                    block,
                     ..
-                } if constants.contains(name) => hidden.push((other, at, macro_name)),
+                } => {
+                    let local = path.len() == 1 && other == file && at.inline == site.inline;
+                    let shadows = local
+                        && block.is_some_and(|(start, end)| (start..=end).contains(&site.place));
+                    if constants.contains(name)
+                        || *item && local && (block.is_none() || shadows) && words.contains(name)
+                    {
+                        hidden.push((other, at, macro_name, shadows));
+                    }
+                }
                 _ => {}
             }
         }
@@ -300,14 +312,18 @@ impl<'a> Solver<'a> {
         let here = (0, false);
         let selected_here = matches.first().is_some_and(|(rank, _)| *rank == here)
             && matches.get(1).is_none_or(|(rank, _)| *rank != here);
-        if !selected_here && !hidden.is_empty() {
-            for (other, at, macro_name) in hidden {
+        let mut obstructed = false;
+        for (other, at, macro_name, shadows) in hidden {
+            if !selected_here || shadows {
                 self.error(
                     other,
                     at,
                     &format!("opaque {macro_name} can declare rule constant {name}"),
                 );
+                obstructed = true;
             }
+        }
+        if obstructed {
             return;
         }
         match matches.as_slice() {
@@ -428,6 +444,8 @@ impl<'a> Solver<'a> {
                             site,
                             &format!("{name} uses explicit generic arguments"),
                         );
+                    } else if call.args.get(arg).is_none() {
+                        self.error(file, site, &format!("{name} without its rule argument"));
                     } else if call.args.len() != function.arity {
                         self.error(
                             file,

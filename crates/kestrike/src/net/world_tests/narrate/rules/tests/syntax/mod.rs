@@ -13,7 +13,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use proc_macro2::Span;
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Place {
     line: usize,
     column: usize,
@@ -96,6 +96,8 @@ enum Event {
         words: BTreeSet<String>,
         constants: BTreeSet<String>,
         sink: bool,
+        item: bool,
+        block: Option<(Place, Place)>,
     },
     Error(String),
 }

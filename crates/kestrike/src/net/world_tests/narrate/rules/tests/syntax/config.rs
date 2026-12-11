@@ -85,6 +85,7 @@ fn path_value(meta: &Meta) -> syn::Result<String> {
 
 pub(super) struct Attributes {
     pub(super) active: bool,
+    pub(super) conditional: bool,
     path: Option<syn::Result<String>>,
 }
 
@@ -92,6 +93,7 @@ impl Attributes {
     pub(super) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut policy = Self {
             active: true,
+            conditional: false,
             path: None,
         };
         for attr in attrs {
@@ -111,7 +113,9 @@ impl Attributes {
             if terms.len() != 1 {
                 return Err(syn::Error::new_spanned(meta, "cfg takes one predicate"));
             }
-            self.active &= !applied || truth(&terms[0])? != Some(false);
+            let value = truth(&terms[0])?;
+            self.active &= !applied || value != Some(false);
+            self.conditional |= value.is_none() || !applied && value == Some(false);
         } else if key(path, "test")
             || path.segments.len() == 4
                 && ["core", "prelude", "v1", "test"]
@@ -120,6 +124,7 @@ impl Attributes {
                     .all(|(name, seg)| seg.ident == name)
         {
             self.active &= !applied;
+            self.conditional |= !applied;
         } else if key(path, "path") {
             self.path = Some(if self.path.is_some() {
                 Err(syn::Error::new_spanned(meta, "duplicate module path"))
