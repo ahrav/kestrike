@@ -706,3 +706,99 @@ fn an_entry_that_takes_the_staging_name_behind_the_match_is_installed_and_the_wr
         );
     }
 }
+
+#[test]
+fn each_writer_refuses_a_foreign_entry_its_rename_installed_ahead_of_its_directory_sync_s_error() {
+    use super::Unconfirmed;
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for held in [false, true] {
+        for outcomes in [Vec::new(), vec![failed]] {
+            let dir = scratch("installed-sync");
+            let (path, replace) = (dir.join("record"), dir.join("record.tmp"));
+            Mappings::write_bytes(&path, b"the earlier record").unwrap();
+            let scripted = outcomes.first().map(|outcome| outcome.1);
+            SCRIPT.set(Some(Script {
+                outcomes,
+                reached: Vec::new(),
+                observe: Box::new(move |step| {
+                    if step == RecordStep::Rename {
+                        fs::remove_file(&replace).unwrap();
+                        fs::write(&replace, b"another writer's file").unwrap();
+                    }
+                }),
+            }));
+            let written = if held {
+                let directory = HeldDirectory::open(&dir).unwrap();
+                let name = std::ffi::OsStr::new("record");
+                Mappings::write_bytes_in(&directory, name, b"the written record")
+            } else {
+                Mappings::write_kept(&path, b"the written record").map(drop)
+            };
+            let reached = SCRIPT.take().unwrap().reached;
+            let bytes = fs::read(&path).ok();
+            fs::remove_dir_all(dir).unwrap();
+            let refusal = written
+                .err()
+                .map(|error| (Unconfirmed::of(&error), error.kind()));
+            seen.push((held, refusal, reached.last().copied(), bytes));
+            expected.push((
+                held,
+                Some((Some(Unconfirmed::Installed), std::io::ErrorKind::Other)),
+                Some((RecordStep::DirectorySync, scripted)),
+                Some(b"another writer's file".to_vec()),
+            ));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the held writer, (the typed cause, the kind), the last step with its scripted outcome, the bytes at the record's name)"
+    );
+}
+
+#[test]
+fn a_failed_write_removes_the_staging_file_it_created_and_leaves_another_entry_at_that_name() {
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let mut seen = Vec::new();
+    for replaced in [false, true] {
+        let dir = scratch("staging-cleanup");
+        let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        let at = staging.clone();
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))],
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if replaced && step == RecordStep::FileSync {
+                    fs::remove_file(&at).unwrap();
+                    fs::write(&at, b"another writer's file").unwrap();
+                }
+            }),
+        }));
+        let written = Mappings::write_bytes(&path, b"the written record");
+        SCRIPT.take();
+        let left = (fs::read(&staging).ok(), fs::read(&path).ok());
+        fs::remove_dir_all(dir).unwrap();
+        seen.push((
+            replaced,
+            written.map_err(|error| error.raw_os_error()),
+            left,
+        ));
+    }
+    let earlier = Some(b"the earlier record".to_vec());
+    assert_eq!(
+        seen,
+        [
+            (false, Err(Some(libc::EIO)), (None, earlier.clone())),
+            (
+                true,
+                Err(Some(libc::EIO)),
+                (Some(b"another writer's file".to_vec()), earlier)
+            ),
+        ],
+        "(the staging name replaced, the write, (the staging name's bytes, the record's bytes))"
+    );
+}

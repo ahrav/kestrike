@@ -1336,6 +1336,46 @@ fn the_stop_mark_is_written_again_until_a_write_succeeds_under_a_boot_id() {
 }
 
 #[test]
+fn the_stop_mark_is_not_written_again_while_another_entry_stands_at_its_staging_name() {
+    use super::binding::RecordStep;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let staging = dir.join("cell-unstopped.tmp");
+    let (planted, at) = (std::rc::Rc::new(Cell::new(false)), staging.clone());
+    let seen = std::rc::Rc::clone(&planted);
+    let observe = Box::new(move |step| {
+        if step == RecordStep::Create && !seen.replace(true) {
+            std::fs::write(&at, b"another writer's file").unwrap();
+        }
+    });
+    let (pauses, stood) = (Cell::new(0), Cell::new(None));
+    let pause = || {
+        pauses.set(pauses.get() + 1);
+        if pauses.get() == 3 {
+            stood.set(std::fs::read(&staging).ok());
+            std::fs::remove_file(&staging).unwrap();
+        }
+    };
+    let ((), reached) = super::owner_tests::scripted(vec![], observe, || {
+        mark_written(dir, || Some("b1".to_owned()), pause)
+    });
+    let creates = reached
+        .iter()
+        .filter(|(step, _)| *step == RecordStep::Create)
+        .count();
+    assert_eq!(
+        (planted.get(), pauses.get(), creates),
+        (true, 3, 2),
+        "(planted, pauses, exclusive creates of the staging name)"
+    );
+    assert_eq!(
+        stood.into_inner().as_deref(),
+        Some(&b"another writer's file"[..])
+    );
+    assert_eq!(std::fs::read(dir.join("cell-unstopped")).unwrap(), b"b1");
+}
+
+#[test]
 fn the_command_holds_behind_its_own_unproven_stop_alone_and_ahead_of_its_parting() {
     let scratch = Scratch::new();
     let dir = scratch.path();

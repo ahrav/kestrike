@@ -4194,6 +4194,48 @@ fn the_directory_check_judges_the_mode_of_the_directory_the_lock_holds() {
 }
 
 #[test]
+fn the_directory_check_admits_a_private_locked_directory_while_a_stand_in_of_another_mode_holds_its_path()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let aside = setup.state.with_extension("aside");
+    let stand_in = setup.state.with_extension("stand-in");
+    fs::rename(&setup.state, &aside).unwrap();
+    fs::DirBuilder::new()
+        .mode(0o750)
+        .create(&setup.state)
+        .unwrap();
+    let ran = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let (acted, state, held, away) = (
+        std::rc::Rc::clone(&ran),
+        setup.state.clone(),
+        aside.clone(),
+        stand_in.clone(),
+    );
+    let ahead = super::replay_control::ahead_of("directoryIdentity", move || {
+        fs::rename(&state, &away).unwrap();
+        fs::rename(&held, &state).unwrap();
+        acted.set(acted.get() + 1);
+    });
+
+    let checked = setup.lock.check_authority_directory();
+
+    drop(ahead);
+    if aside.exists() {
+        fs::remove_dir(&setup.state).unwrap();
+        fs::rename(&aside, &setup.state).unwrap();
+    } else {
+        fs::remove_dir(&stand_in).unwrap();
+    }
+    assert_eq!(
+        (checked, ran.get()),
+        (Ok(owner), 1),
+        "(the check, the runs of the act that puts the locked directory back at its path)"
+    );
+}
+
+#[test]
 fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names_another_place_during_the_walk()
  {
     use std::os::unix::fs::DirBuilderExt;
@@ -4455,13 +4497,29 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_the_hold_s_acts_in_
         );
 
         let stand_in = StandIn::new(&setup, link);
+        let other = fs::metadata(&stand_in.stand_in).unwrap();
+        let sync_of_the_stand_in = Scripted::ErrnoOn {
+            errno: libc::EIO,
+            device: other.dev(),
+            inode: other.ino(),
+        };
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::DirectorySync, sync_of_the_stand_in)],
+            reached: vec![],
+            observe: Box::new(|_| {}),
+        }));
         let ahead = stand_in.behind_the_second_check();
         let released = setup.lock.release_held(&record());
         drop(ahead);
+        let reached = SCRIPT.take().unwrap().reached;
         let locked = fs::symlink_metadata(stand_in.aside.join(&hold))
             .err()
             .map(|error| error.kind());
         stand_in.restore();
+        assert!(
+            reached.contains(&(RecordStep::DirectorySync, Some(sync_of_the_stand_in))),
+            "{row}: the premise: a sync that fails on the stand-in was reached: {reached:?}"
+        );
         assert_eq!(released, Ok(()), "{row}");
         assert_eq!(
             locked,

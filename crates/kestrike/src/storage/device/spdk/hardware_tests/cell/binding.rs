@@ -598,6 +598,8 @@ pub(crate) fn install_refused(error: &io::Error) -> bool {
     bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)
 }
 
+pub(crate) fn unstaged(_target: &Path) {}
+
 pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
     Mappings::remove_in(&bind::HeldDirectory::open(dir)?, name.as_ref())
 }

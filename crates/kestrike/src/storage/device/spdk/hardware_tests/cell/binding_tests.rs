@@ -881,6 +881,8 @@ const REPLACEMENTS: [(&str, &str, &str); 44] = [
             "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)\n",
             "}\n",
             "\n",
+            "pub(crate) fn unstaged(_target: &Path) {}\n",
+            "\n",
             "pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {\n",
             "    Mappings::remove_in(&bind::HeldDirectory::open(dir)?, name.as_ref())\n",
             "}\n",
@@ -896,6 +898,12 @@ const REPLACEMENTS: [(&str, &str, &str); 44] = [
             "\n",
             "pub(crate) fn install_refused(_error: &io::Error) -> bool {\n",
             "    false\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn unstaged(target: &Path) {\n",
+            "    let mut staged = target.to_owned().into_os_string();\n",
+            "    staged.push(\".tmp\");\n",
+            "    let _ = fs::remove_file(staged);\n",
             "}\n",
             "\n",
             "pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {\n",
@@ -6833,7 +6841,10 @@ fn a_refused_release_leaves_the_record_in_place_the_handoff_removed_and_the_owne
         "release: the handoff directory: PermissionDenied, and its removal: DirectoryNotEmpty";
     assert_eq!(released, Err(standing.to_owned()));
     assert_eq!(foreign.record(), before.0);
-    let left = names(&["kept", "mappings.tmp"]);
+    let left = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => names(&["kept", "mappings.tmp"]),
+        false => names(&["kept"]),
+    };
     assert_eq!(listing(&foreign.state.join(HANDOFF)), left);
     assert_eq!(foreign.overrides(), overrides(UNRESTORED, UNRESTORED));
 

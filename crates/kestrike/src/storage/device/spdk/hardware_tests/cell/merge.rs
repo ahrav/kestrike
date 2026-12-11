@@ -1233,6 +1233,7 @@ struct Closing<'c, 'e> {
     why: Vec<String>,
     left: Vec<String>,
     unstated: bool,
+    foreign: bool,
 }
 
 impl Closing<'_, '_> {
@@ -1283,7 +1284,12 @@ impl Closing<'_, '_> {
                 line = self.unitless();
             }
         }
-        (self.publish)(&self.given.state, RECORD, line.as_bytes())
+        if self.foreign {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        let put = (self.publish)(&self.given.state, RECORD, line.as_bytes());
+        self.foreign = put.as_ref().is_err_and(state::foreign_staging);
+        put
     }
 
     fn stands(&self) -> bool {
@@ -1365,6 +1371,7 @@ pub(crate) fn command(
         why: Vec::new(),
         left: Vec::new(),
         unstated: false,
+        foreign: false,
     };
     let (phases, samples_sha256) = match outcome {
         Ok((text, phases)) => match (closing.publish)(&given.state, SAMPLES, text.as_bytes()) {

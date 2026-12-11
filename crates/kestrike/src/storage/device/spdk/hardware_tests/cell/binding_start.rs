@@ -488,6 +488,12 @@ pub(crate) fn install_refused(_error: &io::Error) -> bool {
     false
 }
 
+pub(crate) fn unstaged(target: &Path) {
+    let mut staged = target.to_owned().into_os_string();
+    staged.push(".tmp");
+    let _ = fs::remove_file(staged);
+}
+
 pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
     let path = dir.join(name);
     match Mappings::discard(&path) {

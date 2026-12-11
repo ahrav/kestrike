@@ -1447,6 +1447,35 @@ fn a_record_whose_publication_fails_is_retracted_ahead_of_the_samples_file_s_rem
 }
 
 #[test]
+fn a_record_refused_for_another_entry_at_its_staging_name_is_removed_and_not_published_again() {
+    let pair = Pair::golden();
+    let (run, units) = (
+        pair.run.path(),
+        [pair.units[0].path(), pair.units[1].path()],
+    );
+    let staging = run.join(format!("{RECORD}.tmp"));
+    let mut records = 0;
+    let mut colliding = |dir: &Path, name: &str, bytes: &[u8]| {
+        if name == RECORD {
+            records += 1;
+            if records == 1 {
+                std::fs::create_dir(dir.join(format!("{RECORD}.tmp"))).unwrap();
+            }
+        }
+        state::publish(dir, name, bytes)
+    };
+    let (exit, printed) = merging_through(run, &units, None, &mut colliding);
+    assert_eq!((exit, records), (1, 1), "{printed}");
+    assert_eq!(
+        printed["refusal"],
+        format!("{RECORD}: AlreadyExists").as_str()
+    );
+    assert!(staging.is_dir());
+    assert_eq!(read(run, RECORD), None);
+    assert_eq!(read(run, CELL_SAMPLES), None);
+}
+
+#[test]
 fn a_removal_that_fails_behind_a_failed_publication_is_named_in_the_refusal() {
     use std::cell::Cell;
     use std::io::{Error, ErrorKind};

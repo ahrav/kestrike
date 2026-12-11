@@ -840,10 +840,16 @@ pub(crate) fn mark_written(
     mut boot: impl FnMut() -> Option<String>,
     mut pause: impl FnMut(),
 ) {
-    let mut printed = false;
+    let (mut printed, mut foreign) = (false, false);
     loop {
         let written = match boot() {
-            Some(boot) => mark(state, &boot).map_err(|error| format!("{:?}", error.kind())),
+            Some(_) if foreign && state::staged(state, UNSTOPPED) => {
+                Err("another entry stands at the mark's staging name".to_owned())
+            }
+            Some(boot) => mark(state, &boot).map_err(|error| {
+                foreign = state::foreign_staging(&error);
+                format!("{:?}", error.kind())
+            }),
             None => Err("the host's boot id is unreadable".to_owned()),
         };
         let Err(failed) = written else {

@@ -1301,42 +1301,50 @@ fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leave
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
         return;
     }
-    let scratch = Scratch::new();
-    let (dir, base) = (scratch.path(), base(scratch.path()));
-    tenured(dir, &base, 1);
-    let name = record_name("end", 1);
-    let mut calls = 0;
-    let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
-        calls += 1;
-        if calls != 2 {
-            return state::publish(dir, name, bytes);
-        }
-        let (target, staging) = (dir.join(name), dir.join(format!("{name}.tmp")));
-        let observe = Box::new(move |step| {
-            if step == RecordStep::FileSync {
-                std::fs::remove_file(&staging).unwrap();
-                std::fs::write(&staging, b"another writer's file").unwrap();
-                std::fs::remove_file(&target).unwrap();
-                super::owner_tests::put(&target, b"other text\n").unwrap();
+    for (row, other) in [
+        ("another text at the record's name", true),
+        ("no entry at the record's name", false),
+    ] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        tenured(dir, &base, 1);
+        let name = record_name("end", 1);
+        let mut calls = 0;
+        let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            if calls != 2 {
+                return state::publish(dir, name, bytes);
             }
-        });
-        let (published, _) =
-            super::owner_tests::scripted(vec![], observe, || state::publish(dir, name, bytes));
-        published
-    };
-    let ended = end_published_by(&base, 1, Ended::Clean, &mut planting);
-    assert_eq!(
-        (ended, calls),
-        (1, 2),
-        "the pending line and the clean line are the two writes"
-    );
-    assert_eq!(
-        std::fs::read(dir.join(format!("{name}.tmp")))
-            .ok()
-            .as_deref(),
-        Some(&b"another writer's file"[..])
-    );
-    assert_eq!(state::read(dir, &name).unwrap(), None);
+            let (target, staging) = (dir.join(name), dir.join(format!("{name}.tmp")));
+            let observe = Box::new(move |step| {
+                if step == RecordStep::FileSync {
+                    std::fs::remove_file(&staging).unwrap();
+                    std::fs::write(&staging, b"another writer's file").unwrap();
+                    std::fs::remove_file(&target).unwrap();
+                    if other {
+                        super::owner_tests::put(&target, b"other text\n").unwrap();
+                    }
+                }
+            });
+            let (published, _) =
+                super::owner_tests::scripted(vec![], observe, || state::publish(dir, name, bytes));
+            published
+        };
+        let ended = end_published_by(&base, 1, Ended::Clean, &mut planting);
+        assert_eq!(
+            (ended, calls),
+            (1, 2),
+            "{row}: the pending line and the clean line are the two writes"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(format!("{name}.tmp")))
+                .ok()
+                .as_deref(),
+            Some(&b"another writer's file"[..]),
+            "{row}"
+        );
+        assert_eq!(state::read(dir, &name).unwrap(), None, "{row}");
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

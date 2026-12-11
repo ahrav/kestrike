@@ -515,12 +515,19 @@ impl Mappings {
         let file = step(RecordStep::Create, || {
             directory.entry(&staging, flags, 0o600)
         })?;
-        StepWriter(&file).write_all(bytes)?;
-        step(RecordStep::FileSync, || file.sync_all())?;
-        if !directory.links(&staging, &file)? {
-            return Err(Unconfirmed::Staging.error());
+        let renamed = StepWriter(&file)
+            .write_all(bytes)
+            .and_then(|()| step(RecordStep::FileSync, || file.sync_all()))
+            .and_then(|()| match directory.links(&staging, &file)? {
+                true => step(RecordStep::Rename, || directory.rename(&staging, name)),
+                false => Err(Unconfirmed::Staging.error()),
+            });
+        if let Err(error) = renamed {
+            if directory.links(&staging, &file).is_ok_and(|own| own) {
+                let _ = directory.unlink(&staging);
+            }
+            return Err(error);
         }
-        step(RecordStep::Rename, || directory.rename(&staging, name))?;
         Ok(file)
     }
 

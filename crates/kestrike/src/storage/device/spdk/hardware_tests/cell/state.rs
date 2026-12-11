@@ -52,9 +52,7 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
             if foreign {
                 return Err(io::Error::new(error.kind(), ForeignStaging(error)));
             }
-            let mut staged = target.clone().into_os_string();
-            staged.push(".tmp");
-            let _ = fs::remove_file(staged);
+            binding::unstaged(&target);
             return Err(error);
         }
     };
@@ -66,6 +64,11 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 /// unlinking it.
 pub(crate) fn foreign_staging(error: &io::Error) -> bool {
     (error.get_ref()).is_some_and(|payload| payload.is::<ForeignStaging>())
+}
+
+pub(crate) fn staged(dir: &Path, name: &str) -> bool {
+    let staging = dir.join(format!("{name}.tmp"));
+    !matches!(fs::symlink_metadata(staging), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
 #[derive(Debug)]

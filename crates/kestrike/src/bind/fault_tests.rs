@@ -610,7 +610,7 @@ fn publication_write() {
                 .count();
             assert_eq!(writes, 2, "the interrupted write is retried once");
         } else {
-            publication.failed(result, code, Some(b""));
+            publication.failed(result, code, None);
         }
     }
 }
@@ -633,8 +633,29 @@ fn publication_short_write() {
             (RecordStep::Write, short),
             errno(RecordStep::Write, libc::EIO),
         ]);
+        publication.failed(result, libc::EIO, None);
+        let publication = Publication::new(true);
+        let staged = Rc::new(RefCell::new(Vec::new()));
+        let (log, at) = (staged.clone(), staging(&publication.path));
+        let (result, _) = scripted(
+            &[
+                (RecordStep::Write, short),
+                errno(RecordStep::Write, libc::EIO),
+            ],
+            move |step| {
+                if step == RecordStep::Write {
+                    log.borrow_mut().push(bytes(&at));
+                }
+            },
+            || publication.next.write(&publication.path),
+        );
         let prefix = publication.next_bytes[..count].to_vec();
-        publication.failed(result, libc::EIO, Some(&prefix));
+        assert_eq!(
+            *staged.borrow(),
+            [Some(Vec::new()), Some(prefix)],
+            "the staging file as each write is reached"
+        );
+        publication.failed(result, libc::EIO, None);
     }
 }
 
@@ -642,8 +663,7 @@ fn publication_file_sync() {
     for code in ERRNOS {
         let publication = Publication::new(true);
         let (result, _) = publication.publish(&[errno(RecordStep::FileSync, code)]);
-        let complete = publication.next_bytes.clone();
-        publication.failed(result, code, Some(&complete));
+        publication.failed(result, code, None);
     }
 }
 
@@ -652,8 +672,7 @@ fn publication_rename() {
         for old in [false, true] {
             let publication = Publication::new(old);
             let (result, _) = publication.publish(&[errno(RecordStep::Rename, code)]);
-            let complete = publication.next_bytes.clone();
-            publication.failed(result, code, Some(&complete));
+            publication.failed(result, code, None);
         }
     }
 }
