@@ -802,7 +802,7 @@ The ordinary `chaos_recorded` tests compare each eligible limited start and each
 cases with its recording. For a difference they require a witness: a recorded completion on the
 same evidence that the tool gives with and without the limit, a recorded memory fault at the
 stage the tool reached, or a loader refusal. The loader check uses `readelf -lW` on the test's
-own tool image for the case whose load segments, or whose span, exceed the limit. To see every literal difference
+own tool image for the case whose span exceeds the limit. To see every literal difference
 on the current image, run the three strict diagnostic replays separately from the ordinary tests:
 
 ```sh
@@ -840,7 +840,14 @@ limit is the row's limit plus the larger of two differences: the image's kept pa
 another profile, then has at least the room above each extent that each row had on that image, and
 exactly that room above the extent that grew more; an image of another size is no reason to change
 a base. Where the span grows more than the kept pages, a start has that difference more above its
-kept pages than its row had. The witness case
+kept pages than its row had. A span that grew over 1,024 KiB more than the kept pages moves no
+limit: each limited start then fails and names both extents and both bases, because the rows'
+classes were read with at most that much more room. Each moved limit is rounded up to a whole
+number of the host's pages, since the kernel counts whole pages under an address space limit. The
+image's read refuses a listing whose `LOAD` segments overlap or descend, whose first segment holds
+no file bytes, or whose file type is not `DYN`, and the case
+`an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_s_release` plants
+each refusal. The witness case
 `chaos_recorded::panel_cases::stage_forms::each_eligible_limit_start_has_its_recorded_result_or_a_witness`
 prints the image's two extents and both bases as its first line under `--nocapture`.
 
@@ -855,7 +862,9 @@ judge's own among them, or a host whose loader, C library or page size differs f
 one. The sizes are unmeasured on other targets. Find what the start gained before changing a size.
 Where the gain stays, lowering `base_kept_kib` and `base_span_kib` by the same size gives every
 start that room, the loader starts among them: the start recorded at 21,500 KiB must stay under the
-image's segment sum or its span, and those at 25,000 KiB short of mapping a shared library. Run
+image's span, and those at 25,000 KiB short of mapping a shared library. The case
+`chaos_recorded::limits::a_tool_room_of_other_members_or_sizes_is_refused` pins the three sizes of
+`tool_room`, so change its figures with the file's. Run
 `cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::`, which shows both, and
 record the change of the bases, its size and its reason in `docs/DECISIONS.md`: from then on the
 bases differ from the measured extents by what was granted.
