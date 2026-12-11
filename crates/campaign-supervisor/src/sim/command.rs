@@ -365,7 +365,7 @@ fn open(options: &Options) -> Result<(Name, Store), Stop> {
         };
         Stop(class, format!("the artifact path is refused: {error}"))
     })?;
-    create_dir(&dir).map_err(|error| {
+    let made = create_dir(&dir).map_err(|error| {
         let class = if error.kind() == io::ErrorKind::AlreadyExists {
             Sim::Rejected
         } else {
@@ -376,12 +376,16 @@ fn open(options: &Options) -> Result<(Name, Store), Stop> {
             format!("creating the artifact directory failed: {error}"),
         )
     })?;
-    let store = match Store::open(&dir) {
+    let store = match Store::open_as(&dir, made.identity()) {
         Ok(store) => store,
         Err(error) => {
             // A refusal precedes the store's first write, so the directory
-            // is still empty.
-            let removed = remove_dir(&dir);
+            // is still empty. A path that names another directory than
+            // the one this command made keeps that directory.
+            let removed = match error {
+                store::Error::Replaced => Ok(()),
+                _ => remove_dir(&dir),
+            };
             let class = match (&error, &removed) {
                 (store::Error::Refused(_), Ok(())) => Sim::Rejected,
                 _ => Sim::Incomplete,

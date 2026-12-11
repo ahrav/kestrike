@@ -565,6 +565,62 @@ fn a_symlink_in_the_given_artifact_prefix_is_refused() {
     assert!(!elsewhere.join("missing").exists());
 }
 
+/// The artifact store opens over the directory the command made and
+/// holds. The test renames another empty directory onto the artifact
+/// directory's path once the creation's checks are done; the command
+/// ends incomplete and leaves that directory in place and empty.
+#[test]
+fn an_artifact_store_opens_no_directory_that_takes_its_path_behind_the_creation() {
+    use crate::step::Step;
+    use crate::store::fixture::{Case, observed, scripted, snapshot};
+    use std::os::unix::fs::PermissionsExt;
+    let case = Case::new();
+    let artifacts = case.root.join("artifacts");
+    std::fs::create_dir(&artifacts).expect("the artifacts directory");
+    let options = Options {
+        artifacts: artifacts.clone(),
+        run_id: Some("fixed".to_owned()),
+        watchdog: None,
+    };
+    let (clean, steps) = scripted([], || open(&options).map(drop));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed command opens its artifact store"
+    );
+    let directory = artifacts.join("fixed");
+    std::fs::remove_dir_all(&directory).expect("the probe's directory is removed");
+    let made = steps.iter().position(|step| *step == Step::Mkdir);
+    let made = made.expect("premise: the command makes its artifact directory");
+    let changes = steps[made..].iter().enumerate();
+    let mut changes = changes.filter(|(_, step)| **step == Step::Chmod);
+    let (last, _) = changes
+        .nth(1)
+        .expect("premise: the creation changes two permissions");
+    let behind = made + last + 1;
+    let substitute = case.root.join("substitute");
+    std::fs::create_dir(&substitute).expect("the substitute is made");
+    std::fs::set_permissions(&substitute, std::fs::Permissions::from_mode(0o700))
+        .expect("the substitute takes its mode");
+    let mut reached = 0_usize;
+    let (from, onto) = (substitute, directory.clone());
+    let result = observed(
+        move |_| {
+            if reached == behind {
+                std::fs::rename(&from, &onto).expect("the substitute takes the made path");
+            }
+            reached += 1;
+        },
+        || open(&options).map(drop),
+    );
+    let Stop(class, reason) = result.expect_err("a store opens over the substitute");
+    assert_eq!(class, Sim::Incomplete, "{reason}");
+    assert!(directory.is_dir(), "the command removed the substitute");
+    assert!(
+        snapshot(&directory).is_empty(),
+        "the command wrote into a directory it did not make"
+    );
+}
+
 fn partial_command(bytes: usize) -> (crate::store::fixture::Case, Command) {
     let case = crate::store::fixture::Case::new();
     let store = Store::open(&case.state).unwrap();

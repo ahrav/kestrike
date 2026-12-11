@@ -168,7 +168,7 @@ fn publish_scoped(
         Invalid::Io(io::Error::other(why))
     })?;
     checkpoint(context)?;
-    match create_dir(&output) {
+    let made = match create_dir(&output) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(Invalid::Exists)?,
         made => made.map_err(|error| {
             Error::Incomplete(format!(
@@ -176,10 +176,12 @@ fn publish_scoped(
                 output.display()
             ))
         })?,
-    }
-    // A refusal precedes the store's first write, so the new directory is
-    // still empty and is removed; any other failure leaves it in place.
-    let store = match Store::open(&output) {
+    };
+    // The store locks the directory the output path names once that is
+    // the directory `made` holds. A refusal precedes the store's first
+    // write, so the new directory is still empty and is removed; any
+    // other failure leaves it in place.
+    let store = match Store::open_as(&output, made.identity()) {
         Err(refused @ store::Error::Refused(_)) => {
             remove_dir(&output).map_err(|error| {
                 Error::Incomplete(format!(

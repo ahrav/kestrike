@@ -108,9 +108,11 @@ impl Args {
 ///
 /// The view holds the state directory whose marker this call read through
 /// the view's handle. The store's locked directory is the entry `hardware`
-/// that this call opened beneath that handle: the store opens by its path
+/// beneath that handle: the directory this call made there, held from its
+/// creation's checks on, or, for an entry that stood before the call, the
+/// directory this call opened by that name. The store opens by its path
 /// through [`Store::open_as`], which compares the locked directory's device
-/// and inode with that entry's ahead of its first write, and a store that
+/// and inode with that directory's ahead of its first write, and a store that
 /// marks an unmarked state directory opens the same way against the view's
 /// root. Behind the store's lock the call requires that the view's path
 /// still names the view's root and that the entry `hardware` beneath it is
@@ -122,8 +124,9 @@ impl Args {
 /// # Errors
 ///
 /// [`crate::store::Error::Replaced`] when the store's path names another
-/// directory than the entry beneath the checked parent, or when the entry
-/// this call made is absent beneath it; [`Error::Rejected`] for a path
+/// directory than the one this call made or opened beneath the checked
+/// parent, or when an entry that stood at the creation is absent at the
+/// open; [`Error::Rejected`] for a path
 /// with a noncanonical component, a file-size limit below the marker's
 /// length, or, without `initialize`, an absent hardware store; and each
 /// error of the view's and the store's opens and of the marker reads.
@@ -159,16 +162,22 @@ fn hardware_store(state: &std::path::Path, initialize: bool) -> Result<(Store, V
         Err(error) => return Err(error.into()),
     }
     let hardware = view.path().join("hardware");
-    if initialize {
+    let made = if initialize {
         match crate::store::create_dir_beneath(view.root(), &super::name("hardware")) {
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            result => result?,
+            Ok(made) => Some(made),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+            Err(error) => return Err(error.into()),
         }
-    }
-    let child = match view.open_dir(view.root(), &super::name("hardware"))? {
-        Some(child) => child,
-        None if initialize => return Err(crate::store::Error::Replaced.into()),
-        None => return Err(Error::Rejected("hardware run absent".into())),
+    } else {
+        None
+    };
+    let child = match made {
+        Some(made) => made,
+        None => match view.open_dir(view.root(), &super::name("hardware"))? {
+            Some(child) => child,
+            None if initialize => return Err(crate::store::Error::Replaced.into()),
+            None => return Err(Error::Rejected("hardware run absent".into())),
+        },
     };
     if !initialize {
         view.require_marker(&child)?;

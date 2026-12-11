@@ -1132,6 +1132,6 @@ fn a_path_creation_changes_no_directory_renamed_onto_the_path_it_made() {
         fs::read(output.join("kept")).expect("the entry reads"),
         b"kept"
     );
-    let kind = result.as_ref().map_err(std::io::Error::kind);
+    let kind = result.as_ref().map(drop).map_err(std::io::Error::kind);
     assert_eq!(kind, Err(std::io::ErrorKind::InvalidData), "{result:?}");
 }

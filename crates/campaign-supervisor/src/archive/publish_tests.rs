@@ -1116,8 +1116,12 @@ fn output_creation_clears_setgid_and_retries_each_call_separately() {
     assert_eq!(
         trace,
         [
+            Step::Open,
             Step::Mkdir,
             Step::Open,
+            Step::Stat,
+            Step::Stat,
+            Step::Stat,
             Step::Stat,
             Step::List,
             Step::List,
@@ -1131,7 +1135,7 @@ fn output_creation_clears_setgid_and_retries_each_call_separately() {
         0o700
     );
     crate::store::remove_dir(&output).expect("removed");
-    for index in 1..trace.len() {
+    for index in (0..trace.len()).filter(|&index| trace[index] != Step::Mkdir) {
         let (created, trace) = scripted([(index, Outcome::Errno(libc::EINTR))], || {
             crate::store::create_dir(&output)
         });
@@ -1171,6 +1175,158 @@ fn output_creation_clears_setgid_and_retries_each_call_separately() {
     assert_eq!(
         fs::metadata(&aside).expect("original exists").mode() & 0o7777,
         0o700
+    );
+}
+
+/// The mode of the entry at `path`, with its set-ID bits.
+fn mode(path: &Path) -> u32 {
+    let status = fs::symlink_metadata(path).expect("the entry's status reads");
+    status.mode() & 0o7777
+}
+
+/// `create_dir` makes and opens the last name of its path through one
+/// handle on the parent. The test moves the parent aside between the
+/// `mkdir` and the open, and a directory whose entry of the same name
+/// carries the set-group-ID bit takes the parent's path. The call opens
+/// the directory it made, and the entry the path then names keeps its
+/// mode.
+#[test]
+fn output_creation_opens_the_directory_it_made_behind_a_replaced_parent() {
+    let case = Case::new();
+    let (parent, aside, other) = (
+        case.root.join("parent"),
+        case.root.join("aside"),
+        case.root.join("other"),
+    );
+    fs::create_dir(&parent).expect("the parent is made");
+    fs::create_dir(&other).expect("another parent is made");
+    fs::create_dir(other.join("archive")).expect("the other parent takes an entry");
+    fs::set_permissions(other.join("archive"), fs::Permissions::from_mode(0o2700))
+        .expect("the entry takes the set-group-ID bit");
+    let output = parent.join("archive");
+    let (from, away, onto) = (other, aside.clone(), parent);
+    let mut made = false;
+    let created = observed(
+        move |step| {
+            if made && step == Step::Open {
+                fs::rename(&onto, &away).expect("the parent moves aside");
+                fs::rename(&from, &onto).expect("another directory takes the parent's path");
+            }
+            made = step == Step::Mkdir;
+        },
+        || crate::store::create_dir(&output).map(drop),
+    );
+    created.expect("the directory made beneath the held parent opens");
+    assert_eq!(
+        mode(&output),
+        0o2700,
+        "the call changes the mode of a directory it did not make"
+    );
+    assert_eq!(mode(&aside.join("archive")), 0o700);
+}
+
+/// The parent of the path is opened with no symlink followed, so a path
+/// through a symlink makes no directory behind the link.
+#[test]
+fn output_creation_follows_no_symlink_in_the_parent_s_path() {
+    let case = Case::new();
+    let root = case.root.canonicalize().expect("the case root resolves");
+    let (real, link) = (root.join("real"), root.join("link"));
+    fs::create_dir(&real).expect("the target is made");
+    symlink(&real, &link).expect("the link is made");
+    let refused = crate::store::create_dir(&link.join("archive")).map(drop);
+    assert_eq!(
+        refused.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ELOOP))
+    );
+    assert!(!real.join("archive").exists());
+}
+
+/// A path that ends in a slash, or whose last name is `.` or `..`, gives
+/// no one name to make in its parent: the call refuses it and makes
+/// nothing.
+#[test]
+fn output_creation_refuses_a_path_without_a_last_name() {
+    let case = Case::new();
+    let parent = case.root.join("parent");
+    fs::create_dir(&parent).expect("the parent is made");
+    let before = crate::store::fixture::snapshot(&case.root);
+    for tail in [
+        "archive/",
+        "archive//",
+        ".",
+        "..",
+        "archive/.",
+        "archive/..",
+    ] {
+        let path = PathBuf::from(format!("{}/{tail}", parent.display()));
+        let refused = crate::store::create_dir(&path).map(drop);
+        assert_eq!(
+            refused.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::InvalidInput),
+            "{tail}"
+        );
+        assert_eq!(
+            crate::store::fixture::snapshot(&case.root),
+            before,
+            "{tail}"
+        );
+    }
+}
+
+/// The index of the first step behind the creation of the first directory
+/// in `steps`: the creation ends with its two permission changes.
+fn behind_creation(steps: &[Step]) -> usize {
+    let made = steps.iter().position(|step| *step == Step::Mkdir);
+    let made = made.expect("premise: the run makes a directory");
+    let changes = steps[made..].iter().enumerate();
+    let mut changes = changes.filter(|(_, step)| **step == Step::Chmod);
+    let (last, _) = changes
+        .nth(1)
+        .expect("premise: the creation changes two permissions");
+    made + last + 1
+}
+
+/// The publication's store opens over the directory the publication made
+/// and holds. The test renames another empty directory onto the output's
+/// path once the creation's checks are done; the publication then refuses
+/// with [`crate::store::Error::Replaced`] and writes nothing into that
+/// directory.
+#[test]
+fn a_publication_writes_into_no_directory_that_takes_the_output_s_path_behind_its_creation() {
+    let _processes = processes();
+    let case = Case::new();
+    let output = case.root.join("archive");
+    let built = built();
+    let (clean, steps) = scripted([], || publish(&output, &built).map(drop));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed publication succeeds"
+    );
+    fs::remove_dir_all(&output).expect("the probe's archive is removed");
+    let behind = behind_creation(&steps);
+    let substitute = case.root.join("substitute");
+    fs::create_dir(&substitute).expect("the substitute is made");
+    fs::set_permissions(&substitute, fs::Permissions::from_mode(0o700))
+        .expect("the substitute takes its mode");
+    let mut reached = 0_usize;
+    let (from, onto) = (substitute, output.clone());
+    let result = observed(
+        move |_| {
+            if reached == behind {
+                fs::rename(&from, &onto).expect("the substitute takes the output's path");
+            }
+            reached += 1;
+        },
+        || publish(&output, &built).map(drop),
+    );
+    assert!(
+        crate::store::fixture::snapshot(&output).is_empty(),
+        "the publication wrote into a directory it did not make"
+    );
+    assert!(
+        matches!(&result, Err(Error::Store(crate::store::Error::Replaced))),
+        "{result:?}"
     );
 }
 
@@ -1277,11 +1433,15 @@ fn an_initial_elf_read_failure_is_incomplete() {
 fn post_creation_failures_name_the_completed_stage() {
     let case = Case::new();
     for (index, reason) in [
-        (1, "opening"),
-        (2, "reading its status"),
-        (3, "reading its entries"),
-        (5, "reading its mode"),
-        (6, "setting its mode"),
+        (2, "opening"),
+        (3, "reading its status"),
+        (4, "reading its parent's status"),
+        (5, "reading its parent's default ACL"),
+        (6, "reading its default ACL"),
+        (7, "reading its entries"),
+        (9, "reading its mode"),
+        (10, "setting its mode"),
+        (11, "clearing its default ACL"),
     ] {
         let output = case.root.join(format!("creation-{index}"));
         let (result, _) = scripted([(index, Outcome::Errno(libc::EIO))], || {

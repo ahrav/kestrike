@@ -355,6 +355,63 @@ fn a_first_run_under_a_plain_parent_changes_no_substitute_with_an_attribute_it_c
     }
 }
 
+/// A first run's store opens over the entry `hardware` that the run made
+/// and holds. The test renames another marked store directory, with a
+/// record of its own, onto that entry once the creation's checks are
+/// done. The run refuses with [`store::Error::Replaced`] and leaves that
+/// directory as it stood.
+#[test]
+fn a_first_run_opens_no_directory_that_takes_its_entry_s_name_behind_the_creation() {
+    use crate::step::Step;
+    use std::os::unix::fs::PermissionsExt;
+    let probe = Case::new();
+    drop(Store::open(&probe.state).expect("the probe's state directory is marked"));
+    let (clean, steps) = scripted([], || hardware_store(&probe.state, true));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed first run opens its hardware store"
+    );
+    let made = steps.iter().position(|step| *step == Step::Mkdir);
+    let made = made.expect("premise: a first run makes its entry");
+    let changes = steps[made..].iter().enumerate();
+    let mut changes = changes.filter(|(_, step)| **step == Step::Chmod);
+    let (last, _) = changes
+        .nth(1)
+        .expect("premise: the creation changes two permissions");
+    let behind = made + last + 1;
+    let case = Case::new();
+    drop(Store::open(&case.state).expect("the state directory is marked"));
+    let substitute = case.root.join("substitute");
+    fs::create_dir(&substitute).expect("the substitute is made");
+    fs::set_permissions(&substitute, fs::Permissions::from_mode(0o700))
+        .expect("the substitute takes its mode");
+    let theirs = Store::open(&substitute).expect("the substitute is marked");
+    theirs
+        .create_once(theirs.root(), &name("theirs"), b"history")
+        .expect("the substitute takes a record");
+    drop(theirs);
+    let entries = store::fixture::snapshot(&substitute);
+    let hardware = case.state.join("hardware");
+    let mut reached = 0_usize;
+    let (from, onto) = (substitute, hardware.clone());
+    let result = observed(
+        move |_| {
+            if reached == behind {
+                fs::rename(&from, &onto).expect("the substitute takes the made entry's name");
+            }
+            reached += 1;
+        },
+        || hardware_store(&case.state, true),
+    );
+    let result = result.map(|(store, _)| holds(&store, "theirs"));
+    assert!(
+        matches!(&result, Err(Error::Store(store::Error::Replaced))),
+        "a first run whose made entry was replaced behind its checks does not refuse the \
+         replacement (a store that holds the other history: {result:?})"
+    );
+    assert_eq!(store::fixture::snapshot(&hardware), entries);
+}
+
 /// On undisturbed creation, `create_dir_beneath` clears the inherited
 /// default ACL and sets the child's mode to 0700.
 #[test]
@@ -373,7 +430,15 @@ fn an_undisturbed_creation_clears_the_inherited_set_group_id_bit_and_default_acl
     let beneath = beneath
         .expect("the parent reads")
         .expect("the parent is there");
-    store::create_dir_beneath(&beneath, &name("hardware")).expect("the directory is made");
+    let held =
+        store::create_dir_beneath(&beneath, &name("hardware")).expect("the directory is made");
     let made = parent.join("hardware");
     assert_eq!((mode(&made), default_acl(&made)), (Some(0o700), None));
+    let entry = view.open_dir(&beneath, &name("hardware"));
+    let entry = entry.expect("the parent reads its entry");
+    assert_eq!(
+        entry.map(|entry| entry.identity()),
+        Some(held.identity()),
+        "the returned handle is the made directory"
+    );
 }
