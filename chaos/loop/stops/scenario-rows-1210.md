@@ -156,10 +156,10 @@ validator's messages say to remove or retire a run only with the owner.
 
 ## Answer
 
-The answer of the owner's delegate, the side session, of 11 December 2026 at 18:36 UTC
-(its record R-chaos-34), recorded outside the repository and relayed by the maintainers.
-The session that wrote this section read the relayed text and not the record. The
-repository holds no other record of the answer, and the owner did not write it.
+The answer of the owner's delegate, the side session, of 11 December 2026 at 18:36 UTC,
+recorded outside the repository and relayed by the maintainers. The session that wrote
+this section read the relayed text and not the record. The repository holds no other
+record of the answer, and the owner did not write it.
 
 The answer lets the session retire each run and receipt pair that this note names as
 made stale by `69a72acafebb` and `19ccc6ce024a` and that the contract check prints as
@@ -178,11 +178,34 @@ made stale by `69a72acafebb` and `19ccc6ce024a` and that the contract check prin
    `chaos/loop/log.md`. The retirement alone changes no scenario status.
 5. The evidence of each retired pair stays reachable at a commit this note names, and no
    path under `frozen_paths` changes.
-6. No push goes around the pre-push hook.
+6. No session that writes the branch pushes around the pre-push hook.
+
+The amendment of the owner's delegate, the side session, of 11 December 2026 at 20:02
+UTC, recorded outside the repository and relayed by the maintainers. It keeps condition
+6 for each session that writes the branch, and lets the driver of the campaign make the
+remake's one push past the hook, with the four receipts of `ks-escape-2075` kept in the
+tree under a stop of their own. The driver makes that push once five facts are shown at
+the tip against a freshly fetched `main`, each with the digest of its output:
+
+- (a) the hook refuses on the receipt replay row and the contract check row alone, and
+  each of the two outputs holds only lines that `main`'s same row prints, about the held
+  runs;
+- (b) the removed run and receipt directories equal the list this note names for
+  retirement;
+- (c) the commit holds the verdict table, with each retired verdict unchanged in its
+  replacement;
+- (d) no new run id exists on `main`, and `chaos/loop/log.md` lists every attempt;
+- (e) the range changes no ledger row, judge, harness or frozen path, and leaves
+  `chaos/READINESS.md` byte for byte as `main` has it, since the render exits 1 while
+  the held receipts' findings stand.
+
+The effect on the claim: `chaos/READINESS.md` keeps the counts and the build it has on
+`main`, which describe the retired runs, until the route of the held receipts renders
+it again.
 
 **The answer read against this note.** Four points stand between the answer's words and
-the tree at this note's tip, `e7823834960b`. The session that makes the runs takes each
-to the maintainers before it retires a pair.
+the tree at this note's first tip, `e7823834960b`. The session that makes the runs takes
+each open point to the maintainers before it retires a pair.
 
 - *The commits.* The answer names `69a72acafebb` and `19ccc6ce024a`. In the table of
   "The finding", the `judge` change that makes the 34 receipts stale was written at
@@ -203,8 +226,9 @@ to the maintainers before it retires a pair.
   a live run is expected to hold `ks-no-fill-admitted-after-close`, which
   `record-escape-live-1125b` and `record-loop-1-1125b` broke. Those two pairs then stay
   in the tree under condition 3, their four receipts stay stale, and the receipt replay
-  fails on them at the tip that holds the other replacements, so the push of condition 6
-  waits for their stop.
+  fails on them at the tip that holds the other replacements. The amendment of 20:02 UTC
+  answers this: the four receipts it keeps are read here as the two receipts of each of
+  those two runs, and the driver's one push carries the other replacements.
 - *Questions 1 and 3.* The answer says nothing of the identity under which the runs
   count or of the five fence receipts. Both stay open.
 
