@@ -2423,6 +2423,20 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     for sentence in stated {
         assert!(note.contains(sentence), "{sentence}: {note}");
     }
+    let early = [
+        "An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested, and reads the block node back inside one whole limit",
+        "keeps the record for this entry's stop case, storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1",
+    ];
+    for sentence in early {
+        assert!(note.contains(sentence), "{sentence}: {note}");
+    }
+    let shared_early = [
+        "An owner that fails ahead of its serve hands the device back by the same release",
+        "A release the owner left undone is the stop case's, storage::device::spdk::hardware_tests::cell::commands::stop",
+    ];
+    for sentence in shared_early {
+        assert!(shared.contains(sentence), "{sentence}: {shared}");
+    }
 }
 
 /// `settled_on` and `measure::release` give each release the remaining time minus `NODE_RESERVE`.

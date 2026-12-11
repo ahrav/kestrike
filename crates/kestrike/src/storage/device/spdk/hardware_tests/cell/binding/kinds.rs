@@ -766,7 +766,11 @@ variables.
 Under these two kinds the owner's release of the device behind its stop, and its read of the returned block
 node, end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading
 of the stop request while it serves. Where that end has passed or is unread, or the stop was requested before
-the owner serves, the owner makes no device step, keeps the record for stop's release and exits 1.";
+the owner serves, the owner makes no device step, keeps the record for this entry's stop case,
+storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1.
+An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its
+release's wait, or with none where the unit's stop is already requested, and reads the block node back inside
+one whole limit.";
 
 fn told(line: std::fmt::Arguments<'_>) {
     let mut err = io::stderr().lock();
