@@ -546,21 +546,7 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
         if self.active(expr_attrs(expr)) {
-            match expr {
-                Expr::Assign(assign) => self.mark_written(&assign.left),
-                Expr::Binary(binary) if compound_write(&binary.op) => {
-                    self.mark_written(&binary.left)
-                }
-                Expr::RawAddr(reference)
-                    if matches!(reference.mutability, syn::PointerMutability::Mut(_)) =>
-                {
-                    self.mark_written(&reference.expr)
-                }
-                Expr::Reference(reference) if reference.mutability.is_some() => {
-                    self.mark_written(&reference.expr)
-                }
-                _ => {}
-            }
+            self.mark_expr_write(expr);
             if let Expr::Verbatim(tokens) = expr {
                 self.opaque(expr.span(), "unparsed expression", tokens);
             } else {
@@ -1042,8 +1028,9 @@ impl Index {
         if mac.tokens.is_empty() {
             return;
         }
+        let stringify = path.rsplit("::").next() == Some("stringify");
         if self.macro_names.len() < 32
-            && path.rsplit("::").next() != Some("stringify")
+            && !stringify
             && let Ok(items) = (|input: syn::parse::ParseStream<'_>| {
                 let mut items = Vec::new();
                 while !input.is_empty() {
@@ -1063,6 +1050,14 @@ impl Index {
             }
             self.macro_names.pop();
         } else {
+            if definition.is_none()
+                && !stringify
+                && !self.scopes.is_empty()
+                && let Ok(expr) = syn::parse2::<Expr>(mac.tokens.clone())
+                && self.active(expr_attrs(&expr))
+            {
+                self.mark_expr_write(peel(&expr));
+            }
             self.opaque_at(
                 mac.path.span(),
                 &path,
@@ -1436,6 +1431,22 @@ impl Index {
         if let Some(id) = self.function {
             let site = self.site(span);
             self.file.functions[id].returns.push((site, value));
+        }
+    }
+
+    fn mark_expr_write(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Assign(assign) => self.mark_written(&assign.left),
+            Expr::Binary(binary) if compound_write(&binary.op) => self.mark_written(&binary.left),
+            Expr::RawAddr(reference)
+                if matches!(reference.mutability, syn::PointerMutability::Mut(_)) =>
+            {
+                self.mark_written(&reference.expr)
+            }
+            Expr::Reference(reference) if reference.mutability.is_some() => {
+                self.mark_written(&reference.expr)
+            }
+            _ => {}
         }
     }
 

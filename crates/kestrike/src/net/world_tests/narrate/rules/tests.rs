@@ -1654,6 +1654,36 @@ fn mutable_borrows_and_compound_assignments_invalidate_rule_bindings() {
 }
 
 #[test]
+fn opaque_expression_operands_can_change_a_rule_binding() {
+    for operand in [
+        r#"rule = "replacement""#,
+        r#"(_, rule) = (0, "replacement")"#,
+        "&mut rule",
+        "&raw mut rule",
+    ] {
+        let source = format!(
+            r#"macro_rules! update {{ ($body:expr) => {{ $body }}; }}
+               fn run() {{
+                   let mut rule = "initial text";
+                   update!({operand});
+                   Failure::Violation(0, rule);
+               }}"#,
+        );
+        assert_ast_refusal(&ast_scan(&source), "rule binding can be changed");
+    }
+    for inert in [
+        r#"core::stringify!(rule = "quoted")"#,
+        r#"wrap!(rule == "compared")"#,
+        "wrap!(&rule)",
+    ] {
+        let source = format!(
+            r#"fn run() {{ let rule = "initial text"; {inert}; Failure::Violation(0, rule); }}"#,
+        );
+        assert_ast_rules(ast_scan(&source), &["initial text"]);
+    }
+}
+
+#[test]
 fn trait_helpers_and_function_values_receive_diagnostics() {
     for source in [
         "trait T { fn send(&self, rule: &str) { Violation { rule }; } }",
