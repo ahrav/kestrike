@@ -263,7 +263,8 @@ of the executable, whether or not the case uses `Start`:
   starts a `Command` that carries a `pre_exec` hook, requests SIGKILL at the exit of the thread that
   forked it, and starts its program once a watcher process holds a process descriptor of it. A case
   that starts such a child from a helper thread keeps that thread alive for as long as the child must
-  run. A child whose handoff to the watcher fails ends by SIGKILL before its program starts.
+  run. A child whose handoff to the watcher fails ends by SIGKILL before its program starts, or by
+  an exit with status 127 where the kernel refuses the child that signal.
 - Once the process has ended, the watcher sends SIGKILL to each such child and, on Linux 6.9 or
   later, to the process group the child leads.
 

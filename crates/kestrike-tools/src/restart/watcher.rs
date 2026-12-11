@@ -21,7 +21,8 @@
 //!   children meet that condition. The child then opens a process descriptor of itself and sends
 //!   it to the watcher on the record socket. The child continues once the watcher acknowledges
 //!   that it holds the descriptor. If the handoff fails or the acknowledgment deadline of
-//!   [`ANSWER_MS`] expires, the child terminates itself with SIGKILL before `exec`. The child
+//!   [`ANSWER_MS`] expires, the child requests SIGKILL for itself before `exec`. If the
+//!   child survives its SIGKILL request, it exits with status [`UNSIGNALLED`]. The child
 //!   requests SIGKILL in either case and attempts the descriptor handoff only if the watcher
 //!   answered at startup.
 //!
@@ -38,7 +39,7 @@
 
 use std::cell::Cell;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crate::process::pidfd;
@@ -77,6 +78,8 @@ const WATCHED: u8 = b'w';
 const GROUPED: u8 = b'g';
 /// The byte of a handoff record and of its acknowledgment.
 const HANDED: u8 = b'h';
+/// The forked child exits with this status if it survives its SIGKILL request.
+const UNSIGNALLED: libc::c_int = 127;
 
 /// One operand of the C library's variadic `syscall`: a long word. Each raw call passes six, the
 /// number musl's `syscall` reads.
@@ -335,15 +338,17 @@ extern "C" fn forked() {
     let unused: libc::c_ulong = 0;
     let (report, spare) = (REPORT.load(Ordering::SeqCst), SPARE.load(Ordering::SeqCst));
     // SAFETY: the post-fork handler requires async-signal-safe implementations of `prctl`,
-    // `close`, `getpid`, `getppid`, `kill` and every call in `handed`.
+    // `close`, `getpid`, `getppid`, `kill`, `_exit` and every call in `handed`.
     unsafe {
         libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused);
         if spare >= 0 {
             libc::close(spare);
         }
-        // The parent check covers an owner that exited before the child's request.
+        // The parent check covers an owner that exited before the child's request. `_exit`
+        // terminates the child before `exec` if the child survives its SIGKILL request.
         if libc::getppid() != owner || (report >= 0 && !handed(report, ANSWER_MS)) {
             libc::kill(libc::getpid(), libc::SIGKILL);
+            libc::_exit(UNSIGNALLED);
         }
     }
 }
@@ -393,7 +398,7 @@ fn handed(report: RawFd, wait: libc::c_int) -> bool {
             ZERO,
         );
         let own = RawFd::try_from(own).unwrap_or(-1);
-        let sent = own >= 0 && sent(report, own, &mut left);
+        let sent = own >= 0 && sent(report, &[HANDED], own, &mut left);
         if own >= 0 {
             libc::close(own);
         }
@@ -411,11 +416,10 @@ fn again() -> bool {
 /// `sent` retries after `EAGAIN`, `EINTR` and `ETOOMANYREFS`, one try of `left` each. For a
 /// sender without `CAP_SYS_RESOURCE`, Linux returns `ETOOMANYREFS` when the user's in-flight
 /// descriptor count exceeds the sender's `RLIMIT_NOFILE`.
-fn sent(report: RawFd, descriptor: RawFd, left: &mut libc::c_int) -> bool {
-    let mut byte = HANDED;
+fn sent(report: RawFd, text: &[u8], descriptor: RawFd, left: &mut libc::c_int) -> bool {
     let mut text = libc::iovec {
-        iov_base: (&raw mut byte).cast(),
-        iov_len: 1,
+        iov_base: text.as_ptr().cast_mut().cast(),
+        iov_len: text.len(),
     };
     let mut control = Control { room: [0; ROOM] };
     // SAFETY: all-zero bytes are a valid `msghdr`. `message` points at `text` and `control`,
@@ -436,8 +440,9 @@ fn sent(report: RawFd, descriptor: RawFd, left: &mut libc::c_int) -> bool {
             .cast::<RawFd>()
             .write_unaligned(descriptor);
         let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
+        let whole = text.iov_len as isize;
         loop {
-            if libc::sendmsg(report, &raw const message, flags) == 1 {
+            if libc::sendmsg(report, &raw const message, flags) == whole {
                 return true;
             }
             let crowded = io::Error::last_os_error().raw_os_error() == Some(libc::ETOOMANYREFS);
@@ -559,15 +564,18 @@ fn secluded(kept: [RawFd; 2]) -> bool {
     .all(|(first, last)| first > last || close_range(first, last, 0))
 }
 
+fn look(descriptor: RawFd) -> libc::pollfd {
+    libc::pollfd {
+        fd: descriptor,
+        events: libc::POLLIN,
+        revents: 0,
+    }
+}
+
 /// `followed` tracks children reported through `reports` and returns those still held when the
 /// test process ends. `None` means the end of the test process is unknown, and the watcher then
 /// signals nothing.
 fn followed(reports: &OwnedFd, parent: &OwnedFd, grouped: bool) -> Option<Vec<Held>> {
-    let look = |descriptor| libc::pollfd {
-        fd: descriptor,
-        events: libc::POLLIN,
-        revents: 0,
-    };
     let (mut held, mut open) = (Vec::<Held>::new(), true);
     loop {
         let socket = if open { reports.as_raw_fd() } else { -1 };
@@ -587,22 +595,38 @@ fn followed(reports: &OwnedFd, parent: &OwnedFd, grouped: bool) -> Option<Vec<He
             looks.truncate(2);
             polled(&mut looks, -1).ok()?;
         }
-        for (child, seen) in held.iter_mut().zip(looks.iter().skip(2)) {
-            child.ended |= seen.revents & libc::POLLIN != 0;
-        }
         let over = looks[0].revents & libc::POLLIN != 0;
         // If `reports` remains open when the test process ends, the watcher calls `received` to
         // collect queued child reports.
-        if open && (over || looks.get(1).is_some_and(|seen| seen.revents != 0)) {
-            open = received(reports, &mut held);
-        }
-        // The group signal goes through the leader's descriptor, so an ended leader stays held
-        // while its group has a member.
-        held.retain(|child| !child.ended || (grouped && group_stands(&child.pin)));
+        let drain = open && (over || looks[1].revents != 0);
+        open = turned(reports, &mut held, &looks[2..], drain, grouped) && open;
         if over {
             return Some(held);
         }
     }
+}
+
+/// `turned` applies one poll's results to `held` and returns whether the record socket stays
+/// open. `seen` holds the poll entry of each child of `held`, in order.
+///
+/// - `POLLIN` on a child's descriptor means the child has ended.
+/// - The group signal goes through the leader's descriptor, so an ended leader stays held
+///   while its group has a member.
+/// - With `drain`, `turned` calls `received` after it has closed the descriptors of the
+///   children it dropped, so `recvmsg` can install a handoff's descriptor in a slot that those
+///   closes freed.
+fn turned(
+    reports: &OwnedFd,
+    held: &mut Vec<Held>,
+    seen: &[libc::pollfd],
+    drain: bool,
+    grouped: bool,
+) -> bool {
+    for (child, seen) in held.iter_mut().zip(seen) {
+        child.ended |= seen.revents & libc::POLLIN != 0;
+    }
+    held.retain(|child| !child.ended || (grouped && group_stands(&child.pin)));
+    !drain || received(reports, held)
 }
 
 fn polled(looks: &mut [libc::pollfd], pause: libc::c_int) -> io::Result<()> {
@@ -623,6 +647,9 @@ fn polled(looks: &mut [libc::pollfd], pause: libc::c_int) -> io::Result<()> {
 /// `record` accepts exactly one [`HANDED`] byte with one descriptor. On a format mismatch,
 /// `record` closes the descriptors it receives and returns `Refused`. `Empty` is a socket with
 /// nothing queued, and `Closed` is the end of the socket or a failed read.
+///
+/// A zero-byte read can be an empty record, which may carry descriptors, or the end of the
+/// socket.
 enum Record {
     Handed(OwnedFd),
     Refused,
@@ -670,8 +697,8 @@ fn record(reports: &OwnedFd) -> Record {
                 break got;
             }
         };
-        if got <= 0 {
-            let empty = got == -1 && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock;
+        if got < 0 {
+            let empty = io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock;
             return if empty { Record::Empty } else { Record::Closed };
         }
         let mut header = libc::CMSG_FIRSTHDR(&raw const message);
@@ -687,24 +714,41 @@ fn record(reports: &OwnedFd) -> Record {
         }
         (got, message.msg_flags)
     };
-    let whole = got == 1 && bytes[0] == HANDED && flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) == 0;
+    let cut = flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0;
+    if got == 0 && carried.is_empty() && !cut && hung_up(reports) {
+        return Record::Closed;
+    }
+    let whole = got == 1 && bytes[0] == HANDED && !cut;
     match <[OwnedFd; 1]>::try_from(carried) {
         Ok([pin]) if whole => Record::Handed(pin),
         _ => Record::Refused,
     }
 }
 
+/// The kernel reports `POLLHUP` or `POLLRDHUP` when the peer of `socket` is closed or has shut
+/// down its sending side.
+fn hung_up(socket: &OwnedFd) -> bool {
+    let mut look = libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events: libc::POLLRDHUP,
+        revents: 0,
+    };
+    let ended = libc::POLLHUP | libc::POLLRDHUP;
+    // SAFETY: `poll` reads and writes the one entry `look`.
+    unsafe { libc::poll(&raw mut look, 1, 0) == 1 && look.revents & ended != 0 }
+}
+
 /// `signalled` sends `signal` through the process descriptor `pin`. With `flags` 0 the signal
 /// goes to the process; with `PIDFD_SIGNAL_PROCESS_GROUP` it goes to the process group that the
 /// process leads, which the kernel resolves through `pin`.
-fn signalled(pin: &OwnedFd, signal: libc::c_int, flags: libc::c_uint) -> io::Result<()> {
+fn signalled(pin: &impl AsFd, signal: libc::c_int, flags: libc::c_uint) -> io::Result<()> {
     // SAFETY: `pidfd_send_signal` takes its operands by value, with a zero word in the place of
     // its `siginfo_t` pointer. The call passes six long words for musl's `syscall`; the kernel
     // reads the first four.
     let sent = unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
-            Word::from(pin.as_raw_fd()),
+            Word::from(pin.as_fd().as_raw_fd()),
             Word::from(signal),
             ZERO,
             flags as Word,
@@ -718,13 +762,15 @@ fn signalled(pin: &OwnedFd, signal: libc::c_int, flags: libc::c_uint) -> io::Res
     }
 }
 
-/// `group_stands` probes the group of `pin` with signal 0. `EPERM` counts as a standing group:
-/// the group has a member that the watcher may not signal.
+/// For a signal-0 process-group probe, `ESRCH` means the group has no member. Success and
+/// `EPERM` mean it has one. A probe that a security module denies with `EACCES` leaves the
+/// group's state unknown, so `stands` conservatively returns `true`.
+fn stands(probe: &io::Result<()>) -> bool {
+    !matches!(probe, Err(error) if error.raw_os_error() == Some(libc::ESRCH))
+}
+
 fn group_stands(pin: &OwnedFd) -> bool {
-    match signalled(pin, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP) {
-        Ok(()) => true,
-        Err(error) => error.raw_os_error() == Some(libc::EPERM),
-    }
+    stands(&signalled(pin, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP))
 }
 
 fn end(left: &[Held]) {
