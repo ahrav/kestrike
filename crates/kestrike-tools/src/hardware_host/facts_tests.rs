@@ -977,7 +977,7 @@ fn the_kernel_read_keeps_a_memlock_limit_past_32_bits_beside_infinity() {
     let hard = if limits.rlim_max == libc::RLIM64_INFINITY {
         -1
     } else {
-        i64::try_from(limits.rlim_max).expect("a finite hard limit is below 2^63")
+        limits.rlim_max.cast_signed()
     };
     let kernel = Kernel::read().expect("the kernel's values read");
     assert_eq!(kernel.memlock, [4_294_971_392, hard]);
