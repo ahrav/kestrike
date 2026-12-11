@@ -4662,17 +4662,30 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
     let spans = [
         arm,
         tenure,
-        body("\npub(crate) fn announced("),
-        body("\npub(crate) fn open_published("),
-        body("\npub(crate) fn published("),
         body("\npub(crate) fn end_published_by("),
-        body("\nfn confirmed("),
         body("\nfn usage("),
+        body("\nimpl Deferred {"),
     ];
     for span in spans {
         assert!(span.contains("told(format_args!("), "{span}");
         let prints = span.matches("println!(").count() + span.matches("print!(").count();
         assert_eq!(prints, 0, "{span}");
+    }
+    // The announcement runs beside a driver: it and the publications under it hold their diagnostics as data.
+    let silent = [
+        body("\npub(crate) fn announced("),
+        body("\nfn open_noted("),
+        body("\npub(crate) fn published("),
+        body("\nfn confirmed("),
+    ];
+    for span in silent {
+        let prints = ["told(", "println!(", "print!(", "eprintln!(", "stderr()"];
+        for print in prints {
+            assert_eq!(span.matches(print).count(), 0, "{print}: {span}");
+        }
+    }
+    for held in [tenure, body("\npub(crate) fn end_published_by(")] {
+        assert!(held.contains("deferred.tell()") || held.contains("Deferred(notes).tell()"));
     }
 }
 
@@ -7259,7 +7272,15 @@ fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
     let outcomes = vec![pass, pass, (rename, Scripted::Errno(libc::EIO))];
     let announce = || announced(base, 1, &record, &loaded_digest());
     let (noted, reached) = super::owner_tests::scripted(outcomes, observe, announce);
-    assert_eq!(noted, Err(None), "{reached:?}");
+    // The refusal carries its diagnostic as data: the confirmation's failure and the unread name.
+    let refusal = noted.as_ref().expect_err("the announcement is refused");
+    let [told] = refusal.0.as_slice() else {
+        panic!("one diagnostic: {refusal:?}: {reached:?}")
+    };
+    assert!(
+        told.starts_with("cell-ready.1's confirmation: ") && told.contains("held Unread("),
+        "{told}"
+    );
     let failed = (rename, Some(Scripted::Errno(libc::EIO)));
     assert_eq!(reached.last(), Some(&failed), "{reached:?}");
     let renames = reached.iter().filter(|(at, _)| *at == rename);
@@ -7302,7 +7323,7 @@ fn a_final_ready_publication_that_succeeds_is_served_with_no_read_back() {
     UNREAD.set(Some(libc::EIO));
     let noted = announced(base, 1, &record, &loaded_digest());
     assert_eq!(UNREAD.take(), Some(libc::EIO), "the read fault stays armed");
-    assert_eq!(noted, Ok(()));
+    assert_eq!(noted, Ok(super::commands::Deferred::default()));
     let held = state::read(dir, "cell-ready.1").unwrap();
     assert_eq!(held, Some(ready_record(base, 1, &loaded_digest())));
     let (mut serves, stops) = (0, rig.stops);
@@ -7467,7 +7488,7 @@ fn a_ready_owner_whose_open_record_does_not_read_back_is_refused_ahead_of_its_pe
     let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
     let (announced, reached) = super::owner_tests::scripted(Vec::new(), observe, announce);
     let told = format!("the state directory: {name} is not the owner's record");
-    let refused = Err(Some(super::commands::Unheld(told.clone())));
+    let refused = Err(super::commands::Deferred(vec![told.clone()]));
     assert_eq!(announced, refused, "{reached:?}");
     let count = |step| reached.iter().filter(|(at, _)| *at == step).count();
     assert_eq!(
@@ -7872,7 +7893,7 @@ fn a_ready_confirmation_on_a_thread_with_a_descriptor_table_of_its_own_acts_in_t
     let Some(result) = with_private_descriptor_table(&other, act) else {
         return;
     };
-    assert_eq!(result, Ok(()));
+    assert_eq!(result, Ok(super::commands::Deferred::default()));
     assert_eq!(
         state::read(&held_at, name).unwrap(),
         Some(line),
@@ -7950,8 +7971,12 @@ fn a_ready_record_s_removal_behind_a_failed_publish_precedes_a_stalled_diagnosti
                 super::owner_tests::put(&synced, b"").unwrap();
             }
         });
-        let announce = || announced(&base, 1, &opened(Opened::Warm), &loaded_digest()).is_ok();
-        let (served, _) = super::owner_tests::scripted(outcomes, observe, announce);
+        let announce = || announced(&base, 1, &opened(Opened::Warm), &loaded_digest());
+        let (noted, _) = super::owner_tests::scripted(outcomes, observe, announce);
+        let served = noted.is_ok();
+        // The announcement returned its diagnostics as data; the caller's print is what the stalled stream holds.
+        let (Ok(deferred) | Err(deferred)) = noted;
+        deferred.tell();
         super::owner_tests::put(&root.join("ended"), served.to_string().as_bytes()).unwrap();
         return;
     }
@@ -7999,13 +8024,42 @@ fn a_ready_record_s_removal_behind_a_failed_publish_precedes_a_stalled_diagnosti
     }
 }
 
+/// Each refusal of the announcement is data until the driver has stopped and the device is handed back: with a stalled error stream, the stop's and the hand-back's marks stand before the first byte of the refusal's diagnostic is read. The arms are a refused open record, a refused hold of the open record, a refused pending ready line and a refused confirmation of the final ready line.
 #[test]
-fn a_refused_ready_hold_stops_the_driver_and_hands_back_ahead_of_a_stalled_diagnostic() {
-    use super::binding::RecordStep;
+fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_diagnostic() {
+    use super::binding::{RecordStep, Scripted};
     use super::commands::tended;
     use super::measure::Stopped::Clean;
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_HOLD";
+    let refused = (RecordStep::Rename, Scripted::Errno(libc::EACCES));
+    let passed = (RecordStep::Rename, Scripted::Pass);
+    let arms = [
+        (
+            "open",
+            vec![refused],
+            "cell: the open record: PermissionDenied\n",
+        ),
+        (
+            "hold",
+            Vec::new(),
+            "cell: the state directory: cell-open.1 is not the owner's record\n",
+        ),
+        (
+            "pending",
+            vec![passed, refused],
+            "cell: the ready record: PermissionDenied\n",
+        ),
+        (
+            "confirmation",
+            vec![passed, passed, refused],
+            "cell: cell-ready.1's confirmation: PermissionDenied; cell-ready.1 held Pending\n",
+        ),
+    ];
     if let Some(root) = std::env::var_os(ROOT) {
+        // The child's root directory is named for its arm.
+        let arm = Path::new(&root).file_name().unwrap().to_str().unwrap();
+        let arm = arm.to_owned();
+        let (_, script, _) = (arms.into_iter()).find(|(name, ..)| *name == arm).unwrap();
         let (root, owner) = (Path::new(&root), Path::new(&root).join("owner"));
         super::owner_tests::private(&owner);
         let _quiet = super::binding::spawn_quiet();
@@ -8032,13 +8086,13 @@ fn a_refused_ready_hold_stops_the_driver_and_hands_back_ahead_of_a_stalled_diagn
         let (open, mut syncs) = (state.join(record_name("open", 1)), 0);
         let observe = Box::new(move |step: RecordStep| {
             syncs += usize::from(step == RecordStep::DirectorySync);
-            if syncs == 1 && step == RecordStep::DirectorySync {
+            if arm == "hold" && syncs == 1 && step == RecordStep::DirectorySync {
                 rewritten(&open);
             }
         });
         super::owner_tests::put(&root.join("held"), b"").unwrap();
         let announce = || announced(&base, 1, &record, &loaded_digest());
-        let (noted, _) = super::owner_tests::scripted(Vec::new(), observe, announce);
+        let (noted, _) = super::owner_tests::scripted(script, observe, announce);
         let attached = rig.attached();
         let served = tended(&mut rig, Some(tenure), noted.is_ok(), |_, _| true);
         let stopped = format!("{attached} {served} {}", rig.attached());
@@ -8046,32 +8100,35 @@ fn a_refused_ready_hold_stops_the_driver_and_hands_back_ahead_of_a_stalled_diagn
         let parted = hand.parted(boot.to_owned(), &binding, Clean, locked(state));
         let parted = format!("{parted} {}", bound.record().is_none());
         super::owner_tests::put(&root.join("parted"), parted.as_bytes()).unwrap();
-        let unheld = noted.expect_err("the hold refuses");
-        unheld.expect("the hold's reason").tell();
+        noted.expect_err("the announcement is refused").tell();
         super::owner_tests::put(&root.join("ended"), b"").unwrap();
         return;
     }
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
-        "a_refused_ready_hold_stops_the_driver_and_hands_back_ahead_of_a_stalled_diagnostic",
+        "a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_diagnostic",
     );
-    let scratch = Scratch::new();
-    let root = scratch.path();
-    let (text, ended) = stalled(case, (ROOT, root), || {
-        let read = |name: &str| state::read(root, name).map(Option::unwrap_or_default);
-        match (read("stopped")?.as_str(), read("parted")?.as_str()) {
-            ("true false false", "true true") => Ok(()),
-            marks => Err(std::io::Error::other(format!(
-                "the stop's and the hand-back's marks read {marks:?}"
-            ))),
-        }
-    });
-    assert_eq!(
-        text,
-        "cell: the state directory: cell-open.1 is not the owner's record\n"
-    );
-    assert!(ended.success(), "{ended}");
-    assert!(root.join("ended").exists(), "the child's end: {ended}");
+    for (arm, _, told) in arms {
+        let scratch = Scratch::new();
+        let root = &scratch.path().join(arm);
+        super::owner_tests::private(root);
+        let take = || {
+            let read = |name: &str| state::read(root, name).map(Option::unwrap_or_default);
+            match (read("stopped")?.as_str(), read("parted")?.as_str()) {
+                ("true false false", "true true") => Ok(()),
+                marks => Err(std::io::Error::other(format!(
+                    "the stop's and the hand-back's marks read {marks:?}"
+                ))),
+            }
+        };
+        let (text, ended) = stalled(case, (ROOT, root), take);
+        assert_eq!(text, told, "{arm}");
+        assert!(ended.success(), "{arm}: {ended}");
+        assert!(
+            root.join("ended").exists(),
+            "{arm}: the child's end: {ended}"
+        );
+    }
     let source = include_str!("commands.rs");
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
@@ -8079,7 +8136,7 @@ fn a_refused_ready_hold_stops_the_driver_and_hands_back_ahead_of_a_stalled_diagn
         "announced(base, ordinal, &record, workload_sha256)",
         "tended(&mut rig, tenure, noted.is_ok(), ",
         "hand.parted(boot, &binding, stopped, lock)",
-        "unheld.tell()",
+        "deferred.tell()",
     ];
     let places = order.map(|step| tenure.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");

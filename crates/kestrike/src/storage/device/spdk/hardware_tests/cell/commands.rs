@@ -1015,11 +1015,14 @@ fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
     }
 }
 
+/// `confirmed` writes no diagnostic: it pushes each onto `notes`, in order, for its caller to print once no
+/// driver runs.
 fn confirmed(
     dir: &Path,
     name: &str,
     (pending, line, over): (&str, &str, Option<&str>),
     publish: Publish<'_>,
+    notes: &mut Vec<String>,
 ) -> Held {
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Held::Confirmed;
@@ -1042,23 +1045,26 @@ fn confirmed(
             (Held::Other, None) => Some(state::remove(dir, name).map(|()| "is removed")),
             (Held::Confirmed | Held::Pending | Held::Unread(_), _) | (Held::Absent, None) => None,
         };
-    told(format_args!(
+    notes.push(format!(
         "{name}'s confirmation: {:?}; {name} held {read:?}",
         error.kind()
     ));
     match cleared {
-        Some(Ok(done)) => told(format_args!("{name} {done}")),
-        Some(Err(kept)) => told(format_args!("{name}'s cleanup: {:?}", kept.kind())),
+        Some(Ok(done)) => notes.push(format!("{name} {done}")),
+        Some(Err(kept)) => notes.push(format!("{name}'s cleanup: {:?}", kept.kind())),
         None => {}
     }
     read
 }
 
+/// `published` writes no diagnostic: it pushes its cleanup's failure onto `notes` for its caller to print once
+/// no driver runs.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
     (line, spare): (&str, &str),
     publish: Publish<'_>,
+    notes: &mut Vec<String>,
 ) -> std::io::Result<()> {
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Ok(());
@@ -1066,24 +1072,40 @@ pub(crate) fn published(
     if publish(dir, name, spare.as_bytes()).is_err()
         && let Err(kept) = state::remove(dir, name)
     {
-        told(format_args!("{name}'s cleanup: {:?}", kept.kind()));
+        notes.push(format!("{name}'s cleanup: {:?}", kept.kind()));
     }
     Err(error)
 }
 
+/// `open_published` publishes the open record and prints its diagnostics at once. Its callers run with no
+/// driver attached; the announcement, which runs beside a driver, calls [`open_noted`].
 pub(crate) fn open_published(
     base: &Base,
     ordinal: u64,
     record: &OpenRecord,
     publish: Publish<'_>,
 ) -> bool {
+    let mut notes = Vec::new();
+    let made = open_noted(base, ordinal, record, publish, &mut notes);
+    Deferred(notes).tell();
+    made
+}
+
+/// `open_noted` publishes the open record and pushes its diagnostics onto `notes`.
+fn open_noted(
+    base: &Base,
+    ordinal: u64,
+    record: &OpenRecord,
+    publish: Publish<'_>,
+    notes: &mut Vec<String>,
+) -> bool {
     let line = open_record(base, ordinal, record);
     let spare = open_record(base, ordinal, &refusal("publication"));
     let name = record_name("open", ordinal);
-    match published(&base.state, &name, (&line, &spare), publish) {
+    match published(&base.state, &name, (&line, &spare), publish, notes) {
         Ok(()) => true,
         Err(error) => {
-            told(format_args!("the open record: {:?}", error.kind()));
+            notes.push(format!("the open record: {:?}", error.kind()));
             false
         }
     }
@@ -1223,9 +1245,10 @@ fn tenure(
         },
     };
     let parted = hand.parted(boot, &binding, stopped, lock);
-    if let Err(Some(unheld)) = noted {
-        unheld.tell();
-    }
+    // The announcement's diagnostics are printed here, behind the driver's stop and the hand-back, so an error
+    // stream that takes no byte delays neither.
+    let (Ok(deferred) | Err(deferred)) = noted;
+    deferred.tell();
     parted && served
 }
 
@@ -1377,7 +1400,11 @@ pub(crate) fn end_published_by(
         return 1;
     }
     let line = end_record(base, ordinal, Ended::Clean);
-    let read = confirmed(&within, &name, (&pending, &line, Some(&spare)), publish);
+    let mut notes = Vec::new();
+    let lines = (pending.as_str(), line.as_str(), Some(spare.as_str()));
+    let read = confirmed(&within, &name, lines, publish, &mut notes);
+    // The tenure has ended, so no driver runs behind these diagnostics.
+    Deferred(notes).tell();
     i32::from(read != Held::Confirmed)
 }
 
@@ -2037,50 +2064,55 @@ pub(crate) fn readied(base: &Base, ordinal: u64, workload_sha256: &str) -> std::
     state::publish(&base.state, &ready_name(ordinal), record.as_bytes())
 }
 
-/// `Unheld` carries a `held_beside` error so the caller can report it after `hand.parted` returns.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Unheld(pub(crate) String);
+/// `Deferred` holds diagnostics as data, in the order they arose, until the code that made them may block on the
+/// error stream: `tell` prints each as one line.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Deferred(pub(crate) Vec<String>);
 
-impl Unheld {
+impl Deferred {
     pub(crate) fn tell(self) {
-        told(format_args!("{}", self.0));
+        for line in self.0 {
+            told(format_args!("{line}"));
+        }
     }
 }
 
-/// The caller treats `Err(None)` as a refusal and reports the `Unheld` reason on `Err(Some(_))`.
+/// `announced` publishes the open record and the ready record beside a running driver, so it writes nothing to
+/// the error stream. `Ok` is a made announcement and `Err` a refused one; each carries the diagnostics of its
+/// publications and its confirmation, which the caller prints with `Deferred::tell` once the driver has stopped
+/// and the device is handed back.
 pub(crate) fn announced(
     base: &Base,
     ordinal: u64,
     record: &OpenRecord,
     workload_sha256: &str,
-) -> Result<(), Option<Unheld>> {
-    if !open_published(base, ordinal, record, &mut state::publish) {
-        return Err(None);
+) -> Result<Deferred, Deferred> {
+    let mut notes = Vec::new();
+    if !open_noted(base, ordinal, record, &mut state::publish, &mut notes) {
+        return Err(Deferred(notes));
     }
     let (dir, name) = (&base.state, ready_name(ordinal));
     let open = (
         record_name("open", ordinal),
         open_record(base, ordinal, record),
     );
-    let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Some(Unheld(why)))?;
+    let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Deferred(vec![why]))?;
     let within = within(&held);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     if let Err(error) = state::publish(&within, &name, pending.as_bytes()) {
         let removed = state::remove(&within, &name);
-        told(format_args!("the ready record: {:?}", error.kind()));
+        notes.push(format!("the ready record: {:?}", error.kind()));
         if let Err(kept) = removed {
-            told(format_args!(
-                "the ready record's removal: {:?}",
-                kept.kind()
-            ));
+            notes.push(format!("the ready record's removal: {:?}", kept.kind()));
         }
-        return Err(None);
+        return Err(Deferred(notes));
     }
     let line = ready_record(base, ordinal, workload_sha256);
-    let read = confirmed(&within, &name, (&pending, &line, None), &mut state::publish);
+    let lines = (pending.as_str(), line.as_str(), None);
+    let read = confirmed(&within, &name, lines, &mut state::publish, &mut notes);
     match read {
-        Held::Confirmed => Ok(()),
-        Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => Err(None),
+        Held::Confirmed => Ok(Deferred(notes)),
+        Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => Err(Deferred(notes)),
     }
 }
 
