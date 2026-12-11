@@ -330,3 +330,68 @@ fn a_receipt_takes_lowercase_hexadecimal_digits_of_its_three_lengths_alone() {
     let newline = format!("{}\n", &COMMIT[1..]);
     assert!(Receipt::new(&newline, &digest, &digest).is_none());
 }
+
+fn returned<T: Send + 'static>(
+    fifo: &Path,
+    call: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (sent, received) = std::sync::mpsc::channel();
+    let ran = std::thread::spawn(move || {
+        let _ = sent.send(call());
+    });
+    let value = received
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .ok();
+    if value.is_none() {
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(fifo);
+    }
+    let _ = ran.join();
+    value
+}
+
+#[test]
+fn check_and_seed_refuse_a_fifo_at_the_name_of_the_directory_that_holds_the_kind_and_wait_for_no_writer()
+ {
+    let scratch = Scratch::new("kind-receipt-fifo");
+    let beside = scratch.0.join("beside");
+    let path = std::ffi::CString::new(beside.to_str().unwrap()).unwrap();
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o644) }, 0);
+    let kind = beside.join("kestrike-kind");
+    let refused = Err(format!("{}: NotADirectory", beside.display()));
+    let named = kind.clone();
+    assert_eq!(
+        returned(&beside, move || check(&named)),
+        Some(refused.clone()),
+        "check returns within five seconds"
+    );
+    let seeded = returned(&beside, move || {
+        let digest = hexdigest(b"x");
+        seed(&kind, &Receipt::new(COMMIT, &digest, &digest).unwrap())
+    });
+    assert_eq!(seeded, Some(refused), "seed returns within five seconds");
+}
+
+#[test]
+fn check_passes_where_the_kind_s_directory_and_the_directory_that_holds_it_grant_search_alone() {
+    let scratch = Scratch::new("kind-receipt-searched");
+    let beside = scratch.0.join("beside");
+    let kind = beside.join("kestrike-kind");
+    fs::create_dir_all(&kind).unwrap();
+    fs::write(kind.join(LOCK), KEPT.0).unwrap();
+    fs::write(kind.join(LISTING), KEPT.1).unwrap();
+    receipted(&kind, text(COMMIT, KEPT.0, KEPT.1).as_bytes());
+    let modes = |mode: u32| {
+        for dir in [&kind, &beside] {
+            fs::set_permissions(dir, Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    modes(0o111);
+    let searched = check(&kind);
+    modes(0o755);
+    assert_eq!(searched, Ok(()));
+}

@@ -1,7 +1,7 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, Metadata, Permissions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -52,7 +52,9 @@ impl Place {
             true => Path::new("."),
             false => shown.as_path(),
         };
-        let parent = File::open(beside).map_err(|error| unread(beside, &error))?;
+        let flags = libc::O_PATH | libc::O_DIRECTORY;
+        let parent = open_at(libc::AT_FDCWD, beside.as_os_str(), flags)
+            .map_err(|error| unread(beside, &error))?;
         let mut receipt = name.to_owned();
         receipt.push(".seed");
         Ok(Self {
@@ -76,11 +78,11 @@ fn unread(path: &Path, error: &io::Error) -> String {
     format!("{}: {:?}", path.display(), error.kind())
 }
 
-fn open_at(dir: &File, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
+fn open_at(dir: RawFd, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
     let name = CString::new(name.as_bytes())?;
     let flags = flags | libc::O_CLOEXEC;
     // SAFETY: `name` is a NUL-terminated string that outlives the call.
-    let opened = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, 0o600) };
+    let opened = unsafe { libc::openat(dir, name.as_ptr(), flags, 0o600) };
     if opened < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -91,10 +93,11 @@ fn open_at(dir: &File, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
 fn regular(dir: &File, name: &OsStr, shown: &Path) -> Result<(File, Metadata), String> {
     let no_file = || format!("{} is no regular file", shown.display());
     let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let file = open_at(dir, name, flags).map_err(|error| match error.raw_os_error() {
-        Some(libc::ENOENT | libc::ELOOP) => no_file(),
-        _ => unread(shown, &error),
-    })?;
+    let file =
+        open_at(dir.as_raw_fd(), name, flags).map_err(|error| match error.raw_os_error() {
+            Some(libc::ENOENT | libc::ELOOP) => no_file(),
+            _ => unread(shown, &error),
+        })?;
     let meta = file.metadata().map_err(|error| unread(shown, &error))?;
     match meta.is_file() {
         true => Ok((file, meta)),
@@ -120,14 +123,15 @@ pub(super) fn check(kind: &Path) -> Result<(), String> {
     let place = Place::of(kind)?;
     let (kind, seed) = (place.kind(), place.receipt());
     let (receipt, meta) = regular(&place.parent, &place.receipt, &seed)?;
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
-    let dir =
-        open_at(&place.parent, &place.kind, flags).map_err(|error| match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR) => {
-                format!("{} is no directory", kind.display())
-            }
-            _ => unread(&kind, &error),
-        })?;
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let dir = open_at(place.parent.as_raw_fd(), &place.kind, flags).map_err(|error| match error
+        .raw_os_error()
+    {
+        Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR) => {
+            format!("{} is no directory", kind.display())
+        }
+        _ => unread(&kind, &error),
+    })?;
     let mut sums = String::new();
     for name in [LOCK, LISTING] {
         let shown = kind.join(name);
@@ -165,7 +169,7 @@ pub(super) fn seed(kind: &Path, receipt: &Receipt) -> Result<(), String> {
     let place = Place::of(kind)?;
     let seed = place.receipt();
     let mut staged = open_at(
-        &place.parent,
+        place.parent.as_raw_fd(),
         OsStr::new("."),
         libc::O_WRONLY | libc::O_TMPFILE,
     )
