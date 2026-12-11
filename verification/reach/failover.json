@@ -282,6 +282,7 @@
 {"enum":"failover::zone_loop::deploy::CommandRefusal","variant":"Closed","sites":[["failover/zone_loop/deploy.rs","ZoneLoop::command","eager"]],"state":"unmeasured"},
 {"enum":"failover::zone_loop::deploy::CommandRefusal","variant":"Full","sites":[["failover/zone_loop/deploy.rs","ZoneLoop::command","path"]],"state":"unmeasured"},
 {"enum":"failover::zone_loop::deploy::CommandRefusal","variant":"Oversized","sites":[["failover/zone_loop/deploy.rs","ZoneLoop::command","path"]],"state":"unmeasured"},
+{"enum":"failover::zone_loop::deploy::OpenRefusal","variant":"Unserved","sites":[["failover/zone_loop/deploy.rs","ZoneLoop::open_deploy","path"]],"state":"unmeasured"},
 {"enum":"failover::zone_loop::deploy::OpenRefusal","variant":"Stale","sites":[["failover/zone_loop/deploy.rs","ZoneLoop::open_deploy","path"]],"state":"unmeasured"},
 {"enum":"failover::zone_loop::deploy::OpenRefusal","variant":"RetryWindow","sites":[["failover/zone_loop/deploy.rs","ZoneLoop::open_deploy","path"]],"state":"unmeasured"},
 {"enum":"failover::zone_loop::directory::DirectoryRefusal","variant":"TooMany","sites":[["failover/zone_loop/directory.rs","Directory::new","path"]],"state":"unreached","count":0,"measured":"file-not-run","reason":"file-not-run:zone-loop"},

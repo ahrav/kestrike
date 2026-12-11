@@ -670,7 +670,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (displaced, spare): (VolumeId, (VolumeId, Host)),
         budget: &mut Budget,
     ) -> (Verdict, Option<Replaced>) {
-        if super::deploy::moving(self.deploy.as_ref()).holds(spare.1) {
+        if self.moving().holds(spare.1) {
             return (Verdict::Wait(Reason::Attacher), None);
         }
         if !budget.spend_write() {

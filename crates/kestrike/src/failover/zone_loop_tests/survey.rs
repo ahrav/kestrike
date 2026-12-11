@@ -379,8 +379,13 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
 
 /// The plan of `scene` at `START` with the hosts `moving` under a move outside the deploy gate.
 fn plan_moving(scene: &Scene, bounds: &ZoneBounds, moving: &[u64]) -> Plan {
-    let exposure = Exposure::default();
     let moving = Moves::Known(moving.iter().map(|&number| host(number)).collect());
+    plan_under_moves(scene, bounds, &moving)
+}
+
+/// The plan of `scene` at `START` under the loop's reading `moving` of the moves outside the deploy gate.
+fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan {
+    let exposure = Exposure::default();
     let context = Context {
         bounds,
         now_us: START,
@@ -393,7 +398,7 @@ fn plan_moving(scene: &Scene, bounds: &ZoneBounds, moving: &[u64]) -> Plan {
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
-        moving: &moving,
+        moving,
     };
     plan(&scene.observation(), &context)
 }
@@ -3837,6 +3842,87 @@ fn a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate() {
     assert!(shut_slot.steps.is_empty(), "{:?}", shut_slot.steps);
     slotted.volumes = vec![listed(volume(1), &[12])];
     assert!(slotted.plan().steps.is_empty());
+}
+
+/// MOVE-EXCLUDED, for the capacity end. Shard 1's volume is full and its current census entry names host 12, which
+/// holds no attach of it. With host 12 outside a move the plan ends the third host's attach for host 12's new
+/// attach, also while another host stands under a move. With host 12 under a known move, and with the moves
+/// unknown, the plan ends no attach and gives no other host the entry, and the shard reads `Closed` under
+/// `AttachClosed` as it does with the end planned.
+#[test]
+fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_move() {
+    let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+    bind(&mut volume, c_host().get());
+    let mut slotted = Scene::new(vec![records(1, OWNER, None, volume)]);
+    slotted.census = census_of(&[(slotted.shards[0].record, 12)]);
+    let bounds = bounds_with(|_| {});
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
+    for outside in [&[][..], &[13]] {
+        let open = plan_moving(&slotted, &bounds, outside);
+        assert_eq!(open.steps, [end], "{outside:?}");
+        assert_eq!(state_of(&open, 1), shut, "{outside:?}");
+    }
+    let known = Moves::Known([host(12)].into());
+    for moving in [known, Moves::Unknown] {
+        let held = plan_under_moves(&slotted, &bounds, &moving);
+        assert_eq!(held.steps, [], "{moving:?}");
+        assert_eq!(state_of(&held, 1), shut, "{moving:?}");
+    }
+}
+
+#[test]
+fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_hold() {
+    let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+    bind(&mut volume, c_host().get());
+    let mut slotted = Scene::new(vec![records(1, OWNER, None, volume)]);
+    slotted.census = census_of(&[(slotted.shards[0].record, 12)]);
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
+    let open = slotted.plan();
+    assert_eq!(open.steps, [end]);
+    assert_eq!(state_of(&open, 1), shut);
+    let hold = owner_entry(1, |entry| entry.phase = Some(OwnerPhase::Held)).1;
+    slotted.reports.get_mut(&12).unwrap().entries.push(hold);
+    let held = slotted.plan();
+    assert_eq!(held.steps, []);
+    assert_eq!(state_of(&held, 1), shut);
+}
+
+#[test]
+fn a_full_volume_ends_no_attach_for_a_census_entry_that_waits_for_an_in_flight_unit() {
+    let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+    bind(&mut volume, c_host().get());
+    let mut scene = Scene::new(vec![
+        records(1, OWNER, None, volume),
+        records(2, OWNER, None, volume_record()),
+    ]);
+    scene.census = census_of(&[(scene.shards[0].record, 12), (scene.shards[1].record, 13)]);
+    let units = [(shard(2), host(13), Target::of(&scene.shards[1].record))];
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    let unit = |plan: &Plan| (plan.shards[0].unit, plan.shards[1].unit);
+    let two = bounds_with(|config| config.enroll_inflight_max = 2);
+    let roomy = scene.plan_holding(&two, &units);
+    assert_eq!(unit(&roomy), (Unit::Held, Unit::Held), "{:?}", roomy.shards);
+    assert!(roomy.steps.contains(&end), "{:?}", roomy.steps);
+    let one = bounds_with(|config| config.enroll_inflight_max = 1);
+    let waiting = scene.plan_holding(&one, &units);
+    assert_eq!(
+        unit(&waiting),
+        (Unit::Waiting, Unit::Held),
+        "{:?}",
+        waiting.shards
+    );
+    assert!(!waiting.steps.contains(&end), "{:?}", waiting.steps);
 }
 
 #[test]
