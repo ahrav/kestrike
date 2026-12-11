@@ -579,7 +579,11 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
 #[test]
 fn the_lane_fails_where_its_build_names_two_libraries_of_the_kernel_crate_or_none() {
     let (lines, _) = listing_limits(&lane_script());
-    let lookup = first(r"(?s)\n(  record=\$\(python3 -c .*?\n)  cp -p ", &lines)[1].to_owned();
+    let lookup = first(
+        r"(?s)\n(  record=\$\(bash scripts/tool\.sh lane-read build-record .*?\n)  cp -p ",
+        &lines,
+    )[1]
+    .to_owned();
     let lane = Lane::new();
     let given = messages(&lane);
     let refused = |count: usize| {
@@ -595,27 +599,18 @@ fn the_lane_fails_where_its_build_names_two_libraries_of_the_kernel_crate_or_non
         (alone, (Some(1), refused(0))),
         (given, (Some(0), format!("{}\n", record(&lane).display()))),
     ];
-    let mut stderr = String::new();
     for (printed, end) in rows {
         let text: String = printed
             .iter()
             .map(|message| format!("{message}\n"))
             .collect();
         fs::write(lane.path("build.txt"), text).expect("build.txt is written");
-        let program =
-            format!("fail() {{ echo \"$1\"; exit 1; }}\nEVIDENCE=.\n{lookup}echo \"$record\"\n");
+        let program = format!("fail() {{ echo \"$1\"; exit 1; }}\n{lookup}echo \"$record\"\n");
         let mut command = bash(&lane, &program);
-        command
-            .current_dir(lane.dir())
-            .env("PYTHONPROFILEIMPORTTIME", "1");
+        command.current_dir(top()).env("EVIDENCE", lane.dir());
         let ran = lane.run(command);
         assert_eq!((ran.code, ran.stdout), end, "{}", ran.stderr);
-        stderr = ran.stderr;
     }
-    assert!(
-        stderr.contains("import time:"),
-        "the interpreter wrote to standard error beside the record's path"
-    );
 }
 
 #[test]
