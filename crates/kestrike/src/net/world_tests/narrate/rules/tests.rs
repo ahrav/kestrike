@@ -1684,6 +1684,117 @@ fn opaque_expression_operands_can_change_a_rule_binding() {
 }
 
 #[test]
+fn ref_mut_patterns_invalidate_the_borrowed_rule_binding() {
+    for write in [
+        "match rule { ref mut slot => *slot = replace() }",
+        "if let ref mut slot = rule { *slot = replace(); }",
+        "while let ref mut slot = rule { *slot = replace(); break; }",
+        "if ready && let ref mut slot = rule { *slot = replace(); }",
+        "match 0 { _ if let ref mut slot = rule && { *slot = replace(); true } => {} _ => {} }",
+        "match rule { #[cfg(option)] ref mut slot => *slot = replace(), _ => {} }",
+        "match rule { ref mut rule => *rule = replace() }",
+        "let other = match rule { ref mut slot => { *slot = replace(); \"other\" } }; consume(other);",
+        "#[cfg(option)] let ref mut slot = rule; #[cfg(option)] { *slot = replace(); }",
+    ] {
+        let source =
+            format!("fn run() {{ let mut rule = \"old\"; {write} Violation {{ rule }}; }}");
+        assert_ast_refusal(&ast_scan(&source), "rule binding can be changed");
+    }
+    let returned = ast_fixture(
+        &[(
+            "net/world_tests/cluster.rs",
+            r#"impl Cluster {
+                fn binding_rule(&self) -> Option<&str> {
+                    let mut rule = "old";
+                    match rule { ref mut slot => { *slot = replace(); Some(rule) } }
+                }
+                fn check(&self) {
+                    let rule = match self.binding_rule() { Some(rule) => rule, None => return };
+                    Failure::Violation(0, rule);
+                }
+            }"#,
+        )],
+        false,
+    )
+    .scan();
+    assert_ast_refusal(&returned, "rule binding can be changed");
+    for inert in [
+        "match rule { ref slot => consume(slot) }",
+        "match rule { #[cfg(any())] ref mut slot => *slot = replace(), _ => {} }",
+        "if let ref slot = rule { consume(slot); }",
+        "match other { ref mut slot => *slot = replace() }",
+        "for ref mut slot in [rule] { *slot = replace(); }",
+        "#[cfg(any())] let ref mut slot = rule;",
+    ] {
+        let source = format!("fn run() {{ let rule = \"kept\"; {inert} Violation {{ rule }}; }}");
+        assert_ast_rules(ast_scan(&source), &["kept"]);
+    }
+}
+
+#[test]
+fn methods_on_mutable_bindings_invalidate_rule_bindings() {
+    for source in [
+        r#"fn run() { let mut rule = "old"; rule.clone_from(&replace()); Violation { rule }; }"#,
+        r#"fn run() { let mut rule = "old"; (rule).clone_from(&replace()); Violation { rule }; }"#,
+        r#"fn run(mut rule: &str) { rule.clone_from(&"new"); Violation { rule }; }
+           fn dispatch() { run("old"); }"#,
+        r#"macro_rules! update { ($body:expr) => { $body }; }
+           fn run() { let mut rule = "old"; update!(rule.clone_from(&"new")); Violation { rule }; }"#,
+        r#"fn run() {
+               let mut rule = "old";
+               let slot = std::ptr::addr_of_mut!(rule);
+               unsafe { *slot = "new" };
+               Violation { rule };
+           }"#,
+        r#"macro_rules! set { ($place:ident) => { $place = "new" }; }
+           fn run() { let mut rule = "old"; set!(rule); Violation { rule }; }"#,
+        r#"macro_rules! both { ($first:expr, $second:expr) => { $first; $second }; }
+           fn run() { let mut rule = "old"; both!(rule = "new", consume(0)); Violation { rule }; }"#,
+    ] {
+        assert_ast_refusal(&ast_scan(source), "rule binding can be changed");
+    }
+    for source in [
+        r#"fn run() { let rule = "kept"; consume(rule.len()); Violation { rule }; }"#,
+        r#"fn run() { let mut rule = "shadowed"; let rule = "kept"; consume(rule.len()); Violation { rule }; }"#,
+        r#"fn run() { let rule = "kept"; { let mut rule = "inner"; rule.clone_from(&replace()); } Violation { rule }; }"#,
+        r#"fn run(rule: &str) { consume(rule.len()); Violation { rule }; } fn dispatch() { run("kept"); }"#,
+        r#"fn run() { let mut rule = "kept"; if choose() { return; } Violation { rule }; }"#,
+        r#"fn run() { let rule = "kept"; wrap!(rule, consume(0)); Violation { rule }; }"#,
+        r#"fn run() { let mut rule = "kept"; let quoted = stringify!(rule); Violation { rule }; }"#,
+    ] {
+        assert_ast_rules(ast_scan(source), &["kept"]);
+    }
+}
+
+#[test]
+fn mutable_locals_of_rule_blocks_receive_no_credit() {
+    for source in [
+        r#"fn run() { Failure::Violation(0, { let mut rule = "old"; match { rule = "new"; 0 } { _ => rule } }); }"#,
+        r#"fn run() { Failure::Violation(0, { let mut rule = "old"; match 0 { _ if { rule = "new"; true } => rule, _ => rule } }); }"#,
+        r#"fn run() { Failure::Violation(0, { let mut rule = "old"; if { rule = "new"; true } { rule } else { rule } }); }"#,
+        r#"fn run() { Failure::Violation(0, { let mut rule = "old"; if { update(&mut rule); true } { rule } else { rule } }); }"#,
+        r#"fn run() { let rule = { let mut rule = "old"; match { rule = "new"; 0 } { _ => rule } }; Violation { rule }; }"#,
+        r#"fn run() { let rule = { let (mut rule, _) = ("old", 0); match { rule = "new"; 0 } { _ => rule } }; Violation { rule }; }"#,
+        r#"fn run() { Failure::Violation(0, { let mut rule = "old"; #[cfg(option)] let ref mut slot = rule; rule }); }"#,
+        r#"fn send(rule: &str) { Violation { rule }; }
+           fn run() { send({ let ref mut rule = "old"; match { *rule = "new"; 0 } { _ => rule } }); }"#,
+    ] {
+        assert_ast_refusal(&ast_scan(source), "unsupported rule block");
+    }
+    assert_ast_rules(
+        ast_scan(
+            r#"fn run() {
+                Failure::Violation(0, { let rule = "kept"; match { consume(rule); 0 } { _ => rule } });
+                let outer = "captured";
+                let rule = { let (rule, _) = (outer, 0); if ready() { rule } else { "other" } };
+                Violation { rule };
+            }"#,
+        ),
+        &["captured", "kept", "other"],
+    );
+}
+
+#[test]
 fn trait_helpers_and_function_values_receive_diagnostics() {
     for source in [
         "trait T { fn send(&self, rule: &str) { Violation { rule }; } }",

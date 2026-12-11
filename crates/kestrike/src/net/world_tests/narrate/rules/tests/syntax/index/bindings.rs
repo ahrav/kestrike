@@ -23,6 +23,10 @@ pub(super) fn single_name(pat: &Pat) -> Option<&Ident> {
 
 type Slot = (usize, Option<usize>);
 
+fn by_value_mut(pat: &syn::PatIdent) -> bool {
+    pat.mutability.is_some() && pat.by_ref.is_none()
+}
+
 struct Names<'a, F> {
     bind: &'a mut F,
     projection: Option<Vec<Slot>>,
@@ -87,7 +91,42 @@ impl Index {
                 Binding::Callable(_, true) | Binding::Rule(_, true) => &mut scope.items,
                 _ => &mut scope.locals,
             };
+            scope.mutable.remove(&name(ident));
             names.insert(name(ident), binding);
+        }
+    }
+
+    /// Binds `ident` and records whether its pattern declares it `mut` by value.
+    fn declare(&mut self, ident: &Ident, mutable: bool, binding: Binding) {
+        self.bind(ident, binding);
+        if mutable && let Some(scope) = self.scopes.last_mut() {
+            scope.mutable.insert(name(ident));
+        }
+    }
+
+    /// Whether the binding `name` resolves to is declared `mut` by value, the
+    /// one declaration a method call can borrow mutably as its receiver.
+    pub(super) fn mutable(&self, name: &str) -> bool {
+        self.scopes
+            .iter()
+            .rev()
+            .find(|scope| scope.locals.contains_key(name) || scope.items.contains_key(name))
+            .is_some_and(|scope| scope.mutable.contains(name))
+    }
+
+    /// Marks the bindings `expr` names as written when an active binding of
+    /// `pat` is `ref mut`: a write through that binding changes them.
+    pub(super) fn borrow(&mut self, pat: &Pat, expr: &Expr) {
+        let mut borrowed = false;
+        Names {
+            bind: &mut |pat: &syn::PatIdent, _: Option<&[Slot]>| {
+                borrowed |= pat.by_ref.is_some() && pat.mutability.is_some();
+            },
+            projection: None,
+        }
+        .visit_pat(pat);
+        if borrowed {
+            self.mark_written(expr);
         }
     }
 
@@ -98,7 +137,8 @@ impl Index {
     ) {
         Names {
             bind: &mut |pat: &syn::PatIdent, projection: Option<&[Slot]>| {
-                self.bind(&pat.ident, binding(&pat.ident, projection))
+                let binding = binding(&pat.ident, projection);
+                self.declare(&pat.ident, by_value_mut(pat), binding)
             },
             projection: Some(Vec::new()),
         }
@@ -114,9 +154,7 @@ impl Index {
 
     pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr, conditional: bool) {
         let mut found = Vec::new();
-        let mut borrowed = false;
         let mut collect = |pat: &syn::PatIdent, path: Option<&[Slot]>| {
-            borrowed |= pat.by_ref.is_some() && pat.mutability.is_some();
             let value = if conditional {
                 Value::Unknown("conditional rule binding")
             } else {
@@ -124,18 +162,16 @@ impl Index {
                     self.value(expr, path)
                 })
             };
-            found.push((pat.ident.clone(), value));
+            found.push((pat.ident.clone(), by_value_mut(pat), value));
         };
         Names {
             bind: &mut collect,
             projection: Some(Vec::new()),
         }
         .visit_pat(pat);
-        if borrowed {
-            self.mark_written(expr);
-        }
-        for (ident, value) in found {
-            self.bind(&ident, Binding::rule(value));
+        self.borrow(pat, expr);
+        for (ident, mutable, value) in found {
+            self.declare(&ident, mutable, Binding::rule(value));
         }
     }
 
@@ -147,6 +183,7 @@ impl Index {
             }
             Expr::Let(expr) => {
                 self.visit_expr(&expr.expr);
+                self.borrow(&expr.pat, &expr.expr);
                 self.visit_pat(&expr.pat);
                 self.mask(&expr.pat);
             }
@@ -173,6 +210,7 @@ impl Index {
                 let mut rules = Vec::new();
                 for arm in &expr.arms {
                     if self.active(&arm.attrs) {
+                        self.borrow(&arm.pat, &expr.expr);
                         self.scopes.push(Scope::default());
                         self.mask(&arm.pat);
                         if let Some((_, guard)) = &arm.guard {
@@ -273,7 +311,17 @@ impl Index {
                     self.mask(&local.pat);
                     return true;
                 };
-                if init.diverge.is_some() || !pure_operand(&init.expr) {
+                // The statement walk records its writes on its own bindings of
+                // this block, so the replay accepts only names no write can reach.
+                let mut writable = false;
+                Names {
+                    bind: &mut |pat: &syn::PatIdent, _: Option<&[Slot]>| {
+                        writable |= pat.mutability.is_some();
+                    },
+                    projection: None,
+                }
+                .visit_pat(&local.pat);
+                if writable || init.diverge.is_some() || !pure_operand(&init.expr) {
                     return false;
                 }
                 self.bind_expr(&local.pat, &init.expr, attrs.conditional);
@@ -290,7 +338,10 @@ impl Index {
 
     fn mask_condition(&mut self, expr: &Expr) {
         match expr {
-            Expr::Let(expr) => self.mask(&expr.pat),
+            Expr::Let(expr) => {
+                self.borrow(&expr.pat, &expr.expr);
+                self.mask(&expr.pat);
+            }
             Expr::Binary(expr) if matches!(expr.op, syn::BinOp::And(_)) => {
                 self.mask_condition(&expr.left);
                 self.mask_condition(&expr.right);

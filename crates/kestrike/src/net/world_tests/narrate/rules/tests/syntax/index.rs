@@ -135,6 +135,8 @@ impl Binding {
 struct Scope {
     locals: BTreeMap<String, Binding>,
     items: BTreeMap<String, Binding>,
+    /// The locals of this scope that their patterns declare `mut` by value.
+    mutable: BTreeSet<String>,
 }
 
 enum OpaqueSource {
@@ -1058,6 +1060,9 @@ impl Index {
             {
                 self.mark_expr_write(peel(&expr));
             }
+            if definition.is_none() && !stringify {
+                self.mark_named(&mac.tokens);
+            }
             self.opaque_at(
                 mac.path.span(),
                 &path,
@@ -1385,6 +1390,7 @@ impl Index {
                 for attr in &node.attrs {
                     self.visit_attribute(attr);
                 }
+                self.mark_expr_write(peel(expr));
                 self.visit_expr(&node.expr);
                 for arm in &node.arms {
                     self.walk_arm(arm, true);
@@ -1446,6 +1452,21 @@ impl Index {
             Expr::Reference(reference) if reference.mutability.is_some() => {
                 self.mark_written(&reference.expr)
             }
+            Expr::Match(node) => {
+                for arm in &node.arms {
+                    if !Attributes::read(&arm.attrs).is_ok_and(|attrs| !attrs.active) {
+                        self.borrow(&arm.pat, &node.expr);
+                    }
+                }
+            }
+            Expr::MethodCall(call) => {
+                if let Expr::Path(path) = peel(&call.receiver)
+                    && let Some(ident) = path.path.get_ident()
+                    && self.mutable(&name(ident))
+                {
+                    self.mark_written(&call.receiver);
+                }
+            }
             _ => {}
         }
     }
@@ -1483,6 +1504,24 @@ impl Index {
                 self.mark_written(&node.expr)
             }
             _ => {}
+        }
+    }
+
+    /// Marks each `mut` binding that `tokens` name as written: an unparsed
+    /// macro can assign to, or mutably borrow, a binding it is given.
+    fn mark_named(&mut self, tokens: &TokenStream) {
+        for token in tokens.clone() {
+            match token {
+                TokenTree::Group(group) => self.mark_named(&group.stream()),
+                TokenTree::Ident(ident) if self.mutable(&name(&ident)) => {
+                    self.mark_written(&Expr::Path(syn::ExprPath {
+                        attrs: Vec::new(),
+                        qself: None,
+                        path: ident.into(),
+                    }));
+                }
+                _ => {}
+            }
         }
     }
 
