@@ -636,6 +636,13 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
+pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {
+    match Mappings::read_regular(&bind::mappings_path(state)) {
+        Ok(mappings) => standing(&mappings, Ok(())).map(drop),
+        Err(_) => Ok(()),
+    }
+}
+
 pub(crate) fn read_bytes(
     path: &Path,
     bound: u64,
