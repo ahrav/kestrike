@@ -101,7 +101,7 @@ const CREDITED: [&str; 20] = [
     "owner_tests.rs clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero spawn crate::exact_child",
     "tools.rs captured .spawn() quiet",
     "tools_tests.rs in_a_child_this_process_reaps run crate::exact_child",
-    "tools_tests.rs the_case_launcher_scrubs_an_inherited_stalled_marker spawn crate::exact_child",
+    "tools_tests.rs the_case_launcher_scrubs_an_inherited_case_marker spawn crate::exact_child",
     "tools_tests.rs a_child_keeps_its_number_until_the_wait_behind_the_default_disposition .spawn() quiet",
     "tools_tests.rs the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound .spawn() quiet",
     "tools_tests.rs a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock .spawn() quiet",

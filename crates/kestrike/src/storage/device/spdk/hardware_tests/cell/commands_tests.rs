@@ -948,6 +948,23 @@ fn counting() -> impl FnMut() -> Option<u64> {
     }
 }
 
+fn stopped_with_no_unit(base: &super::inputs::Base) -> (i32, Option<String>) {
+    let mut units = Fake {
+        live: Vec::new(),
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let mut released = None;
+    let release = |serial: &str, _| {
+        released = Some(serial.to_owned());
+        true
+    };
+    let custody = (Some(BOOT), false);
+    let exit = stop_run(base, &mut units, &mut counting(), release, custody);
+    assert!(units.stopped.is_empty(), "{:?}", units.stopped);
+    (exit, released)
+}
+
 const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 const EARLIER: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 
@@ -1528,24 +1545,9 @@ fn a_clean_end_whose_confirmation_finds_no_record_attempts_its_failed_line() {
             warm,
             "{what}: start's wait reads the ready record: {waited:?}"
         );
-        let mut released = None;
-        let release = |serial: &str, _| {
-            released = Some(serial.to_owned());
-            true
-        };
-        let exit = stop_run(
-            base,
-            &mut units,
-            &mut counting(),
-            release,
-            (Some(BOOT), false),
-        );
-        assert_eq!(exit, 1, "{what}: stop");
-        assert_eq!(
-            released.as_deref(),
-            Some("vol0simulated"),
-            "{what}: the release"
-        );
+        let stopped = stopped_with_no_unit(base);
+        let released = Some("vol0simulated".to_owned());
+        assert_eq!(stopped, (1, released), "{what}: stop and its release");
     }
 }
 
@@ -5490,9 +5492,10 @@ fn stalled_with<L>(
     });
     let text = text.recv_timeout(Duration::from_secs(CHILD_LIMIT_S));
     let text = text.expect("the child's stream ends").unwrap();
+    let drained = u64::try_from(text.len()).unwrap();
     assert!(
-        text.len() <= usize::try_from(ERR_BYTES).unwrap(),
-        "the child's error stream exceeded {ERR_BYTES} bytes"
+        drained <= ERR_BYTES,
+        "the child's error stream exceeded {ERR_BYTES} bytes: the drain read {drained}"
     );
     let mut clock = super::measure::clock_us;
     let limit = clock().unwrap() + CHILD_LIMIT_S * 1_000_000;
@@ -5539,6 +5542,7 @@ fn the_stalled_child_guard_bounds_its_reap_and_reports_wait_errors() {
 }
 
 const STALLED_OVERRUN: &str = "KESTRIKE_CELL_CASE_STALLED_OVERRUN";
+const STALLED_OVERRUN_BLOCKS: u64 = 8 * ERR_BYTES / 4096;
 
 #[test]
 fn a_stalled_child_s_error_stream_rejects_bytes_past_its_limit() {
@@ -5556,9 +5560,10 @@ fn a_stalled_child_s_error_stream_rejects_bytes_past_its_limit() {
         panic!("the drain must refuse the excess bytes");
     };
     let reason = reason.downcast_ref::<String>().unwrap();
+    let drained = ERR_BYTES + 1;
     assert_eq!(
         reason,
-        &format!("the child's error stream exceeded {ERR_BYTES} bytes")
+        &format!("the child's error stream exceeded {ERR_BYTES} bytes: the drain read {drained}")
     );
 }
 
@@ -5567,7 +5572,7 @@ fn stalled_overrun_child(root: &Path) {
     super::owner_tests::put(&root.join("held"), b"").unwrap();
     let block = [b'x'; 4096];
     let mut stderr = std::io::stderr().lock();
-    for _ in 0..=ERR_BYTES / 4096 {
+    for _ in 0..STALLED_OVERRUN_BLOCKS {
         if stderr.write_all(&block).is_err() {
             return;
         }
@@ -6638,29 +6643,9 @@ fn fill_and_check_refuse_the_end_record_and_stop_releases_where_the_failed_line_
         );
         assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}: check");
         assert_eq!(tree(dir), before, "{what}: check");
-        let mut units = Fake {
-            live: Vec::new(),
-            stopped: Vec::new(),
-            lingering: 0,
-        };
-        let mut released = None;
-        let release = |serial: &str, _| {
-            released = Some(serial.to_owned());
-            true
-        };
-        let exit = stop_run(
-            base,
-            &mut units,
-            &mut counting(),
-            release,
-            (Some(BOOT), false),
-        );
-        assert_eq!(exit, 1, "{what}: stop");
-        assert_eq!(
-            released.as_deref(),
-            Some("vol0simulated"),
-            "{what}: the release"
-        );
+        let stopped = stopped_with_no_unit(base);
+        let released = Some("vol0simulated".to_owned());
+        assert_eq!(stopped, (1, released), "{what}: stop and its release");
         let held = state::read(dir, &record_name("end", 1)).unwrap();
         assert_eq!(
             held.as_deref(),
@@ -12731,6 +12716,135 @@ fn a_start_refused_under_the_lifecycle_lock_frees_it_ahead_of_a_stalled_diagnost
         let read = std::fs::read_to_string(root.join("ended"));
         assert_eq!(read.as_deref().ok(), Some(exit), "{row}");
         assert!(!super::binding::mappings_path(&state).exists(), "{row}");
+    }
+}
+
+struct Spanned<'a> {
+    state: &'a Path,
+    opens: bool,
+    held: Vec<(&'static str, bool)>,
+    ran: Vec<Vec<String>>,
+    stopped: Vec<String>,
+}
+
+impl Spanned<'_> {
+    fn note(&mut self, call: &'static str) {
+        let taken = lifecycle(self.state)
+            .map(drop)
+            .map_err(|error| error.kind());
+        let held = taken == Err(std::io::ErrorKind::WouldBlock);
+        self.held.push((call, held));
+    }
+
+    fn opened(&self, words: &[String]) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let stated = |name: &str| {
+            let set = format!("--setenv={}=", super::inputs::Reader::name(name));
+            let value = words.iter().find_map(|word| word.strip_prefix(&set));
+            value
+                .map(str::to_owned)
+                .ok_or_else(|| std::io::Error::other(set))
+        };
+        let meta = std::fs::metadata(self.state)?;
+        let mut base = base(self.state);
+        base.launch = Some(Launch {
+            id: stated("LAUNCH")?,
+            state: (meta.dev(), meta.ino()),
+        });
+        readied(&base, 1, &stated("WORKLOAD_SHA256")?)?;
+        let open = open_record(&base, 1, &opened(Opened::Warm));
+        state::publish(self.state, &record_name("open", 1), open.as_bytes())
+    }
+}
+
+impl Units for Spanned<'_> {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        self.note("active");
+        Ok(Vec::new())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.note("stop");
+        self.stopped.push(unit.to_owned());
+        Ok(Stopped::Ended)
+    }
+}
+
+impl super::units::Runner for Spanned<'_> {
+    fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
+        self.note("run");
+        self.ran.push(words.to_vec());
+        match self.opens {
+            true => (self.opened(words)).map_err(|error| Unlaunched::Unknown(error.to_string())),
+            false => Ok(()),
+        }
+    }
+
+    fn deadline(&self) -> Result<u64, String> {
+        let now = super::measure::clock_us().ok_or("the clock")?;
+        Ok(now + 2_000_000)
+    }
+
+    fn shows(&mut self, _: &str, _: &Path, _: u64, _: Option<&Launch>) -> Result<bool, String> {
+        self.note("shows");
+        Ok(true)
+    }
+}
+
+#[test]
+fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() {
+    let _quiet = super::binding::spawn_quiet();
+    for (opens, exit) in [(true, 0), (false, 1)] {
+        let bound = Bound::on("vfio-pci");
+        let (state, root) = (bound.state.as_path(), bound.state.parent().unwrap());
+        std::fs::set_permissions(state, Permissions::from_mode(0o700)).unwrap();
+        super::owner_tests::private(&root.join("inputs"));
+        let workload = include_str!("fixtures/workload.json");
+        std::fs::write(root.join("inputs/workload.json"), workload).unwrap();
+        let mut vars = launch_vars(root);
+        vars.insert("KESTRIKE_CELL_DEVICE".to_owned(), "/dev/nvme7n1".to_owned());
+        vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let exercise = Exercise::read(&var).unwrap();
+        let identity = super::record::identity(&exercise.base, SERIAL, "nvme7n1");
+        state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+        let manifest = bound.mappings.manifest();
+        let binder = bound.binder();
+        let host = binder.host().clone();
+        let mut units = Spanned {
+            state,
+            opens,
+            held: Vec::new(),
+            ran: Vec::new(),
+            stopped: Vec::new(),
+        };
+        let digest = loaded_digest();
+        let inputs = (&exercise, &manifest, digest.as_str());
+        let clocks = ((Some(1), None, None), true);
+        let held = state_held(state, euid()).unwrap();
+        let launched = super::commands::launched;
+        let caller = (euid(), &host);
+        let ended = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+        assert_eq!(ended, exit, "opens {opens}: {:?}", units.held);
+        let unit = super::units::unit_name(&exercise.base, 1);
+        let [words] = &units.ran[..] else {
+            panic!("opens {opens}: one submission: {:?}", units.ran)
+        };
+        assert!(words.contains(&format!("--unit={unit}")), "{words:?}");
+        let calls: Vec<&str> = units.held.iter().map(|(call, _)| *call).collect();
+        let free: Vec<_> = units.held.iter().filter(|(_, held)| !held).collect();
+        assert!(
+            free.is_empty(),
+            "opens {opens}: a call with the lock free: {free:?}"
+        );
+        assert_eq!(calls.iter().filter(|call| **call == "run").count(), 1);
+        assert_eq!(calls.first(), Some(&"active"), "the census: {calls:?}");
+        let unwound = calls.contains(&"stop");
+        assert_eq!(unwound, !opens, "opens {opens}: {calls:?}");
+        let stopped: Vec<String> = (!opens).then_some(unit).into_iter().collect();
+        assert_eq!(units.stopped, stopped, "opens {opens}");
+        assert!(state.join(record_name("start", 1)).is_file());
+        assert!(lifecycle(state).is_ok(), "opens {opens}: the lock is free");
     }
 }
 

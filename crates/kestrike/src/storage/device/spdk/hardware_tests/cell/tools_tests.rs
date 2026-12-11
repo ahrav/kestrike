@@ -542,46 +542,62 @@ fn every_prctl_call_in_the_cell_s_sources_passes_the_option_and_four_operands_of
 }
 
 #[test]
-fn the_case_launcher_scrubs_an_inherited_stalled_marker() {
+fn a_scratch_directory_s_name_has_one_length_for_every_process_id() {
+    let named = crate::scratch::named;
+    assert_eq!(named("cell", 7, 0xabc), "cell-0000007-0000000000000abc");
+    let lengths = [1, 99_999, 100_000, 4_194_304].map(|pid| named("cell", pid, u64::MAX).len());
+    assert_eq!(lengths, [29; 4], "a process ID up to Linux's limit of 2^22");
+    let scratch = Scratch::new();
+    let name = scratch.path().file_name().unwrap().to_str().unwrap();
+    assert_eq!(name.len(), 29, "{name}");
+    let pid = format!("cell-{:07}-", std::process::id());
+    assert!(name.starts_with(&pid), "{name}");
+}
+
+#[test]
+fn the_case_launcher_scrubs_an_inherited_case_marker() {
+    use super::commands_tests::{CHILD_LIMIT_S, DIGEST_LAUNCH, ENDED, lines_of};
     const CASE: &str = concat!(
         "storage::device::spdk::hardware_tests::cell::tools_tests::",
-        "the_case_launcher_scrubs_an_inherited_stalled_marker",
+        "the_case_launcher_scrubs_an_inherited_case_marker",
     );
-    const MARKER: &str = "KESTRIKE_CELL_CASE_STALLED_MISMATCH";
-    const LIMIT_S: u64 = super::commands_tests::CHILD_LIMIT_S + 10;
+    const LIMIT_S: u64 = CHILD_LIMIT_S + 10;
 
     assert_eq!(children_awaited(), Ok(()));
-    let scratch = Scratch::new();
     if !crate::exact_child::is_child(CASE) {
-        let missing = scratch.path().join("absent");
-        let child =
-            crate::exact_child::ExactChild::spawn(CASE, &[(MARKER, missing.to_str().unwrap())])
-                .unwrap();
+        let scratch = Scratch::new();
+        let made = scratch.path().join("made");
+        super::owner_tests::private(&made);
+        let made = made.to_str().unwrap();
+        let inherited = [(DIGEST_LAUNCH, made), ("TMPDIR", made)];
+        let child = crate::exact_child::ExactChild::spawn(CASE, &inherited).unwrap();
         let outcome = child.finish(Instant::now() + Duration::from_secs(LIMIT_S));
         assert!(crate::exact_child::credited(CASE, &outcome), "{outcome:?}");
         return;
     }
 
-    assert!(
-        std::env::var_os(MARKER).is_some(),
-        "launcher inherited {MARKER}"
-    );
+    let marker = std::env::var_os(DIGEST_LAUNCH).expect("the launcher inherited the marker");
+    let marker = Path::new(&marker);
+    assert!(marker.is_absolute() && marker.is_dir(), "{marker:?}");
+    assert_eq!(std::env::temp_dir(), marker, "the digest child's premise");
     crate::exact_child::report(&crate::exact_child::entered(CASE));
+    let scratch = Scratch::new();
     let said = scratch.path().join("stderr");
     let mut clock = super::measure::clock_us;
     let limit = clock()
         .unwrap()
         .checked_add((LIMIT_S - 5) * 1_000_000)
         .unwrap();
-    let ran = launched_alone(STALLED_MISMATCH, &said, None, (&mut clock, limit));
+    let ran = launched_alone(DIGEST_MISMATCH, &said, None, (&mut clock, limit));
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
     let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
     assert!(
         passed,
-        "{STALLED_MISMATCH}: {status}\n{printed}\n{}",
+        "{DIGEST_MISMATCH}: {status}\n{printed}\n{}",
         error_stream(&said)
     );
-    assert!(super::commands_tests::lines_of(&printed, super::commands_tests::ENDED).is_empty());
+    let as_child = lines_of(&printed, ENDED);
+    assert!(as_child.is_empty(), "run as the digest child: {printed}");
 }
 
 #[test]
