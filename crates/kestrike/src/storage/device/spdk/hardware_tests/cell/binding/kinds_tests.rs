@@ -2632,8 +2632,8 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     assert!(shared.contains(own), "{shared}");
     assert!(!shared.contains("one sixteenth"), "{shared}");
     let stated = [
-        "Under these two kinds the owner's release of the device behind its stop, and its wait for the read of the returned block node, end one sixteenth of the limit ahead of the unit's stop timeout",
-        "counted from the owner's first reading of the stop request while it serves",
+        "Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the stop request while it serves.",
+        "The owner admits its release and the read of the returned block node ahead of that end alone and refuses an answer that comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the end.",
         "Where that end has passed or is unread, or the stop was requested before the owner serves, the owner makes no device step",
         "Behind its release the owner also exits 1 where the read of the returned block node gives no answer by that end, returns fewer than 4096 bytes or fails.",
         "A read with no answer by that end stays in the kernel on a thread of its own: the owner writes its end record, and its process, and so the unit, lasts until the kernel returns that read, which can be past the unit's stop timeout.",

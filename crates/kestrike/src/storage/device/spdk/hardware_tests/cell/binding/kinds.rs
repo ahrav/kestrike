@@ -849,9 +849,11 @@ with that text's variables and two of its own:
   KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd
 fill and check have one case for every kind, the case that text names, and read neither of these two
 variables.
-Under these two kinds the owner's release of the device behind its stop, and its wait for the read of the
-returned block node, end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's
-first reading of the stop request while it serves. Where that end has passed or is unread, or the stop was
+Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the
+unit's stop timeout, counted from the owner's first reading of the stop request while it serves. The owner
+admits its release and the read of the returned block node ahead of that end alone and refuses an answer that
+comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the
+end. Where that end has passed or is unread, or the stop was
 requested before the owner serves, the owner makes no device step, keeps the record for this entry's stop case,
 storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1. Behind its release the owner
 also exits 1 where the read of the returned block node gives no answer by that end, returns fewer than 4096
