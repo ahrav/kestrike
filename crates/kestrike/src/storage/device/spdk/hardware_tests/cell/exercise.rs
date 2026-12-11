@@ -205,7 +205,8 @@ writes the mark again each second, and ending it there is a killed owner. From a
 stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
 second, or each quarter of that timeout where that is shorter. While the manager takes the asks, a stop of the
 unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
-nothing and exits 1. The owner installs the mark by a
+nothing and exits 1. A reload of the service manager during that stop can end the owner at its unit's own stop
+timeout, which is a killed owner. The owner installs the mark by a
 link of a file it wrote with no name and holds that file open. A file that another writer puts at
 cell-unstopped stays: an owner that finds one at its install refuses its tenure, a proven stop removes the mark only where
 the name still holds the file the owner installed, and the write behind an unproven stop takes a file that

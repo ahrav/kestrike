@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-pub(crate) const SOCKET: &str = "NOTIFY_SOCKET";
+pub(crate) const NOTIFY_SOCKET: &str = "NOTIFY_SOCKET";
 const LONGEST: Duration = Duration::from_secs(1);
 const PERIODS: u32 = 4;
 
@@ -18,9 +18,8 @@ pub(crate) fn period(timeout: Duration) -> Duration {
     (timeout / PERIODS).min(LONGEST)
 }
 
-pub(crate) fn ask(period: Duration) -> String {
-    let extension = period.saturating_mul(PERIODS);
-    format!("EXTEND_TIMEOUT_USEC={}", extension.as_micros())
+pub(crate) fn ask(timeout: Duration) -> String {
+    format!("EXTEND_TIMEOUT_USEC={}", timeout.as_micros())
 }
 
 fn address(named: &OsStr) -> io::Result<SocketAddr> {
@@ -32,10 +31,7 @@ fn address(named: &OsStr) -> io::Result<SocketAddr> {
 }
 
 fn asked(socket: &UnixDatagram, to: &SocketAddr, ask: &str) -> io::Result<()> {
-    match socket.send_to_addr(ask.as_bytes(), to)? {
-        sent if sent == ask.len() => Ok(()),
-        _ => Err(io::ErrorKind::WriteZero.into()),
-    }
+    socket.send_to_addr(ask.as_bytes(), to).map(drop)
 }
 
 /// A thread repeats the ask each period from `begin` until `ended` or the value's drop.
@@ -45,29 +41,18 @@ pub(crate) struct Extending {
 }
 
 impl Extending {
-    /// `begin` sends the first ask to the socket `named` on the calling thread, through a nonblocking socket, and
-    /// starts the thread that repeats the ask each [`period`] of `timeout`. The thread keeps the count of its
-    /// failed asks and the kind of the last failure for `ended`.
-    ///
-    /// # Errors
-    ///
-    /// `begin` returns `NotFound` where `named` is `None`, and `InvalidInput` where `named` has another form than
-    /// an absolute path or `@` with a name, or the period of `timeout` is zero. `begin` propagates errors from
-    /// socket creation, nonblocking configuration, the first ask, and thread creation. `begin` starts the repeat
-    /// thread only on success.
     pub(crate) fn begin(named: Option<&OsStr>, timeout: Duration) -> io::Result<Self> {
         let to = address(named.ok_or(io::ErrorKind::NotFound)?)?;
-        let period = period(timeout);
-        if period.is_zero() {
+        if timeout.as_micros() == 0 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let ask = ask(period);
+        let (period, ask) = (period(timeout), ask(timeout));
         let socket = UnixDatagram::unbound()?;
         socket.set_nonblocking(true)?;
-        asked(&socket, &to, &ask)?;
+        let first = asked(&socket, &to, &ask).err();
         let (ending, ended) = mpsc::channel::<()>();
         let repeat = move || {
-            let mut failed: Option<(u64, io::ErrorKind)> = None;
+            let mut failed: Option<(u64, io::ErrorKind)> = first.map(|error| (1, error.kind()));
             while let Err(RecvTimeoutError::Timeout) = ended.recv_timeout(period) {
                 if let Err(error) = asked(&socket, &to, &ask) {
                     let count = failed.map_or(0, |(count, _)| count);
@@ -80,8 +65,6 @@ impl Extending {
         Ok(Self { ending, asks })
     }
 
-    /// `ended` stops the asks. Where a repeated ask failed, it returns the count of failed asks and the kind of
-    /// the last failure.
     pub(crate) fn ended(self) -> Option<(u64, io::ErrorKind)> {
         drop(self.ending);
         self.asks.join().ok().flatten()

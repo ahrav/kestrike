@@ -9,7 +9,7 @@ use super::binding_tests::{Bound, SERIAL, UNRESTORED, locked};
 use super::commands::{Hand, Unit, custody_held, released, stop_run, taken, unwound};
 use super::exercise::{record_name, start_record};
 use super::exercise_tests::base;
-use super::extend::{Extending, SOCKET, ask, period};
+use super::extend::{Extending, NOTIFY_SOCKET, ask, period};
 use super::measure::{clock_us, inside};
 use super::owner_tests::Scratch;
 use super::state;
@@ -39,18 +39,19 @@ fn heard(socket: &UnixDatagram, least: usize) -> Vec<String> {
 }
 
 #[test]
-fn an_ask_names_four_periods_of_a_quarter_of_the_stop_timeout_or_of_a_second() {
+fn an_ask_names_the_stop_timeout_and_repeats_each_quarter_of_it_or_each_second() {
     for (limit_s, period_ms, asked) in [
         (1, 125, "EXTEND_TIMEOUT_USEC=500000"),
         (2, 250, "EXTEND_TIMEOUT_USEC=1000000"),
         (8, 1_000, "EXTEND_TIMEOUT_USEC=4000000"),
-        (60, 1_000, "EXTEND_TIMEOUT_USEC=4000000"),
-        (604_800, 1_000, "EXTEND_TIMEOUT_USEC=4000000"),
+        (60, 1_000, "EXTEND_TIMEOUT_USEC=30000000"),
+        (160, 1_000, "EXTEND_TIMEOUT_USEC=80000000"),
+        (604_800, 1_000, "EXTEND_TIMEOUT_USEC=302400000000"),
     ] {
         let timeout = Duration::from_millis(stop_timeout_ms(limit_s));
         let period = period(timeout);
         assert_eq!(period, Duration::from_millis(period_ms), "limit {limit_s}");
-        assert_eq!(ask(period), asked, "limit {limit_s}");
+        assert_eq!(ask(timeout), asked, "limit {limit_s}");
         assert!(period * 4 <= timeout, "limit {limit_s}");
     }
 }
@@ -61,7 +62,7 @@ fn the_asks_begin_at_once_repeat_each_period_and_end_with_the_value() {
     let (socket, path) = bound_in(&scratch);
     let timeout = Duration::from_millis(80);
     let extending = Extending::begin(Some(path.as_os_str()), timeout).unwrap();
-    let asked = ask(period(timeout));
+    let asked = ask(timeout);
     assert_eq!(asked, "EXTEND_TIMEOUT_USEC=80000");
     let mut bytes = [0u8; 64];
     let first = socket.recv(&mut bytes).unwrap();
@@ -87,12 +88,12 @@ fn an_ask_reaches_an_abstract_socket_named_behind_an_at_sign() {
     let named = format!("@{name}");
     let timeout = Duration::from_secs(8);
     let extending = Extending::begin(Some(OsStr::new(&named)), timeout).unwrap();
-    assert_eq!(heard(&socket, 1), ["EXTEND_TIMEOUT_USEC=4000000"]);
+    assert_eq!(heard(&socket, 1), ["EXTEND_TIMEOUT_USEC=8000000"]);
     assert_eq!(extending.ended(), None);
 }
 
 #[test]
-fn a_begin_with_no_socket_address_a_zero_period_or_a_refused_first_ask_starts_no_asks() {
+fn a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks() {
     use std::io::ErrorKind;
     let scratch = Scratch::new();
     let timeout = Duration::from_secs(8);
@@ -107,27 +108,33 @@ fn a_begin_with_no_socket_address_a_zero_period_or_a_refused_first_ask_starts_no
     }
     let (socket, path) = bound_in(&scratch);
     let path = path.to_str().unwrap();
-    for short in [Duration::ZERO, Duration::from_nanos(3)] {
+    for short in [
+        Duration::ZERO,
+        Duration::from_nanos(3),
+        Duration::from_nanos(999),
+    ] {
         let refused = begun(Some(path), short);
         assert_eq!(refused, Err(ErrorKind::InvalidInput), "{short:?}");
     }
     assert_eq!(heard(&socket, 0), Vec::<String>::new());
-    let absent = scratch.path().join("absent");
-    let refused = begun(Some(absent.to_str().unwrap()), timeout);
-    assert_eq!(refused, Err(ErrorKind::NotFound));
-    drop(socket);
-    assert_eq!(
-        begun(Some(path), timeout),
-        Err(ErrorKind::ConnectionRefused)
-    );
+    let least = Extending::begin(Some(OsStr::new(path)), Duration::from_micros(1)).unwrap();
+    assert_eq!(heard(&socket, 1)[0], "EXTEND_TIMEOUT_USEC=1");
+    drop(least);
 }
 
 #[test]
-fn the_repeated_asks_count_their_failures_and_return_at_once_from_a_full_socket() {
+fn a_first_ask_that_fails_is_counted_and_the_asks_go_on() {
+    use std::io::ErrorKind;
     let scratch = Scratch::new();
+    let timeout = Duration::from_millis(80);
+    let absent = scratch.path().join("absent");
+    let unheard = Extending::begin(Some(absent.as_os_str()), timeout).unwrap();
+    let (count, kind) = unheard.ended().expect("the first ask found no socket");
+    assert!(
+        count >= 1 && kind == ErrorKind::NotFound,
+        "{count} {kind:?}"
+    );
     let (socket, path) = bound_in(&scratch);
-    let timeout = Duration::from_millis(8);
-    let extending = Extending::begin(Some(path.as_os_str()), timeout).unwrap();
     let mut fillers = Vec::new();
     let filled = (0..64).any(|_| {
         let filler = UnixDatagram::unbound().unwrap();
@@ -140,14 +147,24 @@ fn the_repeated_asks_count_their_failures_and_return_at_once_from_a_full_socket(
         sent == 0
     });
     assert!(filled, "the socket's queue fills");
-    std::thread::sleep(period(timeout) * 1_000);
     let began = Instant::now();
-    let failed = extending.ended();
-    assert!(began.elapsed() < PATIENCE);
-    let (count, kind) = failed.expect("an ask met the full socket");
-    assert!(count >= 1, "{count}");
-    assert_eq!(kind, std::io::ErrorKind::WouldBlock);
-    drop(socket);
+    let extending = Extending::begin(Some(path.as_os_str()), timeout).unwrap();
+    assert!(
+        began.elapsed() < PATIENCE,
+        "a begin at a full socket returns"
+    );
+    let asked = ask(timeout);
+    let began = Instant::now();
+    while !heard(&socket, 1).contains(&asked) {
+        assert!(began.elapsed() < PATIENCE, "an ask behind the drain");
+    }
+    let (count, kind) = extending
+        .ended()
+        .expect("the first ask met the full socket");
+    assert!(
+        count >= 1 && kind == ErrorKind::WouldBlock,
+        "{count} {kind:?}"
+    );
 }
 
 const ROOT: &str = "KESTRIKE_CELL_CASE_HELD_ROOT";
@@ -184,9 +201,9 @@ impl Manager {
         socket.set_nonblocking(true).unwrap();
         let mut owner = Command::new(std::env::current_exe().unwrap());
         owner.args(["--exact", CASE, "--nocapture", "--test-threads=1"]);
-        owner.env(ROOT, root).env_remove(SOCKET);
+        owner.env(ROOT, root).env_remove(NOTIFY_SOCKET);
         if notified {
-            owner.env(SOCKET, &path);
+            owner.env(NOTIFY_SOCKET, &path);
         }
         let quiet = spawn_quiet();
         let spawned = owner.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
@@ -331,9 +348,12 @@ fn owner_held(root: &Path) {
         binder: &binder,
         early: false,
         clock: &clock_us,
+        read: &super::measure::kernel_node,
+        stop_asked: &|| false,
+        pause: &std::thread::sleep,
     };
     let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
-    assert!(!hand.parted(boot.to_owned(), &binding, unproven, lock));
+    assert!(!hand.parted(boot.to_owned(), &binding, unproven, (lock, None)));
     assert!(custody_held(&state, boot), "the hold ends behind the mark");
 }
 
