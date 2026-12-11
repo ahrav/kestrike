@@ -36,8 +36,8 @@ pub struct Host<'h> {
     pub run: &'h dyn Fn(&[&OsStr]) -> Result<Ran, Stop>,
 }
 
-/// `command` starts `words` in `top` with this process's environment and standard input, and
-/// returns its exit and its two streams as UTF-8.
+/// `command` starts `words` in `top` with this process's environment and the null device as
+/// its standard input, and returns its exit and its two streams as UTF-8.
 ///
 /// # Errors
 ///
@@ -47,7 +47,7 @@ pub fn command(top: &Path, words: &[&OsStr]) -> Result<Ran, Stop> {
     let ended = Command::new(words[0])
         .args(&words[1..])
         .current_dir(top)
-        .stdin(Stdio::inherit())
+        .stdin(Stdio::null())
         .output()
         .map_err(|error| Stop::refused(format!("{shown} cannot start: {error}")))?;
     let decoded = |bytes: Vec<u8>| {

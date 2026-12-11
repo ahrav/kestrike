@@ -193,3 +193,41 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
         }
     }
 }
+
+/// The variable that marks a test's second run, the one [`rerun_with_open_input`] starts.
+const OPEN_INPUT: &str = "KESTRIKE_TOOLS_OPEN_INPUT";
+
+/// `rerun_with_open_input` runs the test `name` of this test executable a second time, with a
+/// pipe that stays open and holds no byte as its standard input, and returns whether that run
+/// passed within 60 seconds. In the second run itself it returns `None`, and the caller then
+/// starts the command it holds to the end of input. A command that waits on the open pipe
+/// keeps the second run past its bound, which ends it.
+pub(crate) fn rerun_with_open_input(name: &str) -> Option<bool> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    if std::env::var_os(OPEN_INPUT).is_some() {
+        return None;
+    }
+    let executable = std::env::current_exe().expect("the test executable's path");
+    let mut second = Command::new(executable)
+        .args([name, "--exact", "--test-threads=1"])
+        .env(OPEN_INPUT, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the test executable starts");
+    let began = Instant::now();
+    loop {
+        if let Some(status) = second.try_wait().expect("the second run is waited for") {
+            return Some(status.success());
+        }
+        if began.elapsed() > Duration::from_secs(60) {
+            second.kill().expect("the second run is stopped");
+            second.wait().expect("the second run is reaped");
+            return Some(false);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

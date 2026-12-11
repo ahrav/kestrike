@@ -68,3 +68,20 @@ fn a_command_line_of_another_form_is_refused_with_the_usage() {
 fn each_recorded_lane_summary_prints_the_program_s_lines() {
     replay(include_str!("report_recorded.json"), ended);
 }
+
+/// A command the summary starts reads the end of input at once, as under the inline program,
+/// whose commands inherited its exhausted here-document: the summary's own standard input, an
+/// open pipe here, does not reach the command.
+#[test]
+fn a_started_command_reads_the_end_of_input() {
+    use crate::tools::json_field::replay_support::rerun_with_open_input;
+
+    let name = "tools::lane_summary::tests::a_started_command_reads_the_end_of_input";
+    if let Some(passed) = rerun_with_open_input(name) {
+        assert!(passed, "the command waited on the summary's standard input");
+        return;
+    }
+    let words = ["/bin/sh", "-c", "read -r line; echo $?"].map(OsStr::new);
+    let ran = command(Path::new("."), &words).expect("the shell starts");
+    assert_eq!((ran.code, ran.stdout.as_str()), (0, "1\n"));
+}
