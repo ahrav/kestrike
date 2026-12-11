@@ -8,6 +8,10 @@ pub mod acceptance;
 pub mod args;
 #[cfg(target_os = "linux")]
 pub mod bounded_start;
+pub mod chaos_contract;
+#[cfg(target_os = "linux")]
+pub mod chaos_harness;
+pub mod chaos_judges;
 #[cfg(target_os = "linux")]
 pub mod chaos_replay;
 pub mod classes;
@@ -70,6 +74,7 @@ pub mod process;
 mod process_support;
 pub mod production_text;
 pub mod python;
+pub mod python_errors;
 pub mod qualified_envelope;
 pub mod quint_check;
 #[cfg(target_os = "linux")]

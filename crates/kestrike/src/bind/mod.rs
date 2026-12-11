@@ -307,7 +307,7 @@ pub(crate) use identity::{
     ControllerIdentity, SerialRule, format_pci, identity_reach, identity_row,
 };
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-pub(crate) use lock::DEVICE_LOCKS;
+pub(crate) use lock::{DEVICE_LOCKS, open_directory};
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};

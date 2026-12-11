@@ -1135,6 +1135,11 @@ pub(crate) fn detached(disk: SpdkDisk<'_>, undone: &crate::native::Unregistered)
     disk.detach(undone).is_ok()
 }
 
+/// `filtered` installs `filter` on the calling thread, which keeps it for the rest of its life.
+pub(crate) fn filtered(filter: &[libc::sock_filter]) {
+    crate::seccomp::install(filter, 0);
+}
+
 pub(crate) use crate::failover::records::Reach;
 pub(crate) use crate::soak::{
     Draw, Records, Tenancy, begin_replay, draw, format, read_step, window_open,

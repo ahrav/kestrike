@@ -6,16 +6,17 @@
 //! The handlers of SIGINT, SIGTERM and SIGHUP record the first of them in [`INTERRUPT`] and count each
 //! delivery; a later signal leaves the first one as it is.
 //! The tools `bounded-start`, `weaken-orderings`, `plant-runner`, `mutants-diff`, `model-links`,
-//! `chaos-receipt-replay`
-//! and `suite-with-selection` install these handlers, and `red-green` installs handlers of its own that
-//! record into the same value. Each of the eight reads the record between its own steps through
-//! [`Interrupt::check`] or [`Interrupt::recorded`]. While a child runs, the following waits check the
-//! record: [`capture`] in `weaken-orderings`; [`captured`] in `weaken-orderings`, `plant-runner`,
-//! `mutants-diff` and `red-green`; [`exited_within`] in `plant-runner`; [`captured_within`] in
-//! `chaos-receipt-replay`; the check that `mutants-diff` passes to [`leader_left_within`] and that the
-//! library modules `test_run` and `bounded_start` pass to [`leader_left_by`]; and a poll of its own in
-//! `weaken-orderings`,
-//! `suite-with-selection` and `red-green`. A signal recorded during startup remains available
+//! `chaos-receipt-replay`, `suite-with-selection` and `quint-check` install these handlers, and
+//! `red-green` installs handlers of its own that record into the same value. Each of these tools
+//! reads the record between its own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
+//! While a child runs, the following waits check the record: [`capture`] in `weaken-orderings`;
+//! [`captured`] in `weaken-orderings`, `plant-runner`, `mutants-diff` and `red-green`;
+//! [`exited_within`] in `plant-runner`; [`captured_within`] in `chaos-receipt-replay`;
+//! [`captured_from`] in the startup probes of `quint-check`; the check that `mutants-diff` passes to
+//! [`leader_left_within`] and that the library modules `test_run`, `bounded_start` and `quint_check`
+//! pass to [`leader_left_by`]; and a poll of its own in `weaken-orderings`, `suite-with-selection`
+//! and `red-green`. Only interrupt-aware waits check the record; [`exited_by`]
+//! passes a predicate that always returns `false`. A signal recorded during startup remains available
 //! when a wait checks for interruption. A wait can return a completed result before that check. An
 //! interrupt-aware wait polls the child and checks the record between pauses that start at 0.5 ms and
 //! double up to a cap, 20 ms unless the caller names another, on the monotonic clock.
@@ -50,13 +51,20 @@
 //!
 //! A start without a hook that hands in the child's environment and names its program by a bare
 //! name goes through [`spawned`]: the starts of `git::spawned`, the measurement frame's runner, the
-//! programs of the GenMC identity check and the `cargo` of `plants::roots`.
+//! Quint program of `fixtures::quint`, the startup probes of `quint_check`, the `java` of `tla_check`,
+//! the programs of the GenMC, Quint, TLC, RC11 and Verus identity checks and the `cargo` of `plants::roots`.
 //! It tries the same candidate paths in the same order by one start of the standard library each,
 //! so a program is found by one spelling of its path behind a hook and through `spawned`, on
 //! every C library, and where the library starts a command named by a path through `posix_spawn`
 //! the search makes no `fork`. The search and the hook were run on glibc alone; no lane builds a
 //! musl target, so every sentence about musl is by the code and the C library's source, by no
 //! run.
+//!
+//! The starts of the following programs go through the standard library's own start with the
+//! inherited environment, so the standard library searches this process's `PATH` for a bare program
+//! name: the first word of the FIS controller's AWS command, the program `--qemu` names for the
+//! guest binder, the `git` and `bash` of `plants_due`, the `uname` and `cargo` of
+//! `suite-with-selection` and the `git` of the receipt verifier.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -1042,6 +1050,20 @@ pub(crate) fn exited_within(
 ) -> io::Result<Option<ExitStatus>> {
     let recorded = || interrupt.is_some_and(|interrupt| interrupt.recorded().is_some());
     polled(limit, POLL, &recorded, || child.try_wait())
+}
+
+/// `exited_by` polls until the child exits or the monotonic instant `cutoff` passes, and returns its
+/// status. With `cutoff` set to `None`, it polls until the child exits. The first poll runs before
+/// the clock is read, so a child that has exited is reported even past the cutoff.
+///
+/// # Errors
+///
+/// `exited_by` propagates the first error from `child.try_wait()`.
+pub(crate) fn exited_by(
+    child: &mut Child,
+    cutoff: Option<Instant>,
+) -> io::Result<Option<ExitStatus>> {
+    polled_until(cutoff, POLL, &|| false, || child.try_wait())
 }
 
 /// The refusal of a tool started with SIGCHLD ignored: the kernel then reaps each child as it ends, so
@@ -2619,8 +2641,10 @@ fn taken(held: &mut Option<io::Result<Drained>>, slot: &Slot) {
 /// The outer `Err` reports a recorded signal. The inner `Err` reports a failed start of a reader thread,
 /// read, kill or wait, or a reader thread that ended without storing a result; a kill or wait failure
 /// takes precedence over a recorded signal. If a reader thread cannot start, `captured_within` calls
-/// `killed` and returns its error in preference to the start's. On poll failure, `captured_within`
-/// returns the poll error and leaves any recorded signal in `interrupt` for the caller.
+/// `killed` and returns its error in preference to the start's. Once that kill and wait succeed,
+/// a recorded signal returns the outer `Err` in preference to the start's error. On poll failure,
+/// `captured_within` returns the poll error and leaves any recorded signal in `interrupt` for the
+/// caller.
 pub(crate) fn captured_within(
     mut child: Child,
     limit: Duration,
@@ -2639,7 +2663,7 @@ pub(crate) fn captured_from(
     let cutoff = Instant::now().checked_add(limit);
     let readers = match Readers::of(child) {
         Ok(readers) => readers,
-        Err(error) => return Ok(killed(child).and(Err(error))),
+        Err(error) => return unread(child, error, interrupt, &mut killed),
     };
     let mut poll = |child: &mut Child| child.try_wait();
     turns(
@@ -2651,6 +2675,21 @@ pub(crate) fn captured_from(
         &Instant::now,
         &thread::sleep,
     )
+}
+
+/// `unread` checks `interrupt` only after `end(child)` succeeds, so the check includes signals
+/// recorded during cleanup. A failed `end` returns its own error, a recorded signal returns the
+/// outer `Err`, and `start` is the inner error otherwise.
+fn unread(
+    child: &mut Child,
+    start: io::Error,
+    interrupt: &Interrupt,
+    end: &mut dyn FnMut(&mut Child) -> io::Result<()>,
+) -> Result<io::Result<Option<Output>>, Interrupted> {
+    match end(child) {
+        Ok(()) => interrupt.check().map(|()| Err(start)),
+        Err(cleanup) => Ok(Err(cleanup)),
+    }
 }
 
 /// `poll` must reap `child` whenever it returns a status. `now`, `cutoff` and the readers' instants

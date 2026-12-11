@@ -27,8 +27,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::check::{End, live};
 use super::registry::decoded;
+use super::registry::{End, lease::live};
 use crate::json::{Object, Value};
 use crate::rust_text;
 use crate::text::{Text, is_space, text};
@@ -408,16 +408,17 @@ fn regular_by_name(path: &Path) -> Result<(), Opened> {
 }
 
 /// `blocking` clears `O_NONBLOCK` in the status flags of `file` and keeps its other flags.
-pub(super) fn blocking(file: &File) -> std::io::Result<()> {
+fn blocking(file: &File) -> std::io::Result<()> {
     let fd = file.as_raw_fd();
     // SAFETY: `file` keeps `fd` open across both calls, and `fcntl` with `F_GETFL` or `F_SETFL`
     // takes integer arguments and touches no memory of the process.
     let set = unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
+        let flags = libc::fcntl(fd, libc::F_GETFL, 0 as libc::c_ulong);
         if flags == -1 {
             return Err(std::io::Error::last_os_error());
         }
-        libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK)
+        let blocking = libc::c_ulong::from((flags & !libc::O_NONBLOCK).cast_unsigned());
+        libc::fcntl(fd, libc::F_SETFL, blocking)
     };
     if set == -1 {
         return Err(std::io::Error::last_os_error());

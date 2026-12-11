@@ -292,7 +292,7 @@ impl OwnerLock {
             fs::File::open(self.state_dir())
         })?;
         step(RecordStep::Unlink, || fs::remove_file(path))?;
-        step(RecordStep::DirectorySync, || directory.sync_all())
+        super::record_step::sync_directory(&directory)
     }
 
     fn stored_identity(&self, record: &LocalRecord) -> Result<(), AdmissionError> {

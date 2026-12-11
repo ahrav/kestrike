@@ -461,6 +461,42 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     }
 }
 
+#[test]
+fn the_crate_s_seccomp_module_is_named_in_the_binding_file_alone() {
+    let (rooted, pathed) = (concat!("crate::", "seccomp"), concat!("seccomp", "::"));
+    let names = |text: &str| text.contains(rooted) || text.contains(pathed);
+    for sample in [
+        format!("    {rooted}::install(&filter, 0);"),
+        format!("use {rooted};"),
+        format!("use crate::{{entropy, {pathed}install}};"),
+    ] {
+        assert!(names(&sample), "{sample}");
+    }
+    for sample in [
+        "// The system call's number is the first word of `seccomp_data`.",
+        "libc::prctl(libc::PR_SET_SECCOMP, mode, address, unused, unused)",
+    ] {
+        assert!(!names(sample), "{sample}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in [
+        "binding_start.rs",
+        "device_tests.rs",
+        "owner_tests/reach.rs",
+    ] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| path != "binding.rs" && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+}
+
 /// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to a single `single_reach` method that delegates to `self.disk.single_reach()`; the start form expands to an empty token stream.
 #[test]
 fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
@@ -500,6 +536,7 @@ const FORWARD: &str = "forward";
 const REFUSAL: &str = "refusal";
 const VERDICT: &str = "verdict";
 const SOAK: &str = "soak";
+const INSTALL: &str = "install";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -562,8 +599,35 @@ const SOAK_START: &str = concat!(
     "}\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal.
-const REPLACEMENTS: [(&str, &str, &str); 43] = [
+const INSTALL_START: &str = concat!(
+    "    let program = libc::sock_fprog {\n",
+    "        len: u16::try_from(filter.len()).expect(\"a filter's statements fit a u16 count\"),\n",
+    "        filter: filter.as_ptr().cast_mut(),\n",
+    "    };\n",
+    "    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);\n",
+    "    // SAFETY: `prctl` reads its four operands after the option as `unsigned long` values, the `c_ulong` type of each operand here, and `PR_SET_NO_NEW_PRIVS` reads them as integers alone.\n",
+    "    let unprivileged =\n",
+    "        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };\n",
+    "    assert_eq!(\n",
+    "        unprivileged,\n",
+    "        0,\n",
+    "        \"premise: this thread sets no_new_privs: {}\",\n",
+    "        io::Error::last_os_error()\n",
+    "    );\n",
+    "    let mode = libc::c_ulong::from(libc::SECCOMP_MODE_FILTER);\n",
+    "    let address = (&raw const program).expose_provenance() as libc::c_ulong;\n",
+    "    // SAFETY: `prctl` reads its four operands after the option as `c_ulong` values. The second is the address of `program`, which points at the statements of `filter`; both live through the call, during which the kernel reads and copies them.\n",
+    "    let installed = unsafe { libc::prctl(libc::PR_SET_SECCOMP, mode, address, unused, unused) };\n",
+    "    assert_eq!(\n",
+    "        installed,\n",
+    "        0,\n",
+    "        \"premise: this thread installs its filter: {}\",\n",
+    "        io::Error::last_os_error()\n",
+    "    );\n",
+);
+
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal.
+const REPLACEMENTS: [(&str, &str, &str); 44] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1006,6 +1070,11 @@ const REPLACEMENTS: [(&str, &str, &str); 43] = [
             "pub(crate) fn detached(mut disk: SpdkDisk<'_>, undone: &crate::native::Unregistered) -> bool {\n",
             "    disk.detach(undone)\n",
         ),
+    ),
+    (
+        INSTALL,
+        concat!("    crate::", "seccomp", "::install(filter, 0);\n"),
+        INSTALL_START,
     ),
     (
         SOAK,
@@ -6538,7 +6607,7 @@ impl Bound {
         let pair = sample.pair();
         let host = made_host(scratch.path(), pair.0, pair.1);
         let mappings = sample.approved_on(&host);
-        mappings.write(&state);
+        scratch.with_state(|dir| mappings.write(dir)).unwrap();
         let lock = locked(&state);
         let (recorded, current) = held(&lock, pair).unwrap().unwrap();
         assert!(current && recorded.serial() == SERIAL);
