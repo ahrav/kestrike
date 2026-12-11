@@ -2341,7 +2341,6 @@ pub(crate) struct Memory {
     started_us: Option<u64>,
     last_us: Option<u64>,
     tick: u64,
-    pub(super) moves: Option<Moves>,
     /// The sources warm-up has seen whole on some call: `reports`, `instances` and `volumes` from the flag of
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
@@ -2358,6 +2357,7 @@ pub struct Survey {
     pub observation: Observation,
     pub plan: Plan,
     pub status: ZoneStatus,
+    pub(super) moves: Moves,
 }
 
 impl Memory {
@@ -2400,7 +2400,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let memory = &mut self.survey;
         let started_us = *memory.started_us.get_or_insert(now_us);
         memory.tick += 1;
-        memory.moves = Some(moving.clone());
         memory.last_us = Some(now_us);
         let Completeness {
             reports,
@@ -2511,6 +2510,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             observation,
             plan,
             status,
+            moves: moving,
         }
     }
 
