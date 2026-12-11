@@ -4671,11 +4671,19 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let unified =
         "#!/bin/sh\nprintf 'diff\\n' >> \"$SEEN\"\nPATH=\"${PATH#*:}\" exec diff -u \"$@\"\n";
     let silent = "#!/bin/sh\nprintf 'diff\\n' >> \"$SEEN\"\nexit 1\n";
+    let rewritten = concat!(
+        "#!/bin/sh\nprintf 'diff\\n' >> \"$SEEN\"\n",
+        "PATH=\"${PATH#*:}\" diff \"$@\" | sed 's/^> /+ /'\n",
+    );
     for (row, standin) in [
         ("a diff on the PATH that prints the unified format", unified),
         (
             "a diff on the PATH that prints no line for inputs that differ",
             silent,
+        ),
+        (
+            "a diff on the PATH that prints the added row in another form beside a row left out",
+            rewritten,
         ),
     ] {
         std::fs::write(adapted.join("tracked.lock"), &both).unwrap();

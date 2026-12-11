@@ -1186,21 +1186,23 @@ as no pair.
   `key = "value"`, `dependencies = [`, a quoted row with its comma, `]`, the file's `version = N`, a comment
   line and an empty line. `adapted` takes `diff`'s own
   status and ends the block above 1, and each `grep` that filters the rows stands in a step of its own that
-  ends the block above 1, so a comparison that failed does not read as no package added. Each of the three
+  ends the block above 1, so a comparison that failed does not read as no package added. Each of the four
   commands stands in a group that reads its here-strings and turns the command's status 1 into 0, so a step
   that ends with another status than 0 ends the block: a here-string that bash cannot write leaves status 1
   and starts no command, and the block ends there as it does at a command that failed. Each group prints the
   line `closed` behind its command, and the step ends the block where its value does not end with that line:
   where bash cannot make the pipe of a command substitution, such as under a limit on open descriptors, the
-  assignment takes the empty string with status 0. `adapted` reads `diff`'s normal format alone. It ends the
+  assignment takes the empty string with status 0. The function's other lines end the block at such a value as
+  well: the line that holds two listings that differ against a comparison with no row, and the comparison
+  of each count with `0`. `adapted` reads `diff`'s normal format alone. It ends the
   block where a line of the comparison is none of that format's lines (a change command such as `3a4` or
   `1,2c1,3`, a row behind `< ` or `> `, the line `---`), as with a `diff` on the `PATH` that prints the
-  unified format, and where the two listings differ and the comparison holds no row. `diff` and both `grep`
-  commands start through `command`, which passes over an alias and a function of that name in the calling
+  unified format, and where the two listings differ and the comparison holds no row. `diff` and the three
+  `grep` commands start through `command`, which passes over an alias and a function of that name in the calling
   shell and runs the program bash finds for the name, at a location its hash table of commands holds or
   else on the `PATH`; the block's opening `hash -r` emptied that table, and under the run form it starts
-  empty. Each of those two
-  `grep` commands runs under `LC_ALL=C` and so reads a row by its bytes: under another locale GNU grep prints
+  empty. Each of those three
+  `grep` commands runs under `LC_ALL=C` and so reads a line by its bytes: under another locale GNU grep prints
   no line whose bytes are no text of that locale's encoding and still exits 0, and a package added under such
   a name would be counted as none. Ahead of any read
   or write under `$kind` the block ends where that name is a link, and behind the `mkdir` of a first build
