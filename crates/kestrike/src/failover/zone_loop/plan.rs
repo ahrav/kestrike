@@ -2025,6 +2025,19 @@ pub(super) fn unissuable(
     refused.or(kept.map(|kept| kept.2))
 }
 
+/// LAYOUT-LISTED for the volume `receipt` records as created: the answer of `Layout::check_listed` for the
+/// receipt's layout on that volume's row of `view`'s volume listing. `None` for a receipt that records no volume,
+/// and while the listing failed or holds no row of the volume, which leaves the volume's capacity and tag unread.
+pub(super) fn listed_layout(
+    receipt: &Receipt,
+    view: &ZoneView,
+) -> Option<Result<(), LayoutRefusal>> {
+    let volume = receipt.phase.volume()?;
+    let rows = view.volumes.as_ref().ok()?;
+    let row = rows.iter().find(|row| row.volume == volume)?;
+    Some(receipt.layout.check_listed(row.units, row.layout))
+}
+
 fn reserves(step: &Step) -> bool {
     matches!(step, Step::Reserve { .. })
 }

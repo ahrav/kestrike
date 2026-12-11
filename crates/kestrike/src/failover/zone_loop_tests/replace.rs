@@ -19,7 +19,7 @@ use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 
 use super::actuate::{After, Cell, Faults, Hook, reconciler_client, shard, stored};
 use super::observe::{S, condition, entry, error, in_use, volume};
-use super::world::{AttachFault, Provisioner};
+use super::world::{AttachFault, Provisioner, UNITS};
 
 pub(super) fn warning() -> crate::failover::zone_loop::evidence::VolumeCondition {
     condition(ListedVolumeState::InUse, VolumeStatus::Warning)
@@ -1394,7 +1394,7 @@ fn a_refused_layout_stops_a_recorded_and_an_attached_replacement_ahead_of_the_re
             false => recorded(&mut cell),
         };
         let held = cell.bounds.config().replacement;
-        cell.fixture.world.provider.volume_units = Some(held.units + 1);
+        (cell.fixture.world).shape(replacement, held.units + 1, Some(held));
         let clause = crate::failover::records::LayoutRefusal::TooWide {
             units: held.units,
             max: held.units - 1,
@@ -1432,7 +1432,7 @@ fn a_refused_layout_alarms_while_the_replacement_s_attachment_listing_fails() {
     let (mut cell, lost) = lost_zone();
     let replacement = named(&mut cell);
     let held = cell.bounds.config().replacement;
-    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    (cell.fixture.world).shape(replacement, held.units + 1, Some(held));
     cell.fixture.world.faults.attachments = true;
     let clause = crate::failover::records::LayoutRefusal::TooWide {
         units: held.units,
@@ -1456,7 +1456,7 @@ fn a_named_spare_of_a_refused_layout_is_not_flipped_and_is_retired_on_a_foreign_
     let (mut cell, lost) = lost_zone();
     let replacement = named(&mut cell);
     let held = cell.bounds.config().replacement;
-    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    (cell.fixture.world).shape(replacement, held.units + 1, Some(held));
     let clause = crate::failover::records::LayoutRefusal::TooWide {
         units: held.units,
         max: held.units - 1,
@@ -1481,6 +1481,99 @@ fn a_named_spare_of_a_refused_layout_is_not_flipped_and_is_retired_on_a_foreign_
     assert_eq!(cell.shard(1).spare, None);
     assert_eq!(cell.shard(1).generation, lost.generation);
     assert_eq!(flip_breach(&cell, &lost), None);
+}
+
+/// LAYOUT-LISTED under a provider whose present capacity refuses the receipt's layout for a new create: the
+/// created replacement lists with the capacity and the layout tag its own create gave it, which hold the layout,
+/// so the loop records and requests its attach, names it and flips to it once, with no `Layout` alarm.
+#[test]
+fn a_replacement_listed_with_enough_capacity_is_attached_and_flipped_under_a_changed_spec() {
+    let (mut cell, lost) = lost_zone();
+    let replacement = created(&mut cell);
+    let held = cell.bounds.config().replacement;
+    let provider = &mut cell.fixture.world.provider;
+    provider.volume_units = Some(held.units + 1);
+    assert!(provider.admits(&held).is_err(), "the present spec refuses");
+    let listed = |cell: &Cell| {
+        let mut rows = cell.fixture.world.volumes.iter();
+        let row = rows.find(|row| row.volume == replacement).unwrap();
+        (row.units, row.layout)
+    };
+    assert_eq!(listed(&cell), (UNITS, Some(held)));
+    let mut verdicts = Vec::new();
+    for _ in 0..80 {
+        let (_, outcomes) = cell.tick();
+        verdicts.extend(replace_verdict(&outcomes));
+        if flipped(&cell, &lost) {
+            break;
+        }
+    }
+    let refused = |verdict: &Verdict| {
+        matches!(
+            verdict,
+            Verdict::Alarm(Reason::Step(ReconcileError::Layout(_)))
+        )
+    };
+    assert!(!verdicts.iter().any(refused), "{verdicts:?}");
+    let requested = cell.attach_calls();
+    assert!(requested.iter().any(|(volume, _)| *volume == replacement));
+    assert_eq!(replaced_once(&cell, &lost, false), Ok(()));
+    assert_eq!(cell.shard(1).active, replacement);
+    assert_eq!(calls(&cell), 1, "the one create that made the volume");
+}
+
+/// LAYOUT-LISTED's three refusals of a created replacement that holds no attach event: a listed capacity that
+/// leaves the layout fewer than two payload units, a row with no layout tag and a row whose tag states another
+/// layout. Each raises its `Layout` alarm on the ticks it stands, with no attach record, attach request, naming
+/// or flip, and the same loop flips once to the replacement after its row lists a capacity and a tag that hold
+/// the layout.
+#[test]
+fn a_replacement_listed_too_small_or_under_another_layout_tag_is_refused_with_its_alarm() {
+    use crate::failover::records::LayoutRefusal;
+    let held = Cell::new(4, 2).bounds.config().replacement;
+    let other = Layout {
+        units: held.units + 1,
+        ..held
+    };
+    let floor = held.units + crate::storage::PAYLOAD_UNIT_MIN;
+    let too_wide = LayoutRefusal::TooWide {
+        units: held.units,
+        max: held.units - 1,
+    };
+    let cases = [
+        (floor - 1, Some(held), too_wide),
+        (UNITS, None, LayoutRefusal::Tag { listed: None }),
+        (
+            UNITS,
+            Some(other),
+            LayoutRefusal::Tag {
+                listed: Some(other),
+            },
+        ),
+    ];
+    for (units, tag, clause) in cases {
+        let (mut cell, lost) = lost_zone();
+        let replacement = created(&mut cell);
+        cell.fixture.world.shape(replacement, units, tag);
+        let refused = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+        let attaches = cell.attach_calls().len();
+        let mut alarmed = 0;
+        for _ in 0..10 {
+            let (_, outcomes) = cell.tick();
+            alarmed += usize::from(replace_verdict(&outcomes) == Some(refused));
+            let quiet = outcomes.iter().all(|outcome| outcome.replaced.is_none());
+            assert!(quiet, "{clause:?}");
+        }
+        assert!(alarmed > 3, "{clause:?}: {alarmed}");
+        assert_eq!(cell.attach_calls().len(), attaches, "{clause:?}");
+        let record = record_of(&cell, replacement);
+        assert!(record.events.is_empty(), "{clause:?}: {:?}", record.events);
+        let now = cell.shard(1);
+        assert_eq!((now.generation, now.spare), (lost.generation, None));
+        cell.fixture.world.shape(replacement, floor, Some(held));
+        cell.run_until(80, |cell| flipped(cell, &lost));
+        assert_eq!(replaced_once(&cell, &lost, false), Ok(()), "{clause:?}");
+    }
 }
 
 /// At `replacements_inflight_max = 1` the provider refuses shard 1's open receipt and admits shard 2's layout.

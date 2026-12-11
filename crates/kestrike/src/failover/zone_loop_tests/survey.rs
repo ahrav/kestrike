@@ -181,6 +181,8 @@ fn listed(volume: VolumeId, instances: &[u64]) -> ListedVolume {
         attachments: (instances.iter())
             .map(|&n| instance(n).as_str().to_owned())
             .collect(),
+        units: super::world::UNITS,
+        layout: None,
     }
 }
 

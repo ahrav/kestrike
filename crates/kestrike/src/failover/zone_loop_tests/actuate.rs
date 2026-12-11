@@ -1923,6 +1923,8 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
             instance_of(a).as_str().to_owned(),
             instance_of(c).as_str().to_owned(),
         ],
+        units: super::world::UNITS,
+        layout: None,
     });
     world.store = Some(store.clone());
     let recording = Recording {

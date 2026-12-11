@@ -31,12 +31,17 @@
 //!   `Ok(None)` waits `Reason::Settling` with the receipt issued (`SettleError::Unconfirmed`); a second empty
 //!   read of the same attempt, from the same loop process, raises the attempt and waits `Reason::Settling`. The
 //!   second read runs on a survey `create_settle_us` or more after the first survey that followed the first read
-//!   (`Create::stamp`). When `Provider::admits` rejects a pending `Created` receipt's layout, the step raises
-//!   `Reason::Step` with `ReconcileError::Layout` before recording or requesting attachment, naming the
-//!   replacement, or flipping the shard. When the replacement holds an attach event, a retiring attachment
-//!   mismatch takes precedence over the layout alarm (VERIFY-BEFORE-NAMING). `SettleError::Unread`,
-//!   `SettleError::Ambiguous` and an `Unconfirmed` that the provider itself returns raise the alarm
-//!   `Reason::Step` with `ReconcileError::Settle` on each tick that reads, and the receipt stays issued.
+//!   (`Create::stamp`). `SettleError::Unread`, `SettleError::Ambiguous` and an `Unconfirmed` that the provider
+//!   itself returns raise the alarm `Reason::Step` with `ReconcileError::Settle` on each tick that reads, and the
+//!   receipt stays issued.
+//! - LAYOUT-LISTED (`failover::records`): the attach record, the attach request, the spare naming and the flip of
+//!   a created replacement each follow, in the same step, `Layout::check_listed` of the receipt's layout on the
+//!   volume's row of the survey's zone listing: the row's capacity holds the layout, and its layout tag states
+//!   it. The check reads the listed volume alone and asks no `Provider::admits`, so a replacement created under
+//!   an earlier provider configuration advances while its own row holds its layout. A refusal raises
+//!   `Reason::Step` with `ReconcileError::Layout` on each tick, ahead of those four effects; a survey whose
+//!   listing holds no row of the volume waits `Reason::Unhealthy`. When the replacement holds an attach event, a
+//!   retiring attachment mismatch takes precedence over the layout alarm (VERIFY-BEFORE-NAMING).
 //! - VERIFY-BEFORE-NAMING: `add_spare` and `flip_to` follow, in the same step, the survey's listing of the replacement
 //!   as available, its record's check as unused for its attaching host, that host's check as live and admitted by the
 //!   directory, and a fresh attachment listing that `attachments::check` admits for the host's instance alone
@@ -114,7 +119,9 @@ use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict, backoff
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::ZoneView;
-use crate::failover::zone_loop::plan::{complete_loss, hold_due, pending, unissuable};
+use crate::failover::zone_loop::plan::{
+    complete_loss, hold_due, listed_layout, pending, unissuable,
+};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
@@ -293,7 +300,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             return (Verdict::Alarm(Reason::Foreign), None);
         }
-        let refused = (effects.admits(&receipt.layout).err()).map(ReconcileError::Layout);
+        let Some(listed) = listed_layout(&receipt, tick.view) else {
+            return (Verdict::Wait(Reason::Unhealthy), None);
+        };
+        let refused = listed.err().map(ReconcileError::Layout);
         let event = (held.events.first()).filter(|event| event.kind == EventKind::Attach);
         if let (Some(refusal), None) = (refused, event) {
             return (self.failed(refusal), None);

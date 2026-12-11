@@ -164,7 +164,8 @@ pub enum Reason {
     Unconfirmed,
     /// The shard's replacement receipt is held until the operator's release.
     Held,
-    /// The replacement volume reads other than available in the tick's volume listing.
+    /// The replacement volume reads other than available in the tick's volume listing, or the survey's listing
+    /// holds no row of it.
     Unhealthy,
     /// The plan found no host to attach the replacement volume.
     NoCandidate,

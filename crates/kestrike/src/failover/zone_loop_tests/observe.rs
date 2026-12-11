@@ -1682,6 +1682,31 @@ fn volume_rows_that_differ_only_in_attachments_are_two_forms() {
     }
 }
 
+/// Two rows of one volume that state another capacity, or another layout tag, leave the tick with no volume
+/// listing, so no step reads a capacity or a tag the listing states two ways (LAYOUT-LISTED); the same rows in
+/// one form list.
+#[test]
+fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
+    for retag in [false, true] {
+        let mut fixture = Fixture::new(2, 1);
+        fixture.world.volume(volume(1), error());
+        let mut other = fixture.world.volumes[0].clone();
+        fixture.world.volumes.push(other.clone());
+        let observation = fixture.observe(START);
+        assert!(observation.complete.volumes, "retag {retag}");
+        match retag {
+            true => other.layout = Some(layout()),
+            false => other.units += 1,
+        }
+        fixture.world.volumes[1] = other;
+        let observation = fixture.observe(START + 10 * S);
+        let volumes = false;
+        assert_eq!(observation.complete, Completeness { volumes, ..ALL });
+        assert_eq!(zone(&observation).volumes, Err(Unlisted), "retag {retag}");
+        assert_eq!(records(&observation, 0).judgement.health, None);
+    }
+}
+
 #[test]
 fn a_shards_own_replacement_stays_out_of_its_correlated_count() {
     for impaired_peer in [false, true] {
