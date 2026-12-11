@@ -7,8 +7,8 @@ use super::loss::tests::{Plant, with_plant};
 use super::loss::{Evidence, single_reach};
 use super::reconcile::{ReconcileError, Reconciler, Successor, Supersession};
 use super::records::{
-    Ancestry, CodecError, Execution, NamedCheckpoint, Namespace, Reach, Record, ShardRecord,
-    Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
+    Ancestry, CodecError, Execution, LayoutRefusal, NamedCheckpoint, Namespace, Reach, Record,
+    ShardRecord, Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
 use super::retire::{Retirement, Role, Target, Trigger};
 use super::zone_loop::evidence::InstanceState;
@@ -1065,9 +1065,13 @@ fn the_step_refuses_a_layout_prefix_that_leaves_fewer_than_two_payload_units_bef
             ..next
         };
         assert_eq!(past.layout.check_floor(), Ok(()), "{units}");
+        let max = PREFIX_UNIT_MAX;
         assert_eq!(
             reconciler(&store).supersede(shard(), ended(b"incarn-7"), past),
-            Err(ReconcileError::Conflict),
+            Err(ReconcileError::Layout(LayoutRefusal::TooWide {
+                units,
+                max
+            })),
             "{units}: no validated volume holds a prefix that leaves fewer than two payload units"
         );
         assert_eq!(commits(&store), before, "{units}");
@@ -1152,11 +1156,31 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         step.supersede(shard(), ended(b"incarn-7"), short),
         Err(ReconcileError::Layout(_))
     ));
-    for refused in [early, wide, flat] {
+    assert_eq!(
+        step.supersede(shard(), ended(b"incarn-7"), early),
+        Err(ReconcileError::Conflict),
+        "{early:?}"
+    );
+    let for_good = [
+        (
+            wide,
+            LayoutRefusal::TooWide {
+                units: wide.layout.units,
+                max: crate::storage::PREFIX_UNIT_MAX,
+            },
+        ),
+        (
+            flat,
+            LayoutRefusal::NoDeltaBlock {
+                units: flat.layout.units,
+            },
+        ),
+    ];
+    for (refused, clause) in for_good {
         assert_eq!(
             step.supersede(shard(), ended(b"incarn-7"), refused),
-            Err(ReconcileError::Conflict),
-            "{refused:?}"
+            Err(ReconcileError::Layout(clause)),
+            "a layout the step refuses for good is no moved record: {refused:?}"
         );
     }
     let sent = recorder.take();
@@ -1196,15 +1220,16 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         rerun.supersede(shard(), ended(b"incarn-9"), short),
         Err(ReconcileError::Layout(_))
     ));
-    for (refused, clause) in [
-        (early, "an era below the minimum"),
-        (wide, "a prefix that leaves one payload unit"),
-        (flat, "a prefix with no delta region"),
-    ] {
+    assert_eq!(
+        rerun.supersede(shard(), ended(b"incarn-9"), early),
+        Err(ReconcileError::Conflict),
+        "a rerun refuses an era below the minimum, which the creation of the volume record accepts"
+    );
+    for (refused, clause) in for_good {
         assert_eq!(
             rerun.supersede(shard(), ended(b"incarn-9"), refused),
-            Err(ReconcileError::Conflict),
-            "a rerun refuses {clause}, which the creation of the volume record accepts"
+            Err(ReconcileError::Layout(clause)),
+            "a rerun refuses {clause:?}, which the creation of the volume record accepts"
         );
     }
     let sent = recorder.take();
