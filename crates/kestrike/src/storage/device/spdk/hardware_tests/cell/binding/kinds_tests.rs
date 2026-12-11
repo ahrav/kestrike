@@ -2426,18 +2426,31 @@ fn a_parting_hand_waits_on_its_node_read_for_what_the_clock_leaves_behind_the_re
     files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
     taken(state, 1, &handed.boot, false).unwrap();
     let now = AtomicU64::new(0);
-    let clock = || Some(now.load(Ordering::SeqCst));
     let (go, held) = mpsc::channel::<()>();
     let held = std::cell::RefCell::new(Some(held));
+    let (begun, began) = mpsc::channel();
     let (returned, ended) = mpsc::channel();
+    // `clock` counts its readings after the node's resolution. On the second, which `read_within` takes after the thread's start, `clock` waits up to `HELD` for the read's start signal and records whether it arrived.
+    let readings = std::cell::Cell::new(None::<u32>);
+    let running = std::cell::Cell::new(false);
+    let clock = || {
+        let behind = readings.get().map(|count| count + 1);
+        readings.set(behind);
+        if behind == Some(2) {
+            running.set(began.recv_timeout(HELD).is_ok());
+        }
+        Some(now.load(Ordering::SeqCst))
+    };
     let resolved_late = |_: &dyn Reads, _: &str, _: &Recorded| {
         let held = held.borrow_mut().take().expect("one read of the node");
-        let returned = returned.clone();
+        let (begun, returned) = (begun.clone(), returned.clone());
         now.store(
             END - u64::try_from(LEFT.as_micros()).unwrap(),
             Ordering::SeqCst,
         );
+        readings.set(Some(0));
         let read: NodeRead = Box::new(move || {
+            let _ = begun.send(());
             let _ = held.recv_timeout(HELD);
             let _ = returned.send(());
             Some("ok".to_owned())
@@ -2465,6 +2478,8 @@ fn a_parting_hand_waits_on_its_node_read_for_what_the_clock_leaves_behind_the_re
     );
     let waited = opened.elapsed();
     assert!(!parted, "a read with no answer at the end");
+    assert_eq!(readings.get(), Some(2), "ahead of the start and behind it");
+    assert!(running.get(), "the read began ahead of the wait");
     assert!(
         waited >= LEFT && waited < Duration::from_secs(5),
         "the owner waited {waited:?} with {LEFT:?} left of its end"
@@ -3007,9 +3022,21 @@ fn a_parting_hand_ends_failed_at_its_end_where_the_node_read_is_still_running() 
     let held = std::cell::RefCell::new(Some(held));
     let (ran, began) = mpsc::channel();
     let (returned, ended) = mpsc::channel();
+    // `clock` counts its readings after the node's resolution. On the second, which `read_within` takes after the thread's start, `clock` waits up to `HELD` for the read's start signal and keeps the thread id it carries.
+    let readings = std::cell::Cell::new(None::<u32>);
+    let reader = std::cell::Cell::new(None);
+    let clock = || {
+        let behind = readings.get().map(|count| count + 1);
+        readings.set(behind);
+        if behind == Some(2) {
+            reader.set(began.recv_timeout(HELD).ok());
+        }
+        clock_us()
+    };
     let blocking = |_: &dyn Reads, _: &str, _: &Recorded| {
         let held = held.borrow_mut().take().expect("one read of the node");
         let (ran, returned) = (ran.clone(), returned.clone());
+        readings.set(Some(0));
         let read: NodeRead = Box::new(move || {
             let _ = ran.send(std::thread::current().id());
             let _ = held.recv_timeout(HELD);
@@ -3024,7 +3051,7 @@ fn a_parting_hand_ends_failed_at_its_end_where_the_node_read_is_still_running() 
         serial: LOCAL_SERIAL,
         binder: &handed.local,
         early: false,
-        clock: &clock_us,
+        clock: &clock,
         read: &blocking,
         stop_asked: &|| false,
         pause: &std::thread::sleep,
@@ -3045,7 +3072,8 @@ fn a_parting_hand_ends_failed_at_its_end_where_the_node_read_is_still_running() 
         "the owner waited {waited:?} on a read that blocks {HELD:?}, with {SPAN:?} to its end"
     );
     assert!(clock_us().unwrap() >= end, "the wait ran to the end");
-    let reader = began.recv_timeout(SPAN).expect("the read began");
+    assert_eq!(readings.get(), Some(2), "ahead of the start and behind it");
+    let reader = reader.take().expect("the read began ahead of the wait");
     assert_ne!(
         reader,
         std::thread::current().id(),

@@ -3641,18 +3641,25 @@ fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end()
     for (row, ahead, behind_ms, named_ms) in rows {
         let behind = Duration::from_millis(behind_ms);
         let (go, held) = mpsc::channel::<()>();
+        let (begun, began) = mpsc::channel();
         let (returned, ended) = mpsc::channel();
         let blocked = move || {
+            let _ = begun.send(());
             let _ = held.recv_timeout(AMPLE);
             let _ = returned.send(());
             Some("ok".to_owned())
         };
         let asked = Cell::new(0);
+        // `left` waits up to `AMPLE` for the read's start signal before it returns `behind`, so `read_within` opens its wait after the read begins.
         let left = || {
             asked.set(asked.get() + 1);
             match asked.get() {
                 1 => ahead,
-                _ => behind,
+                _ => {
+                    let begins = began.recv_timeout(AMPLE);
+                    begins.expect("the read begins ahead of the wait");
+                    behind
+                }
             }
         };
         let opened = std::time::Instant::now();
@@ -3668,12 +3675,9 @@ fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end()
             ended.try_recv().is_err(),
             "{row}: the read is still blocked"
         );
-        // A thread that first runs behind a wait of no time starts no read, so that row's read may never run.
-        let ran = go.send(()).is_ok() && ended.recv_timeout(AMPLE).is_ok();
-        assert!(
-            ran || behind.is_zero(),
-            "{row}: the read returns once let go"
-        );
+        go.send(()).expect("the read is running");
+        let returns = ended.recv_timeout(AMPLE);
+        returns.unwrap_or_else(|_| panic!("{row}: the read returns once let go"));
     }
 
     let ended = read_within(Box::new(|| std::panic::resume_unwind(Box::new(()))), &ample);
