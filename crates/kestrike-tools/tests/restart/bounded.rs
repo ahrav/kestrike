@@ -21,7 +21,7 @@ const PAUSE: Duration = Duration::from_millis(10);
 const REAP: Duration = Duration::from_secs(10);
 
 /// The most bytes of both streams together that one run keeps.
-pub(super) const KEPT: usize = 64 << 20;
+pub(super) const KEPT: usize = 256 << 20;
 
 /// Each raw `syscall` call passes six `Word` operands after the syscall number.
 pub(super) type Word = libc::c_long;

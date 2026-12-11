@@ -330,7 +330,8 @@ fn a_limit_that_the_clock_cannot_represent_starts_no_child() {
 #[test]
 fn a_child_that_writes_past_the_kept_bytes_is_killed_and_named() {
     let mut command = Command::new("/bin/sh");
-    command.args(["-c", "exec head -c 80000000 /dev/zero"]);
+    let written = KEPT + (16 << 20);
+    command.args(["-c", &format!("exec head -c {written} /dev/zero")]);
     let message = refused(command, &Instant::now);
     assert!(
         message.ends_with(&format!(" wrote more than {KEPT} bytes; {KILLED}")),
