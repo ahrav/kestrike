@@ -263,3 +263,70 @@ fn a_refusal_or_a_usage_line_that_cannot_be_written_ends_with_exit_120() {
         assert_eq!(started(true), Some(120), "{args:?}: standard error is full");
     }
 }
+
+#[test]
+fn each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_words_it_takes() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let recipe = fs::read_to_string(top.join(cell).join("start-commit-recipe.md")).unwrap();
+    let mut starts: Vec<&str> = (recipe.lines())
+        .map(str::trim)
+        .filter(|line| line.contains("scripts/tool.sh\" kind-receipt "))
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let seeds = |line: &&str| line.contains(" kind-receipt seed ");
+    let (seeding, checks): (Vec<&str>, Vec<&str>) = starts.into_iter().partition(seeds);
+    assert_eq!(seeding.len(), 1, "the recipe's one form of a seeding");
+    assert_eq!(
+        checks.len(),
+        2,
+        "a publishing block's form of a check and the reader's: {checks:?}"
+    );
+    let scratch = Scratch::new();
+    let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    fs::create_dir(scratch.0.join("scripts")).unwrap();
+    let launcher = "#!/bin/bash\nexec \"$BUILT_TOOLS\" \"$TOP_LEVEL\" \"$@\"\n";
+    fs::write(scratch.0.join("scripts/tool.sh"), launcher).unwrap();
+    let kind = scratch.0.join("kind");
+    let started = |line: &str| {
+        let named = "root=\"$ROOT\" kind=\"$KIND\" held=\"$KIND\" head=\"$HEAD\"\n";
+        let summed = "whole=\"$LOCK  -\" listed=\"$LISTING  -\"\n";
+        let output = Command::new("bash")
+            .args(["-c", &["set -e\n", named, summed, line, "\n"].concat()])
+            .env("BUILT_TOOLS", BINARY)
+            .env("TOP_LEVEL", &top)
+            .env("ROOT", &scratch.0)
+            .env("KIND", &kind)
+            .env("HEAD", COMMIT)
+            .env("LOCK", &lock)
+            .env("LISTING", &listing)
+            .env("CARGO_RESOLVER_LOCKFILE_PATH", "/elsewhere/Cargo.lock")
+            .current_dir(&scratch.0)
+            .output()
+            .expect("bash starts");
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the tool writes text");
+        (
+            output.status.code(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    assert_eq!(started(seeding[0]), passed(), "{}", seeding[0]);
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("kind.seed")).unwrap(),
+        format!("seeded {COMMIT}\n{lock}  start-form.lock\n{listing}  closure.txt\n")
+    );
+    for check in &checks {
+        assert_eq!(started(check), passed(), "{check}");
+    }
+    fs::write(kind.join("closure.txt"), "a v1\nc v2\n").unwrap();
+    let refusal = format!(
+        "{} is not the receipt of start-form.lock and closure.txt in {}",
+        scratch.0.join("kind.seed").display(),
+        kind.display()
+    );
+    for check in &checks {
+        assert_eq!(started(check), refused(&refusal), "{check}");
+    }
+}
