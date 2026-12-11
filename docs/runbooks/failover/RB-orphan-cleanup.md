@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -32,8 +32,8 @@
 - An issued token of a layout the adapter refuses: the adapter sends `CreateVolume` only for a layout that
   `Layout::check_created` admits and that leaves a volume of its spec two payload units or more
   (`VolumeSpec::holds` in `crates/kestrike-aws/src/ec2/actions.rs`), and the create step issues a receipt only
-  for such a layout (`Provider::admits`). A receipt that an adapter of another build or another replacement
-  layout issued for a layout this one refuses gets no repeat of its create. The create step settles it by the
+  for such a layout (`Provider::admits`). A receipt issued for a layout this adapter refuses, as by an
+  adapter of another build under the same spec, gets no repeat of its create. The create step settles it by the
   adapter's read of the token's volumes (`settle`, one `DescribeVolumes` filtered by the tag
   `kestrike:create-token` and the token; SETTLE-AFTER-REFUSAL in `failover/loss.rs`). One volume under the
   token, in the adapter's zone, of its spec's size, IOPS, type, encryption and Multi-Attach setting, under
