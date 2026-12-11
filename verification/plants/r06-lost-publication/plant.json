@@ -11,6 +11,7 @@
   ],
   "restores": "`WritableFill::publish` no longer refuses a ready fill's publication on a lost volume, and the put service no longer records the loss from a `Lost` refusal.",
   "proof": "storage::hit_tests::a_lost_volume_refuses_a_ready_fills_publication",
+  "target": "storage_unit",
   "expected": [
     "upload",
     "faulted",

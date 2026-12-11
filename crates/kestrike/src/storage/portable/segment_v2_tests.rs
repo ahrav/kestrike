@@ -1,5 +1,9 @@
 //! The protocol v2 reader over fake segments and scripted clocks: the bracketed body reads, retry and re-evaluation of the cached snapshot, every untrusted cause, the suspend bracket's jitter and resume scripts, and the bound's growth.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::collections::VecDeque;
 
 use super::clock::{ClockScale, Reading, Trust, Untrusted};

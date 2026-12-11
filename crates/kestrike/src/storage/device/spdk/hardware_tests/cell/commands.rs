@@ -910,7 +910,8 @@ impl Hand<'_> {
             let boot = || host.instance_and_boot().map(|(_, boot)| boot);
             mark_written(dir, boot, || std::thread::sleep(MARK_PAUSE));
         };
-        yielded(&self.base.state, custody, stopped, lock, freed, hold)
+        let held = super::binding::held_state(&lock);
+        yielded(&held, custody, stopped, lock, freed, hold)
     }
 }
 
@@ -1072,7 +1073,7 @@ thread_local! {
 
 /// `lodged` returns `true` where `dir/name` holds the synced file it wrote. An entry that stands at `dir/name` when
 /// `lodged` links its file there stays in place, and `lodged` returns `false`.
-fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
+pub(crate) fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
     use std::os::unix::fs::OpenOptionsExt;
     let (target, staged) = (dir.join(name), dir.join(format!("{name}.tmp")));
     let _ = std::fs::remove_file(&staged);
@@ -1088,7 +1089,11 @@ fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
         between();
     }
     let linked = written.and_then(|()| std::fs::hard_link(&staged, &target));
-    let unstaged = std::fs::remove_file(&staged);
+    let unstaged = match state::installed(&staged, &file) {
+        Ok(()) => std::fs::remove_file(&staged),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(foreign) => Err(foreign),
+    };
     let own = match linked {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
         linked => linked.map(|()| true)?,
@@ -1110,6 +1115,9 @@ fn confirmed(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Held::Confirmed;
     };
+    // Each write under `name` begins by unlinking its staging name, so none follows a publish that left another
+    // file there.
+    let over = over.filter(|_| !state::foreign_staging(&error));
     let read = held(dir, name, (pending, line));
     let cleared = match (&read, over) {
         (Held::Other, Some(text)) => {
@@ -1145,9 +1153,10 @@ pub(crate) fn published(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Ok(());
     };
-    if publish(dir, name, spare.as_bytes()).is_err()
-        && let Err(kept) = state::remove(dir, name)
-    {
+    // The spare's publish would begin by unlinking the staging name, so it is left out behind a publish that left
+    // another file there.
+    let spared = !state::foreign_staging(&error) && publish(dir, name, spare.as_bytes()).is_ok();
+    if !spared && let Err(kept) = state::remove(dir, name) {
         told(format_args!("{name}'s cleanup: {:?}", kept.kind()));
     }
     Err(error)
@@ -2563,13 +2572,13 @@ fn stop() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
+#[ignore = "needs a cell: root, a disposable EBS volume, local NVMe disk or st1 volume that start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn fill() {
     run(fill_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
+#[ignore = "needs a cell: root, a disposable EBS volume, local NVMe disk or st1 volume that start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn check() {
     run(check_command);
 }
