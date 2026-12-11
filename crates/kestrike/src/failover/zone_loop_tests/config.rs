@@ -33,6 +33,7 @@ fn config_with(shards: usize, report_period_us: u64) -> ZoneConfig {
         layout(),
         directory,
         report_period_us,
+        Controller::Absent,
     )
 }
 
@@ -176,6 +177,7 @@ fn validation_keeps_the_values_the_caller_supplies() {
         replacement,
         PathBuf::from("/srv/zone-2/directory"),
         REPORT_PERIOD_US,
+        Controller::Serves,
     );
     config.loss_ticks = 3;
     config.population_cap = 5;
@@ -183,6 +185,7 @@ fn validation_keeps_the_values_the_caller_supplies() {
     let c = bounds.config();
     assert_eq!((c.zone, c.name.as_str()), (Zone(2), "eu-west-3c"));
     assert_eq!(c.directory, PathBuf::from("/srv/zone-2/directory"));
+    assert_eq!(c.controller, Controller::Serves);
     assert_eq!(
         (
             c.replacement.units,

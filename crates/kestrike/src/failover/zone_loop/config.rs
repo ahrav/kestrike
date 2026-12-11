@@ -1,8 +1,8 @@
 //! One zone's reconciler configuration and the bounds it validates into. Every `_us` time is in microseconds on the
 //! loop's own elapsed clock; the [`OwnerBounds`] times are in the owners' unit that `Bounds::new` takes. Each timer
 //! and limit of [`ZoneConfig`] with a fixed default takes it from the constant of the same name in upper case; the
-//! census cap defaults to the shard count passed to [`ZoneConfig::defaults`], and `report_period_us` is always
-//! supplied.
+//! census cap defaults to the shard count passed to [`ZoneConfig::defaults`], and `report_period_us` and `controller`
+//! are always supplied.
 //!
 //! - ZONE-BOUNDS: a [`ZoneBounds`] exists only as the result of [`ZoneConfig::validate`]. Every timer, count and
 //!   limit of its configuration is nonzero, and so is every owners' bound except the clock error. The replacement
@@ -127,8 +127,8 @@ pub struct OwnerBounds {
 /// opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Controller {
-    /// The loop runs with its deploy phase closed: `ZoneLoop::open_deploy` refuses, and the loop reads the hosts
-    /// under a move as the known empty set.
+    /// The loop runs with its deploy phase closed and reads the hosts under a move as the known empty set.
+    /// `ZoneLoop::open_deploy` refuses, and from that refusal the loop reads every host as under a move.
     Absent,
     /// One deploy controller serves the loop. From `ZoneLoop::new` until the deploy gate rebuilds from the
     /// controller's record, the loop reads every host as under a move.
@@ -297,13 +297,16 @@ pub struct ZoneBounds {
 
 impl ZoneConfig {
     /// The configuration of `zone` named `name` serving `shards` shards, with the owners' bounds `owner`, the
-    /// replacement layout `replacement`, the directory at `directory` and the host report period
-    /// `report_period_us`. The census cap defaults to `shards`; timers and limits with fixed defaults use their
-    /// matching constants, and `controller` defaults to [`Controller::Absent`].
+    /// replacement layout `replacement`, the directory at `directory`, the host report period `report_period_us`
+    /// and `controller`, which states whether a deploy controller serves the loop. The census cap defaults to
+    /// `shards`; timers and limits with fixed defaults use their matching constants. `controller` has no default: a
+    /// loop built [`Controller::Absent`] beside a deploy controller reads the known empty set of moves until that
+    /// controller's first call reaches it (SERVED in `zone_loop::deploy`).
     ///
     /// With the timer defaults, [`ZoneConfig::validate`] accepts only `shards` from 1 to [`MAX_SLOTS`] and a report
     /// period from [`TICK_US`] to below [`STANDBY_TARGET_US`] / [`SILENT_PERIODS`], 10 s to under 100 s. These are
     /// necessary conditions: the name, directory, owner bounds and layout must also pass.
+    #[expect(clippy::too_many_arguments)]
     pub fn defaults(
         zone: Zone,
         name: String,
@@ -312,6 +315,7 @@ impl ZoneConfig {
         replacement: Layout,
         directory: PathBuf,
         report_period_us: u64,
+        controller: Controller,
     ) -> Self {
         Self {
             zone,
@@ -319,7 +323,7 @@ impl ZoneConfig {
             owner,
             replacement,
             directory,
-            controller: Controller::Absent,
+            controller,
             report_period_us,
             tick_us: TICK_US,
             fresh_periods: FRESH_PERIODS,

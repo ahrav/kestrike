@@ -105,8 +105,11 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   a successor loop in a new process starts so again. Such a loop shows a shard that needs a new standby or a
   fresh takeover host as `NoCandidate` with `NoEligibleHost`, and its status holds no `gate` until the open;
   the controller's open and rebuild end that state, so refer it to the controller's owner. A loop whose
-  configuration names no controller refuses `ZoneLoop::open_deploy` with `Unserved`: it holds no gate, reads
-  no host as under a move and enrolls with its phase closed. `Gate::host_moves` lists each standing move with its host, its identity and the time of
+  configuration names no controller holds no gate, reads no host as under a move and enrolls with its phase
+  closed while no `ZoneLoop::open_deploy` reaches it. It refuses that open with `Unserved`, and from the
+  refusal it reads every host as under a move for the rest of its process: it gives no host a new role and
+  flips no replacement, and its shards read as those of a loop that waits for its controller. The refusal
+  takes back no role the loop gave ahead of it. `Gate::host_moves` lists each standing move with its host, its identity and the time of
   the last tick that read the zone's store whole, with that inventory, and no shard record naming the host
   owner. A gate that has not rebuilt stamps no move and lists each with no time. A move stands until its `HostMoved`. A tick that reads a record naming the host owner and a tick
   whose view does not list the host each lapse the move, and a rebuild that restores an unreleased row or
@@ -428,7 +431,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   whose configuration names the controller gives no host a new role and flips no replacement from its own
   start until that rebuild has succeeded (What the code does), so a host under a standing move gains no shard
   from a loop that has yet to take the move. A loop whose configuration names no controller refuses the open
-  `Unserved`; the controller serves no such loop and moves no host of its zone outside the gate. The evidence
+  `Unserved`; the controller serves no such loop and moves no host of its zone outside the gate. From that
+  refusal the loop gives no host a new role and flips no replacement until it starts again under a
+  configuration that names the controller: record the refusal and refer the loop's configuration to
+  `{escalation_owner}`. The refusal guards nothing ahead of the controller's first call, so a zone leaves the
+  configuration that names the controller only while the controller's record holds no standing move: the
+  controller ends each move of the zone's hosts with its `HostMoved` and starts no further one before a loop
+  of the zone starts under a configuration that names no controller. The evidence
   that the loop's configuration names the controller is `TBD - BLOCKS EXECUTION`: the reconciler service's
   configuration file takes no field for a controller, and the service opens no deploy phase (step 2).
 - **Expected invariant:** each admitted restart is a same-host restart that loads warm; an owner and its standby

@@ -1148,6 +1148,46 @@ fn a_served_successor_defers_a_flip_onto_a_moved_host_until_its_rebuild_and_the_
     assert_eq!((now.owner, now.active), (attacher, spare));
 }
 
+/// SERVED, for a replacement's flip from a loop under `Controller::Absent`. The loop names the spare of a draining
+/// owner's shard on a host that owns no shard. With no `open_deploy` behind the naming, the next ticks flip the
+/// shard to the spare on that host. With an `open_deploy` behind it, which the loop refuses `Unserved`, each
+/// `Replace` step the loop runs from the refusal waits `Attacher` with the stored shard record unchanged.
+#[test]
+fn a_loop_no_controller_serves_flips_no_replacement_from_the_open_it_refused() {
+    use crate::failover::rollout::Bounds;
+    use crate::failover::zone_loop::deploy::OpenRefusal;
+    let spared = || {
+        let (mut cell, lost) = lost_zone();
+        cell.drain(lost.owner);
+        let spare = named(&mut cell);
+        let (_, attacher) = cell.shard(1).spare.unwrap();
+        (cell, lost, spare, attacher)
+    };
+    let (mut cell, lost, spare, attacher) = spared();
+    cell.run_until(4, |cell| flipped(cell, &lost));
+    replaced_once(&cell, &lost, false).unwrap();
+    let now = cell.shard(1);
+    assert_eq!((now.owner, now.active), (attacher, spare));
+
+    let (mut cell, _, _, _) = spared();
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
+    let opened = cell.zone.open_deploy(&gate, bounds, deadline, 100);
+    assert_eq!(opened, Err(OpenRefusal::Unserved));
+    assert!(cell.zone.gate().is_none());
+    let named = cell.shard(1);
+    let waits = Some(Verdict::Wait(Reason::Attacher));
+    let mut last = None;
+    for tick in 0..12 {
+        let (_, outcomes) = cell.tick();
+        last = replace_verdict(&outcomes);
+        assert!(last.is_none() || last == waits, "tick {tick}: {outcomes:?}");
+        assert_eq!(cell.shard(1), named, "tick {tick}");
+    }
+    assert_eq!(last, waits);
+}
+
 /// LOSS-NEEDS-EVIDENCE per effect: with an open receipt and the active volume still in `error`, a tick whose view is
 /// incomplete makes no create, and the first complete tick after it makes none either, since its run of complete
 /// views starts again; the create follows once the run reaches its length.

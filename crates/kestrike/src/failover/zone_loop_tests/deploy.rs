@@ -1776,12 +1776,21 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
     assert!(beside.is_some_and(|host| host != moved), "{beside:?}");
 }
 
-/// SERVED, for a loop under `Controller::Absent`: `open_deploy` refuses `Unserved` ahead of its other checks and
-/// leaves the phase closed, so a command reads `Closed`, a rebuild reads no phase and the status carries no gate,
-/// and the loop goes on to reserve shard 1's standby.
+/// SERVED, for a loop under `Controller::Absent`. While no `open_deploy` has reached the loop it reads the known
+/// empty set of moves and plans shard 1's reservation. `open_deploy` refuses `Unserved` ahead of its other checks
+/// and leaves the phase closed, so a command reads `Closed`, a rebuild reads no phase and the status carries no
+/// gate. From the refusal the loop reads every host as under a move: `actuate` discards the survey taken ahead of the
+/// refusal `Superseded`, each later survey plans no step and reads the shard `NoCandidate` with `NoEligibleHost`,
+/// and the stored records and census stand as they stood at the refusal.
 #[test]
-fn a_loop_no_controller_serves_refuses_the_open_and_enrolls_with_its_phase_closed() {
+fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_the_refusal() {
+    use crate::failover::zone_loop::actuate::Discard;
     let mut cell = Actuated::new(6, 1);
+    let start_us = cell.now_us;
+    let enrolling = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+    assert!(reserved(&enrolling).is_some());
+    assert_eq!(enrolling.status.gate, None);
+    let warm = ((cell.now_us - start_us) / (10 * S)) as usize + 2;
     let gate = StandbyGate::qualified();
     let short = Bounds::new(1, 1, 10 * S, 30 * S, 300 * S, 30 * S, 0).unwrap();
     for bounds in [gate_bounds(), short] {
@@ -1798,9 +1807,18 @@ fn a_loop_no_controller_serves_refuses_the_open_and_enrolls_with_its_phase_close
         .zone
         .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
     assert_eq!(rebuilt, None);
-    let enrolling = cell.planned(|step| matches!(step, Step::Reserve { .. }));
-    assert!(reserved(&enrolling).is_some());
-    assert_eq!(enrolling.status.gate, None);
+    let stored = |cell: &Actuated| {
+        let now = cell.snapshot();
+        (now.shards, now.census)
+    };
+    let refused = stored(&cell);
+    let world = &mut cell.fixture.world;
+    let stale = cell.zone.actuate(&gate, &enrolling, cell.now_us, world);
+    assert_eq!(stale.err(), Some(Discard::Superseded));
+    let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
+    assert_eq!(held_ticks(&mut cell, warm), unplaced);
+    assert_eq!(cell.survey().status.gate, None);
+    assert_eq!(stored(&cell), refused);
 }
 
 /// A zone of six hosts and two shards with a deploy phase open at a cap of two hosts and two transfers. Shard 1 of

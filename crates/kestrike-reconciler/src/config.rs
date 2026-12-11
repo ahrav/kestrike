@@ -15,7 +15,7 @@ use kestrike::failover::records::Host;
 use kestrike::failover::report::status::StatusKey;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
-    ConfigRefusal, Fraction, OwnerBounds, ZoneBounds, ZoneConfig,
+    ConfigRefusal, Controller, Fraction, OwnerBounds, ZoneBounds, ZoneConfig,
 };
 use serde::Deserialize;
 
@@ -283,6 +283,8 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         replacement,
         parsed.directory.clone(),
         parsed.report_period_us,
+        // The service opens no deploy phase and no deploy controller calls its loop.
+        Controller::Absent,
     );
     parsed.limits(&mut config);
     let bounds = config.validate().map_err(ConfigError::Zone)?;

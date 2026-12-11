@@ -73,11 +73,17 @@
 //!   shard and no step follows it, so the tick makes one pass of the view. The gate's rows bound the shards it can
 //!   watch, and the view reads their number in place of a count of the set.
 //! - SERVED: `open_deploy` opens the deploy phase only when `ZoneConfig::controller` is [`Controller::Serves`]. A loop
-//!   under [`Controller::Absent`] reads the known empty set of moves. A loop under [`Controller::Serves`] reads
-//!   every host as under a move (`Moves::Unknown`) from [`ZoneLoop::new`] until its open phase's gate has rebuilt
-//!   from the controller's record (`ZoneLoop::moving`). A host the controller moves outside the gate therefore
-//!   gains a new role or a replacement's flip only from a loop that has taken the controller's standing moves, and
-//!   a successor in a new process waits for the controller's standing moves.
+//!   under [`Controller::Serves`] reads every host as under a move (`Moves::Unknown`) from [`ZoneLoop::new`] until
+//!   its open phase's gate has rebuilt from the controller's record (`ZoneLoop::moving`). A host the controller
+//!   moves outside the gate therefore gains a new role or a replacement's flip only from a loop that has taken the
+//!   controller's standing moves, and a successor in a new process waits for the controller's standing moves. A
+//!   loop under [`Controller::Absent`] reads the known empty set of moves until an `open_deploy` reaches it. That
+//!   open is refused `Unserved` and latches the loop: its phase stays closed, and it reads `Moves::Unknown` for the
+//!   rest of its life, so a loop a controller has reached gives no host a new role and flips no replacement
+//!   whatever its configuration names. The latch starts at the controller's first call: the roles a loop under
+//!   [`Controller::Absent`] gave ahead of that call stand, and a successor in a new process under the same
+//!   configuration reads the known empty set until a call reaches it. A zone therefore leaves
+//!   [`Controller::Serves`] only while the controller's record holds no standing move.
 //! - READ-ONLY: the phase reads the survey and the reports through shared borrows, and the request it hands to the
 //!   sink is its one effect.
 
@@ -123,7 +129,8 @@ pub struct Deploy {
 /// Why [`ZoneLoop::open_deploy`] kept the open phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenRefusal {
-    /// The loop's configuration reads [`Controller::Absent`] (SERVED).
+    /// The loop's configuration reads [`Controller::Absent`]. The refusal latches the loop: from it on the loop
+    /// reads every host as under a move (SERVED).
     Unserved,
     /// `started_s` is at or below the open phase's.
     Stale,
@@ -230,8 +237,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ///
     /// # Errors
     ///
-    /// When `controller` is [`Controller::Absent`], [`OpenRefusal::Unserved`] takes precedence over every other
-    /// refusal (SERVED).
+    /// When `ZoneConfig::controller` is [`Controller::Absent`], [`OpenRefusal::Unserved`] takes precedence over
+    /// every other refusal, and the loop reads every host as under a move from that refusal on (SERVED).
     /// [`OpenRefusal::Stale`] when `started_s` is at or below the open phase's `started_s`, and
     /// [`OpenRefusal::RetryWindow`] when one tick plus the resend interval (the larger of `deadline_us` and one report
     /// period plus one tick), rounded up to the loop's tick, reaches the gate's progress bound, so a first copy sent on
@@ -246,6 +253,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         started_s: u32,
     ) -> Result<(), OpenRefusal> {
         if self.bounds.config().controller == Controller::Absent {
+            self.unserved = true;
             return Err(OpenRefusal::Unserved);
         }
         if (self.deploy.as_ref()).is_some_and(|deploy| started_s <= deploy.started_s) {
@@ -328,14 +336,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.deploy.as_ref().map(Deploy::gate)
     }
 
-    /// Before the gate rebuilds, `moving` reports [`Moves::Unknown`], as it does for a closed phase under
-    /// [`Controller::Serves`] (SERVED).
+    /// The hosts under a move outside the gate, as the plan, the flip and the actuation read them (SERVED). A
+    /// rebuilt gate gives its standing moves ([`Gate::host_moves`]). `moving` reports [`Moves::Unknown`] for an open
+    /// phase whose gate has not rebuilt, for a closed phase under [`Controller::Serves`], and for a loop under
+    /// [`Controller::Absent`] from the `open_deploy` it refused `Unserved`. A loop under [`Controller::Absent`] that
+    /// no `open_deploy` has reached reads the known empty set.
     pub(super) fn moving(&self) -> Moves {
         match (&self.deploy, self.bounds.config().controller) {
             (Some(deploy), _) if deploy.gate.rebuilt() => {
                 Moves::Known(deploy.gate.host_moves().map(|held| held.host).collect())
             }
             (Some(_), _) | (None, Controller::Serves) => Moves::Unknown,
+            (None, Controller::Absent) if self.unserved => Moves::Unknown,
             (None, Controller::Absent) => Moves::NONE,
         }
     }

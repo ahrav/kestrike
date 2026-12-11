@@ -125,12 +125,18 @@ owner default the constant of the same name states, and an absent
 The file takes no `controller` field and refuses one as an unknown field.
 `ZoneConfig::controller` states whether a deploy controller serves the
 loop. The service opens no deploy phase, so its loop runs with
-`Controller::Absent`: it refuses `ZoneLoop::open_deploy` with `Unserved`
-and reads no host as under a move. A loop under `Controller::Serves` gives
-no host a new role and flips no replacement until its controller has opened
-the deploy phase and rebuilt it from its action log and standing moves
-(SERVED in `crates/kestrike/src/failover/zone_loop/deploy.rs`). The change
-that gives the service a deploy controller adds the field to the file.
+`Controller::Absent`, which the service names where it builds the loop's
+configuration: the loop reads no host as under a move while no
+`ZoneLoop::open_deploy` reaches it. It refuses that open with `Unserved`
+and from the refusal reads every host as under a move, so it gives no host
+a new role and flips no replacement until it starts again. A zone that a
+deploy controller served goes back to `Controller::Absent` only while the
+controller's record holds no standing move. A loop under
+`Controller::Serves` gives no host a new role and flips no replacement
+until its controller has opened the deploy phase and rebuilt it from its
+action log and standing moves (SERVED in
+`crates/kestrike/src/failover/zone_loop/deploy.rs`). The change that gives
+the service a deploy controller adds the field to the file.
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
 and 4), so that the enrollments' attach requests leave a call of every tick
 to the detaches and to a volume replacement; the service refuses to start

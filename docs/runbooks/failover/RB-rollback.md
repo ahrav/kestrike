@@ -432,7 +432,10 @@ generations only rise across it.
   reconciles its own log with it. A loop whose configuration names the controller gives no host a new role and flips no replacement
   from its own start until that rebuild has succeeded, and a loop whose configuration names no controller
   refuses the open `Unserved`: the controller serves no such loop and moves no host of its zone outside the
-  gate. The evidence that the loop's configuration names the controller is `TBD - BLOCKS EXECUTION`.
+  gate. From that refusal the loop gives no host a new role and flips no replacement until it starts again
+  under a configuration that names the controller, and a zone leaves that configuration only while the
+  controller's record holds no standing move ([RB-wave](RB-wave.md) step 3). The evidence that the loop's
+  configuration names the controller is `TBD - BLOCKS EXECUTION`.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.
 - **Timeout:** as that runbook.
 - **Deviation:** as that runbook.
