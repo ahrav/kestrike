@@ -605,11 +605,9 @@ fn fast_dependencies_precede_heavy_lanes() {
     assert_in("fis-admitted: ${{ steps.jobs.outputs.fis-admitted }}", gate);
     assert_not_in("needs.hardware", fis);
     assert_in(admitted_sha, fis);
-    assert_in(
-        "\n          bash scripts/tool.sh hardware-gate revision fis\n",
-        fis,
-    );
-    assert_in(crate::rust_lane_workflows::REVISION_TOOLCHAIN, fis);
+    assert_in(crate::rust_lane_workflows::GATE_CHECKOUT, fis);
+    assert_in(&crate::rust_lane_workflows::revision_lines("fis"), fis);
+    assert_not_in("bash scripts/tool.sh hardware-gate", fis);
     assert_eq!(
         fis.matches("if: steps.revision.outputs.split == 'true'")
             .count(),

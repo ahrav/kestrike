@@ -237,6 +237,97 @@ fn native_install_replaces_the_pinned_path() {
 /// checkout pins, which the launcher builds the step's tool with.
 pub(crate) const REVISION_TOOLCHAIN: &str = "\n          rustup toolchain install \"$(sed -n 's/^  STABLE: \"\\([^\"]*\\)\".*/\\1/p' .github/workflows/agent-checks.yml)\" --profile minimal\n";
 
+/// The three lines of a device job's revision step for `job`: the install of the stable toolchain
+/// that the default branch's checkout in `gate-tool` pins, the start of that checkout's launcher,
+/// and the removal of the checkout.
+pub(crate) fn revision_lines(job: &str) -> String {
+    format!(
+        "\n          rustup toolchain install \"$(sed -n 's/^  STABLE: \"\\([^\"]*\\)\".*/\\1/p' gate-tool/.github/workflows/agent-checks.yml)\" --profile minimal\n          bash gate-tool/scripts/tool.sh hardware-gate revision {job}\n          rm -rf gate-tool\n"
+    )
+}
+
+/// The default branch's checkout of a device job: the second step, into `gate-tool`, with no `ref`.
+pub(crate) const GATE_CHECKOUT: &str = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          path: gate-tool\n          persist-credentials: false\n";
+
+/// A stand-in `rustup`: it records an install's words in the file `INSTALLS` names and gives every
+/// other command line to the `rustup` of `REAL_PATH`.
+#[cfg(target_os = "linux")]
+const RECORDING_RUSTUP: &str = r#"#!/bin/sh
+if [ "$1 $2" = "toolchain install" ]; then
+  printf '%s\n' "$*" >> "$INSTALLS"
+  exit 0
+fi
+PATH=$REAL_PATH
+export PATH
+exec rustup "$@"
+"#;
+
+/// The revision step of each device job, run as the workflow's shell runs it in a revision that
+/// holds neither the launcher nor the tool: the revision's own pins and its split reach the job,
+/// the install names the pin of the default branch's checkout, and that checkout is gone.
+#[cfg(target_os = "linux")]
+#[test]
+fn each_revision_step_reads_a_revision_that_holds_no_launcher() {
+    use crate::pre_push_checks::push::{directory, top};
+    use crate::restart::{executable, shell_word};
+
+    let lane = crate::rust_lane::Lane::new();
+    executable(&lane.bin().join("rustup"), RECORDING_RUSTUP);
+    let jobs = workflow_jobs(&read(HARDWARE_WORKFLOW));
+    let installs = lane.path("installs");
+    for name in ["hardware", "fis"] {
+        let job = jobs.get(name);
+        let (_, step) = job
+            .split_once("\n      - name: Pins and workflow shape of the checked-out revision\n")
+            .expect("the job reads the revision");
+        let (_, block) = before(step, "\n      - ")
+            .split_once("\n        run: |\n")
+            .expect("the step has a literal run block");
+        let script: String = block
+            .lines()
+            .map(|line| format!("{}\n", line.strip_prefix("          ").unwrap_or(line)))
+            .collect();
+        let revision = lane.path(name);
+        let gate = revision.join("gate-tool");
+        for held in [&revision, &gate] {
+            directory(&held.join(".github/workflows"), 0o700);
+            directory(&held.join("scripts"), 0o700);
+        }
+        let pinned = "env:\n  STABLE: \"1.0.0\"\n\njobs:\n  workspace:\n";
+        fs::write(revision.join(WORKFLOW), pinned).expect("the revision's workflow");
+        fs::write(revision.join("scripts/rust-lane.sh"), "  fis) run ;;\n").expect("the lane");
+        fs::copy(top().join(WORKFLOW), gate.join(WORKFLOW)).expect("the gate's workflow");
+        let launcher = format!(
+            "exec bash {} \"$@\"\n",
+            shell_word(&top().join("scripts/tool.sh"))
+        );
+        fs::write(gate.join("scripts/tool.sh"), launcher).expect("the gate's launcher");
+        fs::write(revision.join("step.sh"), script).expect("the step's script");
+        let mut shell = lane.command("bash");
+        shell
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "step.sh"])
+            .current_dir(&revision)
+            .envs(crate::rust_lane::tool::homes())
+            .env("GITHUB_ENV", revision.join("env"))
+            .env("GITHUB_OUTPUT", revision.join("output"))
+            .env("NATIVE_SPDK", "")
+            .env("INSTALLS", &installs)
+            .env("REAL_PATH", crate::rust_lane::own_path());
+        let run = lane.run(shell);
+        assert_eq!(run.code, Some(0), "{name}: {}\n{}", run.stdout, run.stderr);
+        let read = |file: &str| fs::read_to_string(revision.join(file)).expect("the step's file");
+        assert_eq!(read("output"), "split=true\n", "{name}");
+        assert_eq!(read("env"), "STABLE=1.0.0\n", "{name}");
+        assert!(!gate.exists(), "{name}: the gate's checkout stays");
+    }
+    let pin = matched("(?m)^  STABLE: \"([^\"]+)\"", &read(WORKFLOW))[1].to_owned();
+    let install = format!("toolchain install {pin} --profile minimal\n");
+    assert_eq!(
+        fs::read_to_string(&installs).expect("the installs"),
+        install.repeat(2)
+    );
+}
+
 /// The hardware workflow runs from the default branch, so a step of its job imports the `env` block of
 /// `agent-checks.yml` from the checkout into the job environment before the toolchains install: the
 /// step starts the tool `hardware-gate`, whose recorded rows hold the block's reading.
@@ -251,18 +342,17 @@ fn the_hardware_workflow_reads_its_pins_from_the_checked_out_revision() {
     let job = jobs.get("hardware");
     let steps = find_all("(?m)^      - (?:name|uses): (.+)$", job);
     assert_eq!(
-        first(&steps, 3),
+        first(&steps, 4),
         [
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
             "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
             "Pins and workflow shape of the checked-out revision",
             "Pinned toolchains",
         ]
     );
-    assert_in(REVISION_TOOLCHAIN, job);
-    assert_in(
-        "\n          bash scripts/tool.sh hardware-gate revision hardware\n",
-        job,
-    );
+    assert_in(GATE_CHECKOUT, job);
+    assert_in(&revision_lines("hardware"), job);
+    assert_not_in("bash scripts/tool.sh hardware-gate", job);
     assert_eq!(
         job.matches("if: steps.revision.outputs.split == 'true'")
             .count(),
@@ -292,7 +382,7 @@ fn the_hardware_workflow_reads_its_pins_from_the_checked_out_revision() {
     // The step hands the leg's install to the tool, which writes it behind the revision's pins
     // and only where the leg names one.
     let revision = job
-        .find("\n          bash scripts/tool.sh hardware-gate revision hardware\n")
+        .find("\n          bash gate-tool/scripts/tool.sh hardware-gate revision hardware\n")
         .expect("the job starts the tool");
     let handed = job
         .find("          NATIVE_SPDK: ${{ matrix.spdk }}\n")

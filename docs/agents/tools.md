@@ -1968,9 +1968,14 @@ the run, as the program did.
 ### The hardware workflow's steps
 
 `.github/workflows/hardware.yml` starts the tool `hardware-gate` in three steps. Each step first
-installs the stable toolchain that the checkout's `agent-checks.yml` pins, by one `rustup toolchain
+installs the stable toolchain that the default branch's `agent-checks.yml` pins, by one `rustup toolchain
 install` line that reads the pin with `sed`, since the launcher builds with that toolchain and installs
-none; the launcher reads the same line by its own rule ([The launcher](#the-launcher)).
+none; the launcher reads the same line by its own rule ([The launcher](#the-launcher)). The launcher
+of each step is the default branch's. The `gate` job checks that branch out. A device job checks out
+the revision it runs, then the default branch into `gate-tool` inside that checkout, starts
+`bash gate-tool/scripts/tool.sh hardware-gate revision` from the revision's top and removes `gate-tool`
+behind the tool, so a revision from before the tool is read as one that holds it. The case
+`rust_lane_workflows::each_revision_step_reads_a_revision_that_holds_no_launcher` runs both steps.
 
 `hardware-gate admission JOBS` reads the jobs of a completed `agent-checks` run from the JSON file
 `JOBS`, as the REST API lists them, and the attempt from `RUN_ATTEMPT`. It prints `true` or `false` for

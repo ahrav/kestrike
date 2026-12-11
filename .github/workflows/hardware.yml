@@ -90,6 +90,13 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
+      # The default branch supplies `hardware-gate` so the workflow can inspect revisions that predate the tool.
+      # The default branch is checked out into `gate-tool` inside the revision's checkout, and the revision step
+      # removes that directory once the tool has run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: gate-tool
+          persist-credentials: false
       # This workflow runs from the default branch; the pins come from the revision checked out, so a dispatched
       # branch that moves a pin builds the lane under that pin, as its workspace did. A revision whose
       # agent-checks.yml still carries the hardware job ran the lane inside that workflow; this one runs it only
@@ -98,12 +105,13 @@ jobs:
         id: revision
         env:
           NATIVE_SPDK: ${{ matrix.spdk }}
-        # The launcher builds the tool with the revision's pinned stable, which the first line installs. The tool
-        # writes the revision's pins into GITHUB_ENV, where the later assignment of a name wins, so the native
-        # install's SPDK_PKG_CONFIG_PATH replaces the portable one.
+        # The launcher builds `hardware-gate` with the default branch's `STABLE` toolchain, and the tool reads the
+        # revision in the working directory. The tool writes the revision's pins into GITHUB_ENV, where the later
+        # assignment of a name wins, so the native install's SPDK_PKG_CONFIG_PATH replaces the portable one.
         run: |
-          rustup toolchain install "$(sed -n 's/^  STABLE: "\([^"]*\)".*/\1/p' .github/workflows/agent-checks.yml)" --profile minimal
-          bash scripts/tool.sh hardware-gate revision hardware
+          rustup toolchain install "$(sed -n 's/^  STABLE: "\([^"]*\)".*/\1/p' gate-tool/.github/workflows/agent-checks.yml)" --profile minimal
+          bash gate-tool/scripts/tool.sh hardware-gate revision hardware
+          rm -rf gate-tool
       - name: Pinned toolchains
         if: steps.revision.outputs.split == 'true'
         run: >-
@@ -152,15 +160,21 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
+      # The default branch's checkout in `gate-tool` supplies `hardware-gate`, as in the hardware job.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: gate-tool
+          persist-credentials: false
       # As for the hardware job: the pins come from the revision checked out. The campaign runs only for a
       # revision whose rust-lane.sh has the fis lane and whose agent-checks.yml no longer carries the FIS job;
       # a revision from before the lane has nothing to run, and one that still carries the job ran it there.
       - name: Pins and workflow shape of the checked-out revision
         id: revision
-        # The launcher builds the tool with the revision's pinned stable, which the first line installs.
+        # The launcher builds `hardware-gate` with the default branch's `STABLE` toolchain.
         run: |
-          rustup toolchain install "$(sed -n 's/^  STABLE: "\([^"]*\)".*/\1/p' .github/workflows/agent-checks.yml)" --profile minimal
-          bash scripts/tool.sh hardware-gate revision fis
+          rustup toolchain install "$(sed -n 's/^  STABLE: "\([^"]*\)".*/\1/p' gate-tool/.github/workflows/agent-checks.yml)" --profile minimal
+          bash gate-tool/scripts/tool.sh hardware-gate revision fis
+          rm -rf gate-tool
       - name: Pinned toolchains
         if: steps.revision.outputs.split == 'true'
         run: >-
