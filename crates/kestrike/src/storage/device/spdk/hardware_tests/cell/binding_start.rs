@@ -516,6 +516,10 @@ pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
     lock.0.state_dir().to_owned()
 }
 
+pub(crate) fn state_held(_lock: Option<&OwnerLock>, _state: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
     let path = dir.join(name);
     match Mappings::discard(&path) {

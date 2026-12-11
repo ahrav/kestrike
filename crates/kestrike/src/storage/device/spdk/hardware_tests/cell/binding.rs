@@ -644,6 +644,20 @@ pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
     lock.0.directory().anchored()
 }
 
+pub(crate) fn state_held(lock: Option<&OwnerLock>, state: &Path) -> Result<(), String> {
+    let Some(lock) = lock else {
+        return Ok(());
+    };
+    let named = fs::metadata(state).and_then(|named| lock.0.directory().is(&named));
+    match named {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            Err("the state directory's path names another directory than the locked one".to_owned())
+        }
+        Err(error) => Err(format!("the state directory: {:?}", error.kind())),
+    }
+}
+
 pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
     Mappings::remove_in(&bind::HeldDirectory::open(dir)?, name.as_ref())
 }

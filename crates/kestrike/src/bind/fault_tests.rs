@@ -596,8 +596,7 @@ fn publication_create() {
     }
 }
 
-/// A failed `write` leaves the staging file holding nothing; an interrupted
-/// one is retried and the write completes.
+/// The writer retries an interrupted `write` and completes the write.
 fn publication_write() {
     for code in ERRNOS {
         let publication = Publication::new(true);
@@ -616,7 +615,7 @@ fn publication_write() {
 }
 
 /// A short write changes exactly the prefix it returns: the rest follows in
-/// later writes, and a failure after it leaves exactly that prefix.
+/// later writes.
 fn publication_short_write() {
     let length = Publication::new(false).next_bytes.len();
     for count in [1, length / 2, length - 1] {

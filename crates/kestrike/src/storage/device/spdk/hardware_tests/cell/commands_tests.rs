@@ -574,6 +574,45 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
 }
 
 #[test]
+fn a_parting_clears_the_took_record_of_the_locked_directory_behind_a_re_pointed_state_path() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (base, binding) = admitted_on(&bound);
+    let (binder, state) = (bound.binder(), bound.state.as_path());
+    let (_, boot) = bound.mappings.pair();
+    let now = std::cell::Cell::new(0);
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: SERIAL,
+        binder: &binder,
+        early: false,
+        clock: &|| stepped(&now),
+    };
+    taken(state, 1, boot, false).unwrap();
+    let took = record_name("took", 1);
+    let lock = locked(state);
+    let aside = state.with_extension("aside");
+    std::fs::rename(state, &aside).unwrap();
+    super::owner_tests::private(state);
+    std::fs::write(state.join(&took), b"the stand-in's took record").unwrap();
+    let clean = super::measure::Stopped::Clean;
+    let _parted = hand.parted(boot.to_owned(), &binding, clean, lock);
+    let stand_in = std::fs::read(state.join(&took)).ok();
+    let locked_took = aside.join(&took).exists();
+    std::fs::remove_dir_all(state).unwrap();
+    std::fs::rename(&aside, state).unwrap();
+    assert_eq!(
+        (stand_in.as_deref(), locked_took),
+        (Some(&b"the stand-in's took record"[..]), false),
+        "(the stand-in's took record, a took record in the locked directory)"
+    );
+}
+
+#[test]
 fn a_hand_back_opens_the_window_of_its_node_wait_after_the_release() {
     let _quiet = super::binding::spawn_quiet();
     let bound = Bound::on("nvme");
@@ -4637,7 +4676,7 @@ fn an_unproven_stop_whose_mark_is_unwritten_holds_the_owner_under_its_lock_until
     let parted = &source[source.find("    pub(crate) fn parted(").unwrap()..];
     let parted = &parted[..parted.find("\n    }\n").unwrap()];
     assert!(parted.contains("mark_written(dir, boot, || std::thread::sleep(MARK_PAUSE));"));
-    assert!(parted.contains("yielded(&self.base.state, custody, stopped, lock, freed, hold)"));
+    assert!(parted.contains("yielded(&held, custody, stopped, lock, freed, hold)"));
 }
 
 /// When `/dev/full` rejects the diagnostic for `Stopped::Unproven`, `yielded` still calls `hold(dir)`, so the stop

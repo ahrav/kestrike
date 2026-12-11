@@ -709,6 +709,8 @@ pub(crate) fn bind(
         Binding::RemoveThenBind | Binding::Bind => {}
     }
     cleared(device.step, &lock).map_err(|why| (why, stood_under(&lock, binder)))?;
+    binding::state_held(Some(&lock), &inputs.state)
+        .map_err(|why| (why, stood_under(&lock, binder)))?;
     drop(lock);
     if !inside(clock(), limit_us) {
         return Err((
@@ -1276,7 +1278,8 @@ pub(crate) fn sealed_by(
     ended.record["verdict"] = serde_json::Value::Null;
     ended.record["unsynced"] = format!("{:?}", error.kind()).into();
     let amended = format!("{}\n", ended.record);
-    if state::foreign_staging(&error) || publish(amended.as_bytes()).is_err() {
+    let foreign = state::foreign_staging(&error) || state::replaced(&error);
+    if foreign || publish(amended.as_bytes()).is_err() {
         retire();
     }
     ended
@@ -1332,7 +1335,9 @@ pub(crate) fn published(
     let name = super::record::SAMPLES;
     let held = lock.as_ref().map(binding::held_state);
     let written = (held.as_ref()).map(|held| state::publish(held, name, text.as_bytes()));
-    if let (Some(held), Some(Err(_))) = (&held, &written) {
+    if let (Some(held), Some(Err(error))) = (&held, &written)
+        && !state::replaced(error)
+    {
         let _ = state::remove(held, name);
     }
     let digest = matches!(written, Some(Ok(()))).then(|| sha256_of(text.as_bytes()));
@@ -1911,7 +1916,9 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
         let judge = || {
             let tools = tools.as_ref().map_err(Clone::clone)?;
             let judging = (&inputs, tools);
+            binding::state_held(sealing.as_ref(), &inputs.state)?;
             let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;
+            binding::state_held(sealing.as_ref(), &inputs.state)?;
             tools.unchanged((&mut now, limit_us)).map(|()| lines)
         };
         guarded(kept, judge, &mut after, limit_us)

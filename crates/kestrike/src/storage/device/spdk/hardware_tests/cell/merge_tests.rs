@@ -1518,6 +1518,65 @@ fn a_merge_clears_and_publishes_in_the_locked_directory_behind_a_re_pointed_stat
 }
 
 #[test]
+fn a_merge_reads_a_unit_from_the_directory_its_lock_holds_behind_a_re_pointed_unit_path() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let pair = Pair::golden();
+    let (run, units) = (
+        pair.run.path(),
+        [pair.units[0].path(), pair.units[1].path()],
+    );
+    let whole = merging_through(run, &units, None, &mut state::publish);
+    let (unit, aside) = (units[0].to_owned(), units[0].with_extension("aside"));
+    let (path, moved) = (unit.clone(), aside.clone());
+    super::merge::UNIT_LOCKED.set(Some(Box::new(move || {
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::create_dir(&path).unwrap();
+    })));
+    let again = merging_through(run, &units, None, &mut state::publish);
+    let re_pointed = super::merge::UNIT_LOCKED.take().is_none();
+    std::fs::remove_dir_all(&unit).unwrap();
+    std::fs::rename(&aside, &unit).unwrap();
+    assert!(re_pointed, "the premise: the unit's path was re-pointed");
+    assert_eq!(whole.0, 0, "the control: the units merge");
+    assert_eq!(
+        again, whole,
+        "the unit is read from the directory its lock holds"
+    );
+}
+
+#[test]
+fn a_record_or_samples_file_replaced_behind_its_rename_is_neither_published_again_nor_removed() {
+    for replaced in [RECORD, CELL_SAMPLES] {
+        let pair = Pair::golden();
+        let (run, units) = (
+            pair.run.path(),
+            [pair.units[0].path(), pair.units[1].path()],
+        );
+        let other = run.join("another-file");
+        std::fs::write(&other, b"").unwrap();
+        let other = std::fs::File::open(&other).unwrap();
+        let mut puts = 0;
+        let mut replacing = |dir: &Path, name: &str, bytes: &[u8]| {
+            if name != replaced {
+                return state::publish(dir, name, bytes);
+            }
+            puts += 1;
+            state::publish(dir, name, bytes)?;
+            state::installed(&dir.join(name), &other)
+        };
+        let (exit, printed) = merging_through(run, &units, None, &mut replacing);
+        assert_eq!((exit, puts), (1, 1), "{replaced}: {printed}");
+        assert_eq!(
+            read(run, CELL_SAMPLES).is_some(),
+            replaced == CELL_SAMPLES,
+            "{replaced}: the samples file stays where it was the replaced entry"
+        );
+    }
+}
+
+#[test]
 fn a_removal_that_fails_behind_a_failed_publication_is_named_in_the_refusal() {
     use std::cell::Cell;
     use std::io::{Error, ErrorKind};

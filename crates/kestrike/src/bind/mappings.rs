@@ -369,9 +369,9 @@ impl Mappings {
     /// The I/O error of the first failed step, or `InvalidInput` for a file
     /// recording no device, a value that would forge a field, or a record
     /// [`Mappings::read`] would refuse or read as another. A failure
-    /// before the rename leaves `path` unchanged, and one after the
-    /// temporary file's creation leaves that file, which the next write
-    /// replaces; a failed directory open or sync after the rename leaves the
+    /// before the rename leaves `path` unchanged. If the write fails after
+    /// creating its temporary file, the writer removes that file. A failed
+    /// directory open or sync after the rename leaves the
     /// new file in place and visible, its durability unconfirmed. A failed
     /// unlink of a stale temporary file is ignored, and the exclusive
     /// creation then refuses a file that unlink left.
@@ -456,7 +456,8 @@ impl Mappings {
         }
         let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
         file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > bound {
+        let read = bytes.len() as u64;
+        if read > bound || read < meta.len() {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(bytes)

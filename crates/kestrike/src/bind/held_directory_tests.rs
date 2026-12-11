@@ -101,20 +101,38 @@ fn a_path_that_continues_past_its_last_name_or_has_none_holds_no_directory() {
 #[test]
 fn a_record_write_under_a_name_that_is_no_single_component_touches_no_staging_entry() {
     use std::os::unix::fs::MetadataExt;
-    let dir = scratch("staging-name");
-    let staging = dir.join("..tmp");
-    fs::write(&staging, b"kept").unwrap();
-    let inode = fs::metadata(&staging).unwrap().ino();
-    let held = HeldDirectory::open(&dir).unwrap();
-    let written = super::Mappings::write_bytes_in(&held, OsStr::new("."), b"written");
-    let left = (
-        fs::read(&staging).ok(),
-        fs::metadata(&staging).ok().map(|meta| meta.ino()),
-    );
-    fs::remove_dir_all(&dir).unwrap();
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (name, sentinel) in [
+        (".", "..tmp"),
+        ("", ".tmp"),
+        ("..", "...tmp"),
+        ("a/b", "b.tmp"),
+    ] {
+        let dir = scratch("staging-name");
+        fs::create_dir(dir.join("a")).unwrap();
+        let staging = match name {
+            "a/b" => dir.join("a").join(sentinel),
+            _ => dir.join(sentinel),
+        };
+        fs::write(&staging, b"kept").unwrap();
+        let inode = fs::metadata(&staging).unwrap().ino();
+        let held = HeldDirectory::open(&dir).unwrap();
+        let written = super::Mappings::write_bytes_in(&held, OsStr::new(name), b"written");
+        let left = (
+            fs::read(&staging).ok(),
+            fs::metadata(&staging).ok().map(|meta| meta.ino()),
+        );
+        fs::remove_dir_all(&dir).unwrap();
+        seen.push((name, written.map_err(|error| error.kind()), left));
+        expected.push((
+            name,
+            Err(ErrorKind::InvalidInput),
+            (Some(b"kept".to_vec()), Some(inode)),
+        ));
+    }
     assert_eq!(
-        written.map_err(|error| error.kind()),
-        Err(ErrorKind::InvalidInput)
+        seen, expected,
+        "(name, the write, (the sentinel's bytes, its inode))"
     );
-    assert_eq!(left, (Some(b"kept".to_vec()), Some(inode)));
 }

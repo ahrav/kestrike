@@ -910,7 +910,8 @@ impl Hand<'_> {
             let boot = || host.instance_and_boot().map(|(_, boot)| boot);
             mark_written(dir, boot, || std::thread::sleep(MARK_PAUSE));
         };
-        yielded(&self.base.state, custody, stopped, lock, freed, hold)
+        let held = super::binding::held_state(&lock);
+        yielded(&held, custody, stopped, lock, freed, hold)
     }
 }
 

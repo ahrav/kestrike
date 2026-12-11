@@ -802,3 +802,23 @@ fn a_failed_write_removes_the_staging_file_it_created_and_leaves_another_entry_a
         "(the staging name replaced, the write, (the staging name's bytes, the record's bytes))"
     );
 }
+
+#[test]
+fn a_read_that_ends_ahead_of_the_length_it_observed_is_refused() {
+    let dir = scratch("read-shortened");
+    let path = dir.join("record");
+    fs::write(&path, vec![b'x'; 100]).unwrap();
+    let whole = Mappings::read_bytes(&path, 4096, |_| true).map(|bytes| bytes.len());
+    let shortened = Mappings::read_bytes(&path, 4096, |meta| {
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(10).unwrap();
+        meta.len() == 100
+    });
+    let left = fs::metadata(&path).map(|meta| meta.len()).ok();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(whole.ok(), Some(100), "the control: an unchanged file");
+    assert_eq!(
+        (shortened.map_err(|error| error.kind()), left),
+        (Err(std::io::ErrorKind::InvalidData), Some(10))
+    );
+}
