@@ -59,15 +59,32 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process mounts nothing, not in a
-   user namespace of its own either, so the one case of the kernel
-   crate's suite that
-   mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
-   its body. The six cases of
+   user namespace of its own either, so a case that mounts takes its
+   `not run` path held and passes without its body. The lane runs one
+   such case outside the hold: `MOUNT_CASE` in `scripts/rust-lane.sh`,
+   a case of the kernel crate's suite. The six cases of
    `crates/kestrike-tools/tests/rust_lane/group_number.rs` that start a
    PID namespace with a `/proc` of its own print `not run` under the
    hold and pass without their bodies too; no step runs them outside it.
+   The same holds for seven cases of
+   `crates/kept-threads/src/descriptor_tests.rs`,
+   `a_thread_names_itself_under_a_read_only_proc`,
+   `a_directory_takes_the_kind_of_the_mount_it_stands_on`,
+   `a_record_on_another_mount_is_refused`,
+   `a_refused_root_or_record_leaves_no_descriptor_open`,
+   `a_check_fails_where_the_callers_fdinfo_stands_behind_a_mount`,
+   `a_checked_root_opens_its_child_behind_a_mount_over_proc` and
+   `a_record_name_behind_a_mount_leaves_a_held_number_unowned`, and for
+   the namespace legs of
+   `a_pidfd_is_owned_only_through_records_beneath_the_held_proc` in
+   `crates/kestrike-tools/tests/process_support/mod.rs`: each needs
+   `unshare --user --map-root-user --mount`, prints `not run` under the
+   hold and passes without its body, and no step runs it outside the
+   hold. Where the suite runs held, the lane therefore does not show
+   what these bodies assert, among it that a record or a root behind a
+   mount is refused.
    The test harness keeps the output of a passing case, so `run.txt`
-   shows each of the six as `ok` with no `not run` line.
+   shows each of these cases as `ok` with no `not run` line.
    Where the kernel offers no Landlock ABI 3, the ten cases of
    `crates/kestrike-tools/tests/rust_lane_held.rs` and
    `crates/kestrike-tools/tests/rust_lane_suite.rs` that start a held

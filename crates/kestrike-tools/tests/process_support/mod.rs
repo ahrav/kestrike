@@ -1221,9 +1221,17 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
             .arg("true")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if !probe.is_ok_and(|status| status.success()) {
+            .stderr(Stdio::piped())
+            .output();
+        if !probe.as_ref().is_ok_and(|probe| probe.status.success()) {
+            let refusal = match &probe {
+                Ok(probe) => String::from_utf8_lossy(&probe.stderr).trim().to_owned(),
+                Err(error) => error.to_string(),
+            };
+            eprintln!(
+                "not run: `unshare {}` makes no namespace on this host: {refusal}",
+                unshared.join(" ")
+            );
             return;
         }
         let output = Command::new("unshare")
