@@ -13,6 +13,10 @@
 //! reserved fill that ends by abort is recorded as its publication refused, the row that ends a fill in the
 //! oracle's key model.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::collections::BTreeMap;
 
 use serde_json::Value;

@@ -113,10 +113,6 @@ fn judged(seconds: &[u64]) -> Verdict {
 /// Successive samples of the production clock across at least two whole-second boundaries: none is below its
 /// predecessor, and the oracle passes the hits that carry each whole second the run entered.
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "samples the host monotonic clock; Miri's isolation supplies a virtual clock"
-)]
 fn successive_samples_of_the_linux_clock_never_regress_across_whole_second_boundaries() {
     let run = sampled(&LinuxPlatform);
     let verdict = judged(&run.seconds);
