@@ -316,19 +316,15 @@ fn an_append_that_fits_the_cap_exactly_lands_and_one_byte_over_is_refused() {
         session: SESSION,
     };
     let row = serde_json::to_string(&line).unwrap().len() as u64 + 1;
+    let size = Err("the line would take the ledger past its size".to_owned());
     let mut over = Book::unlocked(file(), &path, 12, MAX_LEDGER - row + 1);
-    assert!(over.append(Op::Fill, 3, 1, SESSION).is_err());
+    assert_eq!(over.append(Op::Fill, 3, 1, SESSION), size);
     assert_eq!(
         std::fs::read(&path).unwrap(),
         b"",
         "the refusal writes nothing"
     );
-    assert_eq!(
-        over.append(Op::Fill, 3, 1, SESSION)
-            .map(|line| line.seq)
-            .ok(),
-        None
-    );
+    assert_eq!(over.append(Op::Fill, 3, 1, SESSION), size);
     file().set_len(MAX_LEDGER - row).unwrap();
     let mut exact = Book::unlocked(file(), &path, 12, MAX_LEDGER - row);
     assert_eq!(exact.append(Op::Fill, 3, 1, SESSION).unwrap(), line);
@@ -360,13 +356,19 @@ fn a_books_room_for_a_row_is_read_with_the_ledgers_bytes_unchanged() {
     assert_eq!(short.room(Op::Fill, 3, 1, SESSION), Err(size.to_owned()));
     assert_eq!(std::fs::read(&path).unwrap(), b"", "a book one byte short");
     file().set_len(MAX_LEDGER - row).unwrap();
+    let ahead = planted(&path);
+    let blocks = std::fs::metadata(&path).unwrap().blocks();
     let mut exact = Book::unlocked(file(), &path, 12, MAX_LEDGER - row);
     assert_eq!(exact.room(Op::Fill, 3, 1, SESSION), Ok(()));
     let unwritten = std::fs::metadata(&path).unwrap();
     assert_eq!(
-        (unwritten.len(), unwritten.blocks()),
-        (MAX_LEDGER - row, 0),
-        "a book with exactly the room: the file keeps its length and holds no written block"
+        (
+            unwritten.len(),
+            unwritten.blocks(),
+            unwritten.modified().unwrap()
+        ),
+        (MAX_LEDGER - row, blocks, ahead),
+        "a book with exactly the room: the file keeps its length, its blocks and its modification time"
     );
     for (op, key, version) in [(Op::Get, 3, 1), (Op::Fill, 12, 1), (Op::Fill, 3, 0)] {
         let asked = exact.room(op, key, version, SESSION).unwrap_err();
@@ -1570,13 +1572,22 @@ fn a_held_book_refuses_room_and_append_where_the_ledgers_name_is_unread() {
 #[test]
 fn a_held_book_refuses_room_and_append_while_its_file_is_of_another_length_than_its_rows_left() {
     let _quiet = spawn_quiet();
-    let row = b"{\"seq\":1,\"op\":\"fill\",\"key\":9,\"version\":1,\"session\":12884901890}\n";
-    for change in [
-        "one whole row more",
-        "one byte more",
-        "one byte less",
-        "no byte",
-    ] {
+    const ROW: &[u8] =
+        b"{\"seq\":1,\"op\":\"fill\",\"key\":9,\"version\":1,\"session\":12884901890}\n";
+    type Change = fn(&std::fs::File, u64);
+    let changes: [(&str, Change); 4] = [
+        ("one whole row more", |other, len| {
+            other.write_all_at(ROW, len).unwrap()
+        }),
+        ("one byte more", |other, len| {
+            other.write_all_at(b"x", len).unwrap()
+        }),
+        ("one byte less", |other, len| {
+            other.set_len(len - 1).unwrap()
+        }),
+        ("no byte", |other, _| other.set_len(0).unwrap()),
+    ];
+    for (change, changed) in changes {
         let scratch = Scratch::new();
         let dir = scratch.path().join("state");
         std::fs::create_dir(&dir).unwrap();
@@ -1586,14 +1597,9 @@ fn a_held_book_refuses_room_and_append_while_its_file_is_of_another_length_than_
         let standing = std::fs::read(&path).unwrap();
         let len = standing.len() as u64;
         let other = OpenOptions::new().write(true).open(&path).unwrap();
-        match change {
-            "one whole row more" => other.write_all_at(row, len).unwrap(),
-            "one byte more" => other.write_all_at(b"x", len).unwrap(),
-            "one byte less" => other.set_len(len - 1).unwrap(),
-            _ => other.set_len(0).unwrap(),
-        }
-        let changed = std::fs::read(&path).unwrap();
-        assert_ne!(changed, standing, "{change}");
+        changed(&other, len);
+        let stood = std::fs::read(&path).unwrap();
+        assert_ne!(stood, standing, "{change}");
         assert_eq!(
             book.room(Op::Fill, 4, 1, SESSION),
             Err(RESIZED.to_owned()),
@@ -1606,7 +1612,7 @@ fn a_held_book_refuses_room_and_append_while_its_file_is_of_another_length_than_
         );
         assert_eq!(
             std::fs::read(&path).unwrap(),
-            changed,
+            stood,
             "{change}: the refusal writes nothing at the book's offset"
         );
         other.set_len(len).unwrap();

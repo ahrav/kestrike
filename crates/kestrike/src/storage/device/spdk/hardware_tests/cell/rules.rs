@@ -591,18 +591,22 @@ impl Case<'_> {
                 pair.former, pair.successor
             ));
         }
-        let former = self.boundary.map(|boundary| match boundary.here {
-            true => Some(self.ledger),
-            false => self.peer.map(|peer| peer.ledger),
-        });
-        let unheld =
-            (self.boundary.zip(former)).filter(|(boundary, former)| !boundary.held(*former));
-        if let Some((_, former)) = unheld {
-            return Err(match former {
-                Some(_) => "the takeover boundary marks a line the former's ledger does not hold",
-                None => "the takeover boundary marks a line, and the case holds no former's ledger",
+        if let Some(boundary) = self.boundary {
+            let former = match boundary.here {
+                true => Some(self.ledger),
+                false => self.peer.map(|peer| peer.ledger),
+            };
+            if !boundary.held(former) {
+                return Err(match former {
+                    Some(_) => {
+                        "the takeover boundary marks a line the former's ledger does not hold"
+                    }
+                    None => {
+                        "the takeover boundary marks a line, and the case holds no former's ledger"
+                    }
+                }
+                .to_owned());
             }
-            .to_owned());
         }
         if self.boundary.is_some_and(|boundary| !boundary.produced()) {
             return Err("the takeover boundary holds a reply no operation produces".to_owned());

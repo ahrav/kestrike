@@ -3525,7 +3525,9 @@ fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
         let untenured = "the takeover boundary names a session no tenure activated";
         for pair in [
             (session(0, 2), named.1),
+            (named.0, session(0, 6)),
             (named.0, session(u64::from(u32::MAX), 6)),
+            (session(u64::from(u32::MAX), 2), named.1),
             (session(3, 0), named.1),
             (session(3, 1), named.1),
             (named.0, session(3, 7)),
