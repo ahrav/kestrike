@@ -770,11 +770,20 @@ fn a_model_behind_a_looping_link_is_outside_the_tree() {
 /// leading slashes compare as one, and the tree passes under that root as under its resolved root.
 #[test]
 fn a_root_spelled_with_two_slashes_or_a_dot_dot_part_reads_every_path_as_outside() {
-    for spelling in ["//", "..", "///"] {
+    for spelling in ["//", "..", "///", "ancestor", "leaf"] {
         let mut tree = Tree::new("root-spelling");
         let resolved = tree.root.clone();
         tree.root = if spelling == ".." {
             resolved.join("../root")
+        } else if spelling == "ancestor" {
+            let parent = resolved.parent().unwrap();
+            let alias = parent.join("branch-alias");
+            std::os::unix::fs::symlink(parent, &alias).unwrap();
+            alias.join(resolved.file_name().unwrap())
+        } else if spelling == "leaf" {
+            let alias = resolved.with_extension("alias");
+            std::os::unix::fs::symlink(&resolved, &alias).unwrap();
+            alias
         } else {
             let mut spelled = std::ffi::OsString::from(&spelling[1..]);
             spelled.push(&resolved);

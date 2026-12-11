@@ -510,25 +510,7 @@ fn parse_calls(bytes: &[u8]) -> Vec<Call> {
     calls
 }
 
-/// `executable` writes the stand-in at `path` through a child, the one process that holds the file open
-/// for writing. `execve` refuses a file that any process holds open for writing with `ETXTBSY`, and a
-/// child that another test thread forks inherits every descriptor of this process until its own
-/// `execve`, so no descriptor of the stand-in is ever open in this process.
-pub fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the stand-in's writer starts");
-    std::io::Write::write_all(
-        &mut writer.stdin.take().expect("the writer's input is a pipe"),
-        text.as_bytes(),
-    )
-    .expect("the stand-in's text reaches the writer");
-    let status = writer.wait().expect("the stand-in's writer is reaped");
-    assert!(status.success(), "the stand-in is written: {status}");
-}
+pub(crate) use crate::stand_in::executable;
 
 /// `limit_file_size` makes the process `command` starts run with SIGXFSZ at its default action, not
 /// blocked, and a soft file size limit of `bytes`.

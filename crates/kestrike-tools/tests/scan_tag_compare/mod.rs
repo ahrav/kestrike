@@ -6,7 +6,6 @@
 //! and an unreadable input.
 
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -40,29 +39,7 @@ impl Drop for Scratch {
     }
 }
 
-/// `script` writes an executable through a writer child, which holds the file's one writable
-/// descriptor; `script` returns once that child has exited.
-fn script(path: &Path, text: &str) {
-    let mut writer = Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"set -C; /bin/cat > "$1" && /bin/chmod 700 "$1""#,
-            "sh",
-        ])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the writer starts");
-    let sent = writer
-        .stdin
-        .take()
-        .expect("the writer's input is piped")
-        .write_all(text.as_bytes());
-    let status = writer.wait().expect("the writer ends");
-    assert!(sent.is_ok() && status.success(), "{}", path.display());
-}
+use crate::stand_in::executable_private as script;
 
 fn section(kind: u32, flags: u64, addr: u64, at: u64, size: u64, link: u32, entry: u64) -> Vec<u8> {
     let mut header = vec![0; 4];

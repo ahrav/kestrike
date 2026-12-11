@@ -22,6 +22,7 @@ use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
 mod changed;
 mod gate;
+mod host_move;
 mod rules;
 mod unknown_build;
 
@@ -202,6 +203,7 @@ impl World {
             inputs: Inputs {
                 store: true,
                 control_plane: true,
+                inventory: true,
                 ..Inputs::default()
             },
             unenrolled: Vec::new(),
@@ -381,7 +383,7 @@ pub(crate) fn start(color: Color, release: Release) -> Command {
 
 pub(crate) fn gate() -> Gate {
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], 0).unwrap();
+    gate.rebuild([], [], 0).unwrap();
     gate
 }
 
