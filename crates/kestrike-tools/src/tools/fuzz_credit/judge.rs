@@ -67,8 +67,10 @@ pub fn control(path: &OsStr, code: &Text) -> Result<String, Stop> {
     }
 }
 
-fn one_more(count: &Integer) -> Integer {
-    Integer::sum([count, &Integer::from(1u64)]).expect("a count and one sum inside the bound")
+/// `past` tells whether `count` is above `seeds` and one. A sum that has more digits than an
+/// [`Integer`] holds is above every count.
+fn past(count: &Integer, seeds: &Integer) -> bool {
+    Integer::sum([seeds, &Integer::from(1u64)]).is_some_and(|bound| *count > bound)
 }
 
 /// `target` credits the timed run of `name` whose log stands at `log`: it sets `campaign` of
@@ -121,8 +123,9 @@ pub fn target(
         .first()
         .ok_or_else(|| Stop::refused("the runs name no count"))?;
     let ran = integer(first, "the runs")?;
-    let past = one_more(&seeds);
-    if ran <= past || count("failure") != Some(&zero) || count("executed").unwrap_or(&zero) <= &past
+    if !past(&ran, &seeds)
+        || count("failure") != Some(&zero)
+        || !past(count("executed").unwrap_or(&zero), &seeds)
     {
         return Err(Stop::exit(
             1,
