@@ -3714,6 +3714,13 @@ fn each_block_checks_the_program_that_cargo_runs_as_its_compiler_whole_directly_
     let split = "a --crate-name kestrike --test -C codegen-units=1 \nb/rustc";
     let guard = dir.join("guard");
     let (stubs, tools, ended) = (guard.join("bin"), guard.join("tools"), guard.join("ended"));
+    let Some(standins) = ahead_on_path(&[&stubs, &tools]) else {
+        println!(
+            "not run: the compiler's case, whose stand-in Cargo stands under {}, a path that PATH cannot name",
+            guard.display()
+        );
+        return;
+    };
     let held = guard.join("a\nb");
     for made in [&stubs, &tools, &ended, &held] {
         std::fs::create_dir_all(made).unwrap();
@@ -3868,7 +3875,6 @@ fn each_block_checks_the_program_that_cargo_runs_as_its_compiler_whole_directly_
         let to = from + block[from..].find(&end).expect("the measure build") + end.len();
         [
             strict,
-            "PATH=\"$STUBS:$TOOLS:$PATH\"\n",
             &defined,
             &block[from..to],
             "printf 'measured %s\\n' \"$measured\"\n",
@@ -3877,8 +3883,7 @@ fn each_block_checks_the_program_that_cargo_runs_as_its_compiler_whole_directly_
     };
     let (log, statement, lines) = (guard.join("log"), guard.join("stated"), guard.join("built"));
     let set = [
-        ("STUBS", stubs.as_os_str()),
-        ("TOOLS", tools.as_os_str()),
+        ("PATH", standins.as_os_str()),
         ("LOG", log.as_os_str()),
         ("STATED", statement.as_os_str()),
         ("BUILT", lines.as_os_str()),
@@ -3968,6 +3973,34 @@ fn each_block_checks_the_program_that_cargo_runs_as_its_compiler_whole_directly_
             passed, through,
             "the guard's reads through a plain substitution, the first block: {own}"
         );
+    }
+}
+
+#[test]
+fn the_run_form_names_the_block_s_environment_and_an_absolute_scratch_directory() {
+    let recipe = include_str!("start-commit-recipe.md");
+    let open = "`env -i PATH=";
+    assert_eq!(recipe.matches(open).count(), 1);
+    let from = recipe.find(open).expect("the run form") + 1;
+    let to = from + recipe[from..].find('`').expect("the run form's end");
+    let form = recipe[from..to].replacen("<block-file>", "\"$PWD/block\"", 1);
+    assert_ne!(form, recipe[from..to]);
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let block = "printf '%s\\n' \"$TMPDIR\" \"${MARKER-absent}\"\n";
+    std::fs::write(dir.join("block"), block).unwrap();
+    for (row, caller, held) in [
+        ("no TMPDIR in the calling shell", "unset TMPDIR", "/tmp"),
+        ("an empty TMPDIR in the calling shell", "TMPDIR=", "/tmp"),
+        (
+            "a TMPDIR of the calling shell",
+            "export TMPDIR=/somewhere",
+            "/somewhere",
+        ),
+    ] {
+        let script = format!("{caller}\n{form}\n");
+        let found = ran(dir, &script, &[("MARKER", os("1"))]);
+        assert_eq!(found, (Some(0), format!("{held}\nabsent\n")), "{row}");
     }
 }
 
