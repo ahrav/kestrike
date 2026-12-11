@@ -655,12 +655,9 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
     // null `siginfo_t` pointer that selects kernel-generated signal information. `process` stays
     // open across each call.
     let probe = || unsafe {
-        libc::syscall(
+        crate::process_support::raw(
             libc::SYS_pidfd_send_signal,
-            process.as_raw_fd(),
-            0,
-            std::ptr::null::<libc::siginfo_t>(),
-            0,
+            [libc::c_long::from(process.as_raw_fd()), 0, 0, 0, 0, 0],
         )
     };
     let begun = Instant::now();

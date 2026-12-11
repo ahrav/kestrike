@@ -224,17 +224,14 @@ impl Watched {
 
     /// `kill` sends `SIGKILL` to the process the pidfd was opened for.
     fn kill(&self) {
-        let none = std::ptr::null::<libc::siginfo_t>();
+        let (process, signal) = (
+            libc::c_long::from(self.0.as_raw_fd()),
+            libc::c_long::from(libc::SIGKILL),
+        );
         // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number, a null
         // `siginfo_t` pointer and the flags word by value.
         let sent = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                self.0.as_raw_fd(),
-                libc::SIGKILL,
-                none,
-                0,
-            )
+            crate::process_support::raw(libc::SYS_pidfd_send_signal, [process, signal, 0, 0, 0, 0])
         };
         assert_eq!(sent, 0, "pidfd_send_signal: {}", io::Error::last_os_error());
     }

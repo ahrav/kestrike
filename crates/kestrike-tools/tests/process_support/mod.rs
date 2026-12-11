@@ -161,13 +161,23 @@ const FDINFO_BOUND: u64 = 4 << 10;
 /// # Safety
 ///
 /// The words satisfy the argument requirements of the system call `number`.
-unsafe fn raw(number: libc::c_long, words: [libc::c_long; 6]) -> libc::c_long {
+pub(crate) unsafe fn raw(number: libc::c_long, words: [libc::c_long; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the caller's contract covers the words the call reads.
     unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
 }
 
 type Identity = (libc::dev_t, libc::ino_t);
+
+fn written(found: &libc::stat) -> io::Result<Identity> {
+    if found.st_mode & libc::S_IFMT == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the status call wrote no file type",
+        ));
+    }
+    Ok((found.st_dev, found.st_ino))
+}
 
 fn identity(number: libc::c_int) -> io::Result<Identity> {
     // SAFETY: `stat` holds integers alone, so all-zero bytes are a value of it.
@@ -176,7 +186,7 @@ fn identity(number: libc::c_int) -> io::Result<Identity> {
     if unsafe { libc::fstat(number, &raw mut found) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok((found.st_dev, found.st_ino))
+    written(&found)
 }
 
 /// A symlink in the last component of `name` gives its own device and inode.
@@ -196,7 +206,7 @@ fn looked_up(from: libc::c_int, name: &CStr) -> io::Result<Identity> {
     if read != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok((found.st_dev, found.st_ino))
+    written(&found)
 }
 
 /// `owned` takes ownership only when `returned` is a positive descriptor whose device and inode
@@ -209,6 +219,10 @@ fn looked_up(from: libc::c_int, name: &CStr) -> io::Result<Identity> {
 /// unowned. A descriptor the process already holds for the same file passes the
 /// device-and-inode comparison.
 ///
+/// When `device` is given, `owned` requires the file named by the descriptor to reside on the
+/// held root's device. A bind mount of the same file system has the root's device and passes
+/// this comparison.
+///
 /// # Errors
 ///
 /// `owned` returns the open's OS error when `returned` is negative. It returns `InvalidData`
@@ -219,6 +233,7 @@ fn owned(
     returned: libc::c_long,
     from: libc::c_int,
     name: &CStr,
+    device: Option<libc::dev_t>,
 ) -> io::Result<fs::File> {
     if returned < 0 {
         return Err(io::Error::last_os_error());
@@ -241,6 +256,12 @@ fn owned(
     };
     let opened = identity(number)
         .map_err(|error| unowned(error.kind(), &format!("its `fstat` failed: {error}")))?;
+    if device.is_some_and(|device| device != opened.0) {
+        return Err(unowned(
+            io::ErrorKind::InvalidData,
+            "it stands on another device than the held root",
+        ));
+    }
     let named = looked_up(from, name).map_err(|error| {
         unowned(
             error.kind(),
@@ -282,9 +303,22 @@ fn in_proc(file: &fs::File) -> io::Result<()> {
 /// file-system check fails.
 fn proc_root() -> io::Result<fs::File> {
     let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    // SAFETY: `open` reads the NUL-terminated literal and takes its flags by value.
-    let root = unsafe { libc::open(c"/proc".as_ptr(), flags) };
-    let root = owned("open", root.into(), libc::AT_FDCWD, c"/proc")?;
+    looked_up(libc::AT_FDCWD, c"/proc")?;
+    // SAFETY: `openat` reads the NUL-terminated literal and takes its other words by value.
+    let root = unsafe {
+        raw(
+            libc::SYS_openat,
+            [
+                libc::c_long::from(libc::AT_FDCWD),
+                c"/proc".as_ptr() as usize as libc::c_long,
+                libc::c_long::from(flags),
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+    let root = owned("openat", root, libc::AT_FDCWD, c"/proc", None)?;
     if !root.metadata()?.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -309,6 +343,8 @@ fn proc_record(root: &fs::File, name: &str, bound: u64) -> io::Result<(Vec<u8>, 
     how.flags = u64::from((flags | libc::O_CLOEXEC).cast_unsigned());
     how.resolve = CONFINED;
     let size = libc::c_long::try_from(size_of::<libc::open_how>()).map_err(io::Error::other)?;
+    let (device, _) = identity(root.as_raw_fd())?;
+    looked_up(root.as_raw_fd(), &path)?;
     // SAFETY: `openat2` reads the NUL-terminated `path` and `how`, whose size the fourth word
     // gives; both live through the call, and `root` keeps its descriptor open across it.
     let file = unsafe {
@@ -324,7 +360,7 @@ fn proc_record(root: &fs::File, name: &str, bound: u64) -> io::Result<(Vec<u8>, 
             ],
         )
     };
-    let file = owned("openat2", file, root.as_raw_fd(), &path)?;
+    let file = owned("openat2", file, root.as_raw_fd(), &path, Some(device))?;
     let status = file.metadata()?;
     if !status.is_file() {
         return Err(refused("is no regular file"));
@@ -733,15 +769,65 @@ fn a_pin_tells_its_process_s_stat_record_from_one_of_another_field_or_of_an_ende
 }
 
 /// [`Scratch::made`] creates a directory by exclusive `mkdir` at mode 0700 and holds it open.
-/// `Scratch` creates each entry exclusively relative to its held parent. [`Scratch::removed`]
-/// unlinks the created entries relative to their held parents. It then compares the device and
-/// inode of the top name with the held directory's and removes the name with `rmdir`, in two
-/// calls.
+/// `Scratch` creates each entry exclusively relative to its held parent. It records a regular
+/// file's device and inode from its descriptor, and for a FIFO and a symlink the identity found
+/// at the name after creation. [`Scratch::removed`] attempts to unlink a name beneath its held
+/// parent after a lookup of the named entry itself returns the recorded identity. The name can
+/// change between lookup and unlink.
 struct Scratch {
     path: std::path::PathBuf,
     top: fs::File,
     below: Vec<(std::ffi::CString, fs::File)>,
-    made: Vec<(Option<usize>, std::ffi::CString)>,
+    made: Vec<(Option<usize>, std::ffi::CString, Identity)>,
+}
+
+fn unlinked(held: libc::c_int, name: &CStr, made: Identity, flags: libc::c_int) -> io::Result<()> {
+    let differs = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{name:?} is missing or names another entry than the one made"),
+        )
+    };
+    match looked_up(held, name) {
+        Ok(found) if found == made => {}
+        Ok(_) => return Err(differs()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(differs()),
+        Err(error) => return Err(error),
+    }
+    // SAFETY: `unlinkat` reads the NUL-terminated `name`, which outlives the call.
+    if unsafe { libc::unlinkat(held, name.as_ptr(), flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn beneath(held: libc::c_int, name: &CStr) -> io::Result<Vec<u8>> {
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `openat` reads the NUL-terminated `name` and takes its flags by value.
+    let number = unsafe { libc::openat(held, name.as_ptr(), flags) };
+    if number < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `from_raw_fd` requires exclusive ownership of `number`, which `openat` returned.
+    let mut file = unsafe { fs::File::from_raw_fd(number) };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn created(held: libc::c_int, name: &CStr, bytes: &[u8]) -> io::Result<fs::File> {
+    use std::io::Write;
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let mode: libc::c_uint = 0o600;
+    // SAFETY: `openat` reads the NUL-terminated `name` and takes its flags and mode by value.
+    let number = unsafe { libc::openat(held, name.as_ptr(), flags, mode) };
+    if number < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `from_raw_fd` requires exclusive ownership of `number`, which `openat` returned.
+    let mut file = unsafe { fs::File::from_raw_fd(number) };
+    file.write_all(bytes)?;
+    Ok(file)
 }
 
 fn held_directory(from: libc::c_int, name: &CStr) -> io::Result<fs::File> {
@@ -828,20 +914,10 @@ impl Scratch {
     }
 
     fn file(&mut self, name: &str, bytes: &[u8]) -> io::Result<std::path::PathBuf> {
-        use std::io::Write;
         let (within, named) = self.within(name)?;
-        let flags =
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        let mode: libc::c_uint = 0o600;
-        // SAFETY: `openat` reads the NUL-terminated `named` and takes its flags and mode by value.
-        let number = unsafe { libc::openat(self.held(within), named.as_ptr(), flags, mode) };
-        if number < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `from_raw_fd` requires exclusive ownership of `number`, which `openat` returned.
-        let mut file = unsafe { fs::File::from_raw_fd(number) };
-        self.made.push((within, named));
-        file.write_all(bytes)?;
+        let file = created(self.held(within), &named, bytes)?;
+        let made = identity(file.as_raw_fd())?;
+        self.made.push((within, named, made));
         Ok(self.path.join(name))
     }
 
@@ -851,7 +927,8 @@ impl Scratch {
         if unsafe { libc::mkfifoat(self.held(within), named.as_ptr(), 0o600) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        self.made.push((within, named));
+        let made = looked_up(self.held(within), &named)?;
+        self.made.push((within, named, made));
         Ok(self.path.join(name))
     }
 
@@ -862,37 +939,28 @@ impl Scratch {
         if unsafe { libc::symlinkat(target.as_ptr(), self.held(within), named.as_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        self.made.push((within, named));
+        let made = looked_up(self.held(within), &named)?;
+        self.made.push((within, named, made));
         Ok(self.path.join(name))
     }
 
     fn removed(mut self) -> io::Result<()> {
-        let moved = || io::Error::new(io::ErrorKind::InvalidData, "the name is another directory");
-        for (within, name) in std::mem::take(&mut self.made).into_iter().rev() {
-            // SAFETY: `unlinkat` reads the NUL-terminated `name`, which outlives the call.
-            if unsafe { libc::unlinkat(self.held(within), name.as_ptr(), 0) } != 0 {
-                return Err(io::Error::last_os_error());
+        let mut first = None;
+        for (within, name, made) in std::mem::take(&mut self.made).into_iter().rev() {
+            if let Err(error) = unlinked(self.held(within), &name, made, 0) {
+                first.get_or_insert(error);
             }
+        }
+        if let Some(error) = first {
+            return Err(error);
         }
         let top = self.top.as_raw_fd();
         for (name, held) in std::mem::take(&mut self.below) {
-            if identity(held.as_raw_fd())? != looked_up(top, &name)? {
-                return Err(moved());
-            }
-            // SAFETY: `unlinkat` reads the NUL-terminated `name`, which outlives the call.
-            if unsafe { libc::unlinkat(top, name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
+            let made = identity(held.as_raw_fd())?;
+            unlinked(top, &name, made, libc::AT_REMOVEDIR)?;
         }
         let named = std::ffi::CString::new(self.path.as_os_str().as_bytes())?;
-        if identity(top)? != looked_up(libc::AT_FDCWD, &named)? {
-            return Err(moved());
-        }
-        // SAFETY: `rmdir` reads the NUL-terminated `named`, which outlives the call.
-        if unsafe { libc::rmdir(named.as_ptr()) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        unlinked(libc::AT_FDCWD, &named, identity(top)?, libc::AT_REMOVEDIR)
     }
 }
 
@@ -917,18 +985,31 @@ fn a_scratch_guard_removes_its_entries_and_leaves_a_substituted_tree_and_a_link_
 
     let mut moved = Scratch::made("guard");
     moved.file("own", b"own").expect("a file is made");
-    let name = moved.path.clone();
-    let (aside, other) = (name.with_extension("aside"), name.join("other"));
-    fs::rename(&name, &aside).expect("the made directory is moved aside");
-    fs::create_dir(&name).expect("another directory takes the name");
-    let mut create = fs::OpenOptions::new();
-    let created = create.write(true).create_new(true).open(&other);
-    io::Write::write_all(&mut created.expect("a file is planted"), b"other").expect("written");
+    let path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).expect("a path");
+    let (name, aside) = (path(&moved.path), path(&moved.path.with_extension("aside")));
+    let original = moved.top.try_clone().expect("the top is held twice");
+    let original = identity(original.as_raw_fd()).map(|made| (original, made));
+    let (_original, first) = original.expect("the top has an identity");
+    // SAFETY: `mkdir` and `rename` read the NUL-terminated `name` and `aside`, which outlive the
+    // calls.
+    let staged = unsafe {
+        libc::mkdir(aside.as_ptr(), 0o700) == 0
+            && libc::rename(name.as_ptr(), aside.as_ptr()) == 0
+            && libc::mkdir(name.as_ptr(), 0o700) == 0
+    };
+    assert!(staged, "premise: {}", io::Error::last_os_error());
+    let substitute = held_directory(libc::AT_FDCWD, &name).expect("the substitute is held");
+    let within = substitute.as_raw_fd();
+    let other = created(within, c"other", b"other").expect("a file is planted");
+    let other = identity(other.as_raw_fd()).expect("the file has an identity");
     let refused = moved.removed().map_err(|error| error.kind());
-    let stands = fs::read(&other).ok();
-    let emptied = fs::remove_dir(&aside).map_err(|error| error.to_string());
-    let _ = fs::remove_file(&other);
-    let _ = fs::remove_dir(&name);
+    let stands = beneath(within, c"other").ok();
+    let second = identity(within).expect("the substitute has an identity");
+    let withdrawn = unlinked(within, c"other", other, 0)
+        .and_then(|()| unlinked(libc::AT_FDCWD, &name, second, libc::AT_REMOVEDIR))
+        .map_err(|error| error.to_string());
+    let emptied = unlinked(libc::AT_FDCWD, &aside, first, libc::AT_REMOVEDIR)
+        .map_err(|error| error.to_string());
 
     assert_eq!(ordinary, Ok(()), "the guard removes what it made");
     assert_eq!(left, Err(io::ErrorKind::NotFound), "the name is gone");
@@ -953,11 +1034,80 @@ fn a_scratch_guard_removes_its_entries_and_leaves_a_substituted_tree_and_a_link_
         Some(&b"other"[..]),
         "the substituted tree stands"
     );
+    assert_eq!(withdrawn, Ok(()), "the case removes the substitute");
     assert_eq!(
         emptied,
         Ok(()),
         "the held directory holds no entry of the guard"
     );
+}
+
+#[test]
+fn a_scratch_guard_leaves_an_entry_that_took_a_recorded_leaf_s_name() {
+    for nested in [false, true] {
+        let mut scratch = Scratch::made("leaf");
+        let at = std::ffi::CString::new(scratch.path.as_os_str().as_bytes()).expect("a path");
+        let leaf = if nested {
+            scratch.directory("below").expect("a directory is made");
+            "below/leaf"
+        } else {
+            "leaf"
+        };
+        scratch.file(leaf, b"made").expect("a file is made");
+        scratch.file("kept", b"kept").expect("a file is made");
+        let top = scratch.top.try_clone().expect("the top is held twice");
+        let parent = scratch.below.first().map_or(&scratch.top, |(_, held)| held);
+        let parent = parent.try_clone().expect("the parent is held twice");
+        let (held, own) = (parent.as_raw_fd(), top.as_raw_fd());
+        let made = looked_up(held, c"leaf").expect("the leaf is found");
+        // SAFETY: `renameat` reads the two NUL-terminated literals.
+        let aside = unsafe { libc::renameat(held, c"leaf".as_ptr(), held, c"aside".as_ptr()) };
+        assert_eq!(aside, 0, "the recorded leaf is moved aside");
+        let other = created(held, c"leaf", b"other").expect("another file takes the name");
+        let other = identity(other.as_raw_fd()).expect("the file has an identity");
+
+        let refused = scratch.removed().map_err(|error| error.kind());
+        let stands = beneath(held, c"leaf").ok();
+        let same = looked_up(held, c"leaf").ok() == Some(other);
+        let kept = looked_up(own, c"kept").map(drop);
+        let kept = kept.map_err(|error| error.kind());
+        let mut cleared = vec![
+            unlinked(held, c"leaf", other, 0),
+            unlinked(held, c"aside", made, 0),
+        ];
+        if nested {
+            let below = identity(held).expect("the directory has an identity");
+            cleared.push(unlinked(own, c"below", below, libc::AT_REMOVEDIR));
+        }
+        let whole = identity(own).expect("the top has an identity");
+        cleared.push(unlinked(libc::AT_FDCWD, &at, whole, libc::AT_REMOVEDIR));
+        let cleared: Vec<_> = cleared
+            .into_iter()
+            .filter_map(|outcome| outcome.err().map(|error| error.to_string()))
+            .collect();
+
+        assert_eq!(
+            refused,
+            Err(io::ErrorKind::InvalidData),
+            "nested {nested}: a replaced leaf is told"
+        );
+        assert_eq!(
+            stands,
+            Some(b"other".to_vec()),
+            "nested {nested}: the replacement's bytes stand"
+        );
+        assert!(same, "nested {nested}: the name holds the replacement");
+        assert_eq!(
+            kept,
+            Err(io::ErrorKind::NotFound),
+            "nested {nested}: the guard removes its other entry"
+        );
+        assert_eq!(
+            cleared,
+            Vec::<String>::new(),
+            "nested {nested}: the case removes what remains"
+        );
+    }
 }
 
 /// The environment variable that marks the run of the case below inside its own mount namespace.
@@ -1163,6 +1313,44 @@ fn continued() -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp { flags, ..value(0) }
 }
 
+fn filtered(call: libc::c_long, action: u32, flags: libc::c_long) -> libc::c_long {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt,
+        jf: 0,
+        k,
+    };
+    let call = u32::try_from(call).expect("a system call number");
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, action),
+    ];
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("the filter's length fits"),
+        filter: filter.as_mut_ptr(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(unprivileged, 0, "{}", io::Error::last_os_error());
+    let mode = libc::c_long::from(libc::SECCOMP_SET_MODE_FILTER);
+    let read = (&raw const program) as usize as libc::c_long;
+    // SAFETY: `seccomp` reads `program` and the statements of `filter`, which both live through
+    // the call.
+    unsafe { raw(libc::SYS_seccomp, [mode, flags, read, 0, 0, 0]) }
+}
+
+fn status_answered(errno: libc::c_int) {
+    let action = libc::SECCOMP_RET_ERRNO | u32::try_from(errno).expect("an errno");
+    for call in [libc::SYS_newfstatat, libc::SYS_fstat] {
+        let installed = filtered(call, action, 0);
+        assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+    }
+}
+
 /// `answering` installs on the calling thread a filter that reports each call of number `call`
 /// to a listener. A thread started ahead of the installation sends, for each reported call,
 /// the response `answer` gives for the call's index, and then one unit to the returned receiver.
@@ -1208,34 +1396,8 @@ fn answering(
             let _ = told.send(());
         }
     });
-    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
-        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
-        jt,
-        jf: 0,
-        k,
-    };
-    let call = u32::try_from(call).expect("a system call number");
-    let mut filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_USER_NOTIF),
-    ];
-    let program = libc::sock_fprog {
-        len: u16::try_from(filter.len()).expect("the filter's length fits"),
-        filter: filter.as_mut_ptr(),
-    };
-    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
-    let unprivileged =
-        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
-    assert_eq!(unprivileged, 0, "{}", io::Error::last_os_error());
-    let mode = libc::c_long::from(libc::SECCOMP_SET_MODE_FILTER);
     let flags = libc::c_long::try_from(libc::SECCOMP_FILTER_FLAG_NEW_LISTENER).expect("a flag");
-    let read = (&raw const program) as usize as libc::c_long;
-    // SAFETY: `seccomp` reads `program` and the statements of `filter`, which both live through
-    // the call.
-    let listener = unsafe { raw(libc::SYS_seccomp, [mode, flags, read, 0, 0, 0]) };
+    let listener = filtered(call, libc::SECCOMP_RET_USER_NOTIF, flags);
     let listener = libc::c_int::try_from(listener)
         .ok()
         .filter(|number| *number > 2);
@@ -1269,7 +1431,7 @@ fn piped() -> (fs::File, fs::File) {
 /// The count includes descriptors from 0 through 1023 for which `fcntl(F_GETFD)` succeeds.
 fn open_descriptors() -> usize {
     // SAFETY: `F_GETFD` reads a descriptor's flags and takes its number by value.
-    let open = |number: &libc::c_int| unsafe { libc::fcntl(*number, libc::F_GETFD) } != -1;
+    let open = |number: &libc::c_int| unsafe { libc::fcntl(*number, libc::F_GETFD, 0) } != -1;
     (0..1024).filter(open).count()
 }
 
@@ -1287,6 +1449,9 @@ fn an_answered_open_that_names_a_held_pipe_leaves_the_pipe_open() {
     };
     let (reader, mut writer) = piped();
     let held = reader.as_raw_fd();
+    // SAFETY: `F_SETFD` takes the descriptor and its flags by value.
+    let inherited = unsafe { libc::fcntl(held, libc::F_SETFD, 0) };
+    assert_eq!(inherited, 0, "premise: the pipe's flags are cleared");
     let before = identity(held).expect("premise: the pipe's read end reads");
     let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
     let answers = answering(call, move |index| match index {
@@ -1296,6 +1461,8 @@ fn an_answered_open_that_names_a_held_pipe_leaves_the_pipe_open() {
     let refused = opened(own);
     let answered = answers.recv_timeout(Duration::from_secs(10));
     let after = identity(held);
+    // SAFETY: `F_GETFD` reads a descriptor's flags and takes its number by value.
+    let flags = unsafe { libc::fcntl(held, libc::F_GETFD, 0) };
     let wrote = writer.write_all(b"k");
     let mut byte = [0_u8; 1];
     // SAFETY: `read` writes at most one byte into `byte`, which lives through the call.
@@ -1306,12 +1473,89 @@ fn an_answered_open_that_names_a_held_pipe_leaves_the_pipe_open() {
         Ok(before),
         "{leg}: the refused open closed or replaced the held pipe {held}: {refused:?}"
     );
+    assert_eq!(flags, 0, "{leg}: the refused open changed the pipe's flags");
     assert!(wrote.is_ok(), "{leg}: the pipe takes a byte: {wrote:?}");
     assert_eq!((read, byte), (1, *b"k"), "{leg}: the number reads the pipe");
     let refused = refused.expect_err("an open answered with a held number is owned");
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
     let told = format!("returned {held}, which stays unowned");
     assert!(refused.to_string().contains(&told), "{leg}: {refused}");
+}
+
+#[test]
+fn a_status_call_that_writes_nothing_leaves_a_held_pipe_open() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let name = "a_status_call_that_writes_nothing_leaves_a_held_pipe_open";
+    if leg(name, &["status"]).is_none() {
+        return;
+    }
+    let (reader, mut writer) = piped();
+    let held = reader.as_raw_fd();
+    let seen = |file: &fs::File| file.metadata().map(|status| (status.dev(), status.ino()));
+    let before = seen(&reader).expect("premise: the pipe's read end reads");
+    status_answered(0);
+    let refused = owned("openat", held.into(), libc::AT_FDCWD, c"/proc", None);
+    let refused = refused.map(drop).map_err(|error| error.kind());
+    let after = seen(&reader).map_err(|error| error.to_string());
+    let wrote = writer.write_all(b"k");
+    let mut byte = [0_u8; 1];
+    // SAFETY: `read` writes at most one byte into `byte`, which lives through the call.
+    let read = unsafe { libc::read(held, byte.as_mut_ptr().cast(), 1) };
+    assert_eq!(
+        refused,
+        Err(io::ErrorKind::InvalidData),
+        "the number is refused"
+    );
+    assert_eq!(after, Ok(before), "the held pipe {held} stands");
+    assert!(wrote.is_ok(), "the pipe takes a byte: {wrote:?}");
+    assert_eq!((read, byte), (1, *b"k"), "the number reads the pipe");
+}
+
+#[test]
+fn a_record_number_on_another_device_than_the_root_stays_open() {
+    let mut scratch = Scratch::made("device");
+    scratch.file("record", b"record").expect("a file is made");
+    let top = scratch.top.as_raw_fd();
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `openat` reads the NUL-terminated literal and takes its flags by value.
+    let number = unsafe { libc::openat(top, c"record".as_ptr(), flags) };
+    assert!(number > 0, "premise: {}", io::Error::last_os_error());
+    // SAFETY: `from_raw_fd` requires exclusive ownership of `number`, which `openat` returned.
+    let file = unsafe { fs::File::from_raw_fd(number) };
+    let before = identity(number).expect("premise: the file reads");
+    let root = proc_root().expect("premise: /proc opens");
+    let (device, _) = identity(root.as_raw_fd()).expect("premise: the root reads");
+    let refused = owned("openat2", number.into(), top, c"record", Some(device));
+    let refused = refused
+        .map(std::mem::forget)
+        .map_err(|error| error.to_string());
+    let after = identity(number).map_err(|error| error.to_string());
+    drop(file);
+    let removed = scratch.removed().map_err(|error| error.to_string());
+    assert_ne!(before.0, device, "premise: the file stands outside /proc");
+    let told = refused.expect_err("a number on another device is owned");
+    assert!(told.contains("another device than the held root"), "{told}");
+    assert_eq!(after, Ok(before), "the number {number} stands");
+    assert_eq!(removed, Ok(()), "the guard removes what it made");
+}
+
+#[test]
+fn a_refused_status_of_a_name_opens_no_descriptor() {
+    let name = "a_refused_status_of_a_name_opens_no_descriptor";
+    if leg(name, &["status"]).is_none() {
+        return;
+    }
+    let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
+    status_answered(libc::EPERM);
+    let before = open_descriptors();
+    let refusals: Vec<_> = (0..64)
+        .map(|_| opened(own).map(drop).map_err(|error| error.kind()))
+        .collect();
+    let after = open_descriptors();
+    let kind = io::ErrorKind::PermissionDenied;
+    assert_eq!(refusals, vec![Err(kind); 64], "each call is refused");
+    assert_eq!(after, before, "the refused calls changed the count");
 }
 
 #[test]
