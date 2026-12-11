@@ -219,7 +219,7 @@ impl Index {
                         .iter()
                         .all(|seg| seg.arguments.is_empty()) =>
             {
-                let parts = path_names(&expr.path);
+                let parts = fact_path(&expr.path);
                 let name = parts.last().expect("a parsed path has a segment");
                 if expr.path.leading_colon.is_none()
                     && parts.len() == 1

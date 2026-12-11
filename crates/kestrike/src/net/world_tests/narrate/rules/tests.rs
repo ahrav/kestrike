@@ -277,20 +277,25 @@ fn item_macro_arguments_and_block_macros_can_obstruct_a_constant() {
 
 #[test]
 fn macro_definition_markers_cover_variant_and_attribute_parameters() {
-    for (name, text) in [
+    for (name, marker, text) in [
         (
             "raise",
+            "a rule sink",
             r#"macro_rules! raise { ($variant:ident) => { Failure::$variant(0, "hidden") }; } fn run() { raise!(Violation); }"#,
         ),
         (
             "load",
+            "a module declaration",
             r#"macro_rules! load { ($attr:meta) => { #[$attr] pub mod child; }; } load!(path = "elsewhere.rs");"#,
         ),
     ] {
         let report = ast_scan(text);
         assert!(report.rules.is_empty(), "{report:?}");
         assert_eq!(report.failures.len(), 1, "{report:?}");
-        assert!(report.failures[0].starts_with(&format!("fixture.rs:1:1: opaque {name}")));
+        assert_eq!(
+            report.failures,
+            [format!("fixture.rs:1:1: opaque {name} can hide {marker}")]
+        );
     }
 }
 
@@ -362,6 +367,15 @@ fn named_statics_and_import_aliases_block_remote_constant_credit() {
             "{report:?}"
         );
     }
+    let local_static = r#"fn run() { Failure::Violation(0, RULE_TEXT); static RULE_TEXT: &str = "local static"; }"#;
+    let report = ast_fixture(
+        &[("fixture.rs", local_static), ("remote.rs", remote)],
+        false,
+    )
+    .scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 1);
+    assert!(report.failures[0].ends_with("unsupported named rule source"));
     let local = r#"
         fn run() {
             {
@@ -1434,6 +1448,19 @@ fn history_names_exempt_unrenamed_imports_and_declared_endings() {
             "{source}"
         );
     }
+    let cooked = ast_fixture(
+        &[(
+            "net/world_tests/histories/cooked.rs",
+            r#"pub fn raise() { Failure::Violation(0, "actual\x20rule"); }"#,
+        )],
+        true,
+    );
+    assert_ast_rules(cooked.scan(), &["actual rule"]);
+    assert!(cooked.writes(
+        |path| path == "net/world_tests/histories/cooked.rs",
+        "actual rule",
+        &[]
+    ));
     let punctuation = r#"fn run() { emit("other", ", "); }"#;
     assert!(ast_fixture(&[("history.rs", punctuation)], false).writes(|_| true, ", ", &[]));
     let elsewhere = ast_fixture(&[("elsewhere.rs", r#"fn run() { emit(r#SAVED); }"#)], false);

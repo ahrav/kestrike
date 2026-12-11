@@ -39,6 +39,7 @@ struct Site {
     place: Place,
     owner: usize,
     inline: String,
+    impl_owner: Option<Vec<String>>,
 }
 
 enum Value {
@@ -62,6 +63,7 @@ struct Function {
     site: Site,
     visible: bool,
     method: bool,
+    associated: bool,
     arity: usize,
     min_arity: usize,
     local: bool,
@@ -89,6 +91,10 @@ enum Event {
     },
     Call(Call),
     Reference(Vec<String>, Option<usize>),
+    PathImport {
+        name: String,
+        block: Option<(Place, Place)>,
+    },
     HistoryName(String),
     Text(String),
     Opaque {

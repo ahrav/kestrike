@@ -172,6 +172,7 @@ struct Index {
     history_ending: bool,
     is_failure_impl: bool,
     is_trait_impl: bool,
+    impl_owner: Option<Vec<String>>,
     macro_names: Vec<String>,
 }
 
@@ -195,6 +196,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         history_ending: false,
         is_failure_impl: false,
         is_trait_impl: false,
+        impl_owner: None,
         macro_names: Vec::new(),
     };
     match syn::parse_file(text) {
@@ -237,6 +239,31 @@ fn path_names(path: &syn::Path) -> Vec<String> {
     path.segments.iter().map(|seg| name(&seg.ident)).collect()
 }
 
+fn fact_path(path: &syn::Path) -> Vec<String> {
+    let mut names = path_names(path);
+    if path.leading_colon.is_some() {
+        names.insert(0, String::new());
+    }
+    names
+}
+
+fn inherent_owner(item: &syn::ItemImpl) -> Option<Vec<String>> {
+    if item.trait_.is_none()
+        && let syn::Type::Path(owner) = &*item.self_ty
+        && owner.qself.is_none()
+        && owner.path.leading_colon.is_none()
+        && owner
+            .path
+            .segments
+            .iter()
+            .all(|seg| seg.arguments.is_empty())
+    {
+        Some(path_names(&owner.path))
+    } else {
+        None
+    }
+}
+
 fn ends(path: &syn::Path, prefix: &str, last: &str) -> bool {
     let mut parts = path.segments.iter().rev();
     parts.next().is_some_and(|part| part.ident.unraw() == last)
@@ -269,6 +296,7 @@ impl Index {
             place: span.into(),
             owner: self.owner,
             inline: self.inline_name(),
+            impl_owner: self.impl_owner.clone(),
         }
     }
 
@@ -301,7 +329,7 @@ impl Index {
             .find_map(|scope| scope.locals.get(name).or_else(|| scope.items.get(name)))
     }
 
-    fn register(&mut self, sig: &Signature, visible: bool) -> usize {
+    fn register(&mut self, sig: &Signature, visible: bool, associated: bool) -> usize {
         let id = self.file.functions.len();
         let site = self.site(sig.ident.span());
         let inputs = self.active_params(sig);
@@ -312,6 +340,7 @@ impl Index {
             site,
             visible,
             method: sig.receiver().is_some(),
+            associated,
             arity,
             min_arity,
             local: !self.scopes.is_empty(),
@@ -321,11 +350,16 @@ impl Index {
         id
     }
 
-    fn function(&mut self, sig: &Signature, body: &Block, visible: bool, local_impl: bool) {
+    fn function(&mut self, sig: &Signature, body: &Block, visible: bool, associated: bool) {
+        let local_impl = associated && !self.scopes.is_empty();
+        let saved_owner = self.impl_owner.clone();
+        if !associated {
+            self.impl_owner = None;
+        }
         let id = self
             .block_functions
             .remove(&sig.ident.span().byte_range().start)
-            .unwrap_or_else(|| self.register(sig, visible));
+            .unwrap_or_else(|| self.register(sig, visible, associated));
         let previous = self.function.replace(id);
         let saved_return = std::mem::replace(&mut self.observing_return, false);
         let items = self
@@ -361,6 +395,7 @@ impl Index {
         self.scopes = scopes;
         self.function = previous;
         self.observing_return = saved_return;
+        self.impl_owner = saved_owner;
     }
 
     fn named_closure(&mut self, ident: &Ident, closure: &syn::ExprClosure) -> usize {
@@ -373,6 +408,7 @@ impl Index {
             site: self.site(ident.span()),
             visible: false,
             method: false,
+            associated: false,
             arity,
             min_arity,
             local: true,
@@ -560,12 +596,14 @@ impl<'ast> Visit<'ast> for Index {
         if let Some((_, items)) = &item.content {
             self.inline.push(part);
             let enclosing_block = self.block.take();
+            let enclosing_impl = self.impl_owner.take();
             let scopes = std::mem::take(&mut self.scopes);
             for item in items {
                 self.visit_owned_item(item);
             }
             self.scopes = scopes;
             self.block = enclosing_block;
+            self.impl_owner = enclosing_impl;
             self.inline.pop();
         } else {
             self.file.modules.push(modules::Declaration {
@@ -618,7 +656,7 @@ impl<'ast> Visit<'ast> for Index {
                 &item.sig,
                 &item.block,
                 self.is_trait_impl || !matches!(item.vis, Visibility::Inherited),
-                !self.scopes.is_empty(),
+                true,
             );
         }
     }
@@ -646,11 +684,13 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         let previous_trait = std::mem::replace(&mut self.is_trait_impl, item.trait_.is_some());
+        let previous_owner = std::mem::replace(&mut self.impl_owner, inherent_owner(item));
         let previous = self.is_failure_impl;
         self.is_failure_impl = type_ends(&item.self_ty, "Failure");
         visit::visit_item_impl(self, item);
         self.is_failure_impl = previous;
         self.is_trait_impl = previous_trait;
+        self.impl_owner = previous_owner;
     }
 
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
@@ -693,12 +733,18 @@ impl<'ast> Visit<'ast> for Index {
         if self.scopes.is_empty() {
             self.renamed_bindings(&item.tree);
         }
-        self.import(&item.tree, &mut Vec::new());
+        let mut prefix = item
+            .leading_colon
+            .is_some()
+            .then(String::new)
+            .into_iter()
+            .collect();
+        self.import(&item.tree, &mut prefix);
         visit::visit_item_use(self, item);
     }
 
     fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
-        let parts = path_names(&expr.path);
+        let parts = fact_path(&expr.path);
         if self.failure_path(&expr.path, expr.qself.as_ref()) {
             self.error(expr.span(), "Failure::Violation not called");
         }
@@ -734,7 +780,7 @@ impl<'ast> Visit<'ast> for Index {
             } else if ends(&callee.path, "Expect", "Violation") {
                 self.history_ending = true;
             } else {
-                let path = path_names(&callee.path);
+                let path = fact_path(&callee.path);
                 let binding = if path.len() == 1 {
                     self.lookup(&path[0])
                 } else {
@@ -1162,6 +1208,13 @@ impl Index {
                 return;
             }
             UseTree::Rename(alias) => {
+                self.push(
+                    alias.rename.span(),
+                    Event::PathImport {
+                        name: name(&alias.rename),
+                        block: self.block,
+                    },
+                );
                 let original = name(&alias.ident);
                 let mut path = prefix.clone();
                 if original != "self" {
@@ -1189,6 +1242,20 @@ impl Index {
                 rename
             }
             UseTree::Name(leaf) => {
+                let imported = if leaf.ident == "self" {
+                    prefix.last().cloned()
+                } else {
+                    Some(name(&leaf.ident))
+                };
+                if let Some(name) = imported {
+                    self.push(
+                        leaf.span(),
+                        Event::PathImport {
+                            name,
+                            block: self.block,
+                        },
+                    );
+                }
                 if leaf.ident == "self" {
                     return;
                 }
@@ -1229,7 +1296,8 @@ impl Index {
                     self.renamed_bindings(&item.tree)
                 }
                 Stmt::Item(Item::Fn(item)) if self.active(&item.attrs) => {
-                    let id = self.register(&item.sig, !matches!(item.vis, Visibility::Inherited));
+                    let id =
+                        self.register(&item.sig, !matches!(item.vis, Visibility::Inherited), false);
                     let offset = item.sig.ident.span().byte_range().start;
                     self.block_functions.insert(offset, id);
                     self.bind(&item.sig.ident, Binding::Callable(id, true));
