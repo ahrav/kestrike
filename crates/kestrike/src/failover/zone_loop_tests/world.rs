@@ -456,7 +456,7 @@ impl Attacher for World {
 /// creates, and `layouts` records the token and layout of every create, including those that return `Unknown`.
 ///
 /// When `volume_units` is `Some(units)`, `Layout::check_created_on(units)` determines which layouts the provider
-/// admits. `create` returns `Unknown` on admission refusal, after it counts the call in `calls` and logs it in
+/// admits; the next `refuse_next` calls of `admits` refuse every layout first. `create` returns `Unknown` on admission refusal, after it counts the call in `calls` and logs it in
 /// `layouts`. `settles` logs the token and layout of each settling read. The next `unread` settling reads return `Unread`. While `refuses` holds an error, each later settling read returns it. After a readable query, `settle` returns the
 /// sole volume in `created` matching the token, `None` for zero matches, or `Ambiguous` for two or more
 /// matches. `reads` counts the settling reads.
@@ -469,6 +469,7 @@ pub(crate) struct Provisioner {
     pub(crate) lose: usize,
     pub(crate) calls: usize,
     pub(crate) volume_units: Option<u64>,
+    pub(crate) refuse_next: std::cell::Cell<usize>,
     pub(crate) unread: usize,
     pub(crate) refuses: Option<SettleError>,
     pub(crate) reads: usize,
@@ -529,6 +530,12 @@ impl Provider for Provisioner {
     }
 
     fn admits(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
+        let left = self.refuse_next.get();
+        if left > 0 {
+            self.refuse_next.set(left - 1);
+            let units = layout.units;
+            return Err(LayoutRefusal::TooWide { units, max: 0 });
+        }
         self.volume_units
             .map_or(Ok(()), |units| layout.check_created_on(units))
     }

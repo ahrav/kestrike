@@ -7,7 +7,10 @@
 //!   naming and the flip each require `plan::complete_loss` to admit the survey's `VolumeJudgement`; the hold's start
 //!   needs the loss `confirmed`. The check runs on every tick, so a receipt that opened on earlier evidence advances
 //!   only while the loss still reads. A lost replacement is retired only on a complete view that ends a run of
-//!   `loss_run` complete views, so each listing of the run that reads it lost is a complete one.
+//!   `loss_run` complete views, so each listing of the run that reads it lost is a complete one. The settling
+//!   read of an issued receipt (SETTLE-AFTER-REFUSAL) sends read requests alone, so its step needs no such
+//!   admission; on a survey `plan::complete_loss` does not admit, `Sent::create` answers
+//!   `CreateError::Unknown` with no provider call, so that step sends no create.
 //! - CORRELATED-HOLD: with `others > 0`, the active volume's confirmed loss and an unreleased receipt, the step's one
 //!   write is the hold, made by `Reconciler::replacement` for a new receipt or `Reconciler::latch` over a pending
 //!   receipt of any phase that is neither held nor released. The operator's `Reconciler::release_hold` clears a hold,
@@ -33,7 +36,10 @@
 //!   second read runs on a survey `create_settle_us` or more after the first survey that followed the first read
 //!   (`Create::stamp`). `SettleError::Unread`, `SettleError::Ambiguous` and an `Unconfirmed` that the provider
 //!   itself returns raise the alarm `Reason::Step` with `ReconcileError::Settle` on each tick that reads, and the
-//!   receipt stays issued.
+//!   receipt stays issued. The read needs no admission by `plan::complete_loss`: a volume with no record beside
+//!   another shard's issued receipt leaves each such shard's view incomplete (`Lookup::unknown` in
+//!   `zone_loop::observe`), and the read that records the volume ends that state, so each issued token of a
+//!   refused layout settles whatever other issued receipts and unrecorded volumes stand.
 //! - LAYOUT-LISTED (`failover::records`): the attach record, the attach request, the spare naming and the flip of
 //!   a created replacement each follow, in the same step, `Layout::check_listed` of the receipt's layout on the
 //!   volume's row of the survey's zone listing: the row's capacity holds the layout, and its layout tag states
@@ -195,10 +201,18 @@ struct Sent<'a, P> {
     reply: Option<Result<(), CreateError>>,
     settled: Option<Result<Option<VolumeId>, SettleError>>,
     confirms: bool,
+    /// Whether `complete_loss` admitted the step's survey (LOSS-NEEDS-EVIDENCE).
+    evidenced: bool,
 }
 
 impl<P: Provider> Provider for Sent<'_, P> {
+    /// Passes the create on for a step whose survey `complete_loss` admitted. For any other step it returns
+    /// `CreateError::Unknown` with no provider call and no reply kept, so a step admitted for its settling read
+    /// alone sends no create (LOSS-NEEDS-EVIDENCE).
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
+        if !self.evidenced {
+            return Err(CreateError::Unknown);
+        }
         let created = self.provider.create(token, layout);
         self.reply = Some(created.map(|_| ()));
         created
@@ -256,15 +270,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let volume = match receipt.phase {
             Phase::Created(volume) => volume,
-            Phase::Open | Phase::Issued if !admitted => {
-                return (Verdict::Wait(Reason::Unconfirmed), None);
-            }
             Phase::Open | Phase::Issued => {
+                let settles =
+                    receipt.phase == Phase::Issued && effects.admits(&receipt.layout).is_err();
+                if !admitted && !settles {
+                    return (Verdict::Wait(Reason::Unconfirmed), None);
+                }
                 return self.create(
                     gate,
                     (tick.now_us, tick.surveyed_us),
                     (shard, &receipt, others),
-                    budget,
+                    (budget, admitted),
                     effects,
                 );
             }
@@ -432,7 +448,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (now_us, surveyed_us): (u64, u64),
         (shard, receipt, others): (Shard, &Receipt, usize),
-        budget: &mut Budget,
+        (budget, evidenced): (&mut Budget, bool),
         effects: &mut impl Provider,
     ) -> (Verdict, Option<Replaced>) {
         let config = self.bounds.config();
@@ -469,6 +485,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             reply: None,
             settled: None,
             confirms: last.is_some_and(|last| last.attempt == receipt.attempt && last.empty),
+            evidenced,
         };
         let admitted = (receipt.request, receipt.attempt);
         let created = (self.reconciler).create_attempt(gate, admitted, others, &mut sent);

@@ -962,13 +962,20 @@ fn a_layout_the_provider_refuses_keeps_the_loop_s_receipt_open() {
 /// Stores shard 1's receipt for the loss of `lost`, issued at attempt 1 for `layout`, through an open receipt
 /// and the issue write over it.
 fn issued_with(cell: &mut Cell, lost: &ShardRecord, layout: Layout) -> Receipt {
-    let open = open_with(cell, lost, layout, false);
+    issued_at(cell, lost, layout, false)
+}
+
+/// Stores the receipt of `lost`'s shard for the loss of `lost`, issued at attempt 1 for `layout` and `released`
+/// as given, through an open receipt and the issue write over it.
+fn issued_at(cell: &mut Cell, lost: &ShardRecord, layout: Layout, released: bool) -> Receipt {
+    let open = open_with(cell, lost, layout, released);
     let issued = Receipt {
         phase: Phase::Issued,
         ..open
     };
     let mut client = reconciler_client(cell.store());
-    let read = client.read::<Receipt>(Key::Replacement(shard(1))).unwrap();
+    let key = Key::Replacement(lost.shard);
+    let read = client.read::<Receipt>(key).unwrap();
     client.replace(&read, issued.clone()).unwrap();
     issued
 }
@@ -1678,6 +1685,95 @@ fn a_refused_listing_raises_its_alarm_on_a_tick_whose_budgets_are_spent() {
     }
     assert_eq!(beside_a_create, Some(alarm));
     assert!(record_of(&cell, stopped).events.is_empty());
+}
+
+/// SETTLE-AFTER-REFUSAL beside another issued receipt: two shards hold released, issued receipts of a layout the
+/// provider refuses, and the volume each token made lists with no status value and has no record. Each shard's
+/// view then reads incomplete, since the other shard's issued create may have made a volume with no record, and
+/// each receipt's settling read runs on such a view: both receipts record their volumes, with one read each and
+/// no create.
+#[test]
+fn two_issued_receipts_of_a_refused_layout_each_settle_beside_the_other_s_unrecorded_volume() {
+    let mut cell = Cell::new(4, 2);
+    cell.run_until(80, Cell::designated);
+    let before = [cell.shard(1), cell.shard(2)];
+    let held = cell.bounds.config().replacement;
+    let wide = Layout {
+        units: held.units + 1,
+        ..held
+    };
+    cell.fixture.world.provider.volume_units = Some(held.units + 2);
+    let unvalued = condition(ListedVolumeState::Available, VolumeStatus::InsufficientData);
+    let mut issued = Vec::new();
+    for (at, record) in before.iter().enumerate() {
+        let receipt = issued_at(&mut cell, record, wide, true);
+        let made = VolumeId::new(&format!("vol-0c{at}")).unwrap();
+        let world = &mut cell.fixture.world;
+        world.provider.created.push((receipt.token(), made));
+        world.volume(made, unvalued);
+        world.shape(made, held.units + 2, Some(wide));
+        world.volume(record.active, error());
+        issued.push((receipt, made));
+    }
+    let mut unconfirmed = 0;
+    for _ in 0..120 {
+        let (survey, outcomes) = cell.tick();
+        let view = survey.observation.zone.as_ref().unwrap();
+        for outcome in &outcomes {
+            let Some(Replaced::Settled(answer)) = outcome.replaced else {
+                continue;
+            };
+            assert_eq!(outcome.verdict, Verdict::Advance, "{answer:?}");
+            let judged = records(view, outcome.step.shard()).unwrap().judgement;
+            unconfirmed += usize::from(!judged.complete);
+        }
+        let created =
+            |number| receipt(&cell, number).is_some_and(|held| held.phase.volume().is_some());
+        if created(1) && created(2) {
+            break;
+        }
+    }
+    for (number, (receipt_issued, made)) in (1..).zip(&issued) {
+        let created = Receipt {
+            phase: Phase::Created(*made),
+            ..receipt_issued.clone()
+        };
+        assert_eq!(receipt(&cell, number), Some(created), "shard {number}");
+        let record = record_of(&cell, *made);
+        assert_eq!((record.shard, record.layout), (Some(shard(number)), wide));
+    }
+    assert!(unconfirmed > 0, "a settling read ran on an incomplete view");
+    let provider = &cell.fixture.world.provider;
+    assert_eq!((provider.calls, provider.reads), (0, 2));
+    for (now, held) in [cell.shard(1), cell.shard(2)].iter().zip(&before) {
+        assert_eq!((now.generation, now.active), (held.generation, held.active));
+    }
+}
+
+/// LOSS-NEEDS-EVIDENCE for a step admitted for its settling read alone: shard 1's issued receipt stands over an
+/// active volume that reads in use again, so no survey admits its loss, and the provider refuses the layout to the
+/// replace step and then admits it to the create step. The create step's create reaches no provider: the step
+/// waits `Unknown`, the provider counts zero creates and zero settling reads, and the receipt stays issued.
+#[test]
+fn a_step_admitted_for_its_settling_read_sends_no_create_without_the_loss() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let issued = issued_with(&mut cell, &lost, held);
+    cell.fixture.world.volume(lost.active, in_use());
+    let mut waited = 0;
+    for _ in 0..20 {
+        cell.fixture.world.provider.refuse_next.set(1);
+        let (_, outcomes) = cell.tick();
+        let verdict = replace_verdict(&outcomes);
+        waited += usize::from(verdict == Some(Verdict::Wait(Reason::Unknown)));
+        assert!(outcomes.iter().all(|outcome| outcome.replaced.is_none()));
+        cell.fixture.world.provider.refuse_next.set(0);
+    }
+    assert!(waited > 3, "{waited}");
+    let provider = &cell.fixture.world.provider;
+    assert_eq!((provider.calls, provider.reads), (0, 0));
+    assert!(made(&cell).is_empty());
+    assert_eq!(receipt(&cell, 1), Some(issued));
 }
 
 /// At `replacements_inflight_max = 1` the provider refuses shard 1's open receipt and admits shard 2's layout.
