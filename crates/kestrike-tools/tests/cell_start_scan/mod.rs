@@ -205,10 +205,11 @@ impl Through {
     }
 
     fn place(&self) -> String {
-        let inside = self.blocks > 0;
-        inside
-            .then(|| format!("{} ", self.function))
-            .unwrap_or_default()
+        if self.blocks > 0 {
+            format!("{} ", self.function)
+        } else {
+            String::new()
+        }
     }
 }
 
