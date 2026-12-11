@@ -13688,10 +13688,10 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     }
     let places = order.map(|step| tenure.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
-    assert_eq!(tenure.matches("Deferred::begin").count(), 0, "{tenure}");
+    assert_eq!(tenure.matches("Deferred::begin").count(), 1, "{tenure}");
     let scopes = source.matches("let _said = super::said::Deferred::begin();");
     assert_eq!(scopes.count(), 3, "commands.rs");
-    assert_eq!(source.matches("Deferred::begin").count(), 3, "commands.rs");
+    assert_eq!(source.matches("Deferred::begin").count(), 4, "commands.rs");
     assert_eq!(source.matches("flushed(").count(), 0, "commands.rs");
     let said = include_str!("said.rs");
     assert_eq!(said.matches("fn flushed(").count(), 0, "said.rs");
@@ -13704,6 +13704,63 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     assert_eq!(yielded.matches(held).count(), 1, "{yielded}");
     let marking = yielded.find("custody_ended(dir,&boot,early,").unwrap();
     assert!(marking < yielded.find(held).unwrap(), "{yielded}");
+}
+
+/// A scope dropped during an unwind writes the queue. A nested scope declared behind an `AbortOnUnwind` guard drops
+/// ahead of that guard, so the queued lines reach standard error before the abort.
+#[test]
+fn a_panic_in_a_guarded_span_writes_the_queued_lines_ahead_of_the_abort() {
+    use super::commands::told;
+    use std::os::unix::process::ExitStatusExt;
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_PANIC";
+    const PANIC: &str = "the guarded span panics";
+    if let Some(root) = stalled_child_root(ROOT) {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `none` lives through the call, which lowers this child's core limit ahead of its abort.
+        let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
+        assert_eq!(lowered, 0, "{}", std::io::Error::last_os_error());
+        let _said = super::said::Deferred::begin();
+        told(format_args!("queued ahead of the span"));
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        let _guard = super::super::AbortOnUnwind;
+        let _unwound = super::said::Deferred::begin();
+        told(format_args!("queued inside the span"));
+        panic!("{PANIC}");
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_panic_in_a_guarded_span_writes_the_queued_lines_ahead_of_the_abort",
+    );
+    let scratch = Scratch::new();
+    let (text, ended) = stalled(case, (ROOT, scratch.path()), || Ok(()));
+    assert_eq!(ended.signal(), Some(libc::SIGABRT), "{ended}\n{text}");
+    assert_eq!(text.matches(PANIC).count(), 1, "{text}");
+    let queued = "cell: queued ahead of the span\ncell: queued inside the span\n";
+    assert!(text.ends_with(queued), "{text}");
+    assert_eq!(text.matches("cell: queued").count(), 2, "{text}");
+    let said = include_str!("said.rs");
+    let dropped = &said[said.find("\nimpl Drop for Deferred {").unwrap()..];
+    let dropped = &dropped[..dropped.find("\n}\n").unwrap()];
+    let unwinding = "        if self.outer || std::thread::panicking() {\n";
+    assert_eq!(dropped.matches(unwinding).count(), 1, "{dropped}");
+    let guarded =
+        "\n    let guard = AbortOnUnwind;\n    let unwound = super::said::Deferred::begin();\n";
+    let spans = [
+        (include_str!("commands.rs"), "\nfn tenure(", "rig"),
+        (include_str!("measure.rs"), "\nfn driven<T>(", "bench"),
+    ];
+    for (source, span, held) in spans {
+        let body = &source[source.find(span).unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert_eq!(body.matches(guarded).count(), 1, "{span}");
+        assert_eq!(body.matches("AbortOnUnwind").count(), 1, "{span}");
+        let ends = format!("\n    drop({held});\n    drop(unwound);\n    drop(guard);\n");
+        assert_eq!(body.matches(&ends).count(), 1, "{span}");
+        assert!(body.find(guarded).unwrap() < body.find(&ends).unwrap());
+    }
 }
 
 #[test]

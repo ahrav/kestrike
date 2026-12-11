@@ -1116,6 +1116,7 @@ fn driven<T>(
         Err(refused) => return (Some(lock), unset(refused.code, env)),
     };
     let guard = AbortOnUnwind;
+    let unwound = super::said::Deferred::begin();
     let mut bench = Bound {
         sessions: Sessions::new(&mut lock),
         env: &env,
@@ -1134,6 +1135,7 @@ fn driven<T>(
     *io = bench.io.take();
     let idle = !bench.unstopped;
     drop(bench);
+    drop(unwound);
     drop(guard);
     if !idle {
         // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends.

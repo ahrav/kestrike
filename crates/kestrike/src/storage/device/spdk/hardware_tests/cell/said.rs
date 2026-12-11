@@ -47,7 +47,7 @@ impl Deferred {
 
 impl Drop for Deferred {
     fn drop(&mut self) {
-        if self.outer {
+        if self.outer || std::thread::panicking() {
             for line in QUEUED.take().unwrap_or_default() {
                 written(&line);
             }

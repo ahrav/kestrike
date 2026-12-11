@@ -1380,6 +1380,7 @@ fn tenure(
         }
     };
     let guard = AbortOnUnwind;
+    let unwound = super::said::Deferred::begin();
     let mut rig = Spdk {
         lock: &lock,
         host: Host::system(),
@@ -1424,6 +1425,7 @@ fn tenure(
     });
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
+    drop(unwound);
     drop(guard);
     let stopped = match idle {
         false => {
