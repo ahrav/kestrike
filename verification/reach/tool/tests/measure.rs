@@ -488,6 +488,41 @@ fn a_signal_names_one_process_above_the_first_and_a_child_names_its_parent() {
     );
 }
 
+/// A case holds its `sleep 300` child in a `Sleeper`, so a panic that
+/// unwinds past the guard terminates the child.
+struct Sleeper(Child);
+
+impl Sleeper {
+    fn start() -> Self {
+        let mut sleep = Command::new("sleep");
+        sleep.arg("300").stdin(Stdio::null());
+        Self(sleep.spawn().expect("premise: a child starts"))
+    }
+}
+
+impl Drop for Sleeper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Reaping the sleeper makes its ID available for reuse. After a panic
+/// unwinds past the guard, the case expects `send_to_child` to report a
+/// missing child. The case assumes `send_to_child` checks the ID before
+/// the kernel reuses it for another child of this process.
+#[test]
+fn a_panic_that_unwinds_past_a_sleeper_ends_its_child() {
+    let unwound = std::panic::catch_unwind(|| {
+        let sleeper = Sleeper::start();
+        std::panic::panic_any(sleeper.0.id());
+    });
+    let id = unwound.expect_err("premise: the panic unwinds");
+    let id = *id.downcast::<u32>().expect("premise: the sleeper's ID");
+    let left = send_to_child(0, std::process::id(), id);
+    assert!(!left, "the sleeper {id} outlives its guard");
+}
+
 /// Marks a process of the test executable that runs one case alone.
 const ALONE: &str = "REACH_MEASURE_ALONE";
 
@@ -598,20 +633,14 @@ fn an_open_owns_no_descriptor_zero_from_pidfd_open() {
     }
     let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
     let before = zero().expect("premise: descriptor 0 is open");
-    let mut child = Command::new("sleep")
-        .arg("300")
-        .stdin(Stdio::null())
-        .spawn()
-        .expect("premise: a child starts");
-    let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
+    let child = Sleeper::start();
+    let id = libc::pid_t::try_from(child.0.id()).expect("a process id fits");
     let installed = filtered(libc::SECCOMP_RET_ERRNO, 0);
     assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
     // SAFETY: `pidfd_open` takes a PID and flags by value.
     let answered = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
-    let opened = Process::open(child.id()).is_some();
+    let opened = Process::open(child.0.id()).is_some();
     let after = zero().ok();
-    child.kill().expect("the child is signalled");
-    child.wait().expect("the child ends");
     assert_eq!(
         answered, 0,
         "premise: the filter answers `pidfd_open` with 0"
