@@ -659,8 +659,7 @@ impl<'c> Fleet<'c> {
     ///
     /// When the zone's phase was opened on an earlier loop: the fleet's controller keeps no action log to rebuild a
     /// later loop from, and a served loop it does not open reads every host as under a move for the rest of the
-    /// run. `Scenario::admits` gives a served zone one reconciler, so the later loop is a successor behind a
-    /// dropped loop.
+    /// run.
     pub(super) fn control_open(&mut self, r: usize) {
         let scenario = self.config.scenario;
         let (hosts, deadline_us) = match (scenario.hands_off(), scenario.wave()) {

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 47 |
+| Revision | 48 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -491,8 +491,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the new gate starts with none, a rebuild restores the unreleased actions without it, and the loop sends a
   restored action again where its delivery checks pass. Where the controller's record reads the lost gate
   `Halted`, or holds no reading of the lost gate's last state, the controller opens no phase on the successor
-  until step 5's cause is repaired and `{approver}` agrees as for step 6: record the lost halt and escalate to
-  `{escalation_owner}`. Until that open the successor gives no host a new role and sends no request.
+  until step 5's cause is repaired and `{approver}` agrees: record the lost halt and escalate to
+  `{escalation_owner}`. Step 6's own precondition and target proof cannot be read on that successor: a closed
+  phase publishes no `gate`, grades no action and answers an `Abandon` `Closed`. Before that open the controller
+  takes each action that the lost halt withheld out of the log it gives the rebuild, under step 7's proofs and
+  approval, or records why it sends it again. Until that open the successor gives no host a new role and sends no request.
   A controller that restarts and finds the loop's phase still
   open does not open it again: an open replaces the gate, and the new gate holds no halt, wave or verification
   of the earlier one, which a rebuild does not restore. It reads `gate.state` and `gate.reason`, keeps the live
