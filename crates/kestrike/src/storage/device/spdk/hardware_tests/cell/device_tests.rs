@@ -3023,6 +3023,7 @@ fn rig_under<'a, 'l>(
         pair,
         records: None,
         failed: None,
+        closed: 0,
         serial: String::new(),
         run: super::sim::RUN.to_owned(),
         cycle: super::sim::CYCLE,

@@ -60,6 +60,7 @@ pub(crate) fn base(dir: &Path) -> Base {
         state: dir.to_owned(),
         limit_s: 60,
         wc_manifest: "/etc/kestrike/wc.json".into(),
+        launch: None,
     }
 }
 

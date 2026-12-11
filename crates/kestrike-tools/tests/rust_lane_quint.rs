@@ -9,6 +9,7 @@ use crate::fis_support::absent;
 use crate::fis_support::entry_rejections::root;
 use crate::pre_push_checks::push::{Run, directory, signal, top, waited, which};
 use crate::restart::executable;
+use crate::rust_lane::tool::{host, peak_binary};
 use crate::rust_lane::{LIMIT, Lane, lock::LOCK_REASON};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
@@ -38,11 +39,10 @@ const EARLIER: [&str; 8] = [
     "failure.txt",
 ];
 
-const PYTHON: &str = r#"#!/bin/bash
-exec "$STUB_PYTHON" "$@"
-"#;
-
 const BASH: &str = r#"#!/bin/bash
+case "$1 $2" in
+  "scripts/tool.sh lane-read" | "scripts/tool.sh json-field") shift; exec "$STUB_TOOLS" . "$@" ;;
+esac
 case "$1 $2 $3" in
   "scripts/tool.sh judge-quint artifact")
     [ -z "${STUB_ARTIFACT:-}" ] || { printf '%s\n' "$STUB_ARTIFACT" >&2; exit 2; }
@@ -288,7 +288,6 @@ fn rooted_at(lane: &Lane, name: &str, installed: bool) -> PathBuf {
     fs::write(root.join("Cargo.lock"), "# tracked\n").expect("the lock file");
     fs::write(lane.path("gitconfig"), "").expect("the scratch configuration");
     git(lane, &root, &["init", "--quiet", "--template="]);
-    executable(&lane.bin().join("python3"), PYTHON);
     executable(&lane.bin().join("bash"), BASH);
     executable(&lane.bin().join("curl"), CURL);
     directory(&lane.path("evidence"), 0o700);
@@ -303,12 +302,20 @@ fn rooted_at(lane: &Lane, name: &str, installed: bool) -> PathBuf {
     root
 }
 
+/// `quint` gives the lane `bash scripts/rust-lane.sh <words>` in `root` under a scratch `HOME`.
+/// The stand-in `bash` starts the tools' binary that the checkout's launcher built for the
+/// lane's reads of the declaration, `lane-read` and `json-field`, as the launcher starts it.
+///
+/// # Panics
+///
+/// `quint` panics where the launcher finds no pinned toolchain to build that binary with.
 fn quint(lane: &Lane, root: &Path, words: &[&str]) -> Command {
+    let host = host().expect("the launcher builds the tools' binary with the pinned toolchain");
     let mut command = scratch_git(lane, lane.lane(root, &top().join(SCRIPT), words));
     command
         .env("HOME", lane.path("home"))
         .env("STUB_CALLS", lane.path("calls"))
-        .env("STUB_PYTHON", which("python3"))
+        .env("STUB_TOOLS", peak_binary(&host))
         .env("GITHUB_RUN_ID", "42")
         .env("GITHUB_RUN_ATTEMPT", "1")
         .env_remove("QUINT_HOST_RUN");
@@ -1108,8 +1115,14 @@ fn the_cases_leave_the_repository_of_an_exported_git_dir_as_it_stands() {
     let before = (state("index"), state("HEAD"), state("config"));
     let own = crate::case_id(module_path!(), "");
     let mut inner = lane.command(std::env::current_exe().expect("the test executable is known"));
+    // The inner cases resolve the tools' binary with the `rustc` of the test process's own `PATH`,
+    // which the lane's `PATH` hides behind its stand-in.
     inner
         .args([own.as_str(), "--test-threads=4"])
+        .env(
+            "PATH",
+            std::env::var_os("PATH").expect("the test process has a PATH"),
+        )
         .env("GIT_DIR", other.join(".git"))
         .env("GIT_WORK_TREE", &other)
         .env("GIT_INDEX_FILE", other.join(".git/index"))
