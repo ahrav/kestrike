@@ -78,5 +78,4 @@ impl Drop for HeldLog {
 }
 
 #[cfg(test)]
-#[path = "held_log_tests.rs"]
 mod tests;
