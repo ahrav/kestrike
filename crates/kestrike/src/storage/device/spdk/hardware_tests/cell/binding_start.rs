@@ -470,10 +470,18 @@ fn mappings_serial(
     admit: impl FnOnce(&Mappings) -> Result<String, String>,
 ) -> Result<Option<String>, String> {
     let path = bind::mappings_path(state);
-    match Mappings::read_regular(&path) {
+    serial_read(&path, Mappings::read_regular(&path), admit)
+}
+
+fn serial_read(
+    path: &Path,
+    read: Result<Mappings, MappingsError>,
+    admit: impl FnOnce(&Mappings) -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    match read {
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(MappingsError::Version) => {
-            let bytes = Mappings::read_bytes(&path, FORMAT_3_BYTES, |_| true)
+            let bytes = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true)
                 .map_err(|error| format!("the mappings record: {:?}", error.kind()))?;
             let text = String::from_utf8(bytes).map_err(|_| "the mappings record: UTF-8")?;
             format_3_serial(&text).map(Some)
@@ -483,18 +491,20 @@ fn mappings_serial(
     }
 }
 
+fn formed_standing(mappings: &Mappings) -> Result<String, String> {
+    if !boot_id(&mappings.boot) {
+        return Err(format!("the mappings record: {UNFORMED_BOOT}"));
+    }
+    if !instance_id(&mappings.instance) {
+        return Err(format!("the mappings record: {UNFORMED_INSTANCE}"));
+    }
+    standing(mappings, Ok(())).map(|(recorded, _)| recorded.serial().to_owned())
+}
+
 /// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
 /// format 3 record that `standing` admits. It returns `Err` for every other record.
 pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
-    mappings_serial(state, |mappings| {
-        if !boot_id(&mappings.boot) {
-            return Err(format!("the mappings record: {UNFORMED_BOOT}"));
-        }
-        if !instance_id(&mappings.instance) {
-            return Err(format!("the mappings record: {UNFORMED_INSTANCE}"));
-        }
-        standing(mappings, Ok(())).map(|(recorded, _)| recorded.serial().to_owned())
-    })
+    mappings_serial(state, formed_standing)
 }
 
 /// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. The start form's record holds no kind, so the read is `recorded_serial`.
@@ -502,11 +512,13 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     recorded_serial(state)
 }
 
-pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {
-    match Mappings::read_regular(&bind::mappings_path(state)) {
-        Ok(mappings) => standing(&mappings, Ok(())).map(drop),
-        Err(_) => Ok(()),
+pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
+    let path = bind::mappings_path(state);
+    let read = Mappings::read_regular(&path);
+    if let Ok(mappings) = &read {
+        standing(mappings, Ok(())).map(drop)?;
     }
+    Ok(serial_read(&path, read, formed_standing).ok().flatten())
 }
 
 pub(crate) fn read_bytes(

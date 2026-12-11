@@ -2155,12 +2155,11 @@ fn stop_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn ebs_stop(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
-    super::binding::standing_whole(binder.state_dir())?;
+    let recorded = super::binding::stop_serial(binder.state_dir())?;
     let base = Reader(var).stop_base()?;
-    let recorded = super::binding::recorded_serial(binder.state_dir());
     let held = identity_serial(&base.state, &base);
     match (recorded, held) {
-        (Ok(Some(recorded)), Ok(held)) if recorded != held => {
+        (Some(recorded), Ok(held)) if recorded != held => {
             Err("the mappings file records another device than the state directory's".to_owned())
         }
         _ => Ok(Box::new(binder)),

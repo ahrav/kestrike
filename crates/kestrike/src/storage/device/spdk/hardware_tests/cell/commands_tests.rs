@@ -13195,6 +13195,36 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
             false => assert_eq!((exit, &units.stopped), (1, &vec![unit]), "{what}"),
         }
     }
+    let what = "another volume's record replaced behind the stop's read";
+    for name in std::fs::read_dir(&state).unwrap() {
+        std::fs::remove_file(name.unwrap().path()).unwrap();
+    }
+    identified("vol0123456789abcdef9")(&state);
+    let replacement = Record::sample().with_eni();
+    let asked = std::cell::Cell::new(0);
+    let swapping = |name: &str| {
+        if asked.replace(asked.get() + 1) == 0 {
+            replacement.write(&state);
+        }
+        var(name)
+    };
+    let mut units = Fake {
+        live: vec![super::units::unit_name(&base, 1)],
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let kind = |_: super::binding::Binder, _: Option<&str>| {
+        let binder = super::binding::Binder::new(rooted.clone(), state.clone());
+        ebs_stop(&swapping, binder)
+    };
+    let caller = (euid(), (0, &host));
+    let exit = stop_by(&base, caller, &kind, &mut units, &mut stepping(100_000));
+    assert!(asked.get() > 0, "{what}: the stop read a variable");
+    let stands = replacement.standing(Check::Current).unwrap_err();
+    assert_eq!(stands, "the mappings file records an ENI", "{what}");
+    let standing = super::binding::stop_serial(&state);
+    assert_eq!(standing, Err(stands), "{what}: the replacement stands");
+    assert_eq!((exit, units.stopped.len()), (2, 0), "{what}");
     let source = include_str!("commands.rs");
     let stop = &source[source.find("\nfn stop_command(").unwrap()..];
     let stop = crate::oracle::guard_tests::tokens(&stop[..stop.find("\n}\n").unwrap()]).concat();
@@ -13209,6 +13239,16 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
         reread.contains("letbase=Reader(var).stop_base()?;"),
         "the ebs stop reads its base as stop_as does, over an unread device directory: {reread}"
     );
+    let once = "{letrecorded=super::binding::stop_serial(binder.state_dir())?;letbase=Reader(var)";
+    assert_eq!(reread.matches(once).count(), 1, "{reread}");
+    assert_eq!(reread.matches("super::binding::").count(), 1, "{reread}");
+    assert_eq!(reread.matches("binder.").count(), 1, "{reread}");
+    for form in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
+        let read = &form[form.find("\npub(crate) fn stop_serial(").unwrap()..];
+        let read = &read[..read.find("\n}\n").unwrap()];
+        assert_eq!(read.matches("Mappings::read_regular(").count(), 1, "{read}");
+        assert_eq!(read.matches("mappings_path(").count(), 1, "{read}");
+    }
 }
 
 /// `start` reads its kind word through the workload file that `admitted_workload` opened. A parent that changes
