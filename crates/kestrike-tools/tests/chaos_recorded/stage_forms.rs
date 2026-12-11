@@ -380,6 +380,7 @@ fn a_start_with_no_room_above_the_image_is_reported_with_its_sizes() {
         let by_kept = (recorded + sizes.kept_kib).checked_sub(base.kept_kib);
         let by_span = (recorded + sizes.span_kib).checked_sub(base.span_kib);
         let limit = by_kept.max(by_span).expect("a limit");
+        let limit = limit.next_multiple_of(image().page_kib);
         let above = limit.checked_sub(sizes.kept_kib).expect("the limit's room");
         assert_eq!(
             (lost.limit, lost.above, lost.spare),

@@ -234,7 +234,7 @@ pub(super) struct Sizes {
 pub(super) struct Image {
     /// The image's two extents at the host's page size.
     pub(super) sizes: Sizes,
-    page_kib: u64,
+    pub(super) page_kib: u64,
 }
 
 impl Image {
