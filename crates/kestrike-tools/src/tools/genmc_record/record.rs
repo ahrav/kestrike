@@ -135,20 +135,41 @@ fn loaded_llvm(host: &Host<'_>, binary: &Path) -> Result<PathBuf, Stop> {
     ))
 }
 
+/// The entries of `directory`, or none for a directory that is absent, is no directory or
+/// refuses its listing by permission.
+///
+/// # Errors
+///
+/// `listed` refuses a listing that fails another way.
+pub(crate) fn listed(directory: &Path) -> Result<Vec<OsString>, Stop> {
+    let failed = |error: io::Error| Stop::refused(format!("{}: {error}", shown(directory)));
+    let listing = match fs::read_dir(directory) {
+        Ok(listing) => listing,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::NotADirectory
+                    | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(failed(error)),
+    };
+    listing
+        .map(|entry| entry.map(|entry| entry.file_name()).map_err(failed))
+        .collect()
+}
+
 /// The patches of the recipe: each entry of its `patches` directory whose name ends in
 /// `.patch`, with its digest, in the order of the names.
 fn patches(recipe: &Path) -> Result<Value, Stop> {
     let directory = recipe.join("patches");
-    let mut names = Vec::new();
-    if let Ok(listing) = fs::read_dir(&directory) {
-        for entry in listing {
-            let entry =
-                entry.map_err(|error| Stop::refused(format!("{}: {error}", shown(&directory))))?;
-            if entry.file_name().as_bytes().ends_with(b".patch") {
-                names.push(entry.file_name());
-            }
-        }
-    }
+    let mut names: Vec<OsString> = listed(&directory)?
+        .into_iter()
+        .filter(|name| name.as_bytes().ends_with(b".patch"))
+        .collect();
     names.sort_by_key(|name| Text::from_os(name));
     let mut digests = Object::new();
     for name in names {

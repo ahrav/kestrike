@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::json::{self, Object, Value};
 use crate::python::{equal, int_text, repr_3_9, str_3_9};
 use crate::text::Text;
+use crate::tools::genmc_record::record::listed;
 use crate::tools::json_field::document::{Stop, backslashed, get, members, parse, utf8};
 
 /// The ending `measure.sh: <message>` with exit 2.
@@ -111,24 +112,22 @@ fn none(value: Option<&str>) -> &str {
 }
 
 /// The profiles a batch wrote: the entries of `directory` named `<profile>-<first>-<id>.profraw`
-/// whose `<id>` holds no hyphen.
+/// whose `<id>` holds no hyphen. A directory that is absent or refuses its listing by
+/// permission holds none.
+///
+/// # Errors
+///
+/// `profiles_of` refuses a listing that fails another way.
 fn profiles_of(directory: &Path, profile: &str, first: i64) -> Result<Vec<PathBuf>, Stop> {
     let opening = format!("{profile}-{first}-");
     let mut found = Vec::new();
-    let Ok(listing) = fs::read_dir(directory) else {
-        return Ok(found);
-    };
-    for entry in listing {
-        let entry = entry.map_err(|error| refused(directory, &error))?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
+    for name in listed(directory)? {
         let id = name
-            .strip_prefix(opening.as_str())
-            .and_then(|rest| rest.strip_suffix(".profraw"));
-        if id.is_some_and(|id| !id.contains('-')) {
-            found.push(entry.path());
+            .as_bytes()
+            .strip_prefix(opening.as_bytes())
+            .and_then(|rest| rest.strip_suffix(b".profraw"));
+        if id.is_some_and(|id| !id.contains(&b'-')) {
+            found.push(directory.join(name));
         }
     }
     Ok(found)

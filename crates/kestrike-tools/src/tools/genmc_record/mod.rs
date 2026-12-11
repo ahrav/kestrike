@@ -7,7 +7,7 @@
 
 pub const NAME: &str = "genmc-record";
 
-mod record;
+pub(crate) mod record;
 
 pub use record::{Ended, Host, USAGE, answer, recorded, run, started};
 

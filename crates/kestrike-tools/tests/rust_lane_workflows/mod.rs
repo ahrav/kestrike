@@ -200,14 +200,13 @@ fn every_lane_step_execs_its_deadline() {
 
 /// Only a leg that names a native install replaces the pinned `SPDK_PKG_CONFIG_PATH`, and the
 /// install's line stands behind the pins, where the later assignment of a name wins.
+#[cfg(target_os = "linux")]
 fn native_install_replaces_the_pinned_path() {
     use kestrike_tools::tools::hardware_gate::{Job, revision};
     use std::ffi::OsString;
 
-    let root = crate::scratch_support::scratch_root()
-        .join(format!("hardware-revision-{}", std::process::id()));
-    crate::pre_push_checks::push::directory(&root, 0o700);
-    crate::pre_push_checks::push::directory(&root.join(".github"), 0o700);
+    let lane = crate::rust_lane::Lane::new();
+    let root = lane.path("revision");
     crate::pre_push_checks::push::directory(&root.join(".github/workflows"), 0o700);
     let workflow = "env:\n  STABLE: \"1.99.0\"\n  SPDK_PKG_CONFIG_PATH: /portable\n\njobs:\n";
     fs::write(root.join(".github/workflows/agent-checks.yml"), workflow).expect("the workflow");
@@ -232,7 +231,6 @@ fn native_install_replaces_the_pinned_path() {
             "{native:?}"
         );
     }
-    fs::remove_dir_all(&root).expect("the case removes its directory");
 }
 
 /// The line of a hardware workflow step that installs the stable toolchain `agent-checks.yml` of the
@@ -303,6 +301,7 @@ fn the_hardware_workflow_reads_its_pins_from_the_checked_out_revision() {
         handed < revision,
         "the tool's step carries the leg's install"
     );
+    #[cfg(target_os = "linux")]
     native_install_replaces_the_pinned_path();
     assert!(
         job.contains("    strategy:\n      fail-fast: false\n"),
