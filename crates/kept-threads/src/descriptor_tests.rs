@@ -2029,13 +2029,75 @@ fn a_record_on_another_mount_is_refused() {
     );
 }
 
-/// `held_numbers` counts the open descriptor numbers below 4096 with
-/// `fcntl`, so the count reads no file of `/proc`.
+fn descriptor_limit() -> libc::rlimit {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes `limit`, storage for one `rlimit`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    assert_eq!(read, 0, "premise: the case reads its descriptor limit");
+    limit
+}
+
+/// `held_numbers` counts the open descriptor numbers below the soft limit
+/// of `RLIMIT_NOFILE`, the range from which the kernel gives each open and
+/// each duplication its number. `held_numbers` probes each number with
+/// `fcntl` alone, so it counts the descriptors where a mount hides `/proc`.
 fn held_numbers() -> usize {
+    let limit = RawFd::try_from(descriptor_limit().rlim_cur).unwrap_or(RawFd::MAX);
     // SAFETY: `F_GETFD` takes a descriptor number by value and returns
     // `EBADF` for an unassigned one.
     let open = |number: &RawFd| unsafe { libc::fcntl(*number, libc::F_GETFD, 0) } != -1;
-    (0..4096).filter(open).count()
+    (0..limit).filter(open).count()
+}
+
+/// The case lifts a lower soft limit of `RLIMIT_NOFILE` to this number,
+/// or to the hard limit where that is lower.
+const LIFTED: libc::rlim_t = 1 << 16;
+
+/// A leak case compares two counts, so the count must change for a
+/// descriptor at any number the kernel can give. The case places one at
+/// the highest such number because a plain open takes the lowest free
+/// number.
+#[test]
+fn the_count_of_held_numbers_holds_the_highest_number_the_limit_admits() {
+    let id = "child::tests::descriptor::the_count_of_held_numbers_holds_the_highest_number_the_limit_admits";
+    run(id, DEADLINE, || {
+        let mut limit = descriptor_limit();
+        if limit.rlim_cur < LIFTED {
+            limit.rlim_cur = limit.rlim_max.min(LIFTED);
+            // SAFETY: `setrlimit` reads `limit`, which lives through the
+            // call.
+            let lifted = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+            assert_eq!(lifted, 0, "premise: the case lifts its soft limit");
+        }
+        let highest = RawFd::try_from(limit.rlim_cur).unwrap_or(RawFd::MAX) - 1;
+        let (read, _write) = io::pipe().expect("premise: the case makes a pipe");
+        let before = held_numbers();
+        // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least
+        // number by value.
+        let high = unsafe { libc::fcntl(read.as_raw_fd(), libc::F_DUPFD_CLOEXEC, highest) };
+        assert_eq!(
+            high,
+            highest,
+            "premise: the pipe is duplicated at the limit's highest number: {}",
+            io::Error::last_os_error()
+        );
+        assert_eq!(
+            held_numbers(),
+            before + 1,
+            "the count misses descriptor {high}"
+        );
+        // SAFETY: `high` is the descriptor the duplication just returned,
+        // which this case alone holds.
+        drop(unsafe { OwnedFd::from_raw_fd(high) });
+        assert_eq!(
+            held_numbers(),
+            before,
+            "the count holds the closed descriptor {high}"
+        );
+    });
 }
 
 fn under_mounts(id: &str, case: impl FnOnce()) {
