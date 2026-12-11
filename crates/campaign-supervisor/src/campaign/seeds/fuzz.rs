@@ -690,9 +690,9 @@ impl Session<'_> {
         let runs = self.plan.root.join("runs");
         let seeds = self.directory.join("seeds");
         crate::store::create_dirs(&runs)
-            .and_then(|()| crate::store::create_dir(&self.directory))
+            .and_then(|()| crate::store::create_dir(&self.directory).map(drop))
             .and_then(|()| pruned(&runs))
-            .and_then(|()| crate::store::create_dir(&seeds))
+            .and_then(|()| crate::store::create_dir(&seeds).map(drop))
             .map_err(held)?;
         let mut command = archived(&self.worker.program, &self.worker.environment);
         command.arg("--seeds").arg("campaign").arg(&seeds);
@@ -1141,8 +1141,8 @@ impl Session<'_> {
         let new = root.join("corpus.new");
         let artifacts = self.directory.join("merge");
         remove_tree(&new)
-            .and_then(|()| crate::store::create_dir(&new))
-            .and_then(|()| crate::store::create_dir(&artifacts))
+            .and_then(|()| crate::store::create_dir(&new).map(drop))
+            .and_then(|()| crate::store::create_dir(&artifacts).map(drop))
             .map_err(held)?;
         let libfuzzer = [
             "-merge=1".into(),

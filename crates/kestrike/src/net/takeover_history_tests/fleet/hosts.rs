@@ -561,7 +561,9 @@ impl Scenario {
     /// and `small` for every other host or reconciler script, a fresh enrollment crash cell among them. A crash-table
     /// scenario, of enrollment or of replacement, needs one reconciler: `Fleet::aim` arms a cell only for
     /// reconciler 0. The drawn cycles need one or two reconcilers, since a drawn reconciler fault names one of its
-    /// zone's reconcilers.
+    /// zone's reconcilers. A wave and a planned handoff need one reconciler: their loops run under
+    /// `Controller::Serves`, and the fleet's controller opens and rebuilds the deploy phase of one loop a zone
+    /// (`Fleet::control_open`).
     /// A hosted scenario needs at most `DETECT_HOSTS` hosts a zone, the placement bound `watch_bounds` gives each
     /// host's detector.
     pub(crate) fn admits(self, shape: &super::Shape) -> Result<(), super::bounds::Refused> {
@@ -575,6 +577,8 @@ impl Scenario {
             Self::Crash(_) | Self::Replace(_) => Some(1..=1),
             // A drawn reconciler fault names one of its zone's reconcilers ([`super::cycles::Kind`]).
             Self::Cycles => Some(1..=2),
+            // Every loop of a wave or a planned handoff is served, and the controller opens one a zone.
+            _ if self.plans() => Some(1..=1),
             _ => None,
         };
         if reconcilers.is_some_and(|count| !count.contains(&shape.reconcilers)) {

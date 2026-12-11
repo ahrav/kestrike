@@ -250,6 +250,36 @@ row to [Rules held twice](#rules-held-twice).
    reader of a regression target in `bash scripts/tool.sh verify-receipts admit` resolves no case id of
    `tools`, so an intake record that names such a test waits for that reader's own change.
 
+A unit test file runs in the library's test executable, a second executable beside `tools`. On Linux
+outside Miri, each process of that executable, a role that a case starts again included, arranges
+three things before `main` (`crates/kestrike-tools/src/restart/watcher.rs`). They hold for every case
+of the executable, whether or not the case uses `Start`:
+
+- The descriptors above 2 that the process was started with close on `exec`, once
+  `CLOSE_RANGE_CLOEXEC` (Linux 5.11) has marked them. A descriptor a case opens later keeps the flag
+  its opener gives it, so a case that hands a descriptor to a program clears the flag in the child, in
+  a `pre_exec` hook.
+- A child that the process forks through the C library's `fork` requests SIGKILL at the exit of the
+  thread that forked it, and starts its program once a watcher process holds a process descriptor
+  of it. The standard library forks for a `Command` that carries a `pre_exec` hook, that sets a
+  user or group id, or that names its program with no slash and changes `PATH`, which
+  `env("PATH", ..)` and `env_clear()` both do. Where a user or group id setting changes the
+  child's effective id, the kernel clears the child's request for SIGKILL at that change, which
+  follows the fork handler, and the watcher's SIGKILL reaches a child of another user id only
+  where the watcher holds `CAP_KILL`. A case
+  that starts such a child from a helper thread keeps that thread alive for as long as the child must
+  run. A child whose handoff to the watcher fails ends by SIGKILL before its program starts, or by
+  an exit with status 127 where the kernel refuses the child that signal.
+- Once the process has ended, the watcher sends SIGKILL to each such child and, on Linux 6.9 or
+  later, to the process group the child leads.
+
+A child that the standard library starts through `posix_spawn`, a
+process that left its starter's group and a child of a process that forked and ran on without `exec`
+are outside the arrangement. So is a start inside `crate::restart::exempt`: use it for a child that
+must outlive the process that starts it, and for a child whose own parent-death setting the case
+observes. The cases of `restart::watcher::tests` that end a role and require its stand-ins' end need
+Linux 6.9.
+
 A case that starts a child puts a stand-in in the place of each program the tool starts, so the crate's
 test run needs no Quint and no cargo mutants. One case of `crates/kestrike-tools/src/verify_receipts/lane_tests.rs`
 starts the host's `rustc` where `PATH` holds one, and prints one line and returns where it holds none. The stand-in is most often a script the case writes in a
@@ -713,7 +743,10 @@ each writes `<tool>: ... runs on Linux alone` on standard error and exits 2
 included, are compiled for Linux alone. A host of `cargo test -p kestrike-tools --test tools` needs a
 user service manager that gives `systemd-run --user --scope -p Delegate=yes`, since
 `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
-fails, with `systemd-run`'s reason, where no delegated scope opens. The read of which standard streams stood closed at the start
+fails, with `systemd-run`'s reason, where no delegated scope opens. A host of
+`cargo test -p kestrike-tools --lib` needs Linux 5.11 for the close-on-exec marking of the library
+test executable and Linux 6.9 for the cases of `restart::watcher::tests` that end a role
+([Adding a tool](#adding-a-tool) states the arrangement). The read of which standard streams stood closed at the start
 (`closed_at_start`) is the Linux read, so no other target is covered for it.
 `chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` on standard
 error and exits 1 on another target.
@@ -728,24 +761,37 @@ processing on Linux alone (`record` of `crates/kestrike-tools/src/tools/chaos_va
 on another target each standard descriptor reads as open, and a tool writes to the null device the
 Rust runtime opened where the script's interpreter holds `None`. That recorder is the one initializer
 the package's sources register, and the validator, the judges, the harness and the fence probe read it
-through `closed_at_start` of the same file. The first case of
+through `closed_at_start` of the same file. The case
+`the_package_registers_one_initializer_and_defines_closed_at_start_once` of
 `cargo test -p kestrike-tools --test tools -- start_recorder::` reads the tokens of each `.rs` file under
-the package's `src/` whose text holds `link_section` or `closed_at_start`. It compares source tokens
-alone: a pass covers the registrations spelled in those files. It says nothing of an initializer that a
-dependency or the Rust runtime links in, of which function a tool calls, or of a source compiled from
-another place or under another suffix. It fails on a second `link_section`, whatever section it names; on
+the package's `src/` whose text holds `link_section` or `closed_at_start`. It compares the direct tokens
+of each item and of each operand list, with the text of each parenthesized or square group among them
+as it is written and each braced group as `{..}`: a pass covers the registrations spelled with the
+identifier `link_section` in those files. It says nothing of an initializer that a
+dependency or the Rust runtime links in, of which function a tool calls, of a source compiled from
+another place or under another suffix, or of a `cfg` on a whole file, since an inner attribute stays
+out of the item's tokens. It fails on a second `link_section`, whatever section it names; on
 a `link_section` whose item, with its outer attributes, is other than
 `#[cfg(target_os = "linux")] #[used] #[unsafe(link_section = ".init_array")] static RECORD: extern "C" fn() = record;`
 at the file's top level; on a second `fn closed_at_start`; on operands in the recorder's file that
 directly follow the identifier `fcntl`, name `F_GETFD` and differ in their tokens from
 `fd, libc::F_GETFD, 0 as libc::c_ulong`; and on an identifier `F_GETFD` in that file outside such
-operands. Its walk fails where `src` is a link, and on a visible entry that is neither a regular file
-nor a directory where its name ends in `.rs`, where it leads to a directory, or where the read of what
-it leads to fails. It passes over a hidden entry of that kind by its name alone, an editor's lock
-link among them, and over each other visible one, as a backup link that leads to a file. A second case
-plants each of those forms.
-On Linux, a third case walks a planted tree, and a fourth starts the built `chaos-run-scenario --help`
-with descriptor 1 closed and requires the help on standard error. `chaos-validate-contract` starts on
+operands. A doc comment among the item's attributes and a comma behind the last operand change no
+line. Its walk fails where `src` is a link, and on a visible entry that is neither a regular file
+nor a directory where its name ends in `.rs`, where it leads to a directory, or where the lookup of
+what it leads to fails. A hidden entry of that kind fails no walk, an editor's lock link that leads
+nowhere among them, and the walk passes over each other visible one, as a backup link that leads to a
+file; it opens no entry it passes over. The case
+`the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read` plants each form of the
+report. On Linux, the case
+`the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_the_rest` plants each
+form of the walk in a tree, and the case
+`the_harness_writes_its_help_on_standard_error_where_it_started_without_standard_output` starts the
+built `chaos-run-scenario` through `restart::bounded`, which needs a kernel with `pidfd_open` and
+`waitid` with `P_PIDFD`: it requires the help on standard error where descriptor 1 started closed, and
+output that begins with the usage line on standard output, behind a refused argument, where descriptor 2
+started closed.
+`chaos-validate-contract` starts on
 every target, and off Linux it also keeps UTF-8 for names, arguments and output whatever the locale,
 where on Linux it takes the codec of the locale's codeset
 (`chaos_contract::locale::of_environment`). A judge's results under an address space limit rest on
@@ -756,7 +802,7 @@ The ordinary `chaos_recorded` tests compare each eligible limited start and each
 cases with its recording. For a difference they require a witness: a recorded completion on the
 same evidence that the tool gives with and without the limit, a recorded memory fault at the
 stage the tool reached, or a loader refusal. The loader check uses `readelf -lW` on the test's
-own tool image for the case whose load segments exceed the limit. To see every literal difference
+own tool image for the case whose load segments, or whose span, exceed the limit. To see every literal difference
 on the current image, run the three strict diagnostic replays separately from the ordinary tests:
 
 ```sh
@@ -767,6 +813,52 @@ cargo test -p kestrike-tools --test tools -- --ignored --nocapture --exact \
 ```
 
 The strict replays compare each start only with its own recording and fail on a mismatch.
+
+Each limited start of the judges' replays runs under a limit moved by the size of the built image.
+The rule covers the rows of
+`crates/kestrike-tools/tests/chaos_recorded/judges_limit_command_recorded.json`, the planted-sources
+row of `judges_hasher_rows.json` and the 23 panel cases. The validator's limited starts
+(`contract_child.rs`) and the stream limits run under their limits as recorded. An address space
+limit applies to two extents of the image. At `execve` the kernel maps the first segment of a
+position-independent image over the span from the first segment's page to the end of the furthest
+segment's page, and then unmaps what lies past that segment. After `execve` the image keeps the
+pages of its `LOAD` segments at the host's page size: a page two segments share counts once and the
+pages between segments count as none. A segment of no memory size covers no page on Linux from 6.7
+on, from 6.6.92 on in the 6.6 series and from 6.1.140 on in the 6.1 series, and in every other
+release the page that holds its start where it starts inside a page; the image's read takes the
+running kernel's release from `/proc/sys/kernel/osrelease` and counts as that kernel maps. The
+cutoffs are read from the kernel's stable tags: the loader that maps file bytes only where a segment
+has some stands in 6.7, 6.6.92 and 6.1.140, and in no release of 5.4, 5.10, 5.15 or 6.2 to 6.5 up to
+5.4.302, 5.10.276, 5.15.227, 6.2.16, 6.3.13, 6.4.16 and 6.5.13. The other releases' rule was run on
+no such kernel, and a vendor kernel that carries the loader under another number is counted by its
+number. That file's
+`tool_room` holds both extents of the image the rows were checked against, the sizes the limits are
+counted from: `base_kept_kib`, 24,156 KiB of kept pages, and `base_span_kib`, 24,296 KiB of span,
+on Linux AArch64, pages of 4 KiB, Rust 1.99.0, the `workspace` lane's profile values. The moved
+limit is the row's limit plus the larger of two differences: the image's kept pages less
+`base_kept_kib`, and its span less `base_span_kib`. A binary that gains a tool, or a build under
+another profile, then has at least the room above each extent that each row had on that image, and
+exactly that room above the extent that grew more; an image of another size is no reason to change
+a base. Where the span grows more than the kept pages, a start has that difference more above its
+kept pages than its row had. The witness case
+`chaos_recorded::panel_cases::stage_forms::each_eligible_limit_start_has_its_recorded_result_or_a_witness`
+prints the image's two extents and both bases as its first line under `--nocapture`.
+
+`tool_room` also names `headroom_kib`. The case
+`the_starts_nearest_the_image_s_size_keep_their_results_with_the_headroom_less` classifies the three
+starts nearest the image's size under their limits and again with that much less, and requires the
+same class. A start with no class under its own limit is reported apart, and the witness case
+reports it too. When a start loses its class only with the headroom less, the tool's start needs
+more address space above its image than the rows leave to spare. The failure alone does not name the
+cause: it can be a new shared library, a deeper stack, a larger allocation ahead of the decision, a
+judge's own among them, or a host whose loader, C library or page size differs from the measured
+one. The sizes are unmeasured on other targets. Find what the start gained before changing a size.
+Where the gain stays, lowering `base_kept_kib` and `base_span_kib` by the same size gives every
+start that room, the loader starts among them: the start recorded at 21,500 KiB must stay under the
+image's segment sum or its span, and those at 25,000 KiB short of mapping a shared library. Run
+`cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::`, which shows both, and
+record the change of the bases, its size and its reason in `docs/DECISIONS.md`: from then on the
+bases differ from the measured extents by what was granted.
 
 ## The Kani judge
 
