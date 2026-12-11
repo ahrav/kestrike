@@ -1626,12 +1626,6 @@ fn a_survey_plans_no_designation_of_a_host_under_a_move() {
 #[test]
 fn a_survey_reserves_no_host_under_a_move_as_a_shard_s_new_standby() {
     let mut cell = Actuated::new(6, 1);
-    let reserved = |survey: &Survey| {
-        (survey.plan.steps.iter()).find_map(|step| match *step {
-            Step::Reserve { host, .. } => Some(host),
-            _ => None,
-        })
-    };
     let first = cell.planned(|step| matches!(step, Step::Reserve { .. }));
     let chosen = reserved(&first).unwrap();
     let gate = StandbyGate::qualified();
@@ -1653,20 +1647,11 @@ fn a_survey_reserves_no_host_under_a_move_as_a_shard_s_new_standby() {
 fn a_survey_gives_no_new_role_before_the_rebuild_and_a_rebuild_supersedes_the_survey_ahead_of_it() {
     use crate::failover::zone_loop::actuate::Discard;
     let mut cell = Actuated::new(6, 1);
-    let reserved = |survey: &Survey| {
-        (survey.plan.steps.iter()).find_map(|step| match *step {
-            Step::Reserve { host, .. } => Some(host),
-            _ => None,
-        })
-    };
     let first = cell.planned(|step| matches!(step, Step::Reserve { .. }));
     let chosen = reserved(&first).unwrap();
     let gate = StandbyGate::qualified();
     let opened = cell.zone.open_served(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Ok(()));
-    let world = &mut cell.fixture.world;
-    let behind = cell.zone.actuate(&gate, &first, cell.now_us, world);
-    assert_eq!(behind.err(), Some(Discard::Superseded));
     let unknown = cell.survey();
     assert_eq!(unknown.plan.steps, [], "{:?}", unknown.plan.steps);
     let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
@@ -1701,8 +1686,15 @@ fn a_survey_gives_no_new_role_before_the_rebuild_and_a_rebuild_supersedes_the_su
     let moves = vec![(chosen, MoveId::new([7; 16]))];
     let again = cell.zone.rebuild_deploy(Vec::new(), moves, cell.now_us);
     assert_eq!(again, Some(Ok(())));
-    let rebuilt = reserved(&cell.survey());
-    assert!(rebuilt.is_some_and(|other| other != chosen), "{rebuilt:?}");
+    let rebuilt = cell.survey();
+    let other = reserved(&rebuilt);
+    assert!(other.is_some_and(|other| other != chosen), "{other:?}");
+    let reopened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 200);
+    assert_eq!(reopened, Ok(()));
+    let world = &mut cell.fixture.world;
+    let earlier = cell.zone.actuate(&gate, &rebuilt, cell.now_us, world);
+    assert_eq!(earlier.err(), Some(Discard::Superseded));
+    assert_eq!(reserved(&cell.survey()), None);
 }
 
 /// The host a survey reserves as shard 1's new standby.
