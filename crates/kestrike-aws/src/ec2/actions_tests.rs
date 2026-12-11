@@ -729,6 +729,31 @@ fn a_settling_read_is_ambiguous_for_several_volumes_and_for_one_a_create_would_n
             ),
         ),
         (
+            "two empty source volume fields",
+            page.replace(
+                "<snapshotId/>",
+                "<snapshotId/><sourceVolumeId/><sourceVolumeId/>",
+            ),
+        ),
+        (
+            "an empty source volume field before a filled one",
+            page.replace(
+                "<snapshotId/>",
+                &format!("<snapshotId/><sourceVolumeId/><sourceVolumeId>{VOLUME}</sourceVolumeId>"),
+            ),
+        ),
+        (
+            "a snapshot field that holds an element",
+            page.replace("<snapshotId/>", "<snapshotId><item/></snapshotId>"),
+        ),
+        (
+            "a source volume field that holds an element",
+            page.replace(
+                "<snapshotId/>",
+                "<snapshotId/><sourceVolumeId><item/></sourceVolumeId>",
+            ),
+        ),
+        (
             "a matching volume before one of another size",
             page.replace(
                 volume,

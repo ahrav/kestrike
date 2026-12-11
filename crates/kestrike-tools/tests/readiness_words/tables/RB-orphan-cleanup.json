@@ -124,6 +124,8 @@
    "in": ["The receipt reads `Issued` at the candidate's token and records a layout the adapter refuses (What the code does): no retry of its create is sent, and the stop of the case above ends by the settlement.",
           "for a pending receipt in the loop and for a superseded one through `Reconciler::create_replacement`, whose command is `TBD - BLOCKS EXECUTION` as above",
           "On this tree no production path runs the loop's create step, so the receipt stays `Issued` until one does.",
+          "The branches below read the receipt's `attempt` and `phase`, and the store read returns the record's bytes: the command that decodes them is `TBD - BLOCKS EXECUTION` ([reading a store record](README.md#reading-a-store-record)).",
+          "Until it exists, stop for every volume under the token and escalate to `{escalation_owner}` with the item's `val` and `ver`",
           "`Created` with the candidate at the token's attempt: the read found the candidate alone under the token and the receipt recorded it.",
           "The acts that release the volume, the volume's retirement (`Reconciler::retire`) and the receipt's next attempt (`Reconciler::abandon`), have no production command: `TBD - BLOCKS EXECUTION`.",
           "The next attempt keeps the receipt's layout, which the adapter refuses, so the two acts leave the receipt `Open` with no create sent.",

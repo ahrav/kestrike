@@ -191,7 +191,11 @@
     step makes it (`create_at`), for a pending receipt in the loop and for a superseded one through
     `Reconciler::create_replacement`, whose command is `TBD - BLOCKS EXECUTION` as above; a held receipt takes
     no settling read until its release. On this tree no production path runs the loop's create step, so the
-    receipt stays `Issued` until one does. Reread the receipt `replacement#<shard>` and go on by what it reads:
+    receipt stays `Issued` until one does. Reread the receipt `replacement#<shard>` and go on by what it reads.
+    The branches below read the receipt's `attempt` and `phase`, and the store read returns the record's bytes:
+    the command that decodes them is `TBD - BLOCKS EXECUTION`
+    ([reading a store record](README.md#reading-a-store-record)). Until it exists, stop for every volume under
+    the token and escalate to `{escalation_owner}` with the item's `val` and `ver`:
     - `Created` with the candidate at the token's attempt: the read found the candidate alone under the token
       and the receipt recorded it. Take the volume from the top of this step under the receipt as it reads now.
       Under a pending receipt the loop leaves the volume unattached and the shard gets no replacement from it:

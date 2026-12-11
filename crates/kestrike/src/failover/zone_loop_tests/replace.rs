@@ -1227,6 +1227,123 @@ fn the_confirming_read_waits_a_settle_time_from_the_survey_after_the_first_empty
     cell.clean();
 }
 
+/// `next_settling_read` panics if 120 ticks elapse before a settling read.
+fn next_settling_read(cell: &mut Cell) -> (Verdict, Result<Option<VolumeId>, SettleError>) {
+    for _ in 0..120 {
+        let (_, outcomes) = cell.tick();
+        if let Some(&read) = settled(&outcomes).first() {
+            return read;
+        }
+    }
+    panic!("no settling read within 120 ticks");
+}
+
+#[test]
+fn an_empty_read_of_one_attempt_confirms_no_read_of_the_next_attempt() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let issued = issued_with(&mut cell, &lost, held);
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let waits = (Verdict::Wait(Reason::Settling), Ok(None));
+    assert_eq!(next_settling_read(&mut cell), waits);
+    assert_eq!(receipt(&cell, 1), Some(issued.clone()));
+    let second = Receipt {
+        attempt: 2,
+        ..issued.clone()
+    };
+    let reopened = Receipt {
+        phase: Phase::Open,
+        ..second.clone()
+    };
+    let mut client = reconciler_client(cell.store());
+    let read = client.read::<Receipt>(Key::Replacement(shard(1))).unwrap();
+    let open = client.replace(&read, reopened).unwrap();
+    client.replace(&open, second.clone()).unwrap();
+    assert_eq!(next_settling_read(&mut cell), waits);
+    assert_eq!(receipt(&cell, 1), Some(second.clone()));
+    assert_eq!(next_settling_read(&mut cell), waits);
+    let third = Receipt {
+        attempt: 3,
+        phase: Phase::Open,
+        ..second
+    };
+    assert_eq!(receipt(&cell, 1), Some(third));
+    assert_eq!((calls(&cell), settling_reads(&cell)), (0, 3));
+}
+
+#[test]
+fn a_restarted_loop_confirms_an_empty_read_by_two_reads_of_its_own() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let issued = issued_with(&mut cell, &lost, held);
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let waits = (Verdict::Wait(Reason::Settling), Ok(None));
+    assert_eq!(next_settling_read(&mut cell), waits);
+    cell.restart();
+    assert_eq!(next_settling_read(&mut cell), waits);
+    assert_eq!(receipt(&cell, 1), Some(issued.clone()));
+    assert_eq!(next_settling_read(&mut cell), waits);
+    let reopened = Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        ..issued
+    };
+    assert_eq!(receipt(&cell, 1), Some(reopened));
+    assert_eq!((calls(&cell), settling_reads(&cell)), (0, 3));
+}
+
+/// The confirming read's raise write leaves the receipt unchanged. The next settling read commits the raise. The
+/// provider then admits the layout, and attempt 2's create follows that read by `create_backoff_us`, the wait
+/// after one failure.
+#[test]
+fn a_raise_whose_write_fails_counts_once_for_the_next_attempt_s_backoff() {
+    let tick_us = 10 * S;
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let issued = issued_with(&mut cell, &lost, held);
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let waits = (Verdict::Wait(Reason::Settling), Ok(None));
+    assert_eq!(next_settling_read(&mut cell), waits);
+    fail_next_write_to(&cell, Key::Replacement(shard(1)), None);
+    let (unknown, answer) = next_settling_read(&mut cell);
+    assert_eq!(
+        (unknown, answer),
+        (Verdict::Wait(Reason::Unknown), Ok(None))
+    );
+    assert!(cell.hook.borrow().is_none(), "the raise write ran");
+    cell.faults.borrow_mut().at = None;
+    assert_eq!(receipt(&cell, 1), Some(issued.clone()));
+    assert_eq!(next_settling_read(&mut cell), waits);
+    let raised_us = cell.now_us;
+    let reopened = Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        ..issued
+    };
+    assert_eq!(receipt(&cell, 1), Some(reopened));
+    cell.fixture.world.provider.volume_units = None;
+    let mut created_us = None;
+    for _ in 0..80 {
+        let (_, outcomes) = cell.tick();
+        if effects(&outcomes)
+            .iter()
+            .any(|effect| matches!(effect, Replaced::Created(_)))
+        {
+            created_us = Some(cell.now_us);
+            break;
+        }
+    }
+    let config = cell.bounds.config();
+    let wait = crate::failover::zone_loop::actuate::backoff_us(
+        config.create_backoff_us,
+        config.create_backoff_max_us,
+        0,
+    );
+    let gap = created_us.expect("attempt 2 sends its create") - raised_us;
+    assert!((wait..wait + tick_us).contains(&gap), "{gap}");
+    assert_eq!(settling_reads(&cell), 3);
+}
+
 #[test]
 fn a_named_spare_of_a_refused_layout_is_not_flipped_and_is_retired_on_a_foreign_attachment() {
     let (mut cell, lost) = lost_zone();
