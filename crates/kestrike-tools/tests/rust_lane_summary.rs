@@ -440,7 +440,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
     let per_crate = concat!(
         "- 1696 executed; ignored per crate: 0 campaign-monitor, 0 campaign-supervisor, ",
         "0 sim-host, 15 kestrike, 0 kestrike-aws, 0 kestrike-reconciler, 0 kestrike-tools, ",
-        "0 kept-threads, 0 source-anchors, 0 spdk-sys",
+        "0 kept-threads, 0 no-python, 0 source-anchors, 0 spdk-sys",
     );
     holds(&credited, per_crate);
     let revision = revision(&lane, &root);

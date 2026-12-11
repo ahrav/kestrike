@@ -580,6 +580,48 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
 }
 
 #[test]
+fn a_parting_clears_the_took_record_of_the_locked_directory_behind_a_re_pointed_state_path() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (base, binding) = admitted_on(&bound);
+    let (binder, state) = (bound.binder(), bound.state.as_path());
+    let (_, boot) = bound.mappings.pair();
+    let now = std::cell::Cell::new(0);
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: SERIAL,
+        binder: &binder,
+        early: false,
+        clock: &|| stepped(&now),
+        read: &super::measure::kernel_node,
+        stop_asked: &|| false,
+        pause: &std::thread::sleep,
+    };
+    taken(state, 1, boot, false).unwrap();
+    let took = record_name("took", 1);
+    let lock = locked(state);
+    let aside = state.with_extension("aside");
+    std::fs::rename(state, &aside).unwrap();
+    super::owner_tests::private(state);
+    std::fs::write(state.join(&took), b"the stand-in's took record").unwrap();
+    let clean = super::measure::Stopped::Clean;
+    let _parted = hand.parted(boot.to_owned(), &binding, clean, (lock, None));
+    let stand_in = std::fs::read(state.join(&took)).ok();
+    let locked_took = aside.join(&took).exists();
+    std::fs::remove_dir_all(state).unwrap();
+    std::fs::rename(&aside, state).unwrap();
+    assert_eq!(
+        (stand_in.as_deref(), locked_took),
+        (Some(&b"the stand-in's took record"[..]), false),
+        "(the stand-in's took record, a took record in the locked directory)"
+    );
+}
+
+#[test]
 fn a_hand_back_opens_the_window_of_its_node_wait_after_the_release() {
     let _quiet = super::binding::spawn_quiet();
     let bound = Bound::on("nvme");
@@ -1336,6 +1378,82 @@ fn a_clean_end_whose_confirmation_fails_over_other_text_attempts_its_failed_line
         assert_eq!(others(tree(dir)), before, "{what}: the other entries");
         assert_eq!(end_status(dir, 1, &base), Ok(Some(0)), "{what}");
     }
+}
+
+/// The owner's clean end line is refused because another file took the staging name as the line's file sync was
+/// reached, and the end record holds other text by then. The confirmation writes no failed line over that text,
+/// since the write would begin by unlinking the staging name: it removes the record, and the file at the staging
+/// name keeps its bytes.
+#[test]
+fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leaves_that_file() {
+    use super::binding::RecordStep;
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    for (row, other) in [
+        ("another text at the record's name", true),
+        ("no entry at the record's name", false),
+    ] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        tenured(dir, &base, 1);
+        let name = record_name("end", 1);
+        let mut calls = 0;
+        let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            if calls != 2 {
+                return state::publish(dir, name, bytes);
+            }
+            let (target, staging) = (dir.join(name), dir.join(format!("{name}.tmp")));
+            let observe = Box::new(move |step| {
+                if step == RecordStep::FileSync {
+                    std::fs::remove_file(&staging).unwrap();
+                    std::fs::write(&staging, b"another writer's file").unwrap();
+                    std::fs::remove_file(&target).unwrap();
+                    if other {
+                        super::owner_tests::put(&target, b"other text\n").unwrap();
+                    }
+                }
+            });
+            let (published, _) =
+                super::owner_tests::scripted(vec![], observe, || state::publish(dir, name, bytes));
+            published
+        };
+        let ended = end_published_by(&base, 1, Ended::Clean, &mut planting);
+        assert_eq!(
+            (ended, calls),
+            (1, 2),
+            "{row}: the pending line and the clean line are the two writes"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(format!("{name}.tmp")))
+                .ok()
+                .as_deref(),
+            Some(&b"another writer's file"[..]),
+            "{row}"
+        );
+        assert_eq!(state::read(dir, &name).unwrap(), None, "{row}");
+    }
+}
+
+#[test]
+fn a_failed_line_lodged_behind_a_replaced_staging_entry_leaves_that_entry() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let staging = dir.join("record.tmp");
+    let at = staging.clone();
+    super::commands::PLACING.set(Some(Box::new(move || {
+        std::fs::remove_file(&at).unwrap();
+        std::fs::write(&at, b"another writer's file").unwrap();
+    })));
+    let lodged = super::commands::lodged(dir, "record", b"failed\n");
+    let placed = super::commands::PLACING.take().is_none();
+    assert!(placed, "the premise: the staging entry was replaced");
+    assert!(lodged.is_err(), "{lodged:?}");
+    assert_eq!(
+        std::fs::read(&staging).ok().as_deref(),
+        Some(&b"another writer's file"[..])
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4581,7 +4699,7 @@ fn an_unproven_stop_whose_mark_is_unwritten_holds_the_owner_under_its_lock_until
     let parted = &source[source.find("    pub(crate) fn parted(").unwrap()..];
     let parted = &parted[..parted.find("\n    }\n").unwrap()];
     assert!(parted.contains("mark_written(dir, boot, || std::thread::sleep(MARK_PAUSE));"));
-    assert!(parted.contains("yielded(&self.base.state, custody, stopped, lock, freed, hold)"));
+    assert!(parted.contains("yielded(&held, custody, stopped, lock, freed, hold)"));
 }
 
 /// When `/dev/full` rejects the diagnostic for `Stopped::Unproven`, `yielded` still calls `hold(dir)`, so the stop
@@ -7745,9 +7863,12 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
             Stood::Nothing => None,
         };
         let synced = seen.borrow().clone();
+        let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+        let removal = matches!(rebind, Rebind::ReadBack | Rebind::Cleanup);
+        let held_descriptors = if head_form && removal { 3 } else { 2 };
         assert_eq!(
             synced,
-            Some((2, 0, stood)),
+            Some((held_descriptors, 0, stood)),
             "{what}: the first sync behind the rebind opens the held directory, which holds the record of that step: {reached:?}"
         );
     }
