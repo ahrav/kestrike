@@ -1913,7 +1913,7 @@ pub(crate) fn queued<T>(run: impl FnOnce() -> T) -> T {
     run()
 }
 
-/// `command` runs the measure command under `queued`. A line sent during its checks, its tenures, the stop mark's hold or the end's print is written once the command has ended, so an error stream that takes no byte holds no write of the stop mark.
+/// `queued` holds each Rust line sent through `said` until `command` returns, so the stop mark's writes precede those lines. A native library that writes to standard error itself during a tenure bypasses the queue; a stalled write there can hold the stop mark.
 pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
     queued(|| measured(var, kind))
 }
