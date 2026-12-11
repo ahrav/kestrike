@@ -119,11 +119,12 @@ fn with_retries<T>(planted: Option<usize>, work: impl FnOnce() -> T) -> (T, (usi
         }
     }
     assert_eq!(LIMIT.get(), usize::MAX);
+    assert!(REAL.get().is_none(), "a retry scope stands on this thread");
     let start = Refusals {
         planted,
         ..Refusals::default()
     };
-    assert!(REAL.replace(Some(start)).is_none());
+    REAL.set(Some(start));
     let restore = Restore;
     let result = work();
     let seen = REAL.get().unwrap();
@@ -231,6 +232,19 @@ mod tests {
     use super::{ASKED, COUNTING, LIMIT, asked, limited};
     use std::alloc::{GlobalAlloc, Layout};
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+    #[test]
+    fn a_refused_nested_retry_scope_leaves_the_outer_scope_as_it_stood() {
+        let refused = || Vec::<u8>::new().try_reserve_exact(8192).is_err();
+        let (seen, (count, first)) = super::with_retries_refusing(8192, || {
+            let before = refused();
+            let nested = catch_unwind(|| super::with_real_retries(|| ())).is_err();
+            (before, nested, refused())
+        });
+        assert_eq!(seen, (true, true, true));
+        assert_eq!((count, first), (2, [8192, 8192]));
+        assert!(!refused(), "behind the scope the request is granted");
+    }
 
     /// Under the 96-byte limit, `alloc` and `alloc_zeroed` grant 96-byte requests. All three entry
     /// points return null for a request of 97 bytes. After `realloc` returns null, the closure

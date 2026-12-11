@@ -29,7 +29,7 @@ use std::ops::Range;
 /// Byte ranges of a top-level member's quoted name and value in the validated UTF-8 input.
 pub(super) type MemberSpan = (Range<usize>, Range<usize>);
 
-use crate::json::Text;
+use crate::json::{MAX_DEPTH, Text};
 use crate::python;
 use crate::text::try_format;
 use crate::tools::chaos_validate_contract::{fallible, unyielding};
@@ -643,7 +643,7 @@ pub(super) fn members(text: &str, levels: usize) -> Result<Option<Vec<MemberSpan
 fn scan(text: &str, levels: usize, mut spans: Option<&mut Vec<MemberSpan>>) -> Result<bool, Fault> {
     let scan = Scan {
         s: text.as_bytes(),
-        levels,
+        levels: levels.min(MAX_DEPTH),
     };
     let at = scan.skip(0);
     let object = scan.s.get(at) == Some(&b'{');

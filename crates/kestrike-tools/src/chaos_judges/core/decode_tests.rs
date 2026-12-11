@@ -742,13 +742,22 @@ fn a_called_constant_takes_one_level_inside_the_open_containers() {
 }
 
 #[test]
-fn a_budget_above_the_readers_depth_is_read_as_given() {
-    let text = nested(Shape::Arrays, MAX_DEPTH - 1, "{}");
-    assert_eq!(fault(&text, MAX_DEPTH), Some(Fault::Deep));
-    assert_eq!(fault(&text, MAX_DEPTH + 1), None);
+fn a_budget_above_the_readers_depth_reads_as_that_depth() {
+    let hooked = nested(Shape::Arrays, MAX_DEPTH - 1, "{}");
+    let read = nested(Shape::Arrays, MAX_DEPTH, "1");
     let deeper = nested(Shape::Arrays, MAX_DEPTH + 1, "1");
-    assert_eq!(fault(&deeper, MAX_DEPTH + 1), None);
-    assert_eq!(fault(&deeper, MAX_DEPTH), Some(Fault::Deep));
+    for levels in [MAX_DEPTH, MAX_DEPTH + 1, usize::MAX] {
+        assert_eq!(
+            [
+                fault(&hooked, levels),
+                fault(&read, levels),
+                fault(&deeper, levels)
+            ],
+            [Some(Fault::Deep), None, Some(Fault::Deep)],
+            "a budget of {levels} levels"
+        );
+    }
+    assert_eq!(fault(&read, MAX_DEPTH - 1), Some(Fault::Deep));
 }
 
 const INNER: &[&str] = &[
@@ -794,6 +803,13 @@ const INNER: &[&str] = &[
     r#"{"a":[1,{"b":[2,{"c":NaN}]}],"d":{}}"#,
     r#"[[[[1]]],[[[[2]]]],{"a":[[[3]]],"a":{}},[]]"#,
     r#"[{"a":[{"b":[{"c":[{}]}]}]},{"a":1,"a":2}]"#,
+    "[ 1 , 2 ]",
+    "[ 1 2 ]",
+    "[ [ ] , { } ]",
+    r#"{ "a" : 1 , "b" : [ 2 , { "c" : 3 } ] }"#,
+    r#"{ "a" : 1 , "a" : 2 }"#,
+    r#"{ "a" : 1 "b" : 2 }"#,
+    "{ \"a\" :\n[\t1 ,\r\n2 ] }",
 ];
 
 #[test]
@@ -835,6 +851,42 @@ fn the_walk_and_the_recursive_scan_give_one_result_for_each_text_at_each_budget(
     assert!(compared > 5_000, "{compared} texts and budgets compared");
 }
 
+#[test]
+fn a_spaced_text_behind_leading_white_space_reads_the_same_behind_a_refused_place() {
+    let repeats = " \n[ [ [ [ { \"a\" : 1 , \"a\" : 2 } ] ] ] ]";
+    let spanned = " \t{ \"a\" : [ [ [ [ 1 , 2 ] ] ] ] , \"b\" : [ 3 ] } ";
+    let broken = " { \"a\" : [ [ [ [ 1 2 ] ] ] ] }";
+    let read = |limit: usize| {
+        refusals(|| {
+            limited(limit, || {
+                (
+                    fault(repeats, MAX_DEPTH),
+                    members(spanned, MAX_DEPTH),
+                    fault(spanned, MAX_DEPTH),
+                    members(broken, MAX_DEPTH),
+                )
+            })
+        })
+    };
+    let (free, none) = read(usize::MAX);
+    assert_eq!(none, 0);
+    assert_eq!(free.0, Some(Fault::Repeated(Text::from("a"))));
+    let spans = free.1.as_ref().expect("the object reads").as_ref();
+    let spans = spans.expect("an object has spans");
+    assert_eq!(spans.len(), 2);
+    assert_eq!(&spanned[spans[0].0.clone()], "\"a\"");
+    assert_eq!(&spanned[spans[0].1.clone()], "[ [ [ [ 1 , 2 ] ] ] ]");
+    assert_eq!(&spanned[spans[1].1.clone()], "[ 3 ]");
+    assert_eq!(free.2, None);
+    assert_eq!(free.3, Err(Fault::Decode(COMMA, broken.len() - 11)));
+    let (refused, met) = read(256);
+    assert_eq!(
+        (refused, met),
+        (free, 4),
+        "each request above 256 bytes refused"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
@@ -874,5 +926,37 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
         (found, short()),
         ((Some(Fault::Memory), (2, [400, 400])), true),
         "the 400 bytes of a name's code points, refused before and behind the reserve's release"
+    );
+
+    let growth = 8 * size_of::<Open>();
+    let grown = nested(Shape::Arrays, INLINE + 5, "?");
+    reserve();
+    let found = with_retries_refusing(growth, || fallible(|| fault(&grown, MAX_DEPTH)));
+    assert_eq!(
+        (found, short()),
+        (
+            (Some(Fault::Decode(VALUE, INLINE + 5)), (1, [growth, 0])),
+            false
+        ),
+        "the growth from four entries to eight, refused once with the reserve kept"
+    );
+
+    let behind = format!(r#"[[[[{{"{}":1}}]]]]"#, "a".repeat(place / 4));
+    reserve();
+    let found = with_retries_refusing(place, || fallible(|| fault(&behind, MAX_DEPTH)));
+    assert_eq!(
+        (found, short()),
+        ((Some(Fault::Memory), (3, [place, place])), true),
+        "one reserve: the place refused once, then a name of the same bytes refused, the \
+         reserve released for it, and refused again"
+    );
+
+    crate::tools::chaos_validate_contract::arm_on(libc::STDERR_FILENO, "armed\n", 3);
+    let found = with_retries_refusing(place, || fault(deep, MAX_DEPTH));
+    crate::tools::chaos_validate_contract::disarm();
+    assert_eq!(
+        found,
+        (value(), (1, [place, 0])),
+        "an armed thread outside `fallible` gets the place's null back and reads again"
     );
 }
