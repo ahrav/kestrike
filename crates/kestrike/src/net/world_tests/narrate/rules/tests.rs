@@ -897,6 +897,31 @@ fn configuration_cannot_guess_a_rule_slot() {
 }
 
 #[test]
+fn a_conditional_suffix_preserves_earlier_rule_slots() {
+    assert_ast_rules(
+        ast_scan(
+            r#"
+        fn parameter(rule: &str, #[cfg(option)] _extra: u32) { Violation { rule }; }
+        fn argument(rule: &str) { Violation { rule }; }
+        fn run() {
+            parameter("fixed parameter");
+            argument("fixed argument", #[cfg(option)] 0);
+            Failure::Violation(0, "fixed sink", #[cfg(option)] 0);
+            let (rule, _) = ("fixed tuple", 1, #[cfg(option)] 2);
+            Violation { rule };
+        }
+    "#,
+        ),
+        &[
+            "fixed parameter",
+            "fixed argument",
+            "fixed sink",
+            "fixed tuple",
+        ],
+    );
+}
+
+#[test]
 fn match_guards_shadow_only_in_their_arm() {
     for body in [
         "match check() { _ if let Some(rule) = pick() && flag => Violation { rule }, _ => other() };",
@@ -1128,6 +1153,15 @@ fn opaque_verbatim_and_failure_impl_markers_are_located() {
     assert!(loop_pattern.rules.is_empty());
     assert_eq!(loop_pattern.failures.len(), 1, "{loop_pattern:?}");
     assert!(loop_pattern.failures[0].contains("opaque unparsed syntax"));
+    assert_ast_rules(
+        ast_scan(r#"fn run() { wrap!(Wrapper::<Failure>::Violation(0, "unrelated variant")); }"#),
+        &[],
+    );
+    let qualified =
+        ast_scan(r#"fn run() { wrap!(<crate::Failure>::Violation(0, "hidden variant")); }"#);
+    assert!(qualified.rules.is_empty());
+    assert_eq!(qualified.failures.len(), 1);
+    assert!(qualified.failures[0].ends_with("opaque wrap can hide a rule sink"));
     let marked = r#"wrap! { trait T { pub const RULE_TEXT: &str = "hidden"; } }"#;
     let sink = "fn run() { Violation { rule: RULE_TEXT }; }";
     let remote = "const RULE_TEXT: &str = \"remote\";";
@@ -1229,31 +1263,31 @@ fn opaque_token_trees_cannot_credit_or_hide_marked_sinks() {
     for (source, message) in [
         (
             r#"fn raise() { wrap!([tag], Failure::Violation(0, "hidden")); }"#,
-            "opaque wrap can hide a rule sink or module declaration",
+            "opaque wrap can hide a rule sink",
         ),
         (
             r#"fn raise() { wrap!([tag], Violation { r#rule: "hidden" }); }"#,
-            "opaque wrap can hide a rule sink or module declaration",
+            "opaque wrap can hide a rule sink",
         ),
         (
             r#"opaque!(#[path = "child.rs"] mod child; [trailing]);"#,
-            "opaque opaque can hide a rule sink or module declaration",
+            "opaque opaque can hide a module declaration",
         ),
         (
             r#"#[doc = stringify!(#[path = "child.rs"] mod child;)] fn mark() {}"#,
-            "opaque stringify can hide a rule sink or module declaration",
+            "opaque stringify can hide a module declaration",
         ),
         (
             r#"fn raise() { wrap!(use Failure::Violation; [tag]); }"#,
-            "opaque wrap can hide a rule sink or module declaration",
+            "opaque wrap can hide a rule sink",
         ),
         (
             r#"wrap!(Failure, Violation, "hidden");"#,
-            "opaque wrap can hide a rule sink or module declaration",
+            "opaque wrap can hide a rule sink",
         ),
         (
             r#"wrap!(tag, type Alias = Failure;);"#,
-            "opaque wrap can hide a rule sink or module declaration",
+            "opaque wrap can hide a rule sink",
         ),
         (
             r#"fn send(rule: &str) { Violation { rule }; } fn raise() { wrap!(send("hidden")); }"#,

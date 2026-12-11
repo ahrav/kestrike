@@ -145,7 +145,18 @@ enum OpaqueSource {
 
 struct Slots<T> {
     values: Vec<T>,
-    conditional: bool,
+    first_conditional: Option<usize>,
+    min_arity: usize,
+}
+
+impl<T> Slots<T> {
+    fn stable(&self, index: usize) -> bool {
+        self.first_conditional.is_none_or(|first| index < first)
+    }
+
+    fn contains_arity(&self, n: usize) -> bool {
+        (self.min_arity..=self.values.len()).contains(&n)
+    }
 }
 
 struct Index {
@@ -293,13 +304,16 @@ impl Index {
     fn register(&mut self, sig: &Signature, visible: bool) -> usize {
         let id = self.file.functions.len();
         let site = self.site(sig.ident.span());
-        let arity = self.active_params(sig).values.len();
+        let inputs = self.active_params(sig);
+        let arity = inputs.values.len();
+        let min_arity = inputs.min_arity;
         self.file.functions.push(Function {
             name: name(&sig.ident),
             site,
             visible,
             method: sig.receiver().is_some(),
             arity,
+            min_arity,
             local: !self.scopes.is_empty(),
             changed: false,
             returns: Vec::new(),
@@ -329,12 +343,12 @@ impl Index {
         );
         self.visit_signature(sig);
         let inputs = self.active_params(sig);
-        for (arg, input) in inputs.values.into_iter().enumerate() {
+        for (arg, input) in inputs.values.iter().enumerate() {
             self.bind_pattern(input, |_, projection| match projection {
                 Some([]) if local_impl => {
                     Binding::rule(Value::Unknown("local impl helper calls are unresolved"))
                 }
-                Some([]) if !inputs.conditional => Binding::rule(Value::Parameter(id, arg)),
+                Some([]) if inputs.stable(arg) => Binding::rule(Value::Parameter(id, arg)),
                 Some([]) => Binding::rule(Value::Unknown("conditional rule parameter slot")),
                 _ => Binding::rule(Value::Unknown("unsupported parameter pattern")),
             });
@@ -351,17 +365,16 @@ impl Index {
 
     fn named_closure(&mut self, ident: &Ident, closure: &syn::ExprClosure) -> usize {
         let id = self.file.functions.len();
-        let arity = closure
-            .inputs
-            .iter()
-            .filter(|pat| self.active(pat_attrs(pat)))
-            .count();
+        let inputs = self.slots(closure.inputs.iter().map(|pat| (pat, pat_attrs(pat))));
+        let arity = inputs.values.len();
+        let min_arity = inputs.min_arity;
         self.file.functions.push(Function {
             name: name(ident),
             site: self.site(ident.span()),
             visible: false,
             method: false,
             arity,
+            min_arity,
             local: true,
             changed: false,
             returns: Vec::new(),
@@ -388,9 +401,9 @@ impl Index {
         }
         self.scopes.push(Scope::default());
         let inputs = self.slots(closure.inputs.iter().map(|pat| (pat, pat_attrs(pat))));
-        for (index, pat) in inputs.values.into_iter().enumerate() {
+        for (index, pat) in inputs.values.iter().enumerate() {
             self.bind_pattern(pat, |ident, projection| match (id, projection) {
-                (Some(id), Some([])) if !inputs.conditional => {
+                (Some(id), Some([])) if inputs.stable(index) => {
                     Binding::rule(Value::Parameter(id, index))
                 }
                 (Some(_), Some([])) => {
@@ -459,6 +472,7 @@ impl Index {
                     words: BTreeSet::new(),
                     constants: BTreeSet::from([name(ident)]),
                     sink: false,
+                    module: false,
                     item: false,
                     block: self.block,
                 },
@@ -709,13 +723,13 @@ impl<'ast> Visit<'ast> for Index {
         let args = self.active_args(&call.args);
         if let Expr::Path(callee) = peel(&call.func) {
             if self.failure_path(&callee.path, callee.qself.as_ref()) {
-                if args.conditional {
+                if !args.contains_arity(2) {
+                    self.error(callee.span(), "a violation without two arguments");
+                } else if !args.stable(1) {
                     self.error(callee.span(), "conditional rule argument slot");
-                } else if args.values.len() == 2 {
+                } else {
                     let value = self.value(args.values[1], &[]);
                     self.push(callee.span(), Event::Sink(value));
-                } else {
-                    self.error(callee.span(), "a violation without two arguments");
                 }
             } else if ends(&callee.path, "Expect", "Violation") {
                 self.history_ending = true;
@@ -738,12 +752,14 @@ impl<'ast> Visit<'ast> for Index {
                         .iter()
                         .any(|seg| !seg.arguments.is_empty());
                 let shadowed = binding.is_some() && local.is_none();
-                let args = self.call_values(args);
+                let min_arity = args.min_arity;
+                let args = self.call_values(&args);
                 self.push(
                     callee.span(),
                     Event::Call(Call {
                         path,
                         args,
+                        min_arity,
                         generic,
                         method: false,
                         local,
@@ -764,12 +780,14 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let method = name(&call.method);
         let args = self.active_args(&call.args);
-        let args = self.call_values(args);
+        let min_arity = args.min_arity;
+        let args = self.call_values(&args);
         self.push(
             call.method.span(),
             Event::Call(Call {
                 path: vec![method],
                 args,
+                min_arity,
                 generic: call.turbofish.is_some(),
                 method: true,
                 local: None,
@@ -1047,12 +1065,17 @@ impl Index {
     fn slots<'a, T>(&mut self, entries: impl Iterator<Item = (T, &'a [Attribute])>) -> Slots<T> {
         let mut slots = Slots {
             values: Vec::new(),
-            conditional: false,
+            first_conditional: None,
+            min_arity: 0,
         };
         for (value, attrs) in entries {
             if let Some(attrs) = self.checked_attrs(attrs) {
+                if attrs.conditional {
+                    slots.first_conditional.get_or_insert(slots.values.len());
+                } else {
+                    slots.min_arity = slots.min_arity.saturating_add(1);
+                }
                 slots.values.push(value);
-                slots.conditional |= attrs.conditional;
             }
         }
         slots
@@ -1072,14 +1095,15 @@ impl Index {
         self.slots(args.iter().map(|expr| (expr, expr_attrs(expr))))
     }
 
-    fn call_values(&mut self, args: Slots<&Expr>) -> Vec<Value> {
+    fn call_values(&mut self, args: &Slots<&Expr>) -> Vec<Value> {
         args.values
-            .into_iter()
-            .map(|arg| {
-                if args.conditional {
-                    Value::Unknown("conditional rule argument slot")
-                } else {
+            .iter()
+            .enumerate()
+            .map(|(index, arg)| {
+                if args.stable(index) {
                     self.value(arg, &[])
+                } else {
+                    Value::Unknown("conditional rule argument slot")
                 }
             })
             .collect()
@@ -1307,13 +1331,16 @@ impl Index {
             }
             _ => Slots {
                 values: Vec::new(),
-                conditional: false,
+                first_conditional: None,
+                min_arity: 0,
             },
         };
-        let value = match args.values.as_slice() {
-            [_] if args.conditional => Value::Unknown("conditional returned rule operand"),
-            [arg] => self.value(arg, &[]),
-            _ => Value::Unknown("unsupported forwarded return"),
+        let value = if !args.contains_arity(1) {
+            Value::Unknown("unsupported forwarded return")
+        } else if !args.stable(0) {
+            Value::Unknown("conditional returned rule operand")
+        } else {
+            self.value(args.values[0], &[])
         };
         self.record_return(expr.span(), value);
         self.visit_expr(expr);
@@ -1397,6 +1424,7 @@ impl Index {
         let mut constants = BTreeSet::new();
         let mut groups = vec![(stream.clone(), history && !self.history_ending, false)];
         let mut sink = false;
+        let mut module = false;
         while let Some((group, names, inherited_import)) = groups.pop() {
             let tokens: Vec<_> = group.into_iter().collect();
             let imports = if names {
@@ -1408,7 +1436,7 @@ impl Index {
             for (index, token) in tokens.iter().enumerate() {
                 match token {
                     TokenTree::Group(group) => {
-                        sink |= possible_module_attribute(
+                        module |= possible_module_attribute(
                             &tokens[..index],
                             group,
                             &tokens[index + 1..],
@@ -1429,7 +1457,7 @@ impl Index {
                         {
                             self.push(ident.span(), Event::HistoryName(word.clone()));
                         }
-                        sink |= opaque_sink(&word, tail, self.is_failure_impl);
+                        sink |= opaque_sink(&word, &tokens[..index], tail, self.is_failure_impl);
                         self.word(word.clone());
                         words.insert(word);
                     }
@@ -1465,6 +1493,7 @@ impl Index {
                 }
             }
         }
+        module |= words.contains("mod") && words.contains("path");
         self.push(
             span,
             Event::Opaque {
@@ -1472,6 +1501,7 @@ impl Index {
                 words,
                 constants,
                 sink,
+                module,
                 item: matches!(source, OpaqueSource::Macro { item: true }),
                 block: if history { self.block } else { None },
             },
@@ -1533,7 +1563,50 @@ fn declared_ending_group(header: &[TokenTree], delimiter: proc_macro2::Delimiter
             if owner.unraw() == "Expect" && path_sep(a, b) && item.unraw() == "Violation")
 }
 
-fn opaque_sink(word: &str, tail: &[TokenTree], in_failure_impl: bool) -> bool {
+fn qualified_self_prefix(prefix: &[TokenTree]) -> bool {
+    let Some(open) = prefix
+        .iter()
+        .rposition(|token| matches!(token, TokenTree::Punct(p) if p.as_char() == '<'))
+    else {
+        return false;
+    };
+    let previous = &prefix[..open];
+    if matches!(
+        previous.last(),
+        Some(TokenTree::Ident(_) | TokenTree::Group(_))
+    ) || matches!(previous, [.., TokenTree::Punct(a), TokenTree::Punct(b)] if path_sep(a, b))
+    {
+        return false;
+    }
+    let mut qualifiers = &prefix[open + 1..];
+    if let [TokenTree::Punct(a), TokenTree::Punct(b), rest @ ..] = qualifiers
+        && path_sep(a, b)
+    {
+        qualifiers = rest;
+    }
+    let chunks = qualifiers.chunks_exact(3);
+    chunks.remainder().is_empty() && chunks.into_iter().all(|chunk| {
+        matches!(chunk, [TokenTree::Ident(_), TokenTree::Punct(a), TokenTree::Punct(b)] if path_sep(a, b))
+    })
+}
+
+fn alias_rhs(prefix: &[TokenTree]) -> bool {
+    let statement = || {
+        prefix
+            .iter()
+            .rev()
+            .take_while(|token| !matches!(token, TokenTree::Punct(p) if p.as_char() == ';'))
+    };
+    statement().any(|token| matches!(token, TokenTree::Ident(kw) if kw == "type"))
+        && statement().any(|token| matches!(token, TokenTree::Punct(eq) if eq.as_char() == '='))
+}
+
+fn opaque_sink(
+    word: &str,
+    prefix: &[TokenTree],
+    tail: &[TokenTree],
+    in_failure_impl: bool,
+) -> bool {
     if word == "Violation" {
         return matches!(tail, [TokenTree::Group(group), ..] if group.delimiter() == proc_macro2::Delimiter::Brace && group.stream().into_iter().any(|token| matches!(token, TokenTree::Ident(ident) if ident.unraw() == "rule")));
     }
@@ -1551,10 +1624,18 @@ fn opaque_sink(word: &str, tail: &[TokenTree], in_failure_impl: bool) -> bool {
         && path_sep(a, b)
         && variant.unraw() == "Violation"
     {
-        return word != "Expect";
+        return word != "Expect" && qualified_self_prefix(prefix);
     }
     match tail {
-        [TokenTree::Ident(ident), ..] => word == "Failure" && ident == "as",
+        [TokenTree::Ident(ident), ..] => {
+            word == "Failure" && ident == "as" && !qualified_self_prefix(prefix)
+        }
+        [TokenTree::Punct(p), ..] if word == "Failure" && p.as_char() == ';' => alias_rhs(prefix),
+        [TokenTree::Punct(p), TokenTree::Ident(variant), ..]
+            if word == "Failure" && p.as_char() == ',' =>
+        {
+            variant.unraw() == "Violation"
+        }
         [TokenTree::Punct(first), TokenTree::Punct(second), next, ..]
             if path_sep(first, second) =>
         {

@@ -217,17 +217,15 @@ impl<'a> Solver<'a> {
                 Event::Sink(value) => self.resolve(file, site, value),
                 Event::Error(error) => self.error(file, site, error),
                 Event::Opaque {
-                    name, words, sink, ..
-                } if *sink
-                    || words.contains("Failure")
-                        && (words.contains("Violation") || words.contains("type"))
-                    || words.contains("mod") && words.contains("path") =>
-                {
-                    self.error(
-                        file,
-                        site,
-                        &format!("opaque {name} can hide a rule sink or module declaration"),
-                    );
+                    name, sink, module, ..
+                } => {
+                    let marker = match (*sink, *module) {
+                        (true, true) => "a rule sink or module declaration",
+                        (true, false) => "a rule sink",
+                        (false, true) => "a module declaration",
+                        (false, false) => continue,
+                    };
+                    self.error(file, site, &format!("opaque {name} can hide {marker}"));
                 }
                 _ => {}
             }
@@ -444,16 +442,17 @@ impl<'a> Solver<'a> {
                             site,
                             &format!("{name} uses explicit generic arguments"),
                         );
-                    } else if call.args.get(arg).is_none() {
-                        self.error(file, site, &format!("{name} without its rule argument"));
-                    } else if call.args.len() != function.arity {
-                        self.error(
-                            file,
-                            site,
-                            &format!("{name} expects {} arguments", function.arity),
-                        );
                     } else if let Some(value) = call.args.get(arg) {
-                        self.resolve(file, site, value);
+                        if call.args.len() < function.min_arity || call.min_arity > function.arity {
+                            let expected = if function.min_arity == function.arity {
+                                function.arity.to_string()
+                            } else {
+                                format!("{}..={}", function.min_arity, function.arity)
+                            };
+                            self.error(file, site, &format!("{name} expects {expected} arguments"));
+                        } else {
+                            self.resolve(file, site, value);
+                        }
                     } else {
                         self.error(file, site, &format!("{name} without its rule argument"));
                     }

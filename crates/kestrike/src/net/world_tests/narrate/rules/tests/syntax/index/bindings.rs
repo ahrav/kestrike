@@ -48,21 +48,13 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, 
                         !Attributes::read(pat_attrs(pat)).is_ok_and(|attrs| !attrs.active)
                     })
                     .collect();
-                let conditional = parts.iter().any(|pat| {
-                    Attributes::read(pat_attrs(pat)).is_ok_and(|attrs| attrs.conditional)
+                let unknown_from = parts.iter().position(|pat| {
+                    matches!(pat, Pat::Rest(_))
+                        || Attributes::read(pat_attrs(pat)).is_ok_and(|attrs| attrs.conditional)
                 });
-                if conditional {
-                    let saved = self.projection.take();
-                    for pat in parts {
-                        self.visit_pat(pat);
-                    }
-                    self.projection = saved;
-                    return;
-                }
-                let rest = parts.iter().position(|part| matches!(part, Pat::Rest(_)));
-                let width = rest.is_none().then_some(parts.len());
+                let width = unknown_from.is_none().then_some(parts.len());
                 for (index, pat) in parts.into_iter().enumerate() {
-                    if rest.is_some_and(|rest| index >= rest) {
+                    if unknown_from.is_some_and(|first| index >= first) {
                         let saved = self.projection.take();
                         self.visit_pat(pat);
                         self.projection = saved;
@@ -205,10 +197,10 @@ impl Index {
             Expr::Tuple(tuple) if !indices.is_empty() => {
                 let (index, width) = indices[0];
                 let elems = self.active_args(&tuple.elems);
-                if elems.conditional {
+                if !elems.stable(index) {
                     return Value::Unknown("conditional tuple rule slot");
                 }
-                if width.is_some_and(|width| elems.values.len() != width) {
+                if width.is_some_and(|width| !elems.contains_arity(width)) {
                     return Value::Unknown("rule tuple has the wrong arity");
                 }
                 elems

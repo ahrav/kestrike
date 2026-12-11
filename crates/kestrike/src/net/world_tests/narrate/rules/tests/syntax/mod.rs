@@ -63,6 +63,7 @@ struct Function {
     visible: bool,
     method: bool,
     arity: usize,
+    min_arity: usize,
     local: bool,
     changed: bool,
     returns: Vec<(Site, Value)>,
@@ -71,6 +72,7 @@ struct Function {
 struct Call {
     path: Vec<String>,
     args: Vec<Value>,
+    min_arity: usize,
     generic: bool,
     method: bool,
     local: Option<usize>,
@@ -94,6 +96,7 @@ enum Event {
         words: BTreeSet<String>,
         constants: BTreeSet<String>,
         sink: bool,
+        module: bool,
         item: bool,
         block: Option<(Place, Place)>,
     },
