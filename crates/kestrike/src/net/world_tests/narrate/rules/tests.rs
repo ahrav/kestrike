@@ -1147,6 +1147,7 @@ fn opaque_verbatim_and_failure_impl_markers_are_located() {
         r#"wrap! { trait T { pub const ERROR: Failure = Failure::Violation(0, "hidden"); } }"#,
         r#"impl Failure { fn run() { wrap!(Self::Violation(0, "hidden")); } }"#,
         r#"fn run() { wrap!(<Failure>::Violation(0, "qualified opaque")); }"#,
+        r#"fn run() { wrap!(return <Failure>::Violation(0, "qualified after return")); }"#,
         r#"wrap!(tokens, type E = crate::Failure;);"#,
     ] {
         let report = ast_scan(text);
@@ -1297,6 +1298,10 @@ fn opaque_token_trees_cannot_credit_or_hide_marked_sinks() {
         ),
         (
             r#"wrap!(Failure, Violation, "hidden");"#,
+            "opaque wrap can hide a rule sink",
+        ),
+        (
+            r#"wrap!(Failure, obligation, Violation, "hidden");"#,
             "opaque wrap can hide a rule sink",
         ),
         (

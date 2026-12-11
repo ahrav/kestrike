@@ -1494,6 +1494,7 @@ impl Index {
         let mut module = false;
         while let Some((group, names, inherited_import)) = groups.pop() {
             let tokens: Vec<_> = group.into_iter().collect();
+            sink |= separate_constructor_markers(&tokens);
             let imports = if names {
                 opaque_imports(&tokens)
             } else {
@@ -1638,10 +1639,9 @@ fn qualified_self_prefix(prefix: &[TokenTree]) -> bool {
         return false;
     };
     let previous = &prefix[..open];
-    if matches!(
-        previous.last(),
-        Some(TokenTree::Ident(_) | TokenTree::Group(_))
-    ) || matches!(previous, [.., TokenTree::Punct(a), TokenTree::Punct(b)] if path_sep(a, b))
+    if matches!(previous.last(), Some(TokenTree::Group(_)))
+        || matches!(previous.last(), Some(TokenTree::Ident(ident)) if ident != "return" && ident != "break" && ident != "yield")
+        || matches!(previous, [.., TokenTree::Punct(a), TokenTree::Punct(b)] if path_sep(a, b))
     {
         return false;
     }
@@ -1655,6 +1655,21 @@ fn qualified_self_prefix(prefix: &[TokenTree]) -> bool {
     chunks.remainder().is_empty() && chunks.into_iter().all(|chunk| {
         matches!(chunk, [TokenTree::Ident(_), TokenTree::Punct(a), TokenTree::Punct(b)] if path_sep(a, b))
     })
+}
+
+fn separate_constructor_markers(tokens: &[TokenTree]) -> bool {
+    if tokens
+        .iter()
+        .any(|token| matches!(token, TokenTree::Punct(p) if matches!(p.as_char(), '<' | '>')))
+    {
+        return false;
+    }
+    let standalone = |name| {
+        tokens
+            .split(|token| matches!(token, TokenTree::Punct(p) if p.as_char() == ','))
+            .any(|tokens| matches!(tokens, [TokenTree::Ident(ident)] if ident.unraw() == name))
+    };
+    standalone("Failure") && standalone("Violation")
 }
 
 fn alias_rhs(prefix: &[TokenTree]) -> bool {
