@@ -35,7 +35,7 @@ struct Namespace<'a> {
 struct Import<'a> {
     site: &'a Site,
     source: Option<&'a [String]>,
-    block: Option<(Place, Place)>,
+    block: Option<ScopeId>,
     conditional: bool,
     quoted: Option<&'a str>,
 }
@@ -82,7 +82,7 @@ impl Corpus {
                 let location = &locations[&file.path];
                 file.modules
                     .iter()
-                    .filter(|decl| !decl.quoted)
+                    .filter(|decl| decl.is_inline && !decl.quoted)
                     .map(move |decl| {
                         (
                             location.root.clone(),
@@ -234,10 +234,10 @@ impl Corpus {
                 Event::Const {
                     name,
                     local: false,
-                    string_type: true,
+                    value,
+                    string_type,
                     conditional: true,
-                    ..
-                } => {
+                } if *string_type || value.is_some() => {
                     return Err(self.diagnostic(
                         file,
                         site,
@@ -312,8 +312,8 @@ impl Corpus {
                     && (!values || !type_only)
                     && at.inline == site.inline
                     && !self.pruned[file][at.owner]
-                    && block.is_none_or(|(start, end)| {
-                        include_block && (start..=end).contains(&site.place)
+                    && block.is_none_or(|scope| {
+                        include_block && self.within_scope(file, scope, site.scope)
                     }) =>
                 {
                     Some(Import {
@@ -330,7 +330,7 @@ impl Corpus {
             .clone()
             .filter_map(|fact| (!fact.conditional).then_some(fact.block))
             .max();
-        scoped.filter(move |fact| cutoff.is_none_or(|cutoff| fact.block >= cutoff))
+        scoped.filter(move |fact| name == "*" || cutoff.is_none_or(|cutoff| fact.block >= cutoff))
     }
 
     fn imported(&self, file: usize, site: &Site, name: &str, include_block: bool) -> bool {
@@ -417,7 +417,8 @@ impl Corpus {
         module: &Namespace<'_>,
         name: &str,
         values: bool,
-        declared: impl Fn(&Namespace<'_>, &str) -> bool,
+        constant: bool,
+        declared: impl Fn(&Namespace<'_>, &str) -> Option<bool>,
         competes: impl Fn(&Namespace<'_>, &str) -> bool,
     ) -> bool {
         let mut pending = vec![(module.clone(), name.to_owned())];
@@ -426,11 +427,16 @@ impl Corpus {
             if !seen.insert((module.clone(), name.clone())) {
                 continue;
             }
-            if declared(&module, &name) {
+            if let Some(definite) = declared(&module, &name) {
                 if competes(&module, &name) {
                     return true;
                 }
-                continue;
+                if definite {
+                    continue;
+                }
+            }
+            if constant && (!self.knows_module(&module) || self.opaque_export(&module, &name)) {
+                return true;
             }
             let bindings: Vec<_> = self.module_bindings(&module, &name, values).collect();
             let named = bindings
@@ -469,18 +475,8 @@ impl Corpus {
             module,
             name,
             true,
-            |group, name| {
-                self.files.iter().enumerate().any(|(file, source)| {
-                    source.functions.iter().any(|function| {
-                        !function.local
-                            && function.name == name
-                            && !self.pruned[file][function.site.owner]
-                            && self
-                                .helper_namespace(file, function)
-                                .is_some_and(|target| self.names(group, &target))
-                    })
-                })
-            },
+            false,
+            |group, name| self.function_presence(group, name),
             |group, binding| self.names(group, namespace) && binding == name,
         )
     }
@@ -521,15 +517,85 @@ impl Corpus {
         contains(namespace.root) || (self.sees_root(namespace.root, "mod.rs") && contains("mod.rs"))
     }
 
-    fn declares_function(&self, namespace: &Namespace<'_>, name: &str) -> bool {
-        self.files.iter().enumerate().any(|(file, source)| {
-            source.functions.iter().any(|function| {
-                !function.local
-                    && !function.associated
-                    && function.name == name
-                    && self.names(namespace, &self.group(file, &function.site.inline))
+    fn function_presence(&self, namespace: &Namespace<'_>, name: &str) -> Option<bool> {
+        self.files
+            .iter()
+            .enumerate()
+            .flat_map(|(file, source)| {
+                source.functions.iter().filter_map(move |function| {
+                    (!function.local
+                        && function.name == name
+                        && self
+                            .helper_namespace(file, function)
+                            .is_some_and(|scope| self.names(namespace, &scope)))
+                    .then_some(!function.conditional)
+                })
             })
+            .max()
+    }
+
+    fn declares_function(&self, namespace: &Namespace<'_>, name: &str) -> bool {
+        self.function_presence(namespace, name) == Some(true)
+    }
+
+    fn opaque_export(&self, namespace: &Namespace<'_>, name: &str) -> bool {
+        self.events().any(|(file, site, event)| {
+            matches!(event, Event::Opaque { constants, words, item, block: None, .. }
+                if constants.contains(name) || *item && words.contains(name))
+                && self.names(namespace, &self.group(file, &site.inline))
         })
+    }
+
+    fn constant_glob(
+        &self,
+        file: usize,
+        site: &Site,
+        name: &str,
+        here: bool,
+        target: &Namespace<'_>,
+    ) -> bool {
+        self.imports(file, site, "*", true, true)
+            .filter(|fact| !here || fact.block.is_some())
+            .any(|fact| {
+                fact.source
+                    .and_then(|path| self.qualify(file, fact.site, path))
+                    .is_none_or(|module| {
+                        self.scope_may_supply(
+                            &module,
+                            name,
+                            true,
+                            true,
+                            |scope, binding| {
+                                self.events()
+                                    .filter_map(|(file, at, event)| match event {
+                                        Event::Const {
+                                            name,
+                                            conditional,
+                                            local: false,
+                                            ..
+                                        } if name == binding
+                                            && self.names(scope, &self.group(file, &at.inline)) =>
+                                        {
+                                            Some(!conditional)
+                                        }
+                                        _ => None,
+                                    })
+                                    .max()
+                            },
+                            |scope, binding| !self.names(scope, target) || binding != name,
+                        )
+                    })
+            })
+    }
+
+    fn within_scope(&self, file: usize, outer: ScopeId, mut inner: Option<ScopeId>) -> bool {
+        while let Some(scope) = inner {
+            if scope == outer {
+                return true;
+            }
+            inner = self.files[file].scope_parents[scope.0];
+        }
+        false
     }
 
     fn opaque_bindings<'s>(
@@ -538,7 +604,7 @@ impl Corpus {
         site: &'s Site,
         name: &'s str,
         prefix: &'s [String],
-        declaration: Option<(Place, Place)>,
+        declaration: Option<ScopeId>,
     ) -> impl Iterator<Item = (&'s Site, &'s str)> {
         let facts = &self.files[file].found;
         facts.iter().filter_map(move |(at, event)| {
@@ -565,9 +631,9 @@ impl Corpus {
             }
             let covers = |scope| match (scope, declaration) {
                 (Some(scope), Some(declared)) => {
-                    encloses(scope, site.place) && closer(scope, declared)
+                    self.within_scope(file, scope, site.scope) && scope > declared
                 }
-                (Some(scope), None) => encloses(scope, site.place),
+                (Some(scope), None) => self.within_scope(file, scope, site.scope),
                 (None, Some(_)) => false,
                 (None, None) => true,
             };
@@ -577,8 +643,9 @@ impl Corpus {
                         if name == origin && covers(*scope))
                         && invocation.inline == site.inline
                         && invocation.inline.starts_with(&at.inline)
-                        && invocation.place > at.place
-                        && block.is_none_or(|scope| encloses(scope, invocation.place))
+                        && invocation.ordinal > at.ordinal
+                        && block
+                            .is_none_or(|scope| self.within_scope(file, scope, invocation.scope))
                         && !self.pruned[file][invocation.owner]
                 })
             } else {
@@ -614,7 +681,8 @@ impl Corpus {
                                 &module,
                                 head,
                                 false,
-                                |scope, name| self.declares_type(scope, name),
+                                false,
+                                |scope, name| self.declares_type(scope, name).then_some(true),
                                 |scope, name| !self.names(scope, &caller) || name != head,
                             )
                     })
@@ -728,7 +796,7 @@ impl<'a> Solver<'a> {
             && [name.as_str(), "*"].into_iter().any(|binding| {
                 self.corpus
                     .imports(file, &read.site, binding, true, true)
-                    .any(|fact| fact.block.is_some_and(|scope| closer(scope, declaration)))
+                    .any(|fact| fact.block.is_some_and(|scope| scope > declaration))
             })
         {
             self.error(
@@ -877,14 +945,26 @@ impl<'a> Solver<'a> {
             [first, second, ..] if first.rank == second.rank => {
                 self.error(file, consumer, &format!("ambiguous rule constant {name}"))
             }
-            [ConstantCandidate { conditional: true, .. }, ..] => {
+            [
+                ConstantCandidate {
+                    conditional: true, ..
+                },
+                ..,
+            ] => {
                 self.error(file, consumer, &format!("conditional rule constant {name}"));
             }
-            [ConstantCandidate { here, module: target, value: Some(_), .. }, ..]
-                if imported
-                    && (*here
-                        || matches.len() > 1
-                        || !self.corpus.import_matches(file, site, name, target)) =>
+            [
+                ConstantCandidate {
+                    here,
+                    module: target,
+                    value: Some(_),
+                    ..
+                },
+                ..,
+            ] if imported
+                && (*here
+                    || matches.len() > 1
+                    || !self.corpus.import_matches(file, site, name, target)) =>
             {
                 self.error(
                     file,
@@ -892,27 +972,16 @@ impl<'a> Solver<'a> {
                     &format!("cannot resolve imported rule constant {name}"),
                 );
             }
-            [ConstantCandidate { here, module: target, .. }, ..]
-                if prefix.is_empty()
-                    && !imported
-                    && self.corpus.imports(file, site, "*", true, true)
-                        .filter(|fact| !*here || fact.block.is_some())
-                        .any(|fact| {
-                            fact.source.and_then(|path| self.corpus.qualify(file, fact.site, path)).is_none_or(|module| {
-                                self.corpus.scope_may_supply(
-                                    &module,
-                                    name,
-                                    true,
-                                    |group, binding| {
-                                        self.corpus.events().any(|(file, at, event)| {
-                                            matches!(event, Event::Const { name, local: false, .. } if name == binding)
-                                                && self.corpus.names(group, &self.corpus.group(file, &at.inline))
-                                        })
-                                    },
-                                    |group, binding| !self.corpus.names(group, target) || binding != name,
-                                )
-                            })
-                        }) =>
+            [
+                ConstantCandidate {
+                    here,
+                    module: target,
+                    ..
+                },
+                ..,
+            ] if prefix.is_empty()
+                && !imported
+                && self.corpus.constant_glob(file, site, name, *here, target) =>
             {
                 self.error(
                     file,
@@ -920,12 +989,19 @@ impl<'a> Solver<'a> {
                     &format!("cannot resolve glob-imported rule constant {name}"),
                 );
             }
-            [ConstantCandidate { value: Some(value), .. }, ..] => {
+            [
+                ConstantCandidate {
+                    value: Some(value), ..
+                },
+                ..,
+            ] => {
                 self.report.rules.insert(value.clone());
             }
-            [ConstantCandidate { value: None, .. }, ..] => {
-                self.error(file, consumer, &format!("unsupported initializer for {name}"))
-            }
+            [ConstantCandidate { value: None, .. }, ..] => self.error(
+                file,
+                consumer,
+                &format!("unsupported initializer for {name}"),
+            ),
         }
     }
 
@@ -1014,7 +1090,7 @@ impl<'a> Solver<'a> {
         site: &Site,
         name: &str,
         expected: &Namespace<'_>,
-        declaration: Option<(Place, Place)>,
+        declaration: Option<ScopeId>,
         in_group: bool,
     ) -> bool {
         let caller = self.corpus.group(file, &site.inline);
@@ -1035,8 +1111,8 @@ impl<'a> Solver<'a> {
             }
             return false;
         }
-        let closer_binding = |scope: Option<(Place, Place)>| {
-            declaration.is_none_or(|outer| scope.is_some_and(|scope| closer(scope, outer)))
+        let closer_binding = |scope: Option<ScopeId>| {
+            declaration.is_none_or(|outer| scope.is_some_and(|scope| scope > outer))
         };
         let mut imports = self
             .corpus
@@ -1106,7 +1182,8 @@ impl<'a> Solver<'a> {
                                 &module,
                                 name,
                                 true,
-                                |scope, name| self.corpus.declares_function(scope, name),
+                                false,
+                                |scope, name| self.corpus.function_presence(scope, name),
                                 |scope, binding| {
                                     declaration.is_some()
                                         || !self.corpus.names(scope, expected)
@@ -1326,14 +1403,6 @@ impl<'a> Solver<'a> {
             }
         }
     }
-}
-
-fn encloses((start, end): (Place, Place), place: Place) -> bool {
-    (start..=end).contains(&place)
-}
-
-fn closer(inner: (Place, Place), outer: (Place, Place)) -> bool {
-    outer != inner && encloses(outer, inner.0) && encloses(outer, inner.1)
 }
 
 fn relative_head(prefix: &[String]) -> Option<&str> {

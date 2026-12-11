@@ -706,3 +706,225 @@ fn a_conditional_import_cannot_prove_a_different_helper_owner() {
     let report = ast_fixture(&[("lib.rs", source)], false).scan();
     assert_ast_refusal(&report, "cannot resolve helper path Checker::emit");
 }
+#[test]
+fn disabled_parameters_supply_no_pruning_words() {
+    for holder in [
+        "pub struct Row<#[cfg(any())] cold>(u8);",
+        "pub type Ptr = fn(#[cfg(any())] cold: u8);",
+    ] {
+        let source = format!("fn cold() {{ Failure::Violation(0, \"unraised\"); }} {holder}");
+        let report = ast_fixture(&[("lib.rs", &source)], true).scan();
+        assert!(
+            report.rules.is_empty() && report.failures.is_empty(),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_namesake_stringify_can_write_its_operand() {
+    let source = r#"
+        mod tools { macro_rules! write { ($e:expr) => { $e }; } pub(crate) use write as stringify; }
+        fn run() {
+            let mut rule = "old";
+            tools::stringify!(rule = "changed");
+            Failure::Violation(0, rule);
+        }
+    "#;
+    assert_ast_refusal(
+        &ast_fixture(&[("lib.rs", source)], false).scan(),
+        "rule binding can be changed",
+    );
+}
+
+#[test]
+fn macro_definitions_and_item_payloads_can_write_a_local() {
+    for body in [
+        r#"macro_rules! change { () => { rule = "new"; }; } change!();"#,
+        r#"macro_rules! change { (static $name:ident: &str = $value:literal;) => { $name = $value; }; } change! { static rule: &str = "new"; }"#,
+    ] {
+        let source =
+            format!(r#"fn run() {{ let mut rule = "old"; {body} Failure::Violation(0, rule); }}"#);
+        assert_ast_refusal(
+            &ast_fixture(&[("lib.rs", &source)], false).scan(),
+            "rule binding can be changed",
+        );
+    }
+}
+
+#[test]
+fn a_quoted_item_does_not_clear_the_local_write_mark() {
+    let source = r#"
+        macro_rules! discard { ($item:item) => {}; }
+        mod other { pub fn rule() {} }
+        fn run() {
+            let mut rule = "old";
+            discard! { use crate::other::rule; }
+            rule.clone_from(&"changed");
+            Failure::Violation(0, rule);
+        }
+    "#;
+    assert_ast_refusal(
+        &ast_fixture(&[("lib.rs", source)], false).scan(),
+        "rule binding can be changed",
+    );
+}
+
+#[test]
+fn a_ref_mut_binding_can_be_changed_through_its_receiver() {
+    let source = r#"fn run() { let ref mut rule = "old"; rule.clone_from(&"changed"); Failure::Violation(0, *rule); }"#;
+    let source = source.replace("0, *rule", "0, rule");
+    assert_ast_refusal(
+        &ast_fixture(&[("lib.rs", &source)], false).scan(),
+        "rule binding can be changed",
+    );
+}
+
+#[test]
+fn a_conditional_catalog_constant_with_an_alias_is_refused() {
+    let source =
+        r#"type Text = &'static str; #[cfg(option)] pub const RULE_TEXT: Text = "possible";"#;
+    let result = ast_fixture(&[("lib.rs", source)], false).catalog_constants("lib.rs");
+    assert!(
+        matches!(&result, Err(message) if message.ends_with("conditional rule constant RULE_TEXT")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn an_empty_inner_glob_keeps_the_outer_glob_in_the_search() {
+    let source = r#"
+        const RULE_TEXT: &str = "unraised";
+        mod suppliers { pub const RULE_TEXT: &str = "actual"; }
+        mod empty {}
+        mod readers {
+            use crate::suppliers::*;
+            fn run() { use crate::empty::*; Failure::Violation(0, RULE_TEXT); }
+        }
+    "#;
+    assert_ast_refusal(
+        &ast_fixture(&[("lib.rs", source)], false).scan(),
+        "cannot resolve glob-imported rule constant RULE_TEXT",
+    );
+}
+#[test]
+fn a_conditional_reexport_leaves_its_glob_in_the_search() {
+    let source = r#"
+        pub const RULE_TEXT: &str = "unraised";
+        mod actual { pub const RULE_TEXT: &str = "actual"; }
+        mod bridge { #[cfg(option)] pub use crate::RULE_TEXT; pub use crate::actual::*; }
+        mod readers { use crate::bridge::*; fn run() { Failure::Violation(0, RULE_TEXT); } }
+    "#;
+    assert_ast_refusal(
+        &ast_fixture(&[("lib.rs", source)], false).scan(),
+        "cannot resolve glob-imported rule constant RULE_TEXT",
+    );
+}
+
+#[test]
+fn an_unindexed_glob_is_not_an_empty_module() {
+    let source = r#"
+        const RULE_TEXT: &str = "unraised";
+        mod readers { use external::*; fn run() { Failure::Violation(0, RULE_TEXT); } }
+    "#;
+    assert_ast_refusal(
+        &ast_fixture(&[("lib.rs", source)], false).scan(),
+        "cannot resolve glob-imported rule constant RULE_TEXT",
+    );
+}
+
+#[test]
+fn a_cfg_consumed_by_a_macro_leaves_declaration_evidence() {
+    let source = r#"
+        macro_rules! live { (#[cfg(any())] $item:item) => { $item }; }
+        mod remote { pub const RULE_TEXT: &str = "unraised"; }
+        mod reader {
+            use crate::remote::*;
+            live! { #[cfg(any())] const RULE_TEXT: &str = "actual"; }
+            fn run() { Failure::Violation(0, RULE_TEXT); }
+        }
+    "#;
+    assert_ast_refusal(
+        &ast_fixture(&[("lib.rs", source)], false).scan(),
+        "opaque live can declare rule constant RULE_TEXT",
+    );
+}
+#[test]
+fn a_generated_wrapper_cannot_supply_the_standard_constructor() {
+    let source = r#"
+        macro_rules! make { ($name:ident) => { fn $name(_: &str) -> Option<&'static str> { None } }; }
+        make!(Some);
+        impl Cluster {
+            fn binding_rule(&self) -> Option<&'static str> { Some("unraised") }
+            fn check(&self) {
+                if let Option::Some(rule) = self.binding_rule() { Failure::Violation(0, rule); }
+            }
+        }
+    "#;
+    let report = ast_fixture(&[("net/world_tests/cluster.rs", source)], false).scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(report.forwarded.len(), 1, "{report:?}");
+    for reason in [
+        "declares the forwarded wrapper name Some",
+        "unsupported forwarded return",
+    ] {
+        assert!(
+            report.failures.iter().any(|error| error.ends_with(reason)),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_written_macro_import_can_obstruct_its_introduced_name() {
+    for body in [
+        r#"macro_rules! declare { () => { use $crate::other::RULE_TEXT; }; } declare!();"#,
+        r#"macro_rules! declare { (use $($source:tt)*) => { use $($source)*; }; } declare!(use crate::other::RULE_TEXT);"#,
+    ] {
+        let source = format!(
+            r#"
+            const RULE_TEXT: &str = "unraised";
+            mod other {{ pub const RULE_TEXT: &str = "actual"; }}
+            fn run() {{ {body} Failure::Violation(0, RULE_TEXT); }}
+        "#
+        );
+        assert_ast_refusal(
+            &ast_fixture(&[("lib.rs", &source)], false).scan(),
+            "opaque declare can declare rule constant RULE_TEXT",
+        );
+    }
+}
+#[test]
+fn attributes_keep_their_own_opaque_evidence() {
+    let source = r#"
+        #[allow(dead_code)]
+        #[opaque(const RULE_TEXT: &str = "hidden";)]
+        fn unused() {}
+        pub fn run() { Failure::Violation(0, RULE_TEXT); }
+    "#;
+    let report = ast_fixture(
+        &[
+            ("lib.rs", source),
+            ("remote.rs", "pub const RULE_TEXT: &str = \"decoy\";"),
+        ],
+        true,
+    )
+    .scan();
+    assert_ast_refusal(
+        &report,
+        "opaque attribute opaque can declare rule constant RULE_TEXT",
+    );
+}
+
+#[test]
+fn a_scope_uses_the_selected_declaration_even_at_coincident_positions() {
+    let source = r#"
+        macro_rules! pass { (tag, $item:item) => { $item }; }
+        fn run() {
+            const RULE_TEXT: &str = "decoy";
+            { pass!(tag, const RULE_TEXT: &str = "inner";); Failure::Violation(0, RULE_TEXT); }
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_ast_refusal(&report, "opaque pass can declare rule constant RULE_TEXT");
+}

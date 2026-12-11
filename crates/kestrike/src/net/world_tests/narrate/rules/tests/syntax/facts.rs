@@ -16,12 +16,7 @@ pub(super) struct Place {
 
 impl From<Span> for Place {
     fn from(span: Span) -> Self {
-        span.start().into()
-    }
-}
-
-impl From<proc_macro2::LineColumn> for Place {
-    fn from(pos: proc_macro2::LineColumn) -> Self {
+        let pos = span.start();
         Self {
             line: pos.line,
             column: pos.column.saturating_add(1),
@@ -35,8 +30,13 @@ impl fmt::Display for Place {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ScopeId(pub(super) usize);
+
 pub(super) struct Site {
     pub(super) place: Place,
+    pub(super) scope: Option<ScopeId>,
+    pub(super) ordinal: usize,
     pub(super) owner: usize,
     pub(super) inline: String,
     pub(super) impl_owner: Option<Vec<String>>,
@@ -62,7 +62,7 @@ pub(super) struct ConstantRead {
 pub(super) struct Bound {
     pub(super) value: Value,
     pub(super) changed: AtomicBool,
-    pub(super) declaration: Option<(Place, Place)>,
+    pub(super) declaration: Option<ScopeId>,
 }
 
 pub(super) struct Function {
@@ -71,10 +71,11 @@ pub(super) struct Function {
     pub(super) visible: bool,
     pub(super) method: bool,
     pub(super) associated: bool,
+    pub(super) conditional: bool,
     pub(super) arity: usize,
     pub(super) min_arity: usize,
     pub(super) local: bool,
-    pub(super) block: Option<(Place, Place)>,
+    pub(super) block: Option<ScopeId>,
     pub(super) changed: bool,
     pub(super) returns: Vec<(Site, Value)>,
 }
@@ -103,7 +104,7 @@ pub(super) enum Event {
     PathImport {
         name: String,
         source: Option<Vec<String>>,
-        block: Option<(Place, Place)>,
+        block: Option<ScopeId>,
         type_only: bool,
         conditional: bool,
         quoted: Option<String>,
@@ -119,11 +120,11 @@ pub(super) enum Event {
         module: bool,
         item: bool,
         definition: bool,
-        block: Option<(Place, Place)>,
+        block: Option<ScopeId>,
     },
     MacroInvocation {
         name: String,
-        block: Option<(Place, Place)>,
+        block: Option<ScopeId>,
     },
     TypeDeclaration(String),
     Error(String),
@@ -138,6 +139,7 @@ pub(super) struct Owner {
 pub(super) struct File {
     pub(super) path: String,
     pub(super) includes_root_body: bool,
+    pub(super) scope_parents: Vec<Option<ScopeId>>,
     pub(super) found: Vec<(Site, Event)>,
     pub(super) owners: Vec<Owner>,
     pub(super) functions: Vec<Function>,

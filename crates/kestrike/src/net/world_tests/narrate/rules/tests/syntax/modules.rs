@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use super::Place;
+use super::{Place, ScopeId};
 
 #[cfg(test)]
 #[path = "modules_tests.rs"]
@@ -15,13 +15,13 @@ mod tests;
 pub(super) struct Part {
     pub(super) name: String,
     pub(super) path: Option<String>,
-    pub(super) scope: Option<Place>,
+    pub(super) scope: Option<ScopeId>,
 }
 
 impl Part {
     pub(super) fn scoped_name(&self) -> String {
         match self.scope {
-            Some(scope) => format!("{}@{scope}", self.name),
+            Some(scope) => format!("{}@{}", self.name, scope.0),
             None => self.name.clone(),
         }
     }

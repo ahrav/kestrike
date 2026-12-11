@@ -13,7 +13,7 @@ use syn::{
 };
 
 use super::{
-    Bound, Call, ConstantRead, Event, File, Function, Owner, Place, Site, Value, config,
+    Bound, Call, ConstantRead, Event, File, Function, Owner, ScopeId, Site, Value, config,
     config::Attributes, modules,
 };
 
@@ -80,7 +80,10 @@ const WRAPPERS: [&str; 2] = ["Some", "then_some"];
 /// declaration of one in a macro's tokens, by the name's place and its
 /// index in [`WRAPPERS`].
 #[derive(Default)]
-struct WrapperDeclarations(Vec<(Span, usize)>);
+struct WrapperDeclarations {
+    wrappers: Vec<(Span, usize)>,
+    stringify: bool,
+}
 
 impl WrapperDeclarations {
     fn active(attrs: &[Attribute]) -> bool {
@@ -88,16 +91,31 @@ impl WrapperDeclarations {
     }
 
     fn note(&mut self, ident: &Ident) {
+        self.stringify |= ident.unraw() == "stringify";
         if let Some(wrapper) = WRAPPERS.iter().position(|name| ident.unraw() == name) {
-            self.0.push((ident.span(), wrapper));
+            self.wrappers.push((ident.span(), wrapper));
+        }
+    }
+
+    fn binding_input(&mut self, mac: &syn::Macro) {
+        let mut input = mac.tokens.clone().into_iter();
+        if let (Some(TokenTree::Ident(ident)), None) = (input.next(), input.next()) {
+            self.note(&ident);
         }
     }
 
     /// Notes each wrapper name that follows a declaring keyword in an
     /// unexpanded macro's tokens.
     fn tokens(&mut self, stream: TokenStream) {
+        if let Ok(item) = syn::parse2::<syn::ItemEnum>(stream.clone()) {
+            self.visit_item_enum(&item);
+        }
+        let tokens: Vec<_> = stream.into_iter().collect();
+        for import in opaque_imports(&tokens, false).values() {
+            self.visit_item_use(import);
+        }
         let mut declaring = false;
-        for token in stream {
+        for token in tokens {
             match token {
                 TokenTree::Group(group) => {
                     self.tokens(group.stream());
@@ -105,6 +123,9 @@ impl WrapperDeclarations {
                 }
                 TokenTree::Ident(ident) => {
                     if declaring {
+                        if ident == "mut" {
+                            continue;
+                        }
                         self.note(&ident);
                     }
                     declaring = ["fn", "struct", "const", "static", "as"]
@@ -145,8 +166,23 @@ impl<'ast> Visit<'ast> for WrapperDeclarations {
         }
     }
 
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        if let Some(ident) = &item.ident {
+            self.stringify |= ident.unraw() == "stringify";
+        } else {
+            self.binding_input(&item.mac);
+        }
+        visit::visit_item_macro(self, item);
+    }
+
+    fn visit_impl_item_macro(&mut self, item: &'ast syn::ImplItemMacro) {
+        self.binding_input(&item.mac);
+        visit::visit_impl_item_macro(self, item);
+    }
+
     fn visit_stmt_macro(&mut self, stmt: &'ast syn::StmtMacro) {
         if Self::active(&stmt.attrs) {
+            self.binding_input(&stmt.mac);
             visit::visit_stmt_macro(self, stmt);
         }
     }
@@ -274,11 +310,11 @@ impl Binding {
         Self::bound(value, false, None)
     }
 
-    fn item(value: Value, declaration: Option<(Place, Place)>) -> Self {
+    fn item(value: Value, declaration: Option<ScopeId>) -> Self {
         Self::bound(value, true, declaration)
     }
 
-    fn bound(value: Value, item: bool, declaration: Option<(Place, Place)>) -> Self {
+    fn bound(value: Value, item: bool, declaration: Option<ScopeId>) -> Self {
         Self::Rule(
             Arc::new(Bound {
                 value,
@@ -294,7 +330,7 @@ impl Binding {
 struct Scope {
     locals: BTreeMap<String, Binding>,
     items: BTreeMap<String, Binding>,
-    /// The locals of this scope that their patterns declare `mut` by value.
+    /// Locals whose patterns expose a writable place.
     mutable: BTreeSet<String>,
 }
 
@@ -326,10 +362,11 @@ struct Index {
     function: Option<usize>,
     observing_return: bool,
     declared_wrappers: [bool; 2],
-    block: Option<(super::Place, super::Place)>,
+    shadowed_stringify: bool,
+    block: Option<ScopeId>,
     scopes: Vec<Scope>,
     block_functions: BTreeMap<*const Signature, usize>,
-    attribute_owners: BTreeMap<usize, usize>,
+    attribute_owners: BTreeSet<*const Attribute>,
     inline: Vec<modules::Part>,
     history_ending: bool,
     is_failure_impl: bool,
@@ -343,6 +380,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         file: File {
             path: path.to_owned(),
             includes_root_body: false,
+            scope_parents: Vec::new(),
             found: Vec::new(),
             owners: vec![Owner::default()],
             functions: Vec::new(),
@@ -353,10 +391,11 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         function: None,
         observing_return: false,
         declared_wrappers: [false; 2],
+        shadowed_stringify: false,
         block: None,
         scopes: Vec::new(),
         block_functions: BTreeMap::new(),
-        attribute_owners: BTreeMap::new(),
+        attribute_owners: BTreeSet::new(),
         inline: Vec::new(),
         history_ending: false,
         is_failure_impl: false,
@@ -368,7 +407,8 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         Ok(file) if index.active(&file.attrs) => {
             let mut declared = WrapperDeclarations::default();
             declared.visit_file(&file);
-            for (span, wrapper) in declared.0 {
+            index.shadowed_stringify = declared.stringify;
+            for (span, wrapper) in declared.wrappers {
                 index.declared_wrappers[wrapper] = true;
                 index.error(
                     span,
@@ -467,9 +507,22 @@ impl Index {
             .collect()
     }
 
+    fn scope(&self) -> Option<ScopeId> {
+        self.block
+            .or_else(|| self.inline.iter().rev().find_map(|part| part.scope))
+    }
+
+    fn enter_scope(&mut self) -> Option<ScopeId> {
+        let id = ScopeId(self.file.scope_parents.len());
+        self.file.scope_parents.push(self.scope());
+        self.block.replace(id)
+    }
+
     fn site(&self, span: Span) -> Site {
         Site {
             place: span.into(),
+            scope: self.scope(),
+            ordinal: self.file.found.len(),
             owner: self.owner,
             inline: self.inline_name(),
             impl_owner: self.impl_owner.clone(),
@@ -524,6 +577,7 @@ impl Index {
             visible,
             method: sig.receiver().is_some(),
             associated,
+            conditional: self.conditional,
             arity,
             min_arity,
             local: !self.scopes.is_empty(),
@@ -560,7 +614,8 @@ impl Index {
                 ..Scope::default()
             }],
         );
-        self.type_parameters(&sig.generics, body.span());
+        let saved_block = self.block;
+        self.type_parameters(&sig.generics);
         self.visit_signature(sig);
         let inputs = self.active_params(sig);
         for (arg, input) in inputs.values.iter().enumerate() {
@@ -579,6 +634,7 @@ impl Index {
         });
         self.observing_return = inspect;
         self.walk_block(body, inspect);
+        self.block = saved_block;
         self.scopes = scopes;
         self.function = previous;
         self.observing_return = saved_return;
@@ -596,6 +652,7 @@ impl Index {
             visible: false,
             method: false,
             associated: false,
+            conditional: self.conditional,
             arity,
             min_arity,
             local: true,
@@ -653,7 +710,7 @@ impl Index {
 
     fn visit_owned_item(&mut self, item: &Item) {
         if !self.active(item_attrs(item)) {
-            return;
+            return self.quoted_disabled_item(item);
         }
         let candidate = match item {
             Item::Fn(item) if matches!(item.vis, Visibility::Inherited) => Some(&item.sig.ident),
@@ -667,8 +724,7 @@ impl Index {
         {
             for attr in item_attrs(item) {
                 if matches!(attr.style, syn::AttrStyle::Outer) {
-                    self.attribute_owners
-                        .insert(attr.span().byte_range().start, previous);
+                    self.attribute_owners.insert(std::ptr::from_ref(attr));
                 }
             }
             self.owner = self.file.owners.len();
@@ -680,8 +736,7 @@ impl Index {
         self.active_item(item);
         if self.owner != previous {
             for attr in item_attrs(item) {
-                self.attribute_owners
-                    .remove(&attr.span().byte_range().start);
+                self.attribute_owners.remove(&std::ptr::from_ref(attr));
             }
         }
         self.owner = previous;
@@ -735,6 +790,18 @@ impl Index {
         }
     }
 
+    fn quoted_disabled_item(&mut self, item: &Item) {
+        match item {
+            Item::Const(item) => {
+                self.quoted_constant(&item.ident);
+            }
+            Item::Static(item) => {
+                self.quoted_constant(&item.ident);
+            }
+            _ => {}
+        }
+    }
+
     fn constant(&mut self, ident: &Ident, expr: &Expr, ty: &syn::Type, local: bool) {
         if self.quoted_constant(ident) {
             return;
@@ -779,6 +846,8 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_item(&mut self, item: &'ast Item) {
         if self.active(item_attrs(item)) {
             self.active_item(item);
+        } else {
+            self.quoted_disabled_item(item);
         }
     }
 
@@ -815,7 +884,7 @@ impl<'ast> Visit<'ast> for Index {
         let part = modules::Part {
             name: name(&item.ident),
             path,
-            scope: self.block.map(|(start, _)| start),
+            scope: self.block,
         };
         if self.block.is_some() {
             self.path_import(item.ident.span(), part.name.clone(), None, true);
@@ -924,9 +993,11 @@ impl<'ast> Visit<'ast> for Index {
         let previous_trait = std::mem::replace(&mut self.is_trait_impl, item.trait_.is_some());
         let previous_owner = std::mem::replace(&mut self.impl_owner, inherent_owner(item));
         let previous = self.is_failure_impl;
-        self.type_parameters(&item.generics, item.span());
+        let saved_block = self.block;
+        self.type_parameters(&item.generics);
         self.is_failure_impl = type_ends(&item.self_ty, "Failure");
         visit::visit_item_impl(self, item);
+        self.block = saved_block;
         self.is_failure_impl = previous;
         self.is_trait_impl = previous_trait;
         self.impl_owner = previous_owner;
@@ -1178,11 +1249,15 @@ impl<'ast> Visit<'ast> for Index {
         if let Some(init) = &local.init {
             if !attrs.conditional
                 && let Expr::Closure(closure) = peel(&init.expr)
-                && let Some(ident) = single_name(&local.pat)
+                && let Some(pat) = single_name(&local.pat)
                 && self.active(&closure.attrs)
             {
-                let id = self.named_closure(ident, closure);
-                self.bind(ident, Binding::Callable(id, false));
+                let id = self.named_closure(&pat.ident, closure);
+                self.declare(
+                    &pat.ident,
+                    pat.mutability.is_some(),
+                    Binding::Callable(id, false),
+                );
                 return;
             }
             if let Expr::Closure(closure) = peel(&init.expr)
@@ -1264,13 +1339,10 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
         let first = self.file.found.len();
         self.inspect_meta(&attr.meta, attr.span());
-        if let Some(owner) = self
-            .attribute_owners
-            .remove(&attr.span().byte_range().start)
-        {
+        if self.attribute_owners.remove(&std::ptr::from_ref(attr)) {
             for (site, event) in &mut self.file.found[first..] {
                 if matches!(event, Event::Opaque { .. }) {
-                    site.owner = owner;
+                    site.owner = 0;
                 }
             }
         }
@@ -1297,6 +1369,35 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_variant(&mut self, variant: &'ast syn::Variant) {
         if self.active(&variant.attrs) {
             visit::visit_variant(self, variant);
+        }
+    }
+
+    fn visit_generic_param(&mut self, param: &'ast syn::GenericParam) {
+        let attrs = match param {
+            syn::GenericParam::Lifetime(param) => &param.attrs,
+            syn::GenericParam::Type(param) => &param.attrs,
+            syn::GenericParam::Const(param) => &param.attrs,
+        };
+        if self.active(attrs) {
+            visit::visit_generic_param(self, param);
+        }
+    }
+
+    fn visit_bare_fn_arg(&mut self, arg: &'ast syn::BareFnArg) {
+        if self.active(&arg.attrs) {
+            visit::visit_bare_fn_arg(self, arg);
+        }
+    }
+
+    fn visit_bare_variadic(&mut self, arg: &'ast syn::BareVariadic) {
+        if self.active(&arg.attrs) {
+            visit::visit_bare_variadic(self, arg);
+        }
+    }
+
+    fn visit_variadic(&mut self, arg: &'ast syn::Variadic) {
+        if self.active(&arg.attrs) {
+            visit::visit_variadic(self, arg);
         }
     }
 
@@ -1357,7 +1458,15 @@ impl Index {
         if mac.tokens.is_empty() {
             return;
         }
-        let stringify = path.rsplit("::").next() == Some("stringify");
+        let stringify = definition.is_none()
+            && !self.shadowed_stringify
+            && matches!(
+                path.as_str(),
+                "stringify" | "core::stringify" | "std::stringify"
+            );
+        if !stringify {
+            self.mark_named(&mac.tokens);
+        }
         if self.macro_names.len() < 32
             && !stringify
             && let Ok(items) = (|input: syn::parse::ParseStream<'_>| {
@@ -1387,15 +1496,12 @@ impl Index {
             {
                 self.mark_expr_write(peel(&expr));
             }
-            if definition.is_none() && !stringify {
-                self.mark_named(&mac.tokens);
-            }
             self.opaque_at(
                 mac.path.span(),
                 &path,
                 &mac.tokens,
                 OpaqueSource::Macro {
-                    item: item && !stringify,
+                    item: item && (!stringify || self.block.is_none()),
                     definition: definition.is_some(),
                 },
             );
@@ -1569,14 +1675,21 @@ impl Index {
         }
     }
 
-    fn type_parameters(&mut self, generics: &syn::Generics, scope: Span) {
-        for param in generics.type_params() {
+    fn type_parameters(&mut self, generics: &syn::Generics) {
+        let mut params = generics.type_params().peekable();
+        if params.peek().is_some() {
+            let _ = self.enter_scope();
+        }
+        for param in params {
+            if !self.active(&param.attrs) {
+                continue;
+            }
             self.push(
                 param.span(),
                 Event::PathImport {
                     name: name(&param.ident),
                     source: None,
-                    block: Some((scope.start().into(), scope.end().into())),
+                    block: self.block,
                     type_only: true,
                     conditional: self.conditional,
                     quoted: None,
@@ -1683,10 +1796,7 @@ impl Index {
     }
 
     fn walk_block(&mut self, block: &Block, returns: bool) {
-        let enclosing_block = self.block.replace((
-            block.brace_token.span.open().into(),
-            block.brace_token.span.close().into(),
-        ));
+        let enclosing_block = self.enter_scope();
         self.scopes.push(Scope::default());
         for stmt in &block.stmts {
             match stmt {
@@ -2013,19 +2123,28 @@ impl Index {
         while let Some((group, names, inherited_import)) = groups.pop() {
             let tokens: Vec<_> = group.into_iter().collect();
             sink |= separate_constructor_markers(&tokens);
-            let imports = opaque_imports(&tokens);
-            if history && !definition && origin.rsplit("::").next() != Some("stringify") {
-                self.macro_names.push(origin.to_owned());
-                for item in imports.values() {
-                    let mut prefix = item
-                        .leading_colon
-                        .is_some()
-                        .then(String::new)
-                        .into_iter()
-                        .collect();
-                    self.import(&item.tree, &mut prefix, true);
+            let imports = opaque_imports(&tokens, false);
+            let quoting = !self.shadowed_stringify
+                && matches!(origin, "stringify" | "core::stringify" | "std::stringify");
+            if history && !quoting {
+                let written = opaque_imports(&tokens, true);
+                if definition {
+                    for item in written.values() {
+                        introduced_imports(&item.tree, &mut constants);
+                    }
+                } else {
+                    self.macro_names.push(origin.to_owned());
+                    for item in written.values() {
+                        let mut prefix = item
+                            .leading_colon
+                            .is_some()
+                            .then(String::new)
+                            .into_iter()
+                            .collect();
+                        self.import(&item.tree, &mut prefix, true);
+                    }
+                    self.macro_names.pop();
                 }
-                self.macro_names.pop();
             }
             let mut in_import = inherited_import;
             for (index, token) in tokens.iter().enumerate() {
@@ -2129,7 +2248,29 @@ impl Index {
     }
 }
 
-fn opaque_imports(tokens: &[TokenTree]) -> BTreeMap<usize, syn::ItemUse> {
+fn opaque_imports(tokens: &[TokenTree], partial: bool) -> BTreeMap<usize, syn::ItemUse> {
+    let parse = |group: &[TokenTree], add_semicolon: bool| {
+        let mut stream: TokenStream = group
+            .iter()
+            .enumerate()
+            .filter(|(index, token)| {
+                !(partial
+                    && matches!(token, TokenTree::Punct(punct) if punct.as_char() == '$')
+                    && matches!(
+                        group.get(index.saturating_add(1)),
+                        Some(TokenTree::Ident(_))
+                    ))
+            })
+            .map(|(_, token)| token.clone())
+            .collect();
+        if add_semicolon {
+            stream.extend([TokenTree::Punct(proc_macro2::Punct::new(
+                ';',
+                Spacing::Alone,
+            ))]);
+        }
+        syn::parse2::<syn::ItemUse>(stream).ok()
+    };
     let mut starts = BTreeMap::new();
     let mut candidate = None;
     for (index, token) in tokens.iter().enumerate() {
@@ -2137,8 +2278,7 @@ fn opaque_imports(tokens: &[TokenTree]) -> BTreeMap<usize, syn::ItemUse> {
             TokenTree::Ident(ident) if ident == "use" => candidate = Some(index),
             TokenTree::Punct(punct) if punct.as_char() == ';' => {
                 if let Some(start) = candidate.take()
-                    && let Ok(item) =
-                        syn::parse2::<syn::ItemUse>(tokens[start..=index].iter().cloned().collect())
+                    && let Some(item) = parse(&tokens[start..=index], false)
                 {
                     starts.insert(start, item);
                 }
@@ -2146,7 +2286,31 @@ fn opaque_imports(tokens: &[TokenTree]) -> BTreeMap<usize, syn::ItemUse> {
             _ => {}
         }
     }
+    if partial
+        && let Some(start) = candidate
+        && let Some(item) = parse(&tokens[start..], true)
+    {
+        starts.insert(start, item);
+    }
     starts
+}
+
+fn introduced_imports(tree: &syn::UseTree, names: &mut BTreeSet<String>) {
+    match tree {
+        syn::UseTree::Path(path) => introduced_imports(&path.tree, names),
+        syn::UseTree::Group(group) => {
+            for tree in &group.items {
+                introduced_imports(tree, names);
+            }
+        }
+        syn::UseTree::Name(leaf) => {
+            names.insert(name(&leaf.ident));
+        }
+        syn::UseTree::Rename(alias) => {
+            names.insert(name(&alias.rename));
+        }
+        syn::UseTree::Glob(_) => {}
+    }
 }
 
 fn path_sep(a: &proc_macro2::Punct, b: &proc_macro2::Punct) -> bool {
