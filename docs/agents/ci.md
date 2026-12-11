@@ -2659,7 +2659,7 @@ that imports `run` from `exact_child`, renames that module or imports its
 every name. A pass is no proof that a caller holds no guard. The scan reads a
 guard where a path that ends in `spawn_quiet` is called, so a guard taken
 through a function of another name is unread; it reads a closure where the
-closure is defined, whatever is held where it is called; it reads an alias of
+closure is defined, whatever is held where it is called; it reads a direct alias of
 the spawner's type in the file that declares it alone; and it leaves unread an
 import of `run` in a `use` item the parser keeps unparsed or among a macro's
 tokens. The cases read
