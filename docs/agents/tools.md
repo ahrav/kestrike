@@ -259,16 +259,18 @@ of the executable, whether or not the case uses `Start`:
   `CLOSE_RANGE_CLOEXEC` (Linux 5.11) has marked them. A descriptor a case opens later keeps the flag
   its opener gives it, so a case that hands a descriptor to a program clears the flag in the child, in
   a `pre_exec` hook.
-- A child that the process forks through the C library's `fork`, which is how the standard library
-  starts a `Command` that carries a `pre_exec` hook, requests SIGKILL at the exit of the thread that
-  forked it, and starts its program once a watcher process holds a process descriptor of it. A case
+- A child that the process forks through the C library's `fork` requests SIGKILL at the exit of the
+  thread that forked it, and starts its program once a watcher process holds a process descriptor
+  of it. The standard library forks for a `Command` that carries a `pre_exec` hook, that sets a
+  user or group id, or that names its program with no slash and changes `PATH`, which
+  `env("PATH", ..)` and `env_clear()` both do. A case
   that starts such a child from a helper thread keeps that thread alive for as long as the child must
   run. A child whose handoff to the watcher fails ends by SIGKILL before its program starts, or by
   an exit with status 127 where the kernel refuses the child that signal.
 - Once the process has ended, the watcher sends SIGKILL to each such child and, on Linux 6.9 or
   later, to the process group the child leads.
 
-A child started through `posix_spawn`, as the standard library starts a `Command` without a hook, a
+A child that the standard library starts through `posix_spawn`, a
 process that left its starter's group and a child of a process that forked and ran on without `exec`
 are outside the arrangement. So is a start inside `crate::restart::exempt`: use it for a child that
 must outlive the process that starts it, and for a child whose own parent-death setting the case

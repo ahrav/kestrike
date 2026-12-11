@@ -49,6 +49,7 @@ echo "$!" > "$PWD/left"
 
 const LIMIT: Duration = Duration::from_secs(60);
 const BOUND: Duration = Duration::from_secs(10);
+const REAP_MS: libc::c_int = 1_000;
 
 const UNHELD: &str = "the case holds its role unreaped";
 const UNWAITED: &str = "left no status to wait for";
@@ -333,6 +334,13 @@ fn ended(child: &mut Child, name: &str) -> ExitStatus {
 }
 
 fn exit_of(child: libc::pid_t) -> Option<libc::c_int> {
+    exit_within(child, BOUND)
+}
+
+fn exit_within(child: libc::pid_t, bound: Duration) -> Option<libc::c_int> {
+    let Some(pin) = own_child(child) else {
+        panic!("the forked child {child} {UNWAITED}: no descriptor of an unreaped child opens");
+    };
     let begun = Instant::now();
     let mut status = 0;
     loop {
@@ -345,17 +353,15 @@ fn exit_of(child: libc::pid_t) -> Option<libc::c_int> {
                 if error.kind() != io::ErrorKind::Interrupted {
                     panic!("the forked child {child} {UNWAITED}: {error}");
                 }
-                continue;
             }
         }
-        if begun.elapsed() >= BOUND {
-            // SAFETY: `waitpid` returned 0 for `child`, so `child` was an unreaped child of
-            // this process at that wait. `status` remains writable until `waitpid` returns.
-            unsafe {
-                libc::kill(child, libc::SIGKILL);
-                libc::waitpid(child, &raw mut status, 0);
+        if begun.elapsed() >= bound {
+            let _the_bound_is_the_failure = signalled(&pin, libc::SIGKILL, 0);
+            if readable_within(&pin, REAP_MS) {
+                // SAFETY: `status` remains writable until `waitpid` returns.
+                unsafe { libc::waitpid(child, &raw mut status, libc::WNOHANG) };
             }
-            panic!("the forked child ran on {BOUND:?}");
+            panic!("the forked child ran on {bound:?}");
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -618,6 +624,44 @@ fn a_handoff_fails_on_a_closed_socket_a_full_socket_and_an_unacknowledged_record
     );
 }
 
+#[repr(C)]
+struct CapabilityHeader {
+    version: u32,
+    pid: libc::c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapabilityWord {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
+/// `unprivileged` clears `CAP_SYS_ADMIN` (bit 21) and `CAP_SYS_RESOURCE` (bit 24) in the
+/// effective set of the calling thread, and returns the error of the call that failed. A child
+/// forked by the calling thread inherits the cleared set. Linux applies the in-flight limit of
+/// `RLIMIT_NOFILE` to a sender that holds neither capability.
+fn unprivileged() -> io::Result<()> {
+    let mut header = CapabilityHeader {
+        version: 0x2008_0522,
+        pid: 0,
+    };
+    let mut sets = [CapabilityWord::default(); 2];
+    // SAFETY: `header` is a version-3 header of `capget` with a `pid` of 0 for the calling
+    // thread, and `sets` is writable for the two words that a version-3 call fills.
+    if unsafe { libc::syscall(libc::SYS_capget, &raw mut header, sets.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    sets[0].effective &= !(1 << 21 | 1 << 24);
+    // SAFETY: `header` and `sets` are readable for the version-3 header and its two words until
+    // `capset` returns.
+    match unsafe { libc::syscall(libc::SYS_capset, &raw const header, sets.as_ptr()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 #[test]
 fn a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit() {
     let [crowd, crowding] = pair().expect("the crowding socket is made");
@@ -629,6 +673,7 @@ fn a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit() {
         );
     }
     let [far, near] = pair().expect("the record socket is made");
+    unprivileged().expect("the case's thread gives up the two capabilities");
     // SAFETY: the child must use only async-signal-safe operations between `fork` and `_exit`.
     let sender = unsafe { libc::fork() };
     if sender == 0 {
@@ -722,20 +767,20 @@ fn a_handoff_takes_the_descriptor_slot_of_a_child_that_ended_before_the_same_tur
     start.expect_taken();
 }
 
-/// `kill_refused` installs a seccomp filter in the calling thread. Under the filter, the `kill`
-/// system call fails with `EPERM` in the thread and in each child the thread forks.
-fn kill_refused() -> io::Result<()> {
+/// `call_refused` installs a seccomp filter in the calling thread. Under the filter, the system
+/// call numbered `call` fails with `EPERM` in the thread and in each child the thread forks.
+fn call_refused(call: libc::c_long) -> io::Result<()> {
     let step = |code: u32, jt, jf, k| libc::sock_filter {
         code: code as u16,
         jt,
         jf,
         k,
     };
-    let kill = libc::SYS_kill as u32;
+    let call = call as u32;
     let refused = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
     let mut steps = [
         step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
-        step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 0, 1, kill),
+        step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 0, 1, call),
         step(libc::BPF_RET | libc::BPF_K, 0, 0, refused),
         step(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
     ];
@@ -765,7 +810,7 @@ fn a_failed_handoff_ends_the_child(name: &str, refused: bool) {
         drop(far);
         REPORT.store(near.into_raw_fd(), Ordering::SeqCst);
         if refused {
-            kill_refused().expect("the role's filter is installed");
+            call_refused(libc::SYS_kill).expect("the role's filter is installed");
         }
         let mut touch = Command::new("/usr/bin/touch");
         touch.arg(bench.join("started"));
@@ -853,10 +898,7 @@ fn a_wait_for_a_child_the_kernel_reaped_ends_at_once_and_sends_no_signal() {
         let begun = Instant::now();
         let said = refusal(std::panic::catch_unwind(|| exit_of(child)));
         assert!(said.contains(UNWAITED), "{said}");
-        assert!(
-            begun.elapsed() < BOUND,
-            "the wait ran to the bound, where it signals the child's number"
-        );
+        assert!(begun.elapsed() < BOUND, "the wait ran to its bound");
         return;
     }
     let bench = Scratch::new("watcher-unwaited");
@@ -867,12 +909,66 @@ fn a_wait_for_a_child_the_kernel_reaped_ends_at_once_and_sends_no_signal() {
     start.expect_taken();
 }
 
+fn a_wait_ends_at_its_bound(name: &str, refused: libc::c_long, ends: bool) {
+    if started_again(START).is_some() {
+        let [far, near] = pair().expect("the holding socket is made");
+        call_refused(refused).expect("the role's filter is installed");
+        // SAFETY: the child calls `close`, `read` and `_exit`, which are async-signal-safe after
+        // `fork`.
+        let child = unsafe { libc::fork() };
+        if child == 0 {
+            let mut byte = 0_u8;
+            // SAFETY: `close`, `read` and `_exit` are async-signal-safe after `fork`. `byte`
+            // remains writable for the one-byte `read`.
+            unsafe {
+                libc::close(near.as_raw_fd());
+                libc::read(far.as_raw_fd(), (&raw mut byte).cast(), 1);
+                libc::_exit(0);
+            }
+        }
+        assert!(child > 0, "the case forks: {}", io::Error::last_os_error());
+        let begun = Instant::now();
+        let said = refusal(std::panic::catch_unwind(|| {
+            exit_within(child, Duration::from_millis(300))
+        }));
+        let took = begun.elapsed();
+        assert!(said.contains("ran on 300ms"), "{said}");
+        assert!(took < BOUND, "the wait ran {took:?}");
+        if ends {
+            assert!(own_child(child).is_none(), "the child ran on past the wait");
+        } else {
+            drop(near);
+            assert_eq!(exit_of(child), Some(0), "the child ends with its socket");
+        }
+        return;
+    }
+    let bench = Scratch::new("watcher-bound");
+    let (role, start) = role(name, &bench.0);
+    let output = bounded(role, LIMIT);
+    assert!(output.status.success(), "{}", shown(&output));
+    start.expect_taken();
+}
+
+#[test]
+fn a_wait_that_reaches_its_bound_ends_the_child_through_its_process_descriptor() {
+    const NAME: &str =
+        "a_wait_that_reaches_its_bound_ends_the_child_through_its_process_descriptor";
+    a_wait_ends_at_its_bound(NAME, libc::SYS_kill, true);
+}
+
+#[test]
+fn a_wait_ends_at_its_bound_where_the_child_takes_no_signal() {
+    const NAME: &str = "a_wait_ends_at_its_bound_where_the_child_takes_no_signal";
+    a_wait_ends_at_its_bound(NAME, libc::SYS_pidfd_send_signal, false);
+}
+
 #[test]
 fn a_process_started_with_sigchld_ignored_is_arranged_and_keeps_the_disposition() {
     const NAME: &str =
         "a_process_started_with_sigchld_ignored_is_arranged_and_keeps_the_disposition";
     if started_again(START).is_some() {
-        assert_eq!(arranged(), ALL);
+        let grouped = arranged().grouped;
+        assert_eq!(arranged(), Arranged { grouped, ..ALL });
         assert!(waitable().is_err(), "the role handles SIGCHLD");
         return;
     }
