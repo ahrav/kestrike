@@ -156,8 +156,12 @@ impl Lane {
         Self::try_named(prefix).unwrap_or_else(|error| panic!("a lane named {prefix:?}: {error}"))
     }
 
-    /// `prefix` must leave the scratch directory's name one normal component.
+    /// `prefix` must leave the scratch directory's name one normal component. The lane script
+    /// reads its declarations through tools the launcher builds, so `try_named` first waits for
+    /// [`tool::warmed`]: the launcher's build of the tools' binary stands ahead of the case's own
+    /// limits.
     pub(crate) fn try_named(prefix: &str) -> io::Result<Self> {
+        tool::warmed();
         let marker = marker();
         let parent = Tree::hold(scratch_root())?;
         let (name, tree) = parent.fresh(prefix)?;
