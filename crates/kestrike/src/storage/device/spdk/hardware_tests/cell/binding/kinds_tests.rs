@@ -2335,6 +2335,69 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
     }
 }
 
+/// After release, `Hand::parted` checks the clock again when the node read answers. It reports a clean end only if that reading precedes `END`.
+#[test]
+fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_the_parting_s_end() {
+    use super::super::super::commands::{Hand, taken};
+    use super::super::super::exercise::{record_name, start_record};
+    use super::super::super::state as files;
+    let _quiet = spawn_quiet();
+    const END: u64 = 1_000_000;
+    const TICK: u64 = 100_000;
+    let rows = [
+        ("one reading ahead of the end", END - 2 * TICK, true),
+        ("at the end", END - TICK, false),
+        ("past the end", 2 * END, false),
+    ];
+    for (row, returns_at, clean) in rows {
+        let handed = Handed::new();
+        assert!(handed.local.parts_by_read());
+        let state = &handed.cell.state;
+        let base = handed.cell.inputs("nvme1n1").base();
+        let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
+        files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+        taken(state, 1, &handed.boot, false).unwrap();
+        let now = std::cell::Cell::new(0u64);
+        let clock = || {
+            now.set(now.get() + TICK);
+            Some(now.get())
+        };
+        let opened = std::cell::RefCell::new(Vec::new());
+        let slow = |_: &dyn Reads, _: &str, _: &Recorded| {
+            opened.borrow_mut().push(now.get());
+            now.set(returns_at);
+            Some("ok".to_owned())
+        };
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: LOCAL_SERIAL,
+            binder: &handed.local,
+            early: false,
+            clock: &clock,
+            read: &slow,
+            stop_asked: &|| false,
+        };
+        let parting = (handed.cell.lock(), Some(END));
+        let parted = hand.parted(
+            handed.boot.clone(),
+            &handed.recorded,
+            Stopped::Clean,
+            parting,
+        );
+        let opened = opened.take();
+        assert_eq!(opened.len(), 1, "{row}: the read answers once");
+        assert!(opened[0] < END, "{row}: the read opens ahead of the end");
+        assert_eq!(parted, clean, "{row}");
+        let back = handed.device();
+        assert_eq!(
+            (back.0, back.2.as_str()),
+            (None, "\n"),
+            "{row}: the release"
+        );
+    }
+}
+
 /// The owner's hand-back gives its release the span of a parting for the wait behind the release's own bind: seven sixteenths of the limit, half of it less one sixteenth. Where the unit's stop is already requested it gives no time, so the release reads the identity once.
 #[test]
 fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_request() {
@@ -2382,6 +2445,89 @@ fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_requ
             (back.0, back.2.as_str()),
             (None, "\n"),
             "{asked}: the release"
+        );
+    }
+}
+
+/// A stop request makes `Hand::until` return `Some(0)` regardless of clock availability. `Hand::parted` then calls `release_under` with 0 ms remaining and skips the node read.
+#[test]
+fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
+    use super::super::super::commands::{Hand, parting_end, taken};
+    use super::super::super::exercise::{record_name, start_record};
+    use super::super::super::state as files;
+    let _quiet = spawn_quiet();
+    let rows = [
+        (true, true, Some(0), "0 ms", 0, false),
+        (true, false, Some(0), "0 ms", 0, false),
+        (
+            false,
+            true,
+            parting_end(Some(100_000), 16),
+            "6800 ms",
+            1,
+            true,
+        ),
+        (false, false, None, "0 ms", 0, false),
+    ];
+    for (asked, readable, end, left, reads, clean) in rows {
+        let row = format!("asked {asked}, clock {readable}");
+        let handed = Handed::new();
+        assert!(handed.local.parts_by_read());
+        let state = &handed.cell.state;
+        let mut base = handed.cell.inputs("nvme1n1").base();
+        base.limit_s = 16;
+        let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
+        files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+        taken(state, 1, &handed.boot, false).unwrap();
+        let unbound = || panic!("a parting binds nothing");
+        let told = Unbinding {
+            kind: &handed.local,
+            bind: &unbound,
+            steps: std::cell::RefCell::default(),
+        };
+        let now = std::cell::Cell::new(0u64);
+        let clock = || {
+            now.set(now.get() + 100_000);
+            readable.then(|| now.get())
+        };
+        let read = std::cell::Cell::new(0);
+        let counted = |_: &dyn Reads, _: &str, _: &Recorded| {
+            read.set(read.get() + 1);
+            Some("ok".to_owned())
+        };
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: LOCAL_SERIAL,
+            binder: &told,
+            early: false,
+            clock: &clock,
+            read: &counted,
+            stop_asked: &|| asked,
+        };
+        let until = hand.until();
+        assert_eq!(until, end, "{row}");
+        assert_eq!(hand.unread(), asked.then_some(0), "{row}");
+        let parting = (handed.cell.lock(), until);
+        let parted = hand.parted(
+            handed.boot.clone(),
+            &handed.recorded,
+            Stopped::Clean,
+            parting,
+        );
+        let steps = told.steps.take();
+        assert_eq!(steps, [format!("release_under with {left} left")], "{row}");
+        assert_eq!((read.get(), parted), (reads, clean), "{row}");
+        assert!(
+            now.get() < 1_000_000,
+            "{row}: {} readings",
+            now.get() / 100_000
+        );
+        let back = handed.device();
+        assert_eq!(
+            (back.0, back.2.as_str()),
+            (None, "\n"),
+            "{row}: the release"
         );
     }
 }

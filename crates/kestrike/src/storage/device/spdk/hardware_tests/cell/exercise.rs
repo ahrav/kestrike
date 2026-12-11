@@ -30,7 +30,8 @@ replace then exits 1.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end. The owner's release of the device behind its stop ends one sixteenth of the limit
-ahead of that timeout, counted from the owner's first reading of the stop request.
+ahead of that timeout, counted from the owner's first reading of the stop request while it serves. A stop
+requested before the owner serves gives that release no time.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
