@@ -7,7 +7,7 @@
 //! The tool's image holds address space the script never held, and its size follows the build's
 //! profile and the tools the binary carries. The address space limit applies both to the initial
 //! mapping at `execve` and to the pages that remain mapped. [`span`] counts the initial mapping
-//! of a position-independent image: from the first segment's start rounded down to a page
+//! of a position-independent image: from the lowest segment's start rounded down to a page
 //! boundary to the furthest segment's end rounded up to a page boundary. [`kept`] counts the
 //! pages of the `LOAD` segments that remain mapped. The file's `tool_room` holds
 //! `base_kept_kib` and `base_span_kib`, the two sizes of the image the rows were checked
@@ -225,25 +225,85 @@ pub(super) fn environment(row: &Object) -> BTreeMap<OsString, OsString> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Sizes {
     /// The pages that remain mapped after `execve`, as [`kept`] counts them.
-    pub(super) kept: u64,
+    pub(super) kept_kib: u64,
     /// The span `execve` maps with the image's first segment, as [`span`] counts it.
-    pub(super) span: u64,
+    pub(super) span_kib: u64,
 }
 
 /// The `LOAD` segments of the built tool image, as `readelf -lW` lists them.
 pub(super) struct Image {
-    /// The sum of `p_memsz` across the disjoint segments in bytes, a lower bound on the address
-    /// space the image needs at its start.
-    pub(super) segments: u64,
     /// The image's two extents at the host's page size.
     pub(super) sizes: Sizes,
+    page_kib: u64,
 }
 
 impl Image {
-    /// `outsized` returns whether the image exceeds `limit` bytes at `execve`, by the sum of its
-    /// segments or by the span of its first mapping.
-    pub(super) fn outsized(&self, limit: u64) -> bool {
-        self.segments > limit || self.sizes.span.saturating_mul(1024) > limit
+    /// `execve` maps the whole span with the image's first segment.
+    pub(super) fn outsized(&self, limit_bytes: u64) -> bool {
+        self.sizes.span_kib.saturating_mul(1024) > limit_bytes
+    }
+
+    fn read(listing: &str, page: u64, release: &str) -> Result<Self, String> {
+        let kinds: Vec<&str> = listing
+            .lines()
+            .filter_map(|line| line.strip_prefix("Elf file type is "))
+            .collect();
+        if !matches!(kinds.as_slice(), [kind] if kind.starts_with("DYN ")) {
+            return Err(format!(
+                "the listing names the file types {kinds:?}, and the tool image is one \
+                 position-independent executable"
+            ));
+        }
+        let (mut loads, mut end) = (Vec::new(), 0u64);
+        for line in listing.lines() {
+            let words: Vec<_> = line.split_ascii_whitespace().collect();
+            if words.first() != Some(&"LOAD") {
+                continue;
+            }
+            let hex = |at: usize| {
+                let digits = words.get(at).and_then(|word| word.strip_prefix("0x"));
+                let digits = digits.filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()));
+                let read = digits.and_then(|digits| u64::from_str_radix(digits, 16).ok());
+                read.ok_or_else(|| format!("{line:?} holds no hexadecimal number as word {at}"))
+            };
+            let (start, file, length) = (hex(2)?, hex(4)?, hex(5)?);
+            if start < end {
+                return Err(format!(
+                    "{line:?} starts below the end of the segment before it"
+                ));
+            }
+            if file > length {
+                return Err(format!("{line:?} holds more file bytes than memory"));
+            }
+            if loads.is_empty() && file == 0 {
+                return Err(format!("{line:?}, the first segment, holds no file bytes"));
+            }
+            let past = || format!("{line:?} ends past the range of u64");
+            end = start.checked_add(length).ok_or_else(past)?;
+            loads.push((start, length));
+        }
+        if loads.is_empty() {
+            return Err("the listing holds no LOAD segment".to_owned());
+        }
+        if page == 0 || !page.is_multiple_of(1024) {
+            return Err(format!(
+                "a page of {page} bytes is no whole number of kibibytes above zero"
+            ));
+        }
+        if empty_page(release).is_none() {
+            return Err(format!("{release:?} names no kernel release"));
+        }
+        let sized = |bytes: Option<u64>, what: &str| {
+            let fault = || format!("the image's {what} at pages of {page} bytes leaves u64");
+            bytes.map(|bytes| bytes / 1024).ok_or_else(fault)
+        };
+        Ok(Self {
+            sizes: Sizes {
+                kept_kib: sized(kept(&loads, page, release), "kept pages")?,
+                span_kib: sized(span(&loads, page), "span")?,
+            },
+            page_kib: page / 1024,
+        })
     }
 }
 
@@ -274,10 +334,14 @@ fn empty_page(release: &str) -> Option<bool> {
 }
 
 /// `kept` gives the bytes of the pages of `page` bytes that the segments of `loads` cover, each
-/// segment a start and a length in ascending order, a page two segments share counted once and
-/// the pages between two segments left out. It gives `None` for a `page` of zero and where a
-/// sum leaves the range of `u64`.
-fn kept(loads: &[(u64, u64)], page: u64, empty_page: bool) -> Option<u64> {
+/// segment a start and a length in ascending order of the starts. A page that two segments
+/// share counts once. A zero-length segment at an unaligned start covers its start page when
+/// `empty_page(release)` returns `Some(true)`; an aligned zero-length segment or one for which
+/// `empty_page(release)` returns `Some(false)` covers zero pages. `kept` gives `None` when
+/// `empty_page(release)` returns `None`, for a `page` of zero, and where a sum exceeds
+/// `u64::MAX`.
+fn kept(loads: &[(u64, u64)], page: u64, release: &str) -> Option<u64> {
+    let empty_page = empty_page(release)?;
     if page == 0 {
         return None;
     }
@@ -289,7 +353,8 @@ fn kept(loads: &[(u64, u64)], page: u64, empty_page: bool) -> Option<u64> {
             .div_ceil(page)
             .checked_mul(page)?;
         let first = first.max(covered);
-        if (length > 0 || empty_page) && end > first {
+        let unaligned = !start.is_multiple_of(page);
+        if (length > 0 || (empty_page && unaligned)) && end > first {
             bytes = bytes.checked_add(end - first)?;
             covered = end;
         }
@@ -298,24 +363,20 @@ fn kept(loads: &[(u64, u64)], page: u64, empty_page: bool) -> Option<u64> {
 }
 
 fn span(loads: &[(u64, u64)], page: u64) -> Option<u64> {
-    let &(lowest, _) = loads.first()?;
-    let first = lowest.checked_div(page)?.checked_mul(page)?;
-    let mut furthest = 0u64;
+    let (mut lowest, mut furthest) = (u64::MAX, 0u64);
     for &(start, length) in loads {
+        lowest = lowest.min(start);
         furthest = furthest.max(start.checked_add(length)?);
     }
+    if loads.is_empty() {
+        return None;
+    }
+    let first = lowest.checked_div(page)?.checked_mul(page)?;
     let end = furthest.div_ceil(page).checked_mul(page)?;
     end.checked_sub(first)
 }
 
 /// `image` reads the segments of the built tool image once for the test process.
-///
-/// # Panics
-///
-/// `image` panics where `readelf` does not start or fails, where a `LOAD` line holds no
-/// hexadecimal address or size, where a segment starts below the end of the one before it,
-/// where the listing holds no segment with a size above zero, and where the host names no page
-/// size above zero.
 pub(super) fn image() -> &'static Image {
     static IMAGE: OnceLock<Image> = OnceLock::new();
     IMAGE.get_or_init(|| {
@@ -326,52 +387,11 @@ pub(super) fn image() -> &'static Image {
             .expect("read the image headers");
         assert!(result.status.success(), "{result:?}");
         let listing = String::from_utf8(result.stdout).expect("readelf writes text");
-        let kinds: Vec<&str> = listing
-            .lines()
-            .filter_map(|line| line.strip_prefix("Elf file type is "))
-            .collect();
-        let independent = matches!(kinds.as_slice(), [kind] if kind.starts_with("DYN "));
-        assert!(
-            independent,
-            "the tool image is one position-independent executable: {kinds:?}"
-        );
-        let (mut loads, mut end, mut segments) = (Vec::new(), 0u64, 0u64);
-        for line in listing.lines() {
-            let words: Vec<_> = line.split_ascii_whitespace().collect();
-            if words.first() != Some(&"LOAD") {
-                continue;
-            }
-            let hex = |at: usize| {
-                let digits = words.get(at).and_then(|word| word.strip_prefix("0x"));
-                let read = digits.and_then(|digits| u64::from_str_radix(digits, 16).ok());
-                read.unwrap_or_else(|| panic!("{line:?} holds a hexadecimal number at {at}"))
-            };
-            let (start, length) = (hex(2), hex(5));
-            assert!(start >= end, "{line:?} starts below the segment before it");
-            assert!(
-                !loads.is_empty() || hex(4) > 0,
-                "{line:?}, the first segment, holds file bytes"
-            );
-            loads.push((start, length));
-            end = start.checked_add(length).expect("a segment's end");
-            segments = segments.checked_add(length).expect("the segments' sum");
-        }
-        assert!(segments > 0, "the image holds a LOAD segment");
         // SAFETY: `sysconf` takes one integer and reads no memory of the caller.
         let page =
             u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size");
         let release = fs::read_to_string("/proc/sys/kernel/osrelease").expect("a kernel release");
-        let empty = empty_page(release.trim_end());
-        let empty = empty.unwrap_or_else(|| panic!("{release:?} names a kernel release"));
-        let kept = kept(&loads, page, empty).expect("the pages of the image's segments");
-        let span = span(&loads, page).expect("the span of the image's segments");
-        Image {
-            segments,
-            sizes: Sizes {
-                kept: kept.div_ceil(1024),
-                span: span.div_ceil(1024),
-            },
-        }
+        Image::read(&listing, page, release.trim_end()).unwrap_or_else(|fault| panic!("{fault}"))
     })
 }
 
@@ -385,14 +405,48 @@ pub(super) enum AddressSpace {
     Unlimited,
 }
 
-/// `moved` gives the kibibytes of a limited start: `recorded`, plus the larger of `image.kept`
-/// less `base.kept` and `image.span` less `base.span`, less `less`. `moved` gives `None` where a
-/// sum leaves the range of `u64` and where the limit in bytes does.
-fn moved(recorded: u64, image: Sizes, base: Sizes, less: u64) -> Option<u64> {
+/// The largest excess, in kibibytes, of the span's growth over the kept pages' growth that
+/// [`moved`] accepts.
+const SURPLUS_KIB: u64 = 1024;
+
+/// The conditions under which [`moved`] returns `Err`.
+#[derive(Debug, PartialEq, Eq)]
+enum Unmoved {
+    /// The limit is below zero, or its bytes exceed `u64::MAX`.
+    Range,
+    /// The span grew this many kibibytes more than the kept pages, an excess above
+    /// [`SURPLUS_KIB`].
+    Surplus(u128),
+}
+
+impl std::fmt::Display for Unmoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Range => f.write_str("the sum is below zero or its bytes leave u64"),
+            Self::Surplus(surplus) => write!(
+                f,
+                "the image's span grew {surplus} KiB more than its kept pages, so a start under \
+                 the moved limit would have that much more room above its kept pages than its \
+                 row had, and the rows are read with at most {SURPLUS_KIB} KiB more"
+            ),
+        }
+    }
+}
+
+fn moved(recorded: u64, image: &Image, base: Sizes, less: u64) -> Result<u64, Unmoved> {
     let grown = |now: u64, then: u64| i128::from(now) - i128::from(then);
-    let growth = grown(image.kept, base.kept).max(grown(image.span, base.span));
-    let limit = u64::try_from(i128::from(recorded) + growth - i128::from(less)).ok()?;
-    limit.checked_mul(1024).map(|_| limit)
+    let kept = grown(image.sizes.kept_kib, base.kept_kib);
+    let span = grown(image.sizes.span_kib, base.span_kib);
+    if span - kept > i128::from(SURPLUS_KIB) {
+        return Err(Unmoved::Surplus((span - kept).unsigned_abs()));
+    }
+    let limit = i128::from(recorded) + kept.max(span) - i128::from(less);
+    let limit = u64::try_from(limit).map_err(|_| Unmoved::Range)?;
+    let limit = limit.checked_next_multiple_of(image.page_kib);
+    let limit = limit.ok_or(Unmoved::Range)?;
+    limit
+        .checked_mul(1024)
+        .map_or(Err(Unmoved::Range), |_| Ok(limit))
 }
 
 /// The sizes of the file's `tool_room`, in kibibytes.
@@ -429,11 +483,11 @@ impl Room {
             read.ok_or_else(|| format!("tool_room holds {key} as no whole number above zero"))
         };
         let base = Sizes {
-            kept: size("base_kept_kib")?,
-            span: size("base_span_kib")?,
+            kept_kib: size("base_kept_kib")?,
+            span_kib: size("base_span_kib")?,
         };
         let headroom = size("headroom_kib")?;
-        if base.span < base.kept {
+        if base.span_kib < base.kept_kib {
             return Err("tool_room holds a base_span_kib below its base_kept_kib".to_owned());
         }
         Ok(Self { base, headroom })
@@ -458,14 +512,14 @@ impl Room {
             AddressSpace::Unlimited => return None,
         };
         let recorded = whole(row, "address_space").expect("a row names its address space limit");
-        let sizes = image().sizes;
-        let limit = moved(recorded, sizes, self.base, less);
-        Some(limit.unwrap_or_else(|| {
+        let image = image();
+        let limit = moved(recorded, image, self.base, less);
+        Some(limit.unwrap_or_else(|fault| {
             let id = text_of(row, "id");
             panic!(
-                "{id}: {recorded} KiB moved from the base {:?} to the image {sizes:?}, less \
-                 {less} KiB, is no limit",
-                self.base
+                "{id}: {recorded} KiB moved from the base {:?} to the image {:?} at pages of {} \
+                 KiB, less {less} KiB, is no limit: {fault}",
+                self.base, image.sizes, image.page_kib
             )
         }))
     }
@@ -598,24 +652,36 @@ pub(super) struct Observation {
     tree: Tree,
     before: Snapshot,
     result: Outcome,
+    space: AddressSpace,
 }
 
 impl Observation {
-    pub(super) fn run(document: &Document, row: &Object, limit: AddressSpace) -> Self {
+    pub(super) fn run(document: &Document, row: &Object, space: AddressSpace) -> Self {
         let tree = Tree::build(document, row);
         tree.sources("chaos_judges");
         planted(&tree, row);
         let before = snapshot(&tree.root);
-        let result = started(&tree, row, Room::of(document), limit);
+        let result = started(&tree, row, Room::of(document), space);
         Self {
             tree,
             before,
             result,
+            space,
         }
+    }
+
+    pub(super) fn space(&self) -> AddressSpace {
+        self.space
     }
 
     pub(super) fn exit(&self) -> u8 {
         self.result.exit
+    }
+
+    pub(super) fn silent(&self) -> bool {
+        self.result.stdout.is_empty()
+            && self.result.stderr.is_empty()
+            && snapshot(&self.tree.root) == self.before
     }
 
     pub(super) fn stopped_before_judging(&self, exit: u8, stderr: &[u8]) -> bool {
@@ -852,33 +918,25 @@ fn a_recorded_traceback_loses_its_frame_lines_and_keeps_every_other_line() {
 /// the page adds a page.
 #[test]
 fn the_mapped_size_counts_each_kept_page_once_and_no_page_between_segments() {
+    let kept = |loads: &[(u64, u64)], page| kept(loads, page, "6.12.0");
+    assert_eq!(kept(&[(0, 0x1800), (0x10000, 0x800)], 0x1000), Some(0x3000));
+    assert_eq!(kept(&[(0, 0x1800), (0x40000, 0x800)], 0x1000), Some(0x3000));
+    assert_eq!(kept(&[(0, 0x1800), (0x1900, 0x800)], 0x1000), Some(0x3000));
+    assert_eq!(kept(&[(0x1538, 0x0ac8)], 0x1000), Some(0x1000));
+    assert_eq!(kept(&[(0x1538, 0x0ac9)], 0x1000), Some(0x2000));
     assert_eq!(
-        kept(&[(0, 0x1800), (0x10000, 0x800)], 0x1000, false),
-        Some(0x3000)
-    );
-    assert_eq!(
-        kept(&[(0, 0x1800), (0x40000, 0x800)], 0x1000, false),
-        Some(0x3000)
-    );
-    assert_eq!(
-        kept(&[(0, 0x1800), (0x1900, 0x800)], 0x1000, false),
-        Some(0x3000)
-    );
-    assert_eq!(kept(&[(0x1538, 0x0ac8)], 0x1000, false), Some(0x1000));
-    assert_eq!(kept(&[(0x1538, 0x0ac9)], 0x1000, false), Some(0x2000));
-    assert_eq!(
-        kept(&[(0, 0x1800), (0x10000, 0x800)], 0x10000, false),
+        kept(&[(0, 0x1800), (0x10000, 0x800)], 0x10000),
         Some(0x20000)
     );
-    assert_eq!(kept(&[(0, 0)], 0x1000, false), Some(0));
-    assert_eq!(kept(&[(0, 1)], 0, false), None);
-    assert_eq!(kept(&[], 0, false), None);
-    assert_eq!(kept(&[], 0x1000, false), Some(0));
-    assert_eq!(kept(&[(u64::MAX, 1)], 0x1000, false), None);
+    assert_eq!(kept(&[(0, 0)], 0x1000), Some(0));
+    assert_eq!(kept(&[(0, 1)], 0), None);
+    assert_eq!(kept(&[], 0), None);
+    assert_eq!(kept(&[], 0x1000), Some(0));
+    assert_eq!(kept(&[(u64::MAX, 1)], 0x1000), None);
 }
 
 #[test]
-fn a_kernel_without_the_newer_loader_maps_the_page_of_a_segment_of_length_zero() {
+fn a_kernel_release_names_whether_its_loader_maps_the_page_of_a_segment_of_length_zero() {
     for release in [
         "6.12.115-140.213.amzn2023.aarch64",
         "6.7.0",
@@ -917,54 +975,80 @@ fn a_kernel_without_the_newer_loader_maps_the_page_of_a_segment_of_length_zero()
         "6.6.x",
     ] {
         assert_eq!(empty_page(release), None, "{release:?}");
+        assert_eq!(kept(&[(0, 0x1800)], 0x1000, release), None, "{release:?}");
     }
-    assert_eq!(kept(&[(0x1538, 0)], 0x1000, true), Some(0x1000));
-    assert_eq!(kept(&[(0x2000, 0)], 0x1000, true), Some(0));
-    assert_eq!(
-        kept(&[(0, 0x1800), (0x2538, 0), (0x10000, 0x800)], 0x1000, true),
-        Some(0x4000)
-    );
-    assert_eq!(
-        kept(&[(0, 0x1800), (0x1900, 0), (0x1a00, 0x800)], 0x1000, true),
-        Some(0x3000)
-    );
 }
 
 #[test]
-fn an_image_is_outsized_by_its_segments_sum_or_by_its_span() {
-    let image = |segments, span| Image {
-        segments,
-        sizes: Sizes { kept: 20_480, span },
+fn an_image_is_outsized_where_its_span_exceeds_the_limit() {
+    let image = |span_kib| Image {
+        sizes: Sizes {
+            kept_kib: 20_480,
+            span_kib,
+        },
+        page_kib: 4,
     };
     let limit = 25_000 * 1024;
-    assert!(image(26_000 * 1024, 26_100).outsized(limit));
-    assert!(image(20_000 * 1024, 30_720).outsized(limit));
-    assert!(image(20_000 * 1024, 25_001).outsized(limit));
-    assert!(!image(20_000 * 1024, 25_000).outsized(limit));
-    assert!(image(20_000 * 1024, u64::MAX).outsized(limit));
+    assert!(image(30_720).outsized(limit));
+    assert!(image(25_001).outsized(limit));
+    assert!(!image(25_000).outsized(limit));
+    assert!(image(u64::MAX).outsized(limit));
+    assert!(!image(20_480).outsized(20_480 * 1024));
+    assert!(image(20_480).outsized(20_480 * 1024 - 1));
 }
 
 #[test]
-fn a_segment_of_length_zero_keeps_no_page_at_any_address() {
-    assert_eq!(kept(&[(0x1538, 0)], 0x1000, false), Some(0));
-    assert_eq!(
-        kept(&[(0, 0x1800), (0x2538, 0), (0x10000, 0x800)], 0x1000, false),
-        Some(0x3000)
-    );
-    assert_eq!(
-        kept(&[(0, 0x1800), (0x1900, 0), (0x1a00, 0x800)], 0x1000, false),
-        Some(0x3000)
-    );
+fn a_segment_of_length_zero_keeps_a_page_at_an_unaligned_start_below_a_cutoff_alone() {
+    let (aligned, unaligned) = ([(0x2000, 0)], [(0x1538, 0)]);
+    let between = [(0, 0x1800), (0x2538, 0), (0x10000, 0x800)];
+    let shared = [(0, 0x1800), (0x1900, 0), (0x1a00, 0x800)];
+    for (below, from) in [
+        ("6.6.91", "6.6.92"),
+        ("6.1.139", "6.1.140"),
+        ("6.6", "6.7"),
+        ("5.15.227", "6.12.115-140.213.amzn2023.aarch64"),
+    ] {
+        assert_eq!(kept(&unaligned, 0x1000, below), Some(0x1000), "{below}");
+        assert_eq!(kept(&unaligned, 0x1000, from), Some(0), "{from}");
+        assert_eq!(kept(&between, 0x1000, below), Some(0x4000), "{below}");
+        assert_eq!(kept(&between, 0x1000, from), Some(0x3000), "{from}");
+        for release in [below, from] {
+            assert_eq!(kept(&aligned, 0x1000, release), Some(0), "{release}");
+            assert_eq!(kept(&shared, 0x1000, release), Some(0x3000), "{release}");
+        }
+    }
 }
 
 /// In `far`, the final segment starts 256 MiB above the first. The gap counts in `span`, and
 /// `kept` counts the six pages the segments cover.
 #[test]
-fn the_span_runs_from_the_first_segment_s_page_to_the_furthest_segment_s_page_end() {
+fn the_span_runs_from_the_lowest_segment_s_page_to_the_furthest_segment_s_page_end() {
     assert_eq!(
         span(&[(0, 0x1800), (0x10000, 0x800)], 0x1000),
         Some(0x11000)
     );
+    assert_eq!(
+        span(&[(0x10000, 0x800), (0, 0x1800)], 0x1000),
+        Some(0x11000)
+    );
+    assert_eq!(
+        span(&[(0x1000, 0x20000), (0x2000, 0x800)], 0x1000),
+        Some(0x20000)
+    );
+    assert_eq!(
+        span(&[(0, 0x1800), (0x10000, 0x800)], 0x10000),
+        Some(0x20000)
+    );
+    assert_eq!(
+        span(&[(0x1538, 0x100), (0x1_0000, 4)], 0x4000),
+        Some(0x1_4000)
+    );
+    assert_eq!(
+        span(&[(0x1_1538, 0x100), (0x2_0000, 0)], 0x10000),
+        Some(0x10000)
+    );
+    assert_eq!(span(&[(0x1538, 0x0ac8)], 0x1000), Some(0x1000));
+    assert_eq!(kept(&[(0x1538, 0x0ac8)], 0x1000, "6.12.0"), Some(0x1000));
     assert_eq!(
         span(&[(0x1538, 0x100), (0x1000_0000, 4)], 0x1000),
         Some(0x1000_0000)
@@ -979,39 +1063,112 @@ fn the_span_runs_from_the_first_segment_s_page_to_the_furthest_segment_s_page_en
         (0x1000_0000, 4),
     ];
     assert_eq!(span(&far, 0x1000), Some(0x1000_1000));
-    assert_eq!(kept(&far, 0x1000, false), Some(0x6000));
+    assert_eq!(kept(&far, 0x1000, "6.12.0"), Some(0x6000));
     assert_eq!(span(&[], 0x1000), None);
     assert_eq!(span(&[(0, 1)], 0), None);
     assert_eq!(span(&[(u64::MAX, 1)], 0x1000), None);
     assert_eq!(span(&[(0, u64::MAX)], 0x1000), None);
 }
 
-/// A start's limit is the row's on an image of the base size, follows a larger and a smaller
-/// image by their difference, loses what the headroom case takes off, and is none below zero
-/// and past the bytes a limit can name.
 #[test]
 fn a_limit_moves_by_the_larger_difference_of_the_image_s_two_extents() {
     const BASE: Sizes = Sizes {
-        kept: 24_156,
-        span: 24_296,
+        kept_kib: 24_156,
+        span_kib: 24_296,
     };
-    let sizes = |kept, span| Sizes { kept, span };
-    assert_eq!(moved(25_000, BASE, BASE, 0), Some(25_000));
-    assert_eq!(moved(25_000, sizes(24_588, 24_680), BASE, 0), Some(25_432));
-    assert_eq!(moved(25_000, sizes(24_166, 24_796), BASE, 0), Some(25_500));
+    let paged = |kept_kib, span_kib, page_kib| Image {
+        sizes: Sizes { kept_kib, span_kib },
+        page_kib,
+    };
+    let sizes = |kept_kib, span_kib| paged(kept_kib, span_kib, 4);
+    let base = sizes(BASE.kept_kib, BASE.span_kib);
+    assert_eq!(moved(25_000, &base, BASE, 0), Ok(25_000));
+    assert_eq!(moved(25_000, &sizes(24_588, 24_680), BASE, 0), Ok(25_432));
+    assert_eq!(moved(25_000, &sizes(24_166, 24_796), BASE, 0), Ok(25_500));
+    assert_eq!(moved(32_000, &sizes(20_000, 20_200), BASE, 256), Ok(27_648));
+    assert_eq!(moved(21_500, &sizes(43_012, 43_112), BASE, 0), Ok(40_356));
+    assert_eq!(moved(500, &sizes(23_556, 24_296), BASE, 0), Ok(500));
+    assert_eq!(moved(21_500, &sizes(24_156, 100), BASE, 0), Ok(21_500));
     assert_eq!(
-        moved(32_000, sizes(20_000, 20_200), BASE, 256),
-        Some(27_648)
+        moved(24_000, &sizes(100, 200), BASE, 0),
+        Err(Unmoved::Range)
     );
-    assert_eq!(moved(21_500, sizes(43_012, 43_112), BASE, 0), Some(40_356));
-    assert_eq!(moved(21_500, sizes(100, 24_296), BASE, 0), Some(21_500));
-    assert_eq!(moved(21_500, sizes(24_156, 100), BASE, 0), Some(21_500));
-    assert_eq!(moved(24_000, sizes(100, 200), BASE, 0), None);
-    assert_eq!(moved(25_000, BASE, BASE, 25_001), None);
-    let same = sizes(7, 7);
-    assert_eq!(moved((1 << 54) - 1, same, same, 0), Some((1 << 54) - 1));
-    assert_eq!(moved(1 << 54, same, same, 0), None);
-    assert_eq!(moved(u64::MAX, sizes(1, 1), sizes(0, 0), 0), None);
+    assert_eq!(moved(25_000, &base, BASE, 25_001), Err(Unmoved::Range));
+    let same = Sizes {
+        kept_kib: 8,
+        span_kib: 8,
+    };
+    let top = (1 << 54) - 4;
+    assert_eq!(moved(top, &sizes(8, 8), same, 0), Ok(top));
+    assert_eq!(moved(top + 1, &sizes(8, 8), same, 0), Err(Unmoved::Range));
+    assert_eq!(moved(1 << 54, &sizes(8, 8), same, 0), Err(Unmoved::Range));
+    assert_eq!(moved(u64::MAX, &sizes(8, 8), same, 0), Err(Unmoved::Range));
+    assert_eq!(
+        moved(u64::MAX, &sizes(12, 12), same, 0),
+        Err(Unmoved::Range)
+    );
+}
+
+#[test]
+fn a_span_that_grew_past_the_surplus_above_the_kept_pages_moves_no_limit() {
+    const BASE: Sizes = Sizes {
+        kept_kib: 24_156,
+        span_kib: 24_296,
+    };
+    let sizes = |kept_kib, span_kib| Image {
+        sizes: Sizes { kept_kib, span_kib },
+        page_kib: 4,
+    };
+    assert_eq!(moved(25_000, &sizes(24_156, 25_320), BASE, 0), Ok(26_024));
+    assert_eq!(
+        moved(25_000, &sizes(24_156, 25_321), BASE, 0),
+        Err(Unmoved::Surplus(1_025))
+    );
+    assert_eq!(moved(25_000, &sizes(23_132, 24_296), BASE, 0), Ok(25_000));
+    assert_eq!(
+        moved(25_000, &sizes(23_131, 24_296), BASE, 0),
+        Err(Unmoved::Surplus(1_025))
+    );
+    assert_eq!(
+        moved(25_000, &sizes(24_156, 25_321), BASE, 25_001),
+        Err(Unmoved::Surplus(1_025))
+    );
+    let apart = Sizes {
+        kept_kib: u64::MAX,
+        span_kib: 0,
+    };
+    assert_eq!(
+        moved(25_000, &sizes(0, u64::MAX), apart, 0),
+        Err(Unmoved::Surplus((1 << 65) - 2))
+    );
+    let said = Unmoved::Surplus(1_025).to_string();
+    assert!(
+        said.starts_with("the image's span grew 1025 KiB more"),
+        "{said}"
+    );
+    assert!(said.ends_with("at most 1024 KiB more"), "{said}");
+}
+
+#[test]
+fn a_moved_limit_is_a_whole_number_of_the_host_s_pages() {
+    const BASE: Sizes = Sizes {
+        kept_kib: 24_156,
+        span_kib: 24_296,
+    };
+    let paged = |page_kib| Image {
+        sizes: Sizes {
+            kept_kib: 24_192,
+            span_kib: 24_320,
+        },
+        page_kib,
+    };
+    assert_eq!(moved(25_000, &paged(4), BASE, 0), Ok(25_036));
+    assert_eq!(moved(25_000, &paged(16), BASE, 0), Ok(25_040));
+    assert_eq!(moved(25_000, &paged(64), BASE, 0), Ok(25_088));
+    assert_eq!(moved(25_052, &paged(64), BASE, 0), Ok(25_088));
+    assert_eq!(moved(25_053, &paged(64), BASE, 0), Ok(25_152));
+    assert_eq!(moved(25_308, &paged(64), BASE, 256), Ok(25_088));
+    assert_eq!(moved(25_309, &paged(64), BASE, 256), Ok(25_152));
 }
 
 #[test]
@@ -1019,24 +1176,37 @@ fn a_tool_room_of_other_members_or_sizes_is_refused() {
     let (held, rows) = document(NAME);
     let room = Room::read(&held).expect("the committed tool_room reads");
     let base = Sizes {
-        kept: 24_156,
-        span: 24_296,
+        kept_kib: 24_156,
+        span_kib: 24_296,
     };
     assert_eq!((room.base, room.headroom), (base, 256));
-    let committed = "\"tool_room\": {\n  \"base_kept_kib\": 24156,\n  \"base_span_kib\": 24296,\n  \
-                     \"headroom_kib\": 256\n }";
-    assert_eq!(TEXT.matches(committed).count(), 1);
+    let spans = json::member_spans(TEXT, 0).expect("the file is a JSON object");
+    let found: Vec<_> = spans
+        .iter()
+        .filter(|(key, _)| key.to_str() == Some("tool_room"))
+        .collect();
+    let [(_, value)] = found.as_slice() else {
+        panic!("the file holds tool_room once: {}", found.len());
+    };
+    let altered = |room: &str| format!("{}{room}{}", &TEXT[..value.start], &TEXT[value.end..]);
+    let read = |room: &str| {
+        let read = Document::read(NAME, &altered(room), rows).expect("the altered file reads");
+        Room::read(&read)
+    };
     let members = "\"base_kept_kib\": 24156, \"base_span_kib\": 24296, \"headroom_kib\": 256";
-    let with = |old: &str, new: &str| format!("\"tool_room\": {{{}}}", members.replace(old, new));
-    for (altered, fault) in [
+    let with = |old: &str, new: &str| format!("{{{}}}", members.replace(old, new));
+    let same = read(&with("256", "256")).expect("the committed sizes read");
+    assert_eq!((same.base, same.headroom), (base, 256));
+    let level = read(&with("24296", "24156")).expect("a span of the kept pages reads");
+    assert_eq!(level.base.span_kib, level.base.kept_kib);
+    for (room, fault) in [
         (
             with("256", "256, \"\\ud800\": 1"),
             "the members of tool_room",
         ),
         (with("256", "256, \"spare\": 1"), "the members of tool_room"),
         (
-            "\"tool_room\": {\"base_span_kib\": 24296, \"base_kept_kib\": 24156, \
-             \"headroom_kib\": 256}"
+            "{\"base_span_kib\": 24296, \"base_kept_kib\": 24156, \"headroom_kib\": 256}"
                 .to_owned(),
             "the members of tool_room",
         ),
@@ -1051,17 +1221,152 @@ fn a_tool_room_of_other_members_or_sizes_is_refused() {
             with("24296", "24155"),
             "a base_span_kib below its base_kept_kib",
         ),
-        (
-            "\"tool_room\": [24156, 24296, 256]".to_owned(),
-            "as an object",
-        ),
+        ("[24156, 24296, 256]".to_owned(), "as an object"),
     ] {
-        let text = TEXT.replace(committed, &altered);
-        let read = Document::read(NAME, &text, rows).expect("the altered file reads");
-        let refused = Room::read(&read);
+        let refused = read(&room);
         assert!(
             refused.as_ref().is_err_and(|said| said.contains(fault)),
-            "{altered}: {refused:?}"
+            "{room}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_s_release() {
+    let listing = |kind: &str, loads: &[(u64, u64, u64)]| {
+        let mut text = format!("\nElf file type is {kind}\nProgram Headers:\n");
+        text.push_str("  Type  Offset  VirtAddr  PhysAddr  FileSiz  MemSiz  Flg Align\n");
+        text.push_str(
+            "  PHDR  0x000040 0x0000000000000040 0x0000000000000040 0x000230 0x000230 R  0x8\n",
+        );
+        for (start, file, length) in loads {
+            text.push_str(&format!(
+                "  LOAD  0x000000 {start:#018x} {start:#018x} {file:#08x} {length:#08x} R E 0x10000\n"
+            ));
+        }
+        text
+    };
+    const PIE: &str = "DYN (Position-Independent Executable file)";
+    let loads = [(0, 0x1800, 0x1800), (0x2538, 0, 0), (0x10000, 0x400, 0x800)];
+    let sizes = |page, release| {
+        let read = Image::read(&listing(PIE, &loads), page, release).expect("the listing reads");
+        (read.sizes.kept_kib, read.sizes.span_kib, read.page_kib)
+    };
+    assert_eq!(sizes(0x1000, "6.6.92"), (12, 68, 4));
+    assert_eq!(sizes(0x1000, "6.6.91"), (16, 68, 4));
+    assert_eq!(sizes(0x4000, "6.6.92"), (32, 80, 16));
+    assert_eq!(sizes(0x10000, "6.6.92"), (128, 128, 64));
+    let level = Image::read(&listing(PIE, &[(0x1538, 0xac8, 0xac8)]), 0x1000, "6.12.0");
+    let level = level.expect("one segment reads");
+    assert_eq!((level.sizes.kept_kib, level.sizes.span_kib), (4, 4));
+    assert!(!level.outsized(4096));
+    assert!(level.outsized(4095));
+
+    let good = listing(PIE, &[(0, 0x1800, 0x1800), (0x10000, 0x400, 0x800)]);
+    let second = "0x0000000000010000 0x0000000000010000 0x000400 0x000800";
+    assert_eq!(good.matches(second).count(), 1);
+    let line = |start: &str, file: &str, length: &str| {
+        good.replace(second, &format!("{start} {start} {file} {length}"))
+    };
+    let top = "0xfffffffffffff000";
+    for (text, page, release, fault) in [
+        (
+            listing("EXEC (Executable file)", &loads),
+            0x1000,
+            "6.12.0",
+            "the file types [\"EXEC (Executable file)\"]",
+        ),
+        (
+            format!("{good}Elf file type is {PIE}\n"),
+            0x1000,
+            "6.12.0",
+            "the file types [\"DYN ",
+        ),
+        (
+            good.replace("Elf file type is ", "Elf file kind is "),
+            0x1000,
+            "6.12.0",
+            "the file types []",
+        ),
+        (
+            line("0x0000000000001000", "0x000400", "0x000800"),
+            0x1000,
+            "6.12.0",
+            "starts below the end of the segment before it",
+        ),
+        (
+            line("0x00000000000017ff", "0x000000", "0x000000"),
+            0x1000,
+            "6.12.0",
+            "starts below the end of the segment before it",
+        ),
+        (
+            line("0x0000000000010000", "0x000801", "0x000800"),
+            0x1000,
+            "6.12.0",
+            "holds more file bytes than memory",
+        ),
+        (
+            listing(PIE, &[(0, 0, 0x1800), (0x10000, 0x400, 0x800)]),
+            0x1000,
+            "6.12.0",
+            "the first segment, holds no file bytes",
+        ),
+        (
+            listing(PIE, &[]),
+            0x1000,
+            "6.12.0",
+            "the listing holds no LOAD segment",
+        ),
+        (
+            line("10000", "0x000400", "0x000800"),
+            0x1000,
+            "6.12.0",
+            "holds no hexadecimal number as word 2",
+        ),
+        (
+            line("0x0000000000010000", "0x+00400", "0x000800"),
+            0x1000,
+            "6.12.0",
+            "holds no hexadecimal number as word 4",
+        ),
+        (
+            line("0x0000000000010000", "0x000400", "0x"),
+            0x1000,
+            "6.12.0",
+            "holds no hexadecimal number as word 5",
+        ),
+        (
+            line("0x0000000000010000", "0x000400", ""),
+            0x1000,
+            "6.12.0",
+            "holds no hexadecimal number as word 5",
+        ),
+        (
+            line(top, "0x000400", "0x001000"),
+            0x1000,
+            "6.12.0",
+            "ends past the range of u64",
+        ),
+        (
+            line(top, "0x000400", "0x000800"),
+            0x1000,
+            "6.12.0",
+            "the image's kept pages at pages of 4096 bytes",
+        ),
+        (good.clone(), 0, "6.12.0", "a page of 0 bytes"),
+        (good.clone(), 1000, "6.12.0", "a page of 1000 bytes"),
+        (
+            good.clone(),
+            0x1000,
+            "6.x",
+            "\"6.x\" names no kernel release",
+        ),
+    ] {
+        let refused = Image::read(&text, page, release).map(|read| read.sizes);
+        assert!(
+            refused.as_ref().is_err_and(|said| said.contains(fault)),
+            "{fault}: {refused:?}"
         );
     }
 }
