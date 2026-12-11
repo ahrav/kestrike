@@ -8817,6 +8817,16 @@ fn the_pairs_reader_ends_at_a_link_named_behind_a_dot_and_at_a_count_or_a_row_pa
             "a link to the caller's directory, named {named}: {output}"
         );
     }
+    for root in ["/", "/.", "//./."] {
+        for (kind, named) in [(root, "into"), ("kind", root)] {
+            let (code, copies, started, output) = read(kind, named, "receipt", "");
+            assert_eq!(
+                (code, copies, started, output.as_str()),
+                (Some(1), Vec::new(), 0, ""),
+                "the kind's directory named {kind} and the caller's named {named}"
+            );
+        }
+    }
 
     let passing = "wc() { command wc \"$@\"; }\nsed() { command sed \"$@\"; }\n";
     let (code, copies, _, output) = read("kind", "into", "receipt", passing);
