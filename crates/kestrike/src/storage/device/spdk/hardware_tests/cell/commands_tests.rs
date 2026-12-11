@@ -10576,7 +10576,15 @@ fn a_kind_s_variables_replace_no_launch_data_of_start_in_the_unit_s_environment(
         "KESTRIKE_CELL_PEER_LEDGER",
     ];
     const ALLOWANCE: &str = "KESTRIKE_ALLOW_NO_IOMMU";
-    const TAKEN: [(&str, &str); 15] = [
+    const LAUNCH_PAIR: [&str; 2] = ["KESTRIKE_CELL_LAUNCH", "KESTRIKE_CELL_STATE_ID"];
+    const TAKEN: [(&str, &str); 19] = [
+        (LAUNCH_PAIR[0], "fedcba9876543210fedcba9876543210"),
+        (
+            "KESTRIKE_CELL_LAUNCH=fedcba9876543210fedcba9876543210",
+            "tail",
+        ),
+        (LAUNCH_PAIR[1], "1:1"),
+        ("KESTRIKE_CELL_STATE_ID=1:1", "tail"),
         ("KESTRIKE_CELL_WORKLOAD_SHA256", "kind"),
         ("KESTRIKE_CELL_ORDINAL", "9"),
         ("KESTRIKE_CELL_WORKLOAD_SHA256=kind", "tail"),
@@ -10653,13 +10661,21 @@ fn a_kind_s_variables_replace_no_launch_data_of_start_in_the_unit_s_environment(
         "the unit's words of each name that the starter leaves unset, then of the allowance, which stands once \
          where the starter holds it: {ahead:?}"
     );
+    let launched: Vec<usize> = LAUNCH_PAIR.iter().map(counted).collect();
+    assert_eq!(
+        (&base.launch, launched),
+        (&None, vec![0, 0]),
+        "a start with no launch sets neither variable of a launch: {ahead:?}"
+    );
     assert_eq!(
         whole("--setenv=KESTRIKE_CELL_PAIRED_A=first"),
         1,
         "a variable of the kind's own name: {ahead:?}"
     );
 
-    const OWNED: [&str; 16] = [
+    const OWNED: [&str; 18] = [
+        "KESTRIKE_CELL_LAUNCH",
+        "KESTRIKE_CELL_STATE_ID",
         "KESTRIKE_CELL_RUN",
         "KESTRIKE_CELL_CYCLE",
         "KESTRIKE_CELL_DEVICE",
@@ -10709,10 +10725,12 @@ fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
 
     use super::commands::submit_bound;
     const UNSET: &str = "--property=UnsetEnvironment=";
-    const WITHHELD: [&str; 3] = [
+    const WITHHELD: [&str; 5] = [
         "KESTRIKE_CELL_EVENT",
         "KESTRIKE_CELL_PEER_OPEN",
         "KESTRIKE_CELL_PEER_LEDGER",
+        "KESTRIKE_CELL_LAUNCH",
+        "KESTRIKE_CELL_STATE_ID",
     ];
     let _quiet = super::binding::spawn_quiet();
     let allowance = (!super::device::no_iommu_allowed()).then_some("KESTRIKE_ALLOW_NO_IOMMU");

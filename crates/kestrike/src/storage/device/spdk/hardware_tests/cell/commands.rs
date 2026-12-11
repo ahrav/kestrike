@@ -44,6 +44,7 @@ const ORDINAL: &str = "ORDINAL";
 /// The unit variable that carries the SHA-256 of the workload snapshot `start` chose the owner by.
 const CHOSEN: &str = "WORKLOAD_SHA256";
 const WITHHELD: [&str; 3] = ["EVENT", "PEER_OPEN", "PEER_LEDGER"];
+const LAUNCHED: [&str; 2] = ["LAUNCH", "STATE_ID"];
 /// `submitted` sets `NO_IOMMU` to `1` in the unit's environment when `no_iommu_allowed()` returns true.
 const NO_IOMMU: &str = "KESTRIKE_ALLOW_NO_IOMMU";
 const PASSED: [&str; 10] = [
@@ -283,6 +284,7 @@ pub(crate) fn unit_env(var: Var<'_>, ordinal: u64, workload_sha256: &str) -> Vec
 
 fn owned_names() -> impl Iterator<Item = String> {
     let cell = PASSED.iter().chain(&WITHHELD).chain([&ORDINAL, &CHOSEN]);
+    let cell = cell.chain(&LAUNCHED);
     cell.map(|short| Reader::name(short))
         .chain([NO_IOMMU.to_owned()])
 }
