@@ -302,18 +302,21 @@ fn a_nested_empty_glob_cannot_obstruct_a_known_constant() {
 #[test]
 fn an_aliased_module_prefers_its_own_function_over_a_glob() {
     let source = r#"
-        mod producing { pub fn check(rule: &str) { Failure::Violation(0, rule); } }
-        mod exporter {
-            pub use crate::producing::*;
-            pub fn check(_text: &str) {}
+        mod producing {
+            fn check(rule: &str) { Failure::Violation(0, rule); }
+            pub mod exporter {
+                use super::*;
+                pub fn check(_text: &str) {}
+            }
         }
         mod caller {
-            use crate::exporter as via;
+            use crate::producing::exporter as via;
             fn run() { via::check("ordinary call"); let _ = via::check; }
         }
     "#;
     let report = ast_fixture(&[("lib.rs", source)], false).scan();
-    assert_ast_refusals(&report, &["lib.rs:2:52: check is a visible helper"]);
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
 }
 
 #[test]
