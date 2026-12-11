@@ -8605,10 +8605,10 @@ fn a_clean_stop_in_a_worker_process_reports_the_nonce_it_draws() {
 
 #[test]
 fn clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero() {
-    use crate::exact_child::{ExactChild, Outcome, credited};
+    use crate::exact_child::{Outcome, credited};
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let drawn = ["first", "second"].map(|name| {
-        let child = ExactChild::spawn(DRAW_WORKER, &[]).unwrap();
+        let child = crate::exact_child::ExactChild::spawn(DRAW_WORKER, &[]).unwrap();
         let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let (ended, told) = child.finish_observed(limit);
         assert!(credited(DRAW_WORKER, &ended), "{name}: {ended:?}: {told:?}");
@@ -9303,6 +9303,14 @@ fn a_clean_stop_cut_in_its_unit_loop_or_at_its_capture_check_leaves_no_authoriza
         assert_eq!(state::read_bounded(&device, &name, limit).unwrap(), None);
         assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "{row}");
     }
+}
+
+#[allow(
+    dead_code,
+    reason = "the cases of `reach.rs` alone call it, and the start form compiles that file empty"
+)]
+fn quiet() -> std::sync::MutexGuard<'static, u32> {
+    super::binding::spawn_quiet()
 }
 
 mod reach;
