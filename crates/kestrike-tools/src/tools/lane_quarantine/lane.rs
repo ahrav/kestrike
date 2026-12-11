@@ -8,8 +8,8 @@ use std::io::Write;
 use std::path::Path;
 
 use super::host::{Host, Start};
-use super::rows::{Recipe, Registry, arguments, key, quarantined, recipe, replaced, split};
-use crate::json::{self, Object, Value};
+use super::rows::{Recipe, Registry, arguments, key, parsed, quarantined, recipe, replaced, split};
+use crate::json::{Object, Value};
 use crate::python::{self, equal, str_3_9, truthy, type_name};
 use crate::shell;
 use crate::text::{Text, text};
@@ -136,7 +136,7 @@ pub(super) fn quarantine(
         decoded(listed.stderr, "the selector")?,
     );
     let registry = if listed.code == 0 && err.is_empty() {
-        quarantined(&out)
+        quarantined(&out)?
     } else {
         None
     };
@@ -156,6 +156,7 @@ pub(super) fn quarantine(
     let (rows, twins) = split(rows)?;
     let rustc = start(&["rustc", "--version"].map(OsString::from))
         .map_err(|error| refused("rustc cannot start", &error))?;
+    decoded(rustc.stderr, "rustc")?;
     let rustc = Text::from(decoded(rustc.stdout, "rustc")?.as_str()).strip();
     let run_id = variable(host, "GITHUB_RUN_ID", "local");
     let attempt = variable(host, "GITHUB_RUN_ATTEMPT", "1");
@@ -282,7 +283,7 @@ impl Run<'_> {
         let pinned: &[(String, OsString)] = if pinned { &self.pinned } else { &[] };
         let ordinary = matches!(members(row, &["cfg"])?, Value::String(cfg) if *cfg == "ordinary");
         let key = if ordinary {
-            key(self.host, &command, pinned)
+            key(self.host, &command, pinned)?
         } else {
             None
         };
@@ -417,7 +418,7 @@ impl Run<'_> {
         let Ok(text) = String::from_utf8(bytes) else {
             return Ok(None);
         };
-        let Ok(record) = json::parse(&text) else {
+        let Some(record) = parsed(&text)? else {
             return Ok(None);
         };
         let Some(executable) = get(&record, "executable")?.filter(|found| truthy(found)) else {
