@@ -287,9 +287,11 @@ start the interpreter directly. The aggregate's case of that file takes the jobs
 succeed and the keys of `lane_domains` from the library of the tool `verify-receipts` for each
 event, and compares them with the lanes and profiles the workflow's text selects. The GenMC cases of
 `crates/kestrike-tools/tests/rust_lane_checkers/genmc.rs` start the tool `judge-genmc` through
-`scripts/tool.sh`, which builds it under the checkout's `target/tools`. The ASan, QEMU, workspace and qualified cases replay the workflow's
-`Obligation receipt and credit` step against the lane's evidence, which starts the tool
-`verify-receipts` through the launcher. The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` start the host's `python3` for the
+`scripts/tool.sh`, which builds it under the checkout's `target/tools`. The workflow's
+`Obligation receipt and credit` step starts `verify-receipts` through that launcher. The ASan, QEMU,
+workspace and qualified fixtures require the step's literal `bash scripts/tool.sh ` prefix and run
+its arguments against the lane's evidence with the `kestrike-tools` binary Cargo built for the
+integration tests. The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` start the host's `python3` for the
 quarantine lane's own inline program, which starts the tool `select-tests` through the case's launcher; they fail on a host
 without the interpreter and lose that start with the port of the lane's program.
 The lane's lines also start the tool `peak-rss` through the launcher, which the cases
