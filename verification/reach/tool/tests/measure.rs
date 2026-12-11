@@ -274,21 +274,26 @@ impl Process {
     /// Opens the process that has the ID `pid` now. `None` for an ID below
     /// 2, since the first process of a PID namespace has the ID 1, and for
     /// an ID that `pidfd_open` refuses, as one that names no process.
-    /// `open` returns `None` when `pidfd_open` returns 0: a seccomp filter's
-    /// error answer can return 0, the number of the process's standard
-    /// input. A listener or a tracer can return any number, so `open` owns
-    /// the returned number only where [`stands`] finds an open descriptor
-    /// at that number.
+    ///
+    /// A seccomp filter or a tracer can return any number from
+    /// `pidfd_open`, so `open` owns the returned number only where
+    /// [`stands`] finds an open descriptor at that number. It owns a
+    /// returned 0 only where descriptor 0 was closed ahead of the call,
+    /// when the kernel can give that number to the new descriptor. A
+    /// filter's error answer can return 0 while descriptor 0 is the
+    /// process's standard input. If descriptor 0 was already open, `open`
+    /// returns `None` for a returned 0 and leaves descriptor 0 open.
     fn open(pid: u32) -> Option<Self> {
         if pid < 2 {
             return None;
         }
         let id = libc::pid_t::try_from(pid).ok()?;
+        let free = !stands(0);
         // SAFETY: `pidfd_open` takes a PID and flags by value and touches no
         // memory.
         let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
         let descriptor = i32::try_from(descriptor).ok();
-        let descriptor = descriptor.filter(|&fd| fd > 0 && stands(fd))?;
+        let descriptor = descriptor.filter(|&fd| (fd > 0 || (fd == 0 && free)) && stands(fd))?;
         // SAFETY: `descriptor` is the open descriptor `pidfd_open` just
         // returned, which this value alone owns where the kernel answered
         // the call. Where another party answered with a number the process
@@ -680,6 +685,33 @@ fn an_open_adopts_no_number_that_names_no_descriptor() {
     assert!(
         !stands(dead),
         "the refused open left a descriptor at {dead}"
+    );
+}
+
+/// When descriptor 0 is free, a successful `pidfd_open` returns 0.
+/// Dropping the `Process` returned by `Process::open` closes descriptor
+/// 0.
+#[test]
+fn an_open_owns_the_descriptor_zero_that_the_kernel_opens() {
+    const ID: &str = "an_open_owns_the_descriptor_zero_that_the_kernel_opens";
+    if !alone(ID) {
+        return;
+    }
+    let closed =
+        || !stands(0) && std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF);
+    let child = Sleeper::start();
+    // SAFETY: the case runs alone in its process and is the one user of
+    // descriptor 0 there.
+    let shut = unsafe { libc::close(0) };
+    assert!(shut == 0 && closed(), "premise: descriptor 0 is closed");
+    let process = Process::open(child.0.id());
+    let number = process.as_ref().map(|open| open.descriptor.as_raw_fd());
+    let sent = process.as_ref().is_some_and(|open| open.send(0));
+    drop(process);
+    assert_eq!(
+        (number, sent, closed()),
+        (Some(0), true, true),
+        "the owned number, a signal 0 through it, descriptor 0 closed by the drop"
     );
 }
 
