@@ -1612,7 +1612,7 @@ const HOLD_IN: &str = concat!("  ", hold!());
 const SEEDING: &str = r#"  env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt seed "$kind" "$head" "${whole%% *}" "${listed%% *}""#;
 const LAUNCHER: &str = concat!(
     "#!/bin/bash\n",
-    "{ printf '%q ' \"$@\"; printf '%s\\n' \"${CARGO_RESOLVER_LOCKFILE_PATH+a lock file path}\"; } >> \"$0.calls\"\n",
+    "printf '%s\\0' \"$#\" \"$@\" \"${CARGO_RESOLVER_LOCKFILE_PATH+a lock file path}\" >> \"$0.calls\"\n",
     "if test -e \"$0.refuses\" && test \"$(cat \"$0.refuses\")\" = \"$2\"; then\n",
     "  echo \"kind-receipt: the row's refusal\" >&2\n  exit 1\nfi\n",
 );
@@ -1843,6 +1843,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let linked = format!(
         r#"test ! -L "{place}/target" || {{ echo "target is a link in {place}" >&2; false; }}"#
     );
+    let rooted = r#"test ! -L "$root/target" || { echo "target is a link in $root" >&2; false; }"#;
     let read = r#"clean "$root""#;
     let held_tree = match first {
         true => r#"configured "$tree" "$start""#,
@@ -1909,6 +1910,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "overlaid --ignored",
             held_tree,
             &linked,
+            rooted,
             named_kind,
             r#"test ! -L "$kind""#,
             r#"test -e "$kind/start-form.lock" || mkdir "$kind""#,
@@ -2087,13 +2089,22 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     }
     let cargo = |line: &&str| {
         let line = line.trim_start();
-        line.contains("cargo ") || line.starts_with("listing ") || line.starts_with("depends ")
+        line.contains("cargo ")
+            || line.contains("scripts/tool.sh")
+            || line.starts_with("listing ")
+            || line.starts_with("depends ")
     };
     let ahead = if first { "overlaid --ignored" } else { read };
     if lines.iter().position(cargo) < lines.iter().position(|line| *line == ahead) {
         return Err("a Cargo command stands ahead of the first read".to_owned());
     }
-    if lines.iter().rposition(cargo) > lines.iter().rposition(|line| *line == read) {
+    let second = lines.iter().rposition(|line| *line == read);
+    let end_of_read = lines.iter().position(summed);
+    let behind = |(at, line): (usize, &&str)| {
+        let final_check = *line == HOLD && at.checked_sub(1) == end_of_read;
+        cargo(line) && Some(at) > second && !final_check
+    };
+    if lines.iter().enumerate().any(behind) {
         return Err("a Cargo command stands behind the second read".to_owned());
     }
     Ok(())
@@ -3102,12 +3113,25 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "trap '' PIPE XFSZ",
         "set -e -o pipefail",
         "shopt -u nocasematch",
-        r#"set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held"#,
+        r#"set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held names root"#,
         r#"unset -n "${@:5}""#,
         r#"unset -v "${@:5}""#,
         r#"test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }"#,
         r#"kind="$1" trees="$2" into="$3" receipt="$4""#,
         r#"test -f scripts/tool.sh && test ! -L scripts/tool.sh || { echo "the block runs from the root of a checkout, where scripts/tool.sh stands" >&2; false; }"#,
+        r#"names="$(git rev-parse --local-env-vars)""#,
+        r#"test -n "$names""#,
+        "for name in $names; do",
+        r#"  test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }"#,
+        "done",
+        "unset -v GIT_NO_REPLACE_OBJECTS",
+        REPLACING,
+        "export GIT_NO_REPLACE_OBJECTS=1",
+        r#"root="$(pwd -P)""#,
+        r#"test "$(git rev-parse --show-toplevel)" = "$root" || { echo "the block's working directory is not the top level of a checkout" >&2; false; }"#,
+        r#"names="$(git status --porcelain --untracked-files=all && git ls-files -v | awk '!/^H /')""#,
+        r#"test -z "$names" || { printf 'the checkout reads\n%s\n' "$names" >&2; false; }"#,
+        r#"test ! -L "$root/target" || { echo "target is a link in $root" >&2; false; }"#,
         r#"while kind="${kind%"${kind##*[!/]}"}"; [[ "$kind" == */. ]]; do kind="${kind%.}"; done"#,
         r#"while into="${into%"${into##*[!/]}"}"; [[ "$into" == */. ]]; do into="${into%.}"; done"#,
         r#"test -n "$kind"; test -n "$into"; test -n "$receipt""#,
@@ -3128,7 +3152,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"test -f "$held/.publish.lock"; test ! -L "$held/.publish.lock""#,
         r#"exec 9< "$held/.publish.lock""#,
         r#"flock -n -s 9 || { echo "a run holds $kind" >&2; false; }"#,
-        r#"env -u CARGO_RESOLVER_LOCKFILE_PATH bash scripts/tool.sh kind-receipt check "$held""#,
+        r#"(umask u=rwx; env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$held")"#,
         r#"for name in "$pair" "$measure" "$binder"; do"#,
         r#"  test -f "$held/$name" && test ! -L "$held/$name" || { printf '%s is no regular file\n' "$held/$name" >&2; false; }"#,
         "done",
@@ -3255,16 +3279,42 @@ fn between<'s>(source: &'s str, from: &str, to: &str) -> &'s str {
 }
 
 fn launched(root: &std::path::Path) {
+    launched_as(root, LAUNCHER);
+}
+
+fn launched_as(root: &std::path::Path, launcher: &str) {
     let scripts = root.join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();
-    std::fs::write(scripts.join("tool.sh"), LAUNCHER).unwrap();
+    std::fs::write(scripts.join("tool.sh"), launcher).unwrap();
+    let ignored = "/*\n!/.gitignore\n!/scripts/\n/scripts/*\n!/scripts/tool.sh\n";
+    std::fs::write(root.join(".gitignore"), ignored).unwrap();
+    let committed = concat!(
+        "set -e\ngit init -q .\ngit add .gitignore scripts/tool.sh\n",
+        "git diff --cached --quiet || git -c user.name=n -c user.email=e@e -c commit.gpgsign=false ",
+        "commit -q -m launcher\n",
+        "test -z \"$(git status --porcelain --untracked-files=all)\"\n",
+    );
+    let (code, output) = ran(root, committed, &[]);
+    assert_eq!(code, Some(0), "the launcher's checkout: {output}");
 }
 
 fn calls(root: &std::path::Path) -> Vec<String> {
     let record = root.join("scripts/tool.sh.calls");
-    let lines = std::fs::read_to_string(&record).unwrap_or_default();
+    let bytes = std::fs::read(&record).unwrap_or_default();
     let _ = std::fs::remove_file(&record);
-    lines.lines().map(str::to_owned).collect()
+    let mut fields = bytes.split(|byte| *byte == 0);
+    let mut calls = Vec::new();
+    while let Some(count) = fields.next().filter(|count| !count.is_empty()) {
+        let count = String::from_utf8_lossy(count).parse::<usize>();
+        let mut call = String::new();
+        for _ in 0..count.expect("a call's argument count") {
+            call += &String::from_utf8_lossy(fields.next().expect("an argument"));
+            call.push(' ');
+        }
+        call += &String::from_utf8_lossy(fields.next().expect("the lock path's field"));
+        calls.push(call);
+    }
+    calls
 }
 
 fn verifies(kind: &std::path::Path) -> bool {
@@ -5904,9 +5954,6 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     std::fs::write(execs.join("kind").join(PAIR), receipt).unwrap();
     std::fs::write(execs.join("kind").join(COUNT), count).unwrap();
     std::fs::write(execs.join("kind/.publish.lock"), "").unwrap();
-    for file in ["start-form.lock", "closure.txt"] {
-        std::fs::write(execs.join("kind").join(file), "kept\n").unwrap();
-    }
     launched(&execs);
     let stood = execs.join("kind");
     let given = [
@@ -9307,6 +9354,18 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
              digests are the seeding's own bytes'"
         );
     }
+    let spaced = beside("a kind, spaced $'so'");
+    let given = [("KIND", spaced.as_os_str()), set[1], rooted];
+    let (code, output) = ran(&tree, &seeding(""), &given);
+    assert_eq!(
+        (code, output.as_str(), calls(dir)),
+        (
+            Some(0),
+            said.as_str(),
+            vec![seeded(&spaced), checked(&spaced)]
+        ),
+        "a kind under a directory whose name holds spaces, a comma and quotes"
+    );
     for (word, started) in [("seed", 1), ("check", 2)] {
         let ended = beside(&format!("refused-{word}"));
         std::fs::write(&refuses, format!("{word}\n")).unwrap();
@@ -9555,9 +9614,10 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         (Some(0), taken.clone(), 1),
         "a kind whose name ends at a line end: {output}"
     );
-    assert!(
-        started[0].starts_with("kind-receipt check $'") && started[0].ends_with("/ended\\n' "),
-        "the tool is given that kind's physical path with its line end: {started:?}"
+    assert_eq!(
+        started,
+        [checked(&std::fs::canonicalize(&ended).unwrap())],
+        "the tool is given that kind's physical path with its line end"
     );
 
     symlink("kestrike-kind", dir.join("kind-link")).unwrap();
@@ -9794,4 +9854,236 @@ fn the_pairs_reader_ends_at_a_link_named_behind_a_dot_and_at_a_count_or_a_row_pa
         (Some(1), Vec::new(), 0, "a run holds ./kind\n"),
         "a kind whose lock another descriptor holds"
     );
+}
+
+#[test]
+fn the_first_block_ends_where_target_in_the_recipe_s_checkout_is_a_link_ahead_of_its_first_launcher_start()
+ {
+    let [first, _] = blocks();
+    let line = r#"test ! -L "$root/target" || { echo "target is a link in $root" >&2; false; }"#;
+    let tested: Vec<&str> = first.lines().filter(|found| *found == line).collect();
+    assert_eq!(tested, [line], "the first block's test of its checkout");
+    assert_eq!(sequenced(first, true), Ok(()));
+    let without = first.replacen(&format!("{line}\n"), "", 1);
+    let refused = sequenced(&without, true).unwrap_err();
+    assert!(
+        refused.starts_with("the block's key lines read"),
+        "{refused}"
+    );
+    let commands = commands(first);
+    let at = |wanted: &str| commands.iter().position(|found| *found == wanted);
+    assert!(
+        at(line) < at(HOLD_IN) && at(line) < at(SEEDING),
+        "the test stands ahead of each start of the launcher"
+    );
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let elsewhere = dir.join("another-clone-target");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let of_the_tree =
+        r#"test ! -L "$tree/target" || { echo "target is a link in $tree" >&2; false; }"#;
+    let script = [
+        "set -e -o pipefail\nroot=\"$ROOT\" tree=\"$TREE\"\n",
+        of_the_tree,
+        "\n",
+        line,
+        "\necho on\n",
+    ]
+    .concat();
+    for (row, linked, wanted) in [
+        ("no target", None, Some(0)),
+        ("a directory", Some(false), Some(0)),
+        ("a link to another clone's directory", Some(true), Some(1)),
+    ] {
+        let (root, tree) = (dir.join(row).join("root"), dir.join(row).join("tree"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir(&tree).unwrap();
+        match linked {
+            Some(true) => symlink(&elsewhere, root.join("target")).unwrap(),
+            Some(false) => std::fs::create_dir(root.join("target")).unwrap(),
+            None => {}
+        }
+        let set = [("ROOT", root.as_os_str()), ("TREE", tree.as_os_str())];
+        let (code, output) = ran(dir, &script, &set);
+        let said = match wanted {
+            Some(0) => "on\n".to_owned(),
+            _ => format!("target is a link in {}\n", root.display()),
+        };
+        assert_eq!((code, output), (wanted, said), "{row}");
+    }
+}
+
+const BUILDING: &str = concat!(
+    "#!/bin/bash\n",
+    "printf '%s\\0' \"$#\" \"$@\" \"${CARGO_RESOLVER_LOCKFILE_PATH+a lock file path}\" >> \"$0.calls\"\n",
+    "mkdir \"$0.built\" && : > \"$0.built/tool\" || { echo 'tool.sh: the build of kestrike-tools failed' >&2; exit 127; }\n",
+);
+
+#[test]
+fn the_pairs_reader_holds_its_checkout_and_its_target_and_starts_the_launcher_under_a_mask_that_keeps_the_owner_s_bits()
+ {
+    let scratch = Scratch::new();
+    let dir = &std::fs::canonicalize(scratch.path()).unwrap();
+    let (kind, into) = (dir.join("kind"), dir.join("into"));
+    std::fs::create_dir(&kind).unwrap();
+    let mut pair = String::new();
+    for (name, text) in [(MEASURE, "#!/bin/sh\n"), (BINDER, "#!/bin/sh\n:\n")] {
+        std::fs::write(kind.join(name), text).unwrap();
+        pair += &format!("{}  {name}\n", sha256_of(text.as_bytes()));
+    }
+    let count = format!("{}  codegen-units=1\n", sha256_of(b"#!/bin/sh\n"));
+    std::fs::write(dir.join("receipt"), format!("trees {TREES}\n{pair}{count}")).unwrap();
+    std::fs::write(kind.join(PAIR), &pair).unwrap();
+    std::fs::write(kind.join(COUNT), &count).unwrap();
+    std::fs::write(kind.join(".publish.lock"), "").unwrap();
+    launched(dir);
+    let taken = vec![
+        (BINDER.to_owned(), "#!/bin/sh".to_owned()),
+        (MEASURE.to_owned(), "#!/bin/sh".to_owned()),
+    ];
+    let read_under = |from: &std::path::Path, ahead: &str, more: &[(&str, &std::ffi::OsStr)]| {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let mut set = vec![
+            ("kind", kind.as_os_str()),
+            ("trees", os(TREES)),
+            ("into", into.as_os_str()),
+            ("receipt", os("receipt")),
+        ];
+        set.extend(more.iter().copied());
+        let (code, output) = ran(from, &[ahead, reader(), "\n"].concat(), &set);
+        (code, held_by(&into), calls(dir).len(), output)
+    };
+    let read = || read_under(dir, "", &[]);
+    let done = |script: &str| {
+        let (code, output) = ran(dir, script, &[]);
+        assert_eq!(code, Some(0), "{script}: {output}");
+    };
+    let passed = |row: &str, found: (Option<i32>, Vec<(String, String)>, usize, String)| {
+        let (code, copies, started, output) = found;
+        assert_eq!(
+            (code, copies, started),
+            (Some(0), taken.clone(), 1),
+            "{row}: {output}"
+        );
+    };
+    let ended = |row: &str, found: (Option<i32>, Vec<(String, String)>, usize, String)| {
+        let (code, copies, started, output) = found;
+        assert_eq!(
+            (code, copies, started),
+            (Some(1), Vec::new(), 0),
+            "{row}: {output}"
+        );
+        output
+    };
+    passed("a checkout that reads clean", read());
+
+    std::fs::create_dir(dir.join("target")).unwrap();
+    passed("target is a directory of the checkout", read());
+    std::fs::remove_dir(dir.join("target")).unwrap();
+    let elsewhere = dir.join("another-clone-target");
+    std::fs::create_dir(&elsewhere).unwrap();
+    symlink(&elsewhere, dir.join("target")).unwrap();
+    let output = ended("target is a link to another clone's directory", read());
+    assert_eq!(output, format!("target is a link in {}\n", dir.display()));
+    std::fs::remove_file(dir.join("target")).unwrap();
+
+    let launcher = dir.join("scripts/tool.sh");
+    let passing = "#!/bin/bash\nexit 0\n";
+    std::fs::write(&launcher, passing).unwrap();
+    let output = ended("a launcher that differs from its commit's", read());
+    assert_eq!(output, "the checkout reads\n M scripts/tool.sh\n");
+    done("git add scripts/tool.sh\n");
+    let output = ended("a launcher staged over its commit's", read());
+    assert_eq!(output, "the checkout reads\nM  scripts/tool.sh\n");
+    done("git reset -q -- scripts/tool.sh\ngit update-index --skip-worktree scripts/tool.sh\n");
+    let output = ended("a changed launcher that the index skips", read());
+    assert_eq!(output, "the checkout reads\nS scripts/tool.sh\n");
+    done("git update-index --no-skip-worktree scripts/tool.sh\n");
+    std::fs::write(&launcher, LAUNCHER).unwrap();
+    std::fs::write(dir.join("scripts/added.sh"), "").unwrap();
+    done("git add -f scripts/added.sh\n");
+    let output = ended("a file added beside the launcher", read());
+    assert_eq!(output, "the checkout reads\nA  scripts/added.sh\n");
+    done("git rm -q -f --cached scripts/added.sh\n");
+    std::fs::remove_file(dir.join("scripts/added.sh")).unwrap();
+    passed("the checkout as its commit holds it again", read());
+
+    let below = dir.join("below");
+    std::fs::create_dir_all(below.join("scripts")).unwrap();
+    std::fs::write(below.join("scripts/tool.sh"), passing).unwrap();
+    std::fs::write(
+        below.join("receipt"),
+        format!("trees {TREES}\n{pair}{count}"),
+    )
+    .unwrap();
+    let output = ended(
+        "a directory below the top level that holds a launcher of its own",
+        read_under(&below, "", &[]),
+    );
+    assert_eq!(
+        output,
+        "the block's working directory is not the top level of a checkout\n"
+    );
+    let repository = dir.join(".git");
+    let named = [("GIT_DIR", repository.as_os_str())];
+    let output = ended(
+        "an environment that names the repository",
+        read_under(dir, "", &named),
+    );
+    assert_eq!(output, "the environment sets GIT_DIR\n");
+
+    launched_as(dir, BUILDING);
+    let built = dir.join("scripts/tool.sh.built");
+    let said = "cp() { umask >&2; command cp \"$@\"; }\n";
+    for (mask, mode, copying) in [("0022", 0o755, "0022\n"), ("0133", 0o744, "0133\n")] {
+        let _ = std::fs::remove_dir_all(&built);
+        let masked = format!("umask {mask}\n{said}");
+        let (code, copies, started, output) = read_under(dir, &masked, &[]);
+        assert_eq!(
+            (code, copies, started),
+            (Some(0), taken.clone(), 1),
+            "a launcher that builds under a umask of {mask}: {output}"
+        );
+        let made = std::fs::metadata(&built).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(made, mode, "the build's directory under a umask of {mask}");
+        assert!(
+            output.ends_with(copying),
+            "the copy runs under the caller's umask of {mask}: {output}"
+        );
+        for name in [MEASURE, BINDER] {
+            let started = output_quiet(&mut std::process::Command::new(into.join(name)));
+            assert!(
+                started.is_ok_and(|output| output.status.success()),
+                "{name} starts behind a read under a umask of {mask}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_start_of_the_launcher_is_a_cargo_command_of_a_block_and_the_final_check_alone_stands_behind_the_second_read()
+ {
+    let started = "bash \"$root/scripts/tool.sh\" kind-receipt check \"$kind\"\n";
+    let read = "\nclean \"$root\"\n";
+    for (block, first, ahead) in [
+        (blocks()[0], true, "\noverlaid --ignored\n"),
+        (blocks()[1], false, read),
+    ] {
+        assert_eq!(sequenced(block, first), Ok(()), "the block as it stands");
+        let at = block.rfind(read).expect("the second read") + read.len();
+        let behind = [&block[..at], started, &block[at..]].concat();
+        assert_eq!(
+            sequenced(&behind, first),
+            Err("a Cargo command stands behind the second read".to_owned()),
+            "a start of the launcher directly behind the second read"
+        );
+        let at = block.find(ahead).expect("the first read") + 1;
+        let early = [&block[..at], started, &block[at..]].concat();
+        assert_eq!(
+            sequenced(&early, first),
+            Err("a Cargo command stands ahead of the first read".to_owned()),
+            "a start of the launcher ahead of the first read"
+        );
+    }
 }

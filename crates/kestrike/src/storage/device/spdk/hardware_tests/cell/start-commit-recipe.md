@@ -506,6 +506,7 @@ cp --remove-destination "$tree/$cell/binding_start.rs" "$tree/$cell/binding.rs"
 overlaid --ignored
 configured "$tree" "$start"
 test ! -L "$tree/target" || { echo "target is a link in $tree" >&2; false; }
+test ! -L "$root/target" || { echo "target is a link in $root" >&2; false; }
 kind="$(cd .. && pwd)/kestrike-kind"
 cd "$tree"
 test ! -e Cargo.lock
@@ -978,19 +979,33 @@ Whoever uses a pair (a measured run, the device-tests check of the cell stack) r
 a command of its own, from the root of a checkout of the commit that holds this file, with `kind` set to the kind's directory, `trees` to the pair's two commits as
 `<T>-<H>`, `into` to a directory of its own that holds neither copy's name, and `receipt` to the file that
 holds the receipt of that pair's publishing block. The block ends, with a message, where its working
-directory holds no regular file `scripts/tool.sh`:
+directory holds no regular file `scripts/tool.sh`, where it is not the top level of a checkout, where that
+checkout does not read clean, and where `target` in it is a symbolic link:
 
 ```bash
 (
 trap '' PIPE XFSZ
 set -e -o pipefail
 shopt -u nocasematch
-set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held
+set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held names root
 unset -n "${@:5}"
 unset -v "${@:5}"
 test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
 kind="$1" trees="$2" into="$3" receipt="$4"
 test -f scripts/tool.sh && test ! -L scripts/tool.sh || { echo "the block runs from the root of a checkout, where scripts/tool.sh stands" >&2; false; }
+names="$(git rev-parse --local-env-vars)"
+test -n "$names"
+for name in $names; do
+  test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
+done
+unset -v GIT_NO_REPLACE_OBJECTS
+test -z "$(declare -p GIT_NO_REPLACE_OBJECTS 2>/dev/null)" || { echo "a calling scope declares GIT_NO_REPLACE_OBJECTS" >&2; false; }
+export GIT_NO_REPLACE_OBJECTS=1
+root="$(pwd -P)"
+test "$(git rev-parse --show-toplevel)" = "$root" || { echo "the block's working directory is not the top level of a checkout" >&2; false; }
+names="$(git status --porcelain --untracked-files=all && git ls-files -v | awk '!/^H /')"
+test -z "$names" || { printf 'the checkout reads\n%s\n' "$names" >&2; false; }
+test ! -L "$root/target" || { echo "target is a link in $root" >&2; false; }
 while kind="${kind%"${kind##*[!/]}"}"; [[ "$kind" == */. ]]; do kind="${kind%.}"; done
 while into="${into%"${into##*[!/]}"}"; [[ "$into" == */. ]]; do into="${into%.}"; done
 test -n "$kind"; test -n "$into"; test -n "$receipt"
@@ -1011,7 +1026,7 @@ for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$
 test -f "$held/.publish.lock"; test ! -L "$held/.publish.lock"
 exec 9< "$held/.publish.lock"
 flock -n -s 9 || { echo "a run holds $kind" >&2; false; }
-env -u CARGO_RESOLVER_LOCKFILE_PATH bash scripts/tool.sh kind-receipt check "$held"
+(umask u=rwx; env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$held")
 for name in "$pair" "$measure" "$binder"; do
   test -f "$held/$name" && test ! -L "$held/$name" || { printf '%s is no regular file\n' "$held/$name" >&2; false; }
 done
@@ -1113,10 +1128,28 @@ that holds it: they print the caller's value of `kind` with those trailing parts
 with another status than 0, behind the tool's line. No
 copy stands in `$into` then.
 
+The tool that makes that check is built from the block's working directory, so the block holds that
+directory ahead of its first read of an input, with the lines a publishing block holds its checkout
+with. It ends, with a message that names the variable, where the environment sets one of the variables
+Git lists as local to a repository, and it exports `GIT_NO_REPLACE_OBJECTS`. It ends, with a message,
+where the working directory's physical path is not the top level Git names. It ends, with a message
+and the lines Git printed, where the status lists a modified, staged or untracked file, ignored files
+apart, or where the index marks an entry assume-unchanged or skip-worktree, and it ends where either
+Git command fails. A receipt that stands in the checkout under a name Git does not ignore therefore
+ends the block, and so does an `into` there once it holds a file, as it does behind an earlier read's
+copies. It ends, with a message, where `target` in the
+working directory is a symbolic link, since the launcher builds the tools under `target/tools` there.
+It starts the launcher by the working directory's physical path, in a subshell whose umask it first
+sets to keep the owner's read, write and search bits, so a build of the tools under a caller's umask
+that strips them makes directories its Cargo can enter; the copies and every other command of the
+block run under the caller's umask. The block holds its checkout to that checkout's own `HEAD` and
+reads no commit id of its own: which commit that is stays the caller's.
+
 A pass says that the two files in `$into` hold the bytes whose SHA-256 values the writer recorded in the
 pair file, for as long as those files stand unchanged, and that the count file held, while the reader held
 the lock, the line of the measure copy's digest and the count 1. It says that the kind's kept lock and listing held,
-while the reader held the lock, the digests that the receipt of the kind's seeding names. It says that the pair file's rows and the
+while the reader held the lock, the digests that the receipt of the kind's seeding names, as the tool
+`kind-receipt` of the working directory's commit reads them. It says that the pair file's rows and the
 count line are the ones of the receipt the caller gave, under the two commits of `trees`: where that file
 holds the four lines that the publishing block for those commits printed, kept unchanged outside the kind's
 directory, the copies are the bytes that block installed, so a pair of another build stored under the asked
@@ -1151,7 +1184,9 @@ as no pair.
   without it, that export put the read and the write of the lock at the tree's file over a lock path in
   the caller's environment; no other Cargo command and no lock path set in a configuration file was run.
   Ahead of its first Cargo command it ends, with a message, where
-  `target` in the tree it builds is a symbolic link.
+  `target` in the tree it builds is a symbolic link. The first block ends there as well where `target`
+  in the checkout whose recipe runs is a symbolic link, ahead of its first start of the launcher, which
+  builds the tools under that checkout's `target/tools`.
 - Each block reads its checkout twice: ahead of its first build, and again behind every build of the block,
   the binder's included, and ahead of the copy's rename, so none of the block's own Cargo commands stands
   behind the second read. The launcher's start of `kind-receipt` behind that read runs
