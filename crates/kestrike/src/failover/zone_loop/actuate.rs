@@ -94,7 +94,7 @@ use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in,
 };
 use crate::failover::zone_loop::plan::{
-    Step, Survey, displaced, drained, hold_due, pending, unissuable,
+    Step, Survey, displaced, drained, hold_due, listed_layout, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -277,6 +277,15 @@ pub(super) fn verdict_of(error: ReconcileError) -> Verdict {
 pub(super) fn records(view: &ZoneView, shard: Shard) -> Option<&ShardRecords> {
     let found = view.shards.iter().find(|held| held.shard == shard)?;
     found.records.as_ref().ok()?.as_ref()
+}
+
+/// Whether `shard`'s pending, unheld receipt records a created volume whose row of `view`'s listing refuses the
+/// receipt's layout (LAYOUT-LISTED). Its replace step runs on a tick whose budgets are spent, so its alarm
+/// stands on every tick; each write of that step checks the write budget itself.
+fn refused_listing(view: &ZoneView, shard: Shard) -> bool {
+    let receipt = records(view, shard).and_then(pending);
+    let receipt = receipt.filter(|receipt| !receipt.held);
+    receipt.is_some_and(|receipt| matches!(listed_layout(receipt, view), Some(Err(_))))
 }
 
 fn report(view: &ZoneView, host: Host) -> Option<&HostReport> {
@@ -558,8 +567,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let spent = match step {
                 Step::Replace { .. } => {
                     let exhausted = budget.writes == 0 && budget.calls == 0;
-                    let free =
-                        records(view, shard).is_some_and(hold_due) || self.alarms(view, shard);
+                    let free = records(view, shard).is_some_and(hold_due)
+                        || self.alarms(view, shard)
+                        || refused_listing(view, shard);
                     exhausted && !free
                 }
                 _ if writes(&step) => budget.writes == 0,

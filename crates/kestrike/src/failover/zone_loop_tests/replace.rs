@@ -1576,6 +1576,110 @@ fn a_replacement_listed_too_small_or_under_another_layout_tag_is_refused_with_it
     }
 }
 
+/// REPLACE at `replacements_inflight_max = 1`: shard 1's created receipt, whose replacement lists too small for
+/// its layout, raises its `Layout` alarm on each tick with no attach of that volume, holds no in-flight unit and
+/// gets no host from the plan, and shard 2's replacement starts, creates its volume and flips.
+#[test]
+fn a_created_receipt_its_listing_refuses_leaves_the_zone_s_one_unit_to_the_next_shard() {
+    let mut cell = Cell::new(4, 2);
+    cell.run_until(80, Cell::designated);
+    assert_eq!(cell.bounds.config().replacements_inflight_max, 1);
+    let before = [cell.shard(1), cell.shard(2)];
+    let held = cell.bounds.config().replacement;
+    open_with(&mut cell, &before[0], held, true);
+    cell.fixture.world.volume(before[0].active, error());
+    let stopped = created(&mut cell);
+    (cell.fixture.world).shape(stopped, held.units + 1, Some(held));
+    let kept = receipt(&cell, 1).unwrap();
+    assert_eq!(kept.phase, Phase::Created(stopped));
+    cell.fixture.world.volume(before[1].active, error());
+    let clause = crate::failover::records::LayoutRefusal::TooWide {
+        units: held.units,
+        max: held.units - 1,
+    };
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    let mut alarmed = 0;
+    for _ in 0..300 {
+        if let Some(latched) = receipt(&cell, 2).filter(|latched| latched.held) {
+            let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), latched.request);
+            assert!(released.unwrap().value().released);
+        }
+        let (_, outcomes) = cell.tick();
+        for outcome in outcomes.iter().filter(|o| o.step.shard() == shard(1)) {
+            let Step::Replace { host, .. } = outcome.step else {
+                continue;
+            };
+            assert_eq!(host, None, "the stopped receipt reserves no host");
+            alarmed += usize::from(outcome.verdict == alarm);
+        }
+        if cell.shard(2).generation > before[1].generation {
+            break;
+        }
+    }
+    let second = receipt(&cell, 2).expect("shard 2's receipt");
+    let now = cell.shard(2);
+    assert_eq!(now.generation.get(), before[1].generation.get() + 1);
+    assert_eq!(second.phase, Phase::Created(now.active));
+    assert!(alarmed > 3, "{alarmed} alarms of shard 1");
+    assert_eq!(receipt(&cell, 1), Some(kept));
+    let record = record_of(&cell, stopped);
+    assert!(record.events.is_empty(), "{:?}", record.events);
+    let requested = cell.attach_calls();
+    assert!(requested.iter().all(|(volume, _)| *volume != stopped));
+    let first = cell.shard(1);
+    assert_eq!(
+        (first.generation, first.active, first.spare),
+        (before[0].generation, before[0].active, before[0].spare)
+    );
+}
+
+/// ONE-ATTEMPT beside LAYOUT-LISTED at `writes_per_tick = 1` and `calls_per_tick = 1`: on the tick whose one
+/// write and one call shard 1's create takes, shard 2's created receipt, whose replacement lists too small,
+/// still raises its `Layout` alarm.
+#[test]
+fn a_refused_listing_raises_its_alarm_on_a_tick_whose_budgets_are_spent() {
+    let mut config = super::config::config_of(8);
+    config.writes_per_tick = 1;
+    config.replacements_inflight_max = 2;
+    let mut cell = Cell::with(4, 2, true, config.validate().unwrap().with_calls(1));
+    cell.run_until(400, Cell::designated);
+    assert!(cell.designated());
+    let before = [cell.shard(1), cell.shard(2)];
+    let held = cell.bounds.config().replacement;
+    open_with(&mut cell, &before[1], held, true);
+    cell.fixture.world.volume(before[1].active, error());
+    let made = |cell: &Cell| receipt(cell, 2).and_then(|held| held.phase.volume());
+    cell.run_until(400, |cell| made(cell).is_some());
+    let stopped = made(&cell).expect("shard 2's create");
+    (cell.fixture.world).shape(stopped, held.units + 1, Some(held));
+    let clause = crate::failover::records::LayoutRefusal::TooWide {
+        units: held.units,
+        max: held.units - 1,
+    };
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    open_with(&mut cell, &before[0], held, true);
+    cell.fixture.world.volume(before[0].active, error());
+    let mut beside_a_create = None;
+    for _ in 0..400 {
+        let (_, outcomes) = cell.tick();
+        let of = |number: u32| {
+            let replace = |outcome: &&Outcome| {
+                outcome.step.shard() == shard(number)
+                    && matches!(outcome.step, Step::Replace { .. })
+            };
+            outcomes.iter().find(replace).copied()
+        };
+        let created =
+            of(1).is_some_and(|first| matches!(first.replaced, Some(Replaced::Created(_))));
+        if created {
+            beside_a_create = of(2).map(|second| second.verdict);
+            break;
+        }
+    }
+    assert_eq!(beside_a_create, Some(alarm));
+    assert!(record_of(&cell, stopped).events.is_empty());
+}
+
 /// At `replacements_inflight_max = 1` the provider refuses shard 1's open receipt and admits shard 2's layout.
 /// The loop repeatedly raises `TooWide` for shard 1 and preserves its open receipt while shard 2's create proceeds.
 #[test]

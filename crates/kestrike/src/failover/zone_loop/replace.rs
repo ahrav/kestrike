@@ -41,7 +41,9 @@
 //!   an earlier provider configuration advances while its own row holds its layout. A refusal raises
 //!   `Reason::Step` with `ReconcileError::Layout` on each tick, ahead of those four effects; a survey whose
 //!   listing holds no row of the volume waits `Reason::Unhealthy`. When the replacement holds an attach event, a
-//!   retiring attachment mismatch takes precedence over the layout alarm (VERIFY-BEFORE-NAMING).
+//!   retiring attachment mismatch takes precedence over the layout alarm (VERIFY-BEFORE-NAMING). A receipt the
+//!   check refuses holds no unit of `replacements_inflight_max` and takes no host's attachment headroom (REPLACE
+//!   in `zone_loop::plan`), and its step runs on a tick whose budgets are spent.
 //! - VERIFY-BEFORE-NAMING: `add_spare` and `flip_to` follow, in the same step, the survey's listing of the replacement
 //!   as available, its record's check as unused for its attaching host, that host's check as live and admitted by the
 //!   directory, and a fresh attachment listing that `attachments::check` admits for the host's instance alone
