@@ -776,6 +776,10 @@ where
         .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
     let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
         .map_err(Ending::named("sizing-pattern"))?;
+    if (gated.ticks)().is_none() {
+        gated.stop.store(true, Ordering::Release);
+        return Err(Ending::clean("clock"));
+    }
     let Prepared {
         mut client,
         holder,
@@ -847,7 +851,9 @@ where
         down: 0,
     };
     let mut status = RecoveryStatus::NO_ATTEMPT;
-    let started = turns.now();
+    let Some(started) = turns.read() else {
+        return Err(Ending::clean("clock"));
+    };
     let sources = Sources {
         client: &mut client,
         local: &mut gated.local,
@@ -1061,7 +1067,8 @@ where
                             .then(|| owner.report_entry(now, &duties.observed()))
                             .flatten()
                             .and_then(|entry| entry.checkpoint);
-                        if checkpoint.is_some_and(|named| named.session == session.1) {
+                        let named = checkpoint.is_some_and(|named| named.session == session.1);
+                        if named && !turns.failed() {
                             observed = Some(now);
                             write = match submit.send(now) {
                                 Ok(()) => Write::Running,
@@ -1114,7 +1121,7 @@ where
     if !matches!(written, Some(Ok(()))) {
         let record = match named_at_end {
             Ok(true) => {
-                let turn_us = observed.unwrap_or_else(|| turns.now());
+                let turn_us = observed.or_else(|| turns.read().filter(|_| !turns.failed()));
                 let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
                 (scope.start(named, &seeded, first))
                     .err()

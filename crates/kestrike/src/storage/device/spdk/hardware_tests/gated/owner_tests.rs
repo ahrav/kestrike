@@ -1651,3 +1651,93 @@ fn a_preempt_timeout_past_the_window_is_refused_bounds_ahead_of_every_store_writ
     let tenured = tenured_by(&mut rig, &mut doubled, &setup, Run::of(1));
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
 }
+
+#[test]
+fn a_clock_that_fails_ahead_of_recovery_ends_clock_with_no_bump_and_no_driver() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let setup = owner_setup();
+    let (mut rig, drivers) = rig(&arena);
+    let stop = AtomicBool::new(false);
+    let run = Run {
+        ticks: &|| None,
+        stop: Some(&stop),
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "clock", &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert!(stop.load(Ordering::Acquire));
+    assert!(store_records(&setup).is_empty());
+    assert!(!setup.state.join("cell-gated.1").exists());
+    assert_eq!(record(&setup, "cell-open.1")["reason_code"], "clock");
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+
+    let setup = owner_setup();
+    let (mut rig, drivers) = self::rig(&arena);
+    let reads = Cell::new(0_u32);
+    let ticks = || {
+        reads.set(reads.get() + 1);
+        (reads.get() < 2).then(boot_ticks).flatten()
+    };
+    let run = Run {
+        ticks: &ticks,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "clock", &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert_eq!(reads.get(), 2, "the recovery-entry reading is the second");
+    assert_eq!(shard_record(&setup).attempts, 0);
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+}
+
+#[test]
+fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_refused_open() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let stepped = |fails_from: u64| {
+        let at = Cell::new(1_000_000_000_u64);
+        move || {
+            at.set(at.get() + 50_000);
+            (at.get() / 1_000 < fails_from).then_some(at.get())
+        }
+    };
+    let setup = owner_setup();
+    let (mut rig, _) = rig(&arena);
+    let ticks = stepped(u64::MAX);
+    let run = Run {
+        ticks: &ticks,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
+    let observed = record(&setup, "cell-gated.1")["first_publish"]["turn_us"]
+        .as_u64()
+        .expect("the turn that observed the Publish");
+
+    let setup = owner_setup();
+    let (mut rig, _) = self::rig(&arena);
+    let ticks = stepped(observed);
+    let run = Run {
+        ticks: &ticks,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "clock"),
+        "{tenured:?}"
+    );
+    assert!(shard_record(&setup).checkpoint.is_some());
+    let start = record(&setup, "cell-gated.1");
+    assert_eq!(
+        start["first_publish"],
+        serde_json::json!({"cause": "time-ceiling", "turn_us": null})
+    );
+    assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
+}
