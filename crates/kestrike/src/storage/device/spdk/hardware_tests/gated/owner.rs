@@ -320,7 +320,7 @@ impl<'r, 'm, 'a, R: CellRig<'a>> Turns<'r, 'm, R> {
         }
         let sample = match self.failed.get() {
             true => None,
-            false => (self.ticks_ns)(),
+            false => crate::storage::contain(self.ticks_ns).unwrap_or(None),
         };
         let Some(ticks) = sample else {
             self.failed.set(true);
@@ -367,14 +367,11 @@ impl Scope<'_> {
         let start = name == self.start_name();
         let kept = &self.kept[usize::from(start)];
         if kept.load(Ordering::Acquire) && state::staged(self.dir, name) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("another entry stands at {name}.tmp"),
-            ));
+            return Err(io::ErrorKind::AlreadyExists.into());
         }
         let publish = || (self.publish)(self.dir, name, bytes);
-        let written = crate::storage::contain(publish)
-            .unwrap_or_else(|_| Err(io::Error::other("the record's publisher panicked")));
+        let written =
+            crate::storage::contain(publish).unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
         if written.is_err() && state::staged(self.dir, name) {
             kept.store(true, Ordering::Release);
         }
@@ -739,8 +736,14 @@ fn prepared(
         sizing::carried(&recorded.layout, &sized.layout)
             .map_err(Ending::named("sizing-carried"))?;
     }
-    let over = record.page_cap.get() as usize > ITEM_LIMIT;
-    if ours && (record.pages != sized.pages || record.page_cap < sized.page_cap || over) {
+    if ours && record.page_cap.get() as usize > ITEM_LIMIT {
+        let why = format!(
+            "pattern: the shard record's page cap of {} bytes passes the store's item limit of {ITEM_LIMIT}",
+            record.page_cap
+        );
+        return Err(Ending::named("sizing-pages")(why));
+    }
+    if ours && (record.pages != sized.pages || record.page_cap < sized.page_cap) {
         let why = format!(
             "pattern: the shard record's {} pages of {} bytes carry no tenure that needs {} of {}",
             record.pages, record.page_cap, sized.pages, sized.page_cap
@@ -957,7 +960,10 @@ where
         .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
     let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
         .map_err(Ending::named("sizing-pattern"))?;
-    if (gated.ticks_ns)().is_none() {
+    if crate::storage::contain(gated.ticks_ns)
+        .unwrap_or(None)
+        .is_none()
+    {
         gated.stop.store(true, Ordering::Release);
         return Err(Ending::clean("clock"));
     }

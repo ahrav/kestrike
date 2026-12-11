@@ -1821,6 +1821,10 @@ fn the_limits_the_preflight_checked_are_the_limits_the_tenure_runs_under() {
         "{tenured:?}"
     );
     assert_eq!((shifting.reads.get(), drivers.get(), rig.stops), (1, 1, 1));
+    assert_eq!(
+        (tenured.record, tenured.start_unsettled),
+        (Recorded::Written, false)
+    );
 }
 
 #[test]
@@ -1931,6 +1935,10 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
     let observed = record(&setup, "cell-gated.1")["first_publish"]["turn_us"]
         .as_u64()
         .expect("the turn that observed the Publish");
+    assert!(
+        observed > 1_000_000 && (observed - 1_000_000).is_multiple_of(50),
+        "{observed} is no reading of the stepped clock"
+    );
 
     let setup = owner_setup();
     let (mut rig, _) = self::rig(&arena);
@@ -2310,6 +2318,10 @@ fn a_refused_writer_thread_ends_serving_at_its_first_turn_with_the_driver_stoppe
     );
     assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
     assert_eq!((drivers.get(), rig.stops, rig.contained), (1, 1, 0));
+    assert!(
+        shard_record(&setup).checkpoint.is_none(),
+        "serving ended ahead of any Publish"
+    );
 }
 
 #[test]
@@ -2367,7 +2379,8 @@ fn a_stored_page_past_its_cap_or_a_record_of_other_pages_is_refused_sizing_pages
     seeded_for(&setup, wide, true);
     let tenured = refused_with_no_driver(&setup, Run::of(1), "sizing-pages");
     assert!(
-        (tenured.reason.as_deref()).is_some_and(|why| why.contains(&past.to_string())),
+        (tenured.reason.as_deref())
+            .is_some_and(|why| { why.contains(&past.to_string()) && why.contains("item limit") }),
         "{tenured:?}"
     );
 
@@ -2935,4 +2948,113 @@ fn an_arena_the_attach_would_refuse_for_a_storage_pool_is_refused_bounds_ahead_o
         (Opened::Cold, "opened fresh"),
         "one receive-write buffer above the fills: {tenured:?}"
     );
+}
+
+#[test]
+fn a_clock_that_panics_reads_as_a_failed_clock_with_the_driver_stopped_or_contained() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let setup = owner_setup();
+    let (mut rig, drivers) = rig(&arena);
+    let run = Run {
+        ticks_ns: &|| panic!("the clock fails at its first reading"),
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "clock", &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert!(no_store(&setup));
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+
+    for behind in [0_u32, 1, 8, 64] {
+        let setup = owner_setup();
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let started = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&started);
+        rig.watch = Some(Box::new(move |control| {
+            if control.is_some() {
+                seen.set(true);
+            }
+        }));
+        let reads = Cell::new(0_u32);
+        let ticks = || {
+            if started.get() && reads.replace(reads.get() + 1) >= behind {
+                panic!("the clock fails behind the driver's start");
+            }
+            boot_ticks()
+        };
+        let run = Run {
+            ticks_ns: &ticks,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        assert_eq!(
+            (tenured.open, tenured.code.as_str()),
+            (Opened::Refused, "clock"),
+            "{behind}: {tenured:?}"
+        );
+        match (rig.stops, rig.contained) {
+            (1, 0) => assert_eq!(tenured.stopped, Stopped::Clean, "{behind}: {tenured:?}"),
+            (0, 1) => assert!(
+                matches!(tenured.stopped, Stopped::Unproven(_)),
+                "{behind}: {tenured:?}"
+            ),
+            other => panic!("one stop or one containment, not {other:?}: {tenured:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_record_whose_staging_entry_is_gone_again_takes_its_next_publish() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let staging = setup.state.join("cell-open.1.tmp");
+    rig.watch = Some(Box::new(move |control| {
+        if control.is_none() {
+            std::fs::remove_file(&staging).unwrap();
+        }
+    }));
+    let calls = AtomicU32::new(0);
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        if name.starts_with("cell-open.") && calls.fetch_add(1, Ordering::AcqRel) == 0 {
+            return staged(Staged::Refused, dir, name, bytes);
+        }
+        state::publish(dir, name, bytes)
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.record),
+        (Opened::Refused, Recorded::Written),
+        "{tenured:?}"
+    );
+    assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
+    assert_eq!(calls.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn a_held_reservation_buffer_is_refused_bounds_by_the_arena_s_free_count() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let held = arena.pools().acquire(PoolKind::Reservation).unwrap();
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "bounds"),
+        "{tenured:?}"
+    );
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains("1 free reservation buffers")),
+        "{tenured:?}"
+    );
+    assert!(no_store(&setup));
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+    drop(held);
 }
