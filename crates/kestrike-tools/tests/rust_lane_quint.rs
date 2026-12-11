@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use crate::fis_support::absent;
 use crate::fis_support::entry_rejections::root;
@@ -49,6 +50,7 @@ case "$1 $2 $3" in
     echo quint-shard-1-42-1; exit 0 ;;
   "scripts/tool.sh judge-quint shard") [ -z "${STUB_SELECTS:-}" ] || exit 1; echo one-case; exit 0 ;;
   "scripts/tool.sh judge-quint identity") echo identity >> "$STUB_CALLS"; exit 0 ;;
+  "scripts/tool.sh judge-quint sources") exec "$STUB_TOOLS" "$PWD" "${@:2}" ;;
   "scripts/tool.sh judge-quint judge") echo judge >> "$STUB_CALLS"; exit 0 ;;
 esac
 case "$1 $2" in
@@ -67,13 +69,18 @@ case "$1 $2" in
     printf 'replay tools: %s\n' "${KESTRIKE_REPLAY_TOOLS-unset}"
     [ ! -x "${KESTRIKE_REPLAY_TOOLS-}" ] || echo executable
     [ -z "${STUB_LOCK:-}" ] || printf '# resolved\n' >> "$STUB_LOCK"
+    [ -z "${STUB_SOURCE:-}" ] || { mkdir -p "${STUB_SOURCE%/*}" && : > "$STUB_SOURCE"; }
+    [ -z "${STUB_MOVED:-}" ] || git -c user.name=case -c user.email=case@example.invalid \
+      -c commit.gpgsign=false -c core.hooksPath= commit --quiet --allow-empty -m moved
+    [ -z "${STUB_SLOW:-}" ] || trap 'sleep 1; exit 143' TERM
     [ -z "${STUB_HELD:-}" ] || { : > "$STUB_HELD"; while :; do sleep 0.05; done; }
     exit 0 ;;
 esac
 exec /bin/bash "$@"
 "#;
 
-const CURL: &str = "#!/bin/bash\necho curl >> \"$STUB_CALLS\"\nexit 22\n";
+const CURL: &str =
+    "#!/bin/bash\necho curl >> \"$STUB_CALLS\"\nsleep \"${STUB_FETCH:-0}\"\nexit 22\n";
 
 const REACHED: &str = "identity\ntools\nrunner\n";
 
@@ -256,6 +263,92 @@ fn a_stop_during_the_runner_removes_the_lanes_tools_build() {
     assert!(absent(&directory), "the stopped lane removes its build");
 }
 
+/// Bash imports a function from an environment entry of this form, here one named `wait`, and a
+/// function of a builtin's name runs in the builtin's place.
+const WAIT: &str = "BASH_FUNC_wait%%";
+
+/// A `wait` that loses one job's end, as Bash's `wait -n` does where its SIGCHLD handler reaps a
+/// job between its look at the job table and its block in `waitpid`, and every other child the
+/// shell holds ends ahead of that block too: such a `wait -n` returns with its timer. The first
+/// `wait -n` made under the function `STUB_MISSED` names records that name in `STUB_PASSED`.
+/// Where its first job's record in `/proc` shows a process that runs, the call began ahead of
+/// that job's end, and it waits for its last job alone, the timer. Where the record is gone or
+/// shows the state `Z`, the job has ended and the call is the builtin's, which returns it. Every
+/// other call is the builtin's.
+const MISSED: &str = r#"() { if [ "${1-}" != -n ] || [ -n "${STUB_ONCE-}" ] || [[ " ${FUNCNAME[*]} " != *" $STUB_MISSED "* ]]; then
+    builtin wait "$@"
+    return
+  fi
+  STUB_ONCE=1
+  echo "$STUB_MISSED" >> "$STUB_PASSED"
+  local -a options=(-n)
+  shift
+  [ "$1" != -p ] || { options+=(-p "$2"); shift 2; }
+  local record=
+  builtin read -r -d '' record 2>/dev/null < "/proc/$1/stat" || true
+  [ -z "$record" ] || [[ ${record##*) } == Z\ * ]] || set -- "${@: -1}"
+  builtin wait "${options[@]}" "$@"
+}"#;
+
+/// The bound on a lane whose `wait -n` would lose a job's end, and on the rest of a stop whose
+/// `wait -n` would. It stands below the 30 seconds of a stop's grace and the ten minutes of the
+/// fetch's deadline, the times a `wait -n` that began ahead of the job's end takes here.
+const PASSED_OVER: Duration = Duration::from_secs(20);
+
+fn missed(lane: &Lane, command: &mut Command, function: &str) {
+    command
+        .env(WAIT, MISSED)
+        .env("STUB_MISSED", function)
+        .env("STUB_PASSED", lane.path("passed"));
+}
+
+/// The lane calls `wait -n` for a command and its timer only once its shell has reaped one of
+/// them, so the call finds an ended job and depends on no later child's end. The fetch here
+/// fails a second after its start, and a `wait -n` that began ahead of that end would return with
+/// the timer: the lane ends with the fetch's failure inside [`PASSED_OVER`].
+#[test]
+fn a_fetch_whose_end_the_wait_passes_over_ends_the_lane_ahead_of_its_deadline() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let mut command = quint(&lane, &root, &["quint"]);
+    missed(&lane, &mut command, "deadline");
+    command.env("STUB_FETCH", "1");
+    let step = lane.run_within(command, PASSED_OVER);
+    assert_eq!(lane.read("passed"), "deadline\n", "{}", shown(&step));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "curl\n");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "fetch failed; see fetch.txt in the evidence\n"
+    );
+}
+
+/// A stop sends the runner's group `SIGTERM` and waits for the runner under a grace of 30 seconds.
+/// The runner here ends a second after the signal, and a `wait -n` that began ahead of that end
+/// would return with the grace timer. The stop calls `wait -n` once its shell has reaped the
+/// runner: the lane ends at 143 inside [`PASSED_OVER`] of the signal and removes its build.
+#[test]
+fn a_stop_whose_wait_passes_over_the_runner_s_end_ends_the_lane_ahead_of_the_grace() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("STUB_HELD", lane.path("held"))
+        .env("STUB_SLOW", "1");
+    missed(&lane, &mut command, "stop_group");
+    let running = lane.start(command);
+    assert!(
+        waited(|| lane.path("held").exists()),
+        "the stand-in runner started"
+    );
+    let (directory, _) = built(&lane, &root);
+    signal(running.pid(), libc::SIGTERM);
+    let (status, stdout, stderr) = running.wait(PASSED_OVER);
+    assert_eq!(lane.read("passed"), "stop_group\n", "{stdout}{stderr}");
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert!(absent(&directory), "the stopped lane removes its build");
+}
+
 const EXPORTED: &str = "RUST_LANE_QUINT_EXPORTED";
 
 fn scratch_git(lane: &Lane, mut command: Command) -> Command {
@@ -331,6 +424,21 @@ fn calls(lane: &Lane) -> String {
 
 fn shown(step: &Run) -> String {
     format!("stdout:\n{}\nstderr:\n{}", step.stdout, step.stderr)
+}
+
+fn head(lane: &Lane, root: &Path) -> String {
+    let mut command = scratch_git(lane, lane.command(which("git")));
+    command.args(["rev-parse", "HEAD"]).current_dir(root);
+    let read = lane.run(command);
+    assert_eq!(read.code, Some(0), "{}", read.stderr);
+    read.stdout.trim().to_owned()
+}
+
+fn unsourced(revision: &str, reason: &str) -> String {
+    format!(
+        "bash scripts/tool.sh judge-quint sources --revision {revision} refused: judge-quint: \
+         {reason}\n"
+    )
 }
 
 fn written(path: &Path, text: &str) {
@@ -915,7 +1023,13 @@ fn the_tools_build_starts_from_sources_the_commit_holds() {
         ("crates/kept-threads/build.rs", "", "??"),
         ("crates/unit-test-attribute/src/extra.rs", "", "??"),
         ("scripts/tool.sh", "", "??"),
+        ("Cargo.toml", "", "??"),
+        ("crates/kestrike/src/extra.rs", "", "??"),
+        ("crates/spdk-sys/src/extra.rs", "", "??"),
+        (".cargo/config.toml", "", "??"),
+        (".github/workflows/agent-checks.yml", "", "??"),
         ("crates/kestrike-tools/src/extra.rs", "extra.rs\n", "!!"),
+        ("crates/kestrike/src/extra.rs", "extra.rs\n", "!!"),
     ];
     for (path, ignore, mark) in refused {
         let lane = Lane::new();
@@ -927,13 +1041,16 @@ fn the_tools_build_starts_from_sources_the_commit_holds() {
         assert_eq!(calls(&lane), "identity\n", "{path}");
         assert_eq!(
             lane.read("evidence/failure.txt"),
-            format!("the trace writer's sources differ from the commit: {mark} {path}\n")
+            unsourced(
+                "",
+                &format!("the sources the Quint lane builds differ from the commit: {mark} {path}")
+            )
         );
     }
     let passed = [
-        ("crates/kestrike/src/extra.rs", ""),
-        ("crates/kestrike/src/extra.rs", "extra.rs\n"),
-        (".cargo/config.toml", ""),
+        ("crates/campaign-supervisor/src/extra.rs", ""),
+        (".cargo/mutants.toml", ""),
+        (".github/workflows/extra.yml", ""),
     ];
     for (path, ignore) in passed {
         let lane = Lane::new();
@@ -970,6 +1087,7 @@ fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
     let lane = Lane::new();
     let root = rooted(&lane, true);
     committed(&lane, &root);
+    let at = head(&lane, &root);
     let step = lane.run(quint(&lane, &root, &["quint", "1"]));
     assert_eq!(step.code, Some(0), "{}", shown(&step));
     assert_eq!(calls(&lane), REACHED);
@@ -979,7 +1097,10 @@ fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
     assert_eq!(calls(&lane), format!("{REACHED}identity\n"));
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "the trace writer's sources differ from the commit:  M scripts/tool.sh\n"
+        unsourced(
+            &at,
+            "the sources the Quint lane builds differ from the commit:  M scripts/tool.sh"
+        )
     );
     let mut outside = quint(&lane, &root, &["quint", "1"]);
     outside.env("GIT_DIR", lane.path("absent"));
@@ -988,7 +1109,10 @@ fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
     assert_eq!(calls(&lane), format!("{REACHED}identity\nidentity\n"));
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "the trace writer's sources differ from the commit:  M scripts/tool.sh\n"
+        unsourced(
+            &at,
+            "the sources the Quint lane builds differ from the commit:  M scripts/tool.sh"
+        )
     );
     executable(
         &lane.bin().join("git"),
@@ -1004,7 +1128,10 @@ fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
     );
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "git status could not list the trace writer's sources\n"
+        unsourced(
+            &at,
+            "git status could not list the sources the Quint lane builds: git exited 1: "
+        )
     );
 }
 
@@ -1037,7 +1164,10 @@ fn the_tools_build_ends_at_a_changed_source_a_replace_ref_shows_as_the_commit_s(
     assert_eq!(calls(&lane), "identity\n");
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "the trace writer's sources differ from the commit: M  scripts/tool.sh\n"
+        unsourced(
+            &head(&lane, &root),
+            "the sources the Quint lane builds differ from the commit: M  scripts/tool.sh"
+        )
     );
 }
 
@@ -1054,9 +1184,12 @@ fn the_tools_build_ends_at_a_changed_source_whose_index_entry_git_skips() {
         assert_eq!(calls(&lane), "identity\n", "{mark}");
         assert_eq!(
             lane.read("evidence/failure.txt"),
-            format!(
-                "the trace writer's sources hold an index entry marked to be skipped: {tag} \
-                 scripts/tool.sh\n"
+            unsourced(
+                &head(&lane, &root),
+                &format!(
+                    "the sources the Quint lane builds hold an index entry marked to be skipped: \
+                     {tag} scripts/tool.sh"
+                )
             ),
             "{mark}"
         );
@@ -1068,6 +1201,7 @@ fn the_tools_build_ends_at_a_changed_source_a_stale_monitor_passes_over() {
     let lane = Lane::new();
     let root = rooted(&lane, true);
     committed(&lane, &root);
+    let at = head(&lane, &root);
     let monitor = lane.path("monitor");
     executable(&monitor, "#!/bin/sh\nprintf 'token\\0'\n");
     let hook = monitor.to_str().expect("a UTF-8 scratch path");
@@ -1081,22 +1215,148 @@ fn the_tools_build_ends_at_a_changed_source_a_stale_monitor_passes_over() {
     assert_eq!(calls(&lane), "identity\n");
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "the trace writer's sources differ from the commit:  M scripts/tool.sh\n"
+        unsourced(
+            &at,
+            "the sources the Quint lane builds differ from the commit:  M scripts/tool.sh"
+        )
     );
 }
 
+/// Cargo reads a `.cargo/config` at the checkout's top, and a link of that name stands for the
+/// file Cargo would read once the link's target exists. The lane ends at a file and at a link
+/// whose target is absent.
 #[test]
 fn the_tools_build_ends_at_a_root_cargo_config() {
+    for linked in [false, true] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        if linked {
+            directory(&root.join(".cargo"), 0o700);
+            symlink("absent", root.join(".cargo/config")).expect("the link is made");
+        } else {
+            written(&root.join(".cargo/config"), "");
+        }
+        let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+        assert_eq!(step.code, Some(1), "{linked}: {}", shown(&step));
+        assert_eq!(calls(&lane), "identity\n", "{linked}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            unsourced(
+                "",
+                "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
+            ),
+            "{linked}"
+        );
+    }
+}
+
+/// The lane checks its sources again behind the runner, ahead of the exit record. A file that
+/// appears under a crate the replay builds while the runner runs ends the lane with the runner's
+/// words recorded, no exit record and the tools' build removed.
+#[test]
+fn a_source_that_changes_while_the_runner_runs_ends_the_lane_ahead_of_its_exit_record() {
     let lane = Lane::new();
     let root = rooted(&lane, true);
-    written(&root.join(".cargo/config"), "");
-    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("STUB_SOURCE", root.join("crates/kestrike/src/extra.rs"));
+    let step = lane.run(command);
     assert_eq!(step.code, Some(1), "{}", shown(&step));
-    assert_eq!(calls(&lane), "identity\n");
+    assert_eq!(calls(&lane), REACHED);
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "the tools' build would read .cargo/config, which the Quint identity leaves unbound\n"
+        unsourced(
+            "",
+            "the sources the Quint lane builds differ from the commit: ?? \
+             crates/kestrike/src/extra.rs"
+        )
     );
+    assert!(lane.path("evidence/quint.argv").is_file());
+    assert!(absent(&lane.path("evidence/quint.exit")));
+    let (directory, _) = built(&lane, &root);
+    assert!(absent(&directory), "the lane removes its build");
+}
+
+/// The workspace's `Cargo.toml` holds the profiles and the members of the lane's builds. A change
+/// to the tracked manifest that stands behind the runner ends the lane ahead of the exit record,
+/// with the manifest's name in the refusal.
+#[test]
+fn a_workspace_manifest_that_changes_while_the_runner_runs_ends_the_lane_ahead_of_its_exit_record()
+{
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    written(&root.join("Cargo.toml"), "[workspace]\n");
+    git(&lane, &root, &["add", "Cargo.toml"]);
+    committed(&lane, &root);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("STUB_SOURCE", root.join("Cargo.toml"));
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        unsourced(
+            &head(&lane, &root),
+            "the sources the Quint lane builds differ from the commit:  M Cargo.toml"
+        )
+    );
+    assert!(absent(&lane.path("evidence/quint.exit")));
+}
+
+#[test]
+fn a_cargo_configuration_or_a_toolchain_pin_that_changes_while_the_runner_runs_ends_the_lane() {
+    for path in [".cargo/config.toml", ".github/workflows/agent-checks.yml"] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        written(&root.join(path), "tracked\n");
+        git(&lane, &root, &["add", path]);
+        committed(&lane, &root);
+        let mut command = quint(&lane, &root, &["quint", "1"]);
+        command.env("STUB_SOURCE", root.join(path));
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{path}: {}", shown(&step));
+        assert_eq!(calls(&lane), REACHED, "{path}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            unsourced(
+                &head(&lane, &root),
+                &format!("the sources the Quint lane builds differ from the commit:  M {path}")
+            ),
+            "{path}"
+        );
+        assert!(absent(&lane.path("evidence/quint.exit")), "{path}");
+    }
+}
+
+/// A checkout that stands clean at another commit behind the runner holds other sources than the
+/// identity named. The runner here adds a commit and leaves the tree clean: the lane ends ahead
+/// of the exit record, names both commits and removes its build.
+#[test]
+fn a_checkout_that_moves_to_another_commit_while_the_runner_runs_ends_the_lane() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    committed(&lane, &root);
+    let before = head(&lane, &root);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("STUB_MOVED", "1");
+    let step = lane.run(command);
+    let after = head(&lane, &root);
+    assert_ne!(before, after, "the stand-in runner adds a commit");
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        unsourced(
+            &before,
+            &format!(
+                "the checkout moved from the commit {before} to the commit {after} while the \
+                 Quint lane ran"
+            )
+        )
+    );
+    assert!(lane.path("evidence/quint.argv").is_file());
+    assert!(absent(&lane.path("evidence/quint.exit")));
+    let (directory, _) = built(&lane, &root);
+    assert!(absent(&directory), "the lane removes its build");
 }
 
 #[test]
@@ -1127,7 +1387,7 @@ fn the_cases_leave_the_repository_of_an_exported_git_dir_as_it_stands() {
         .env("GIT_WORK_TREE", &other)
         .env("GIT_INDEX_FILE", other.join(".git/index"))
         .env(EXPORTED, "1");
-    let ran = lane.run_within(inner, std::time::Duration::from_secs(300));
+    let ran = lane.run_within(inner, Duration::from_secs(300));
     assert_eq!(ran.code, Some(0), "{}", shown(&ran));
     let first = "a_failed_tools_step_leaves_no_result_of_an_earlier_run ... ok";
     assert!(
