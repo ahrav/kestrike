@@ -86,6 +86,16 @@ impl Stated {
         })
     }
 
+    fn recorded(nvme: &NvmeBinding) -> Self {
+        Self {
+            kind: nvme.kind,
+            given: nvme.volume.clone(),
+            volume: nvme.volume.clone(),
+            serial: nvme.serial.clone(),
+            pci: nvme.pci,
+        }
+    }
+
     pub(crate) fn named(&self, word: &str) -> Result<(), String> {
         match DeviceKind::parse(word) {
             Some(kind) if kind == self.kind => Ok(()),
@@ -211,12 +221,34 @@ impl Local {
     }
 
     fn bound_as(&self, bound: Result<Mappings, BindError>) -> Result<Option<Recorded>, Unbound> {
-        let mappings = bound.map_err(|error| unbound(&error.to_string(), Some(&error)))?;
-        match mappings.nvme.clone() {
+        let wrote = bound.map_err(|error| unbound(&error.to_string(), Some(&error)))?;
+        match wrote.nvme.clone() {
             Some(nvme) if self.stated.other_part(&nvme).is_some() => {
-                Err(unbound("the bound record is not of the stated parts", None))
+                Err(self.misbound(Recorded(nvme, wrote)))
             }
-            nvme => Ok(nvme.map(|nvme| Recorded(nvme, mappings))),
+            nvme => Ok(nvme.map(|nvme| Recorded(nvme, wrote))),
+        }
+    }
+
+    /// On a parts mismatch, `misbound` attempts release using the identity recorded in `record`. The bind gives it no time of a caller, so the release reads the identity behind its own kernel-driver bind once.
+    fn misbound(&self, record: Recorded) -> Unbound {
+        let own = Self {
+            binder: self.binder.clone(),
+            stated: Stated::recorded(&record.0),
+        };
+        let released = OwnerLock::acquire(self.state_dir())
+            .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))
+            .and_then(|lock| match lock.0.mappings() {
+                Ok(standing) if standing == record.1 => {
+                    own.release_under(lock, record.serial(), Some(&record), &|| Duration::ZERO)
+                }
+                Ok(_) => Err("release: the mappings file: mappings-replaced".to_owned()),
+                Err(_) => Err("release: the mappings file: mappings".to_owned()),
+            });
+        let why = "the bound record is not of the stated parts";
+        match released {
+            Ok(_) => unbound(&format!("{why}: its release handed the device back"), None),
+            Err(kept) => unbound(&format!("{why}; {kept}"), None),
         }
     }
 

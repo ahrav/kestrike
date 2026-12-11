@@ -1,8 +1,8 @@
 //! One zone's reconciler configuration and the bounds it validates into. Every `_us` time is in microseconds on the
 //! loop's own elapsed clock; the [`OwnerBounds`] times are in the owners' unit that `Bounds::new` takes. Each timer
 //! and limit of [`ZoneConfig`] with a fixed default takes it from the constant of the same name in upper case; the
-//! census cap defaults to the shard count passed to [`ZoneConfig::defaults`], and `report_period_us` is always
-//! supplied.
+//! census cap defaults to the shard count passed to [`ZoneConfig::defaults`], and `report_period_us` and `controller`
+//! are always supplied.
 //!
 //! - ZONE-BOUNDS: a [`ZoneBounds`] exists only as the result of [`ZoneConfig::validate`]. Every timer, count and
 //!   limit of its configuration is nonzero, and so is every owners' bound except the clock error. The replacement
@@ -11,6 +11,7 @@
 //!   the layout fits a volume of its own size. The configuration meets every relation a
 //!   [`ConfigRefusal`] names, and each derived window fits `u64`.
 //! - A population cap below the zone's shard count passes validation; [`ZoneBounds::cap_below_shards`] reports it.
+//! - [`ZoneConfig::validate`] accepts both [`Controller`] variants for [`ZoneConfig::controller`].
 
 use std::path::PathBuf;
 
@@ -122,6 +123,20 @@ pub struct OwnerBounds {
     pub clock_error: u64,
 }
 
+/// Whether a deploy controller serves the loop. A deploy controller is the one caller of the loop's deploy phase
+/// (`ZoneLoop::open_deploy`, `ZoneLoop::rebuild_deploy`, `ZoneLoop::command`): it keeps the log of the actions the
+/// phase's gate admitted and the record of the hosts it moves outside that gate, and hands both to each gate it
+/// opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Controller {
+    /// The loop runs with its deploy phase closed and reads the hosts under a move as the known empty set.
+    /// `ZoneLoop::open_deploy` refuses, and from that refusal the loop reads every host as under a move.
+    Absent,
+    /// One deploy controller serves the loop. From `ZoneLoop::new` until the deploy gate rebuilds from the
+    /// controller's record, the loop reads every host as under a move.
+    Serves,
+}
+
 /// One zone's reconciler configuration, as an operator writes it. [`ZoneConfig::validate`] turns it into the
 /// [`ZoneBounds`] the loop is built with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +150,8 @@ pub struct ZoneConfig {
     pub replacement: Layout,
     /// Where the zone's fleet directory is read from, an absolute path.
     pub directory: PathBuf,
+    /// Whether a deploy controller serves the loop (SERVED in `zone_loop::deploy`).
+    pub controller: Controller,
     /// The host report producer's sealing period.
     pub report_period_us: u64,
     pub tick_us: u64,
@@ -280,13 +297,16 @@ pub struct ZoneBounds {
 
 impl ZoneConfig {
     /// The configuration of `zone` named `name` serving `shards` shards, with the owners' bounds `owner`, the
-    /// replacement layout `replacement`, the directory at `directory` and the host report period
-    /// `report_period_us`. The census cap defaults to `shards`; timers and limits with fixed defaults use their
-    /// matching constants.
+    /// replacement layout `replacement`, the directory at `directory`, the host report period `report_period_us`
+    /// and `controller`, which states whether a deploy controller serves the loop. The census cap defaults to
+    /// `shards`; timers and limits with fixed defaults use their matching constants. `controller` has no default: a
+    /// loop built [`Controller::Absent`] beside a deploy controller reads the known empty set of moves until that
+    /// controller's first call reaches it (SERVED in `zone_loop::deploy`).
     ///
     /// With the timer defaults, [`ZoneConfig::validate`] accepts only `shards` from 1 to [`MAX_SLOTS`] and a report
     /// period from [`TICK_US`] to below [`STANDBY_TARGET_US`] / [`SILENT_PERIODS`], 10 s to under 100 s. These are
     /// necessary conditions: the name, directory, owner bounds and layout must also pass.
+    #[expect(clippy::too_many_arguments)]
     pub fn defaults(
         zone: Zone,
         name: String,
@@ -295,6 +315,7 @@ impl ZoneConfig {
         replacement: Layout,
         directory: PathBuf,
         report_period_us: u64,
+        controller: Controller,
     ) -> Self {
         Self {
             zone,
@@ -302,6 +323,7 @@ impl ZoneConfig {
             owner,
             replacement,
             directory,
+            controller,
             report_period_us,
             tick_us: TICK_US,
             fresh_periods: FRESH_PERIODS,
@@ -341,6 +363,7 @@ impl ZoneConfig {
             owner: _,
             replacement: _,
             directory: _,
+            controller: _,
             report_period_us,
             tick_us,
             fresh_periods,
@@ -537,6 +560,12 @@ impl ZoneBounds {
     pub(crate) fn with_calls(mut self, calls: u32) -> Self {
         assert!(calls > 0);
         self.config.calls_per_tick = calls;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn served(mut self) -> Self {
+        self.config.controller = Controller::Serves;
         self
     }
 

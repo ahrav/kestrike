@@ -158,8 +158,7 @@ pub(crate) fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<
 }
 
 fn usage(why: &str) -> i32 {
-    let mut err = std::io::stderr().lock();
-    let _ = writeln!(err, "measure: {why}\n{USAGE}").and_then(|()| err.flush());
+    super::said::said(format_args!("measure: {why}\n{USAGE}"));
     2
 }
 
@@ -928,6 +927,7 @@ pub(crate) fn mark_written(
     mut boot: impl FnMut() -> Option<String>,
     mut pause: impl FnMut(),
 ) {
+    let _said = super::said::Deferred::begin();
     let mut printed = false;
     loop {
         let written = match boot() {
@@ -938,9 +938,8 @@ pub(crate) fn mark_written(
             return;
         };
         if !std::mem::replace(&mut printed, true) {
-            let mut err = std::io::stderr().lock();
             let held = "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
-            let _ = writeln!(err, "{UNSTOPPED}: {failed}: {held}").and_then(|()| err.flush());
+            super::said::said(format_args!("{UNSTOPPED}: {failed}: {held}"));
         }
         pause();
     }
@@ -1460,11 +1459,24 @@ pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut im
     match printed {
         Ok(()) => ended.exit,
         Err(error) => {
-            let mut err = std::io::stderr().lock();
-            let _ = writeln!(err, "measure: standard output: {:?}", error.kind());
+            super::said::said(format_args!("measure: standard output: {:?}", error.kind()));
             1
         }
     }
+}
+
+/// `finished_held` prints the end through `finished` and then runs `hold`, under a `Deferred` scope: the line of a failed print waits in the queue while `hold` runs. Under a caller's scope the line stays in that scope's queue, and with no caller's scope it is written at the return.
+pub(crate) fn finished_held(
+    inputs: &Inputs,
+    ended: Ended,
+    locked: bool,
+    out: &mut impl Write,
+    hold: impl FnOnce(),
+) -> i32 {
+    let _said = super::said::Deferred::begin();
+    let exit = finished(inputs, ended, locked, out);
+    hold();
+    exit
 }
 
 pub(crate) fn published(
@@ -1920,7 +1932,18 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
     }
 }
 
+/// `queued` runs `run` under one `Deferred` scope: each line that `run` sends through `said` waits in the queue, and the scope's drop writes the lines in order at the return.
+pub(crate) fn queued<T>(run: impl FnOnce() -> T) -> T {
+    let _said = super::said::Deferred::begin();
+    run()
+}
+
+/// `queued` holds each Rust line sent through `said` until `command` returns, so the stop mark's writes precede those lines. A native library that writes to standard error itself during a tenure bypasses the queue; a stalled write there can hold the stop mark.
 pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
+    queued(|| measured(var, kind))
+}
+
+fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
@@ -2086,11 +2109,13 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
     );
     let locked = sealing.is_some();
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
-    let exit = finished(&sealed_in, ended, locked, &mut Printed);
-    if unproven {
-        let boot = || Some(device.boot.clone());
-        mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
-    }
+    let hold = || {
+        if unproven {
+            let boot = || Some(device.boot.clone());
+            mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
+        }
+    };
+    let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);
     parted(sealing, unstopped);
     drop(tools);
     exit

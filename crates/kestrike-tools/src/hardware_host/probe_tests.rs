@@ -135,7 +135,7 @@ pub(crate) fn holder(case: &str, path: &Path) -> Reaped {
             Ok(())
         });
     }
-    let mut child = command.spawn().expect("the role starts");
+    let mut child = crate::restart::exempt(|| command.spawn()).expect("the role starts");
     let stderr = child.stderr.take().expect("a pipe");
     let mut holder = Reaped(child);
     let line = within("the holder's line", move || {
