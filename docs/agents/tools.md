@@ -1950,7 +1950,7 @@ where the inline program ended in a traceback: a row without `cfg`, `target` or 
 `EVIDENCE`, and an artifact record of another form than the executable line reads. A command line of
 another form exits 2 with the usage, and a failed write to a standard stream exits 120. The case
 `tools::lane_quarantine::tests::each_recorded_lane_ends_as_the_program_did_and_leaves_its_files` compares
-the tool's ending, the summary, the log and a stand-in launcher's record of its starts with 110 rows
+the tool's ending, the summary, the log and a stand-in launcher's record of its starts with 114 rows
 recorded from the inline program under Python 3.9.25, and the cases of
 `crates/kestrike-tools/tests/rust_lane/quarantine.rs` run the lane over the tools `select-tests` and
 `reproduce-test` themselves. One difference stands beside those of
