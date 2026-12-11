@@ -150,7 +150,8 @@ fn load() -> Option<String> {
 }
 
 pub(crate) fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<()> {
-    write!(out, "\n{tag} {text}\n").and_then(|()| out.flush())
+    let line = format!("\n{tag} {text}\n");
+    out.write_all(line.as_bytes()).and_then(|()| out.flush())
 }
 
 fn usage(why: &str) -> i32 {

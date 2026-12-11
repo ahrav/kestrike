@@ -1815,48 +1815,45 @@ fn a_unit_of_another_executable_than_the_merge_s_is_refused_ahead_of_the_build_s
 }
 
 #[test]
-fn the_merge_s_digest_of_its_executable_is_the_sha_256_of_the_test_executable_s_bytes() {
-    let built = super::tools::built().unwrap();
-    let read = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    assert_eq!(built, sha256_of(&read));
-}
-
-/// `tools::built` hashes the running image after the process unlinks its executable.
-#[test]
 fn the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_running_image() {
+    use std::os::fd::AsRawFd;
     const CASE: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_running_image";
-    const COPY: &str = "KESTRIKE_CELL_CASE_DIGEST_COPY";
     const DIGEST: &str = "KESTRIKE_CELL_CASE_DIGEST";
-    if let Some(copy) = std::env::var_os(COPY) {
-        std::fs::remove_file(&copy).unwrap();
-        assert!(!Path::new(&copy).exists());
+    if let Some(expected) = std::env::var_os(DIGEST) {
+        let started_from = std::env::current_exe().unwrap();
+        assert!(
+            !started_from.exists(),
+            "premise: the image's pathname is removed: {started_from:?}"
+        );
         let built = super::tools::built().unwrap();
-        assert_eq!(Some(built.into()), std::env::var_os(DIGEST));
+        assert_eq!(std::ffi::OsString::from(built), expected);
         return;
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let copy = scratch.path().join("image");
     let bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let expected = sha256_of(&bytes);
     let mut image = std::fs::OpenOptions::new();
     std::os::unix::fs::OpenOptionsExt::mode(&mut image, 0o700);
     let mut image = image.write(true).create_new(true).open(&copy).unwrap();
     image.write_all(&bytes).unwrap();
-    drop(image);
-    let mut command = std::process::Command::new(&copy);
+    drop((image, bytes));
+    let image = std::fs::File::open(&copy).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    let mut command = std::process::Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()));
     command
         .args(["--exact", CASE, "--test-threads=1"])
-        .env(COPY, &copy)
-        .env(DIGEST, sha256_of(&bytes))
+        .env(DIGEST, expected)
         .stderr(std::fs::File::create_new(scratch.path().join("stderr")).unwrap());
     let mut clock = super::measure::clock_us;
     let limit = clock().unwrap() + 120_000_000;
     let ran = super::units::ran("the copy", command, true, (&mut clock, limit));
+    drop(image);
     let said = std::fs::read_to_string(scratch.path().join("stderr")).unwrap();
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
     let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
     assert!(passed, "{status:?}\n{printed}\n{said}");
-    assert!(!copy.exists(), "the copy removed its own path");
 }
 
 #[test]
@@ -1913,26 +1910,32 @@ fn merge_started(
         .env_remove("KESTRIKE_CELL_GENERATOR_PPM")
         .stderr(std::fs::File::create_new(said).unwrap());
     let held = out.as_ref().map(std::os::fd::AsRawFd::as_raw_fd);
-    // SAFETY: the closure runs in the forked child ahead of its exec, behind the null standard output that
-    // `units::ran` sets, and makes async-signal-safe calls alone. It calls `dup2` of `held`, which `out` keeps
-    // open until `ran` returns, or `close` on the child's own descriptor 1. With `limited` set it calls `signal`
-    // for the default disposition of `SIGXFSZ` and `setrlimit` with `none`, which lives through the call.
+    // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone:
+    // `dup2` of `held`, which `out` keeps open until `ran` returns, or `close`, then `signal`, the calls of
+    // `masked`, and `setrlimit`, whose `none` lives through the call.
     unsafe {
         command.pre_exec(move || {
             let placed = match held {
                 Some(held) => libc::dup2(held, libc::STDOUT_FILENO),
                 None => libc::close(libc::STDOUT_FILENO),
             };
+            if placed == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if !limited {
+                return Ok(());
+            }
+            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            super::tools_tests::masked(libc::SIG_UNBLOCK, libc::SIGXFSZ)?;
             let none = libc::rlimit {
                 rlim_cur: 0,
                 rlim_max: 0,
             };
-            let bounded = !limited
-                || (libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR
-                    && libc::setrlimit(libc::RLIMIT_FSIZE, &raw const none) == 0);
-            match placed != -1 && bounded {
-                false => Err(std::io::Error::last_os_error()),
-                true => Ok(()),
+            match libc::setrlimit(libc::RLIMIT_FSIZE, &raw const none) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
             }
         })
     };

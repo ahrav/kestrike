@@ -248,13 +248,15 @@ fn error_stream(said: &Path) -> String {
 const INSTALLS: &str = "premise: this thread installs";
 const REFUSALS: [libc::c_int; 2] = [libc::EPERM, libc::ENOSYS];
 
-/// The probe treats panic text containing `INSTALLS` and ending with the OS error text for `EPERM` or `ENOSYS` as a host refusal. It propagates an install panic ending with the OS error text for `EINVAL`.
+/// The probe treats a line of the panic text that contains `INSTALLS` and ends with the OS error text for `EPERM` or `ENOSYS` as a host refusal. It propagates an install panic whose line ends with the OS error text for `EINVAL`.
 fn refused(said: &str) -> bool {
-    let named = |code: &libc::c_int| {
+    let named = |line: &str, code: &libc::c_int| {
         let error = io::Error::from_raw_os_error(*code);
-        said.ends_with(&error.to_string())
+        line.ends_with(&error.to_string())
     };
-    said.contains(INSTALLS) && REFUSALS.iter().any(named)
+    let installs = |line: &str| line.contains(INSTALLS);
+    (said.lines().filter(|line| installs(line)))
+        .any(|line| REFUSALS.iter().any(|code| named(line, code)))
 }
 
 /// `probed` runs `probe` on its own thread and waits up to `limit` for its value. It returns `Err` for the host's seccomp refusal when `refused` holds for the probe's `String` or `&str` panic payload.
@@ -429,22 +431,32 @@ fn a_probe_s_fault_other_than_a_refused_filter_fails_its_caller() {
         ("a seccomp filter", libc::EPERM),
         ("its filter", libc::ENOSYS),
     ] {
-        let refused = probed(limit, move || panic!("{INSTALLS} {said}: {}", host(code)));
+        let refused = probed(limit, move || {
+            assert_eq!(-1, 0, "{INSTALLS} {said}: {}", host(code));
+        });
         assert_eq!(refused, Err::<(), _>(skipped.clone()), "{said}");
     }
     let unloaded = format!("{INSTALLS} a seccomp filter: {}", host(libc::EINVAL));
     let text = unloaded.clone();
-    let faulted = catch_unwind(|| probed::<()>(limit, move || panic!("{text}")));
+    let faulted = catch_unwind(|| probed(limit, move || assert_eq!(-1, 0, "{text}")));
     let said = faulted.unwrap_err();
-    assert_eq!(said.downcast_ref::<String>(), Some(&unloaded));
+    let said = said.downcast_ref::<String>().unwrap();
+    assert!(
+        said.contains(&unloaded) && said.ends_with("right: 0"),
+        "{said}"
+    );
     let unset = format!(
         "premise: this thread sets no_new_privs: {}",
         host(libc::EPERM)
     );
     let text = unset.clone();
-    let faulted = catch_unwind(|| probed::<()>(limit, move || panic!("{text}")));
+    let faulted = catch_unwind(|| probed(limit, move || assert_eq!(-1, 0, "{text}")));
     let said = faulted.unwrap_err();
-    assert_eq!(said.downcast_ref::<String>(), Some(&unset));
+    let said = said.downcast_ref::<String>().unwrap();
+    assert!(
+        said.contains(&unset) && said.ends_with("right: 0"),
+        "{said}"
+    );
     let faulted = catch_unwind(|| probed::<()>(limit, || panic!("another fault")));
     let said = faulted.unwrap_err();
     assert_eq!(said.downcast_ref::<&str>(), Some(&"another fault"));
@@ -563,6 +575,12 @@ fn every_prctl_call_in_the_cell_s_sources_passes_the_option_and_four_operands_of
         .filter(|call| (call.2, call.3) != (5, 4))
         .collect();
     assert_eq!(other, Vec::<&(&str, usize, usize, usize)>::new());
+    let installer = calls.iter().filter(|call| call.0 == "binding_start.rs");
+    assert_eq!(
+        installer.count(),
+        2,
+        "the scan reads the start form's two calls"
+    );
     let two = "fn made() { unsafe { libc::prctl(option, mode, &raw const program) }; }";
     assert_eq!(prctl_operands(two), [(1, 3, 0)]);
     let made = "fn made() {\n    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);\n    let mode = libc::c_ulong::from(libc::SECCOMP_MODE_FILTER);\n    let address = (&raw const program).expose_provenance() as libc::c_ulong;\n    libc::prctl(\n        option,\n        mode,\n        address,\n        unused,\n        unused,\n    );\n    libc::prctl(option, set, &raw const program, unused, 0);\n}\nfn other() {\n    libc::prctl(option, mode, address, unused, unused);\n}";
@@ -728,7 +746,7 @@ extern "C" fn noted(_signal: libc::c_int) {
 }
 
 /// Changes the calling thread's mask for `signal` by `how`, which is `SIG_BLOCK` or `SIG_UNBLOCK`.
-fn masked(how: libc::c_int, signal: libc::c_int) -> io::Result<()> {
+pub(crate) fn masked(how: libc::c_int, signal: libc::c_int) -> io::Result<()> {
     let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
     // SAFETY: `sigemptyset` initializes the set that `set` points to, `sigaddset` and `pthread_sigmask` read that initialized set, and the null pointer asks for no old mask. The three calls are async-signal-safe and touch no other memory. The standard library has no call that changes a thread's signal mask.
     let changed = unsafe {
@@ -2174,6 +2192,24 @@ fn a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys() {
 }
 
 #[test]
+fn a_tagged_line_reaches_its_writer_in_one_write() {
+    struct Counted(Vec<Vec<u8>>);
+    impl Write for Counted {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut out = Counted(Vec::new());
+    super::measure::tagged(&mut out, "RECORD", "{\"exit\":0}").unwrap();
+    assert_eq!(out.0, [b"\nRECORD {\"exit\":0}\n".to_vec()]);
+}
+
+#[test]
 fn a_line_printed_to_a_descriptor_open_for_reading_alone_returns_the_kernel_s_refusal() {
     let id = "storage::device::spdk::hardware_tests::cell::tools_tests::a_line_printed_to_a_descriptor_open_for_reading_alone_returns_the_kernel_s_refusal";
     in_a_child_this_process_reaps(id, || {
@@ -2184,11 +2220,14 @@ fn a_line_printed_to_a_descriptor_open_for_reading_alone_returns_the_kernel_s_re
         // SAFETY: `F_DUPFD_CLOEXEC` gave this caller sole ownership of `kept`.
         let kept = unsafe { OwnedFd::from_raw_fd(kept) };
         // SAFETY: `dup2` replaces descriptor 1 of this one-case child with an open descriptor that the caller keeps open through the call.
-        let placed = |over: &dyn AsRawFd| unsafe {
-            libc::dup2(over.as_raw_fd(), libc::STDOUT_FILENO) == libc::STDOUT_FILENO
-        };
+        let placed =
+            |over: &dyn AsRawFd| match unsafe { libc::dup2(over.as_raw_fd(), libc::STDOUT_FILENO) }
+            {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            };
         let reading = File::open("/dev/null").unwrap();
-        assert!(placed(&reading), "{}", io::Error::last_os_error());
+        placed(&reading).unwrap();
         let through_std = super::measure::tagged(&mut io::stdout().lock(), "RECORD", "{}");
         let refused = super::measure::tagged(&mut super::tools::Printed, "RECORD", "{}");
         let (mut read, written) = io::pipe().unwrap();
@@ -2196,7 +2235,8 @@ fn a_line_printed_to_a_descriptor_open_for_reading_alone_returns_the_kernel_s_re
         let printed = super::measure::tagged(&mut super::tools::Printed, "RECORD", "{}");
         let restored = placed(&kept);
         drop(written);
-        assert!(piped && restored, "{}", io::Error::last_os_error());
+        restored.unwrap();
+        piped.unwrap();
         assert!(
             through_std.is_ok(),
             "premise: the standard library's writer reads the refused write as written"
@@ -2227,6 +2267,8 @@ fn the_cell_s_sources_name_no_standard_output_of_the_library_and_one_read_of_the
     };
     assert_eq!(naming(&["stdout", "(", ")"]), Vec::<&str>::new());
     assert_eq!(naming(&["Stdout"]), Vec::<&str>::new());
+    assert_eq!(naming(&["print", "!"]), Vec::<&str>::new());
+    assert_eq!(naming(&["println", "!"]), Vec::<&str>::new());
     assert_eq!(
         naming(&["Printed"]).len(),
         4,

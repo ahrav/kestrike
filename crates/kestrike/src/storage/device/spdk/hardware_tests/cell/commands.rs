@@ -2503,14 +2503,13 @@ pub(crate) struct Seen {
 }
 
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
-    let mut out = Printed;
     let caller = (own_euid(), &Host::system());
     check_as(
         var,
         (0, caller),
         (answering, remote),
         &mut clock_us,
-        &mut out,
+        &mut Printed,
     )
 }
 
