@@ -383,8 +383,8 @@ fn open(options: &Options) -> Result<(Name, Store), Stop> {
             // is still empty. A path that names another directory than
             // the one this command made keeps that directory.
             let removed = match error {
-                store::Error::Replaced => Ok(()),
-                _ => remove_dir(&dir),
+                store::Error::Refused(_) => remove_dir(&dir),
+                _ => Ok(()),
             };
             let class = match (&error, &removed) {
                 (store::Error::Refused(_), Ok(())) => Sim::Rejected,

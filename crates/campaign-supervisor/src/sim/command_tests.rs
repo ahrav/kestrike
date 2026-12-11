@@ -584,6 +584,14 @@ fn an_artifact_store_leaves_a_substitute_whose_lock_is_held_in_place() {
     a_substitute_behind_the_creation_stays_in_place(0o700, true);
 }
 
+#[test]
+fn an_artifact_store_leaves_a_substitute_it_cannot_open_in_place() {
+    if crate::sys::euid() == 0 {
+        return;
+    }
+    a_substitute_behind_the_creation_stays_in_place(0o300, false);
+}
+
 fn a_substitute_behind_the_creation_stays_in_place(mode: u32, locked: bool) {
     use crate::step::Step;
     use crate::store::fixture::{Case, observed, scripted, snapshot};
@@ -639,6 +647,8 @@ fn a_substitute_behind_the_creation_stays_in_place(mode: u32, locked: bool) {
         directory.is_dir(),
         "{leg}: the command removed the substitute"
     );
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+        .expect("the substitute takes a mode its entries list under");
     assert!(
         snapshot(&directory).is_empty(),
         "{leg}: the command wrote into a directory it did not make"
