@@ -312,11 +312,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             return self.reject((shard, target), volume, trigger, budget);
         }
-        if !admitted {
-            return (Verdict::Wait(Reason::Unconfirmed), None);
-        }
-        if health != Some(Health::Available) {
-            return (Verdict::Wait(Reason::Unhealthy), None);
+        let listed = listed_layout(&receipt, tick.view);
+        let refused = listed.and_then(Result::err).map(ReconcileError::Layout);
+        if !admitted || health != Some(Health::Available) {
+            if refused.is_some()
+                && let Err(verdict) = self.unmoved(shard, &receipt)
+            {
+                return (verdict, None);
+            }
+            let reason = match admitted {
+                true => Reason::Unhealthy,
+                false => Reason::Unconfirmed,
+            };
+            return (self.idle(refused, reason), None);
         }
         if let Err(verdict) = self.unmoved(shard, &receipt) {
             return (verdict, None);
@@ -331,10 +339,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             return (Verdict::Alarm(Reason::Foreign), None);
         }
-        let Some(listed) = listed_layout(&receipt, tick.view) else {
+        if listed.is_none() {
             return (Verdict::Wait(Reason::Unhealthy), None);
-        };
-        let refused = listed.err().map(ReconcileError::Layout);
+        }
         let event = (held.events.first()).filter(|event| event.kind == EventKind::Attach);
         if let (Some(refusal), None) = (refused, event) {
             return (self.failed(refusal), None);
@@ -352,10 +359,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (self.conflicted(), None);
         };
         if let Some(verdict) = admits(tick.view, &record, attacher) {
+            let verdict = match verdict {
+                Verdict::Wait(reason) => self.idle(refused, reason),
+                alarm => alarm,
+            };
             return (verdict, None);
         }
         let Some(entry) = tick.view.directory.host(attacher) else {
-            return (Verdict::Wait(Reason::Unreported), None);
+            return (self.idle(refused, Reason::Unreported), None);
         };
         let instance = entry.instance;
         if record
@@ -412,6 +423,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (record.active, (volume, attacher)),
             budget,
         )
+    }
+
+    /// A layout listing refusal takes precedence over a wait verdict.
+    fn idle(&mut self, refused: Option<ReconcileError>, reason: Reason) -> Verdict {
+        match refused {
+            Some(refusal) => self.failed(refusal),
+            None => Verdict::Wait(reason),
+        }
     }
 
     fn decide(

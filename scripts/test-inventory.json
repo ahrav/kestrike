@@ -1734,6 +1734,7 @@
             "failover::zone_loop::tests::replace::a_receipt_past_the_next_generation_takes_no_effect",
             "failover::zone_loop::tests::replace::a_refused_layout_alarms_while_the_replacement_s_attachment_listing_fails",
             "failover::zone_loop::tests::replace::a_refused_layout_stops_a_recorded_and_an_attached_replacement_ahead_of_the_request_and_the_naming",
+            "failover::zone_loop::tests::replace::a_refused_listing_alarms_on_each_tick_its_replacement_reads_no_status_value",
             "failover::zone_loop::tests::replace::a_refused_listing_raises_its_alarm_on_a_tick_whose_budgets_are_spent",
             "failover::zone_loop::tests::replace::a_refused_replacement_attach_waits_its_backoff",
             "failover::zone_loop::tests::replace::a_refused_replacement_with_an_attach_event_names_no_host_and_designates_nothing",

@@ -1687,6 +1687,42 @@ fn a_refused_listing_raises_its_alarm_on_a_tick_whose_budgets_are_spent() {
     assert!(record_of(&cell, stopped).events.is_empty());
 }
 
+/// For a created receipt, the replace step checks the listed layout even when the replacement reports
+/// `VolumeStatus::InsufficientData`.
+#[test]
+fn a_refused_listing_alarms_on_each_tick_its_replacement_reads_no_status_value() {
+    let (mut cell, lost) = lost_zone();
+    let replacement = created(&mut cell);
+    let held = cell.bounds.config().replacement;
+    let unvalued = condition(ListedVolumeState::Available, VolumeStatus::InsufficientData);
+    cell.fixture.world.volume(replacement, unvalued);
+    for _ in 0..3 {
+        let (_, outcomes) = cell.tick();
+        let waits = Some(Verdict::Wait(Reason::Unhealthy));
+        assert_eq!(replace_verdict(&outcomes), waits);
+    }
+    (cell.fixture.world).shape(replacement, held.units + 1, Some(held));
+    let clause = crate::failover::records::LayoutRefusal::TooWide {
+        units: held.units,
+        max: held.units - 1,
+    };
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    for tick in 0..10 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), Some(alarm), "tick {tick}");
+        let quiet = outcomes.iter().all(|outcome| outcome.replaced.is_none());
+        assert!(quiet, "tick {tick}");
+    }
+    assert!(record_of(&cell, replacement).events.is_empty());
+    assert!(
+        cell.attach_calls()
+            .iter()
+            .all(|(volume, _)| *volume != replacement)
+    );
+    let now = cell.shard(1);
+    assert_eq!((now.generation, now.spare), (lost.generation, None));
+}
+
 /// SETTLE-AFTER-REFUSAL beside another issued receipt: two shards hold released, issued receipts of a layout the
 /// provider refuses, and the volume each token made lists with no status value and has no record. Each shard's
 /// view then reads incomplete, since the other shard's issued create may have made a volume with no record, and
@@ -1814,9 +1850,29 @@ fn a_settling_read_over_a_recovered_volume_latches_no_hold_beside_an_impaired_pe
         phase: Phase::Created(tagged),
         ..issued
     };
-    assert_eq!(receipt(&cell, 1), Some(created));
+    assert_eq!(receipt(&cell, 1), Some(created.clone()));
     let provider = &cell.fixture.world.provider;
     assert_eq!((provider.calls, provider.reads), (0, 1));
+    let world = &mut cell.fixture.world;
+    world.volume(
+        tagged,
+        condition(ListedVolumeState::Available, VolumeStatus::Ok),
+    );
+    world.shape(tagged, UNITS, Some(wide));
+    for _ in 0..3 {
+        let (_, outcomes) = cell.tick();
+        let waits = Some(Verdict::Wait(Reason::Unconfirmed));
+        assert_eq!(replace_verdict(&outcomes), waits);
+    }
+    cell.fixture.world.shape(tagged, UNITS, None);
+    let clause = crate::failover::records::LayoutRefusal::Tag { listed: None };
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    for tick in 0..5 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), Some(alarm), "tick {tick}");
+    }
+    assert_eq!(receipt(&cell, 1), Some(created));
+    assert!(record_of(&cell, tagged).events.is_empty());
 }
 
 /// On a survey that admits the loss the replace step asks the provider nothing: the one refusal the provider
