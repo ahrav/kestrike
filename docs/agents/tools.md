@@ -260,18 +260,25 @@ of the executable, whether or not the case uses `Start`:
   its opener gives it, so a case that hands a descriptor to a program clears the flag in the child, in
   a `pre_exec` hook.
 - A child that the process forks through the C library's `fork` requests SIGKILL at the exit of the
-  thread that forked it, and starts its program once a watcher process holds a process descriptor
-  of it. The standard library forks for a `Command` that carries a `pre_exec` hook, that sets a
+  thread that forked it and, where a watcher process answered at the start of the test process,
+  starts its program once that watcher holds a process descriptor of it. The standard library forks
+  for a `Command` that carries a `pre_exec` hook, that sets a
   user or group id, or that names its program with no slash and changes `PATH`, which
   `env("PATH", ..)` and `env_clear()` both do. Where a user or group id setting changes the
   child's effective id, the kernel clears the child's request for SIGKILL at that change, which
-  follows the fork handler, and the watcher's SIGKILL reaches a child of another user id only
-  where the watcher holds `CAP_KILL`. A case
+  follows the fork handler. The kernel also clears the request where the child's `exec` starts a
+  set-user-ID program, a set-group-ID program or a program with file capabilities. The kernel
+  permits the watcher's SIGKILL where the watcher's real or effective user id equals the child's
+  real or saved set-user-ID, or where the watcher holds `CAP_KILL` in the child's user namespace.
+  A case
   that starts such a child from a helper thread keeps that thread alive for as long as the child must
-  run. A child whose handoff to the watcher fails ends by SIGKILL before its program starts, or by
+  run. A child whose request for SIGKILL the kernel refuses, or whose handoff to the watcher fails,
+  writes one line on descriptor 2 and ends by SIGKILL before its program starts, or by
   an exit with status 127 where the kernel refuses the child that signal.
 - Once the process has ended, the watcher sends SIGKILL to each such child and, on Linux 6.9 or
-  later, to the process group the child leads.
+  later, to the process group the child leads. Where no watcher answered at the start of the
+  process, `arranged` records it, a child hands nothing over, and the exit of its forking thread
+  alone ends it.
 
 A child that the standard library starts through `posix_spawn`, a
 process that left its starter's group and a child of a process that forked and ran on without `exec`
@@ -745,7 +752,10 @@ user service manager that gives `systemd-run --user --scope -p Delegate=yes`, si
 `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
 fails, with `systemd-run`'s reason, where no delegated scope opens. A host of
 `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the close-on-exec marking of the library
-test executable and Linux 6.9 for the cases of `restart::watcher::tests` that end a role
+test executable, Linux 6.9 for the cases of `restart::watcher::tests` that end a role, and a kernel
+that lets its user make a user namespace (`unshare` with `CLONE_NEWUSER`) for the third run of
+`a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit`; a test process that holds
+`CAP_SYS_ADMIN` and `CAP_SYS_RESOURCE` in its effective set starts that run with no namespace
 ([Adding a tool](#adding-a-tool) states the arrangement). The read of which standard streams stood closed at the start
 (`closed_at_start`) is the Linux read, so no other target is covered for it.
 `chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` on standard
@@ -760,8 +770,11 @@ records which of the descriptors 0, 1 and 2 the process started without during `
 processing on Linux alone (`record` of `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`);
 on another target each standard descriptor reads as open, and a tool writes to the null device the
 Rust runtime opened where the script's interpreter holds `None`. That recorder is the one initializer
-the package's sources register, and the validator, the judges, the harness and the fence probe read it
-through `closed_at_start` of the same file. The case
+the tools binary's sources register, and the validator, the judges, the harness and the fence probe read it
+through `closed_at_start` of the same file. The library's test executable registers a second
+initializer, `ARRANGE` of `crates/kestrike-tools/src/restart/watcher.rs`, which `src/lib.rs` declares
+under `#[cfg(test)] mod restart;` and `src/restart/mod.rs` under
+`#[cfg(all(target_os = "linux", not(miri)))] mod watcher;`. The case
 `the_package_registers_one_initializer_and_defines_closed_at_start_once` of
 `cargo test -p kestrike-tools --test tools -- start_recorder::` reads the tokens of each `.rs` file under
 the package's `src/` whose text holds `link_section` or `closed_at_start`. It compares the direct tokens
@@ -770,8 +783,12 @@ as it is written and each braced group as `{..}`: a pass covers the registration
 identifier `link_section` in those files. It says nothing of an initializer that a
 dependency or the Rust runtime links in, of which function a tool calls, of a source compiled from
 another place or under another suffix, or of a `cfg` on a whole file, since an inner attribute stays
-out of the item's tokens. It fails on a second `link_section`, whatever section it names; on
-a `link_section` whose item, with its outer attributes, is other than
+out of the item's tokens. It compares the report with the recorder's three lines and three more: the
+line of `ARRANGE` and one line for each of those two declarations, read from the two files that
+hold them. It fails on a `link_section` in any further source, whatever section it names; on a
+declaration of `restart` or of `watcher` in those two files that is changed, repeated, missing or
+inside a group, and where either file is unread; on
+a `link_section` of the recorder's file whose item, with its outer attributes, is other than
 `#[cfg(target_os = "linux")] #[used] #[unsafe(link_section = ".init_array")] static RECORD: extern "C" fn() = record;`
 at the file's top level; on a second `fn closed_at_start`; on operands in the recorder's file that
 directly follow the identifier `fcntl`, name `F_GETFD` and differ in their tokens from
@@ -783,7 +800,9 @@ what it leads to fails. A hidden entry of that kind fails no walk, an editor's l
 nowhere among them, and the walk passes over each other visible one, as a backup link that leads to a
 file; it opens no entry it passes over. The case
 `the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read` plants each form of the
-report. On Linux, the case
+report, and the case
+`the_test_executable_s_initializer_is_recorded_under_its_two_declarations_alone` each form of those
+two declarations. On Linux, the case
 `the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_the_rest` plants each
 form of the walk in a tree, and the case
 `the_harness_writes_its_help_on_standard_error_where_it_started_without_standard_output` starts the
