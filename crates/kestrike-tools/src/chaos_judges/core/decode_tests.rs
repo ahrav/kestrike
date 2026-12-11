@@ -1,4 +1,7 @@
 use super::super::parse;
+use super::{COLON, COMMA, Fault, INLINE, NAME, fault, members};
+use crate::json::tests::{SHAPES, Shape, nested, on_small_stack};
+use crate::json::{MAX_DEPTH, Text};
 
 /// `DIGITS` encodes a JSON array containing a 4301-digit integer, one digit above Python's 4300-digit
 /// conversion limit.
@@ -394,5 +397,144 @@ fn a_planted_ledger_reads_or_fails_with_the_class_and_words_the_script_printed()
         };
         let shown = String::from_utf8_lossy(&text[..text.len().min(60)]).into_owned();
         assert_eq!(said, *printed, "{open} levels around {shown}");
+    }
+}
+
+#[test]
+fn a_text_nested_to_the_budget_is_scanned_on_a_small_stack() {
+    let twice = r#"{"a":1,"a":2}"#;
+    for shape in SHAPES {
+        let deepest = match shape {
+            Shape::Objects => MAX_DEPTH - 1,
+            Shape::Arrays | Shape::Alternating => MAX_DEPTH,
+        };
+        let (read, deeper) = (nested(shape, deepest, "1"), nested(shape, deepest + 1, "1"));
+        let scanned = on_small_stack(|| {
+            (
+                fault(&read, MAX_DEPTH),
+                fault(&deeper, MAX_DEPTH),
+                members(&read, MAX_DEPTH),
+            )
+        });
+        let spans = match shape {
+            Shape::Arrays => None,
+            Shape::Objects | Shape::Alternating => Some(vec![(1..4, 5..read.len() - 1)]),
+        };
+        assert_eq!(
+            scanned,
+            (None, Some(Fault::Deep), Ok(spans)),
+            "{shape:?} read {deepest} levels deep, where an object closes with one call level \
+             for the hook"
+        );
+        let (named, hooked) = (
+            nested(shape, MAX_DEPTH - 3, twice),
+            nested(shape, MAX_DEPTH - 2, twice),
+        );
+        let repeated = on_small_stack(|| [fault(&named, MAX_DEPTH), fault(&hooked, MAX_DEPTH)]);
+        assert_eq!(
+            repeated,
+            [Some(Fault::Repeated(Text::from("a"))), Some(Fault::Deep)],
+            "{shape:?} around an object that closes with two call levels for the hook"
+        );
+    }
+}
+
+#[test]
+fn arrays_to_the_budget_and_a_first_name_are_scanned_with_every_reservation_refused() {
+    let arrays = [2, INLINE, INLINE + 1, MAX_DEPTH].map(|depth| nested(Shape::Arrays, depth, "1"));
+    let scanned = crate::heap::limited(0, || {
+        (
+            [
+                fault("[]", 1),
+                fault(&arrays[0], MAX_DEPTH),
+                fault(&arrays[1], MAX_DEPTH),
+                fault(&arrays[2], MAX_DEPTH),
+                fault(&arrays[3], MAX_DEPTH),
+            ],
+            fault("{}", 1),
+            members("{}", 2),
+            fault("{x}", 4),
+        )
+    });
+    let expected = (
+        [None, None, None, None, None],
+        Some(Fault::Deep),
+        Ok(Some(Vec::new())),
+        Some(Fault::Decode(NAME, 1)),
+    );
+    assert_eq!(scanned, expected);
+}
+
+#[test]
+fn an_object_keeps_its_names_across_a_member_that_is_an_array_or_an_object() {
+    for text in [r#"{"a":{"b":1},"a":2}"#, r#"{"a":[1],"a":2}"#] {
+        let repeated = Fault::Repeated(Text::from("a"));
+        assert_eq!(
+            fault(text, 4),
+            Some(Fault::Repeated(Text::from("a"))),
+            "{text}"
+        );
+        assert_eq!(members(text, 4), Err(repeated), "{text}");
+    }
+}
+
+#[test]
+fn an_error_behind_a_closed_member_counts_the_containers_still_open() {
+    let rows = [
+        ("{\"\u{e9}\":[[]] \"b\":0}", COMMA, 11),
+        ("[{\"\u{e9}\":[]} 0]", COMMA, 11),
+        (r#"{"a":1,x}"#, NAME, 7),
+        (r#"{"a":1,"b" 2}"#, COLON, 11),
+        (r#"{"a":1 "b":2}"#, COMMA, 7),
+    ];
+    for (text, message, at) in rows {
+        assert_eq!(fault(text, 3), Some(Fault::Deep), "{text}");
+        assert_eq!(fault(text, 4), Some(Fault::Decode(message, at)), "{text}");
+        if text.starts_with('{') {
+            assert_eq!(members(text, 3), Err(Fault::Deep), "{text}");
+            assert_eq!(members(text, 4), Err(Fault::Decode(message, at)), "{text}");
+        }
+    }
+}
+
+#[test]
+fn an_object_keeps_its_names_and_its_spans_where_a_place_for_an_open_container_is_refused() {
+    // Each text opens five or more containers past the inline entries, inside an object that then
+    // repeats a name or goes on to a further member; that object is the outermost container or
+    // the first one past the inline entries. With no limit those containers stand on the heap.
+    // Where each request above 400 bytes is refused the second reservation for them fails, and
+    // above 256 bytes the first, and from there the scan starts the text again with a call for
+    // each level. The last text closes a member ahead of the refusal, which the second start
+    // records once.
+    let deep = nested(Shape::Arrays, INLINE + 5, "1");
+    let repeats = format!(r#"{{"a":{deep},"a":2}}"#);
+    let (outermost, past) = (repeats.clone(), nested(Shape::Arrays, INLINE, &repeats));
+    let continues = format!(r#"{{"a":1,"b":{deep},"c":[1]}}"#);
+    let value = 11..11 + deep.len();
+    let spans = vec![
+        (1..4, 5..6),
+        (7..10, value.clone()),
+        (value.end + 1..value.end + 4, value.end + 5..value.end + 8),
+    ];
+    for limit in [usize::MAX, 400, 256] {
+        let scanned = crate::heap::limited(limit, || {
+            (
+                fault(&outermost, MAX_DEPTH),
+                members(&outermost, MAX_DEPTH),
+                fault(&past, MAX_DEPTH),
+                members(&continues, MAX_DEPTH),
+            )
+        });
+        let repeated = || Fault::Repeated(Text::from("a"));
+        assert_eq!(
+            scanned,
+            (
+                Some(repeated()),
+                Err(repeated()),
+                Some(repeated()),
+                Ok(Some(spans.clone()))
+            ),
+            "each request above {limit} bytes refused"
+        );
     }
 }
