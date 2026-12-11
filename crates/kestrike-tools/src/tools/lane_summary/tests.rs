@@ -4,7 +4,7 @@ use std::path::Path;
 use super::report::{Host, command};
 use super::{USAGE, answer};
 use crate::tools::json_field::document::Stop;
-use crate::tools::json_field::replay_support::{Row, replay};
+use crate::tools::json_field::replay_support::{Row, replay, rerun_with_open_input};
 
 /// The tool's ending on a row's words, with the row's directory as the summary's working
 /// directory, the row's `env` as its environment and the stand-ins of the row's `bin/` as the
@@ -74,14 +74,28 @@ fn each_recorded_lane_summary_prints_the_program_s_lines() {
 /// open pipe here, does not reach the command.
 #[test]
 fn a_started_command_reads_the_end_of_input() {
-    use crate::tools::json_field::replay_support::rerun_with_open_input;
-
-    let name = "tools::lane_summary::tests::a_started_command_reads_the_end_of_input";
-    if let Some(passed) = rerun_with_open_input(name) {
-        assert!(passed, "the command waited on the summary's standard input");
+    let name = "a_started_command_reads_the_end_of_input";
+    if let Some(second) = rerun_with_open_input(module_path!(), name) {
+        if let Err(report) = second {
+            panic!("{report}");
+        }
         return;
     }
     let words = ["/bin/sh", "-c", "read -r line; echo $?"].map(OsStr::new);
     let ran = command(Path::new("."), &words).expect("the shell starts");
     assert_eq!((ran.code, ran.stdout.as_str()), (0, "1\n"));
+}
+
+/// If `name` matches zero tests, the second run exits 0, but `rerun_with_open_input` returns
+/// `Some(Err(report))`.
+#[test]
+fn a_second_run_that_starts_no_test_is_a_fault() {
+    let second = rerun_with_open_input(module_path!(), "a_test_of_another_name");
+    let report = second
+        .expect("this run is the first")
+        .expect_err("a run of zero tests is a fault");
+    assert!(
+        report.contains("passed another count of tests than one") && report.contains("0 passed"),
+        "{report}"
+    );
 }

@@ -57,7 +57,7 @@ pub(super) fn count(counts: Option<&Value>, key: &str) -> Result<Text, Stop> {
 }
 
 /// The names of `value`'s items, each in backquotes, with `, ` between each two.
-fn quoted(value: &Value, what: &str) -> Result<Text, Stop> {
+pub(super) fn quoted(value: &Value, what: &str) -> Result<Text, Stop> {
     let items = iterate(value, what)?;
     let names: Vec<Text> = items
         .iter()
@@ -152,7 +152,7 @@ pub(super) fn summarized(summary: &Summary<'_>, out: &mut String) -> Result<(), 
 }
 
 /// `targets.get(name, {})`: the counts of the target `name`, or `None` for an absent one.
-fn counts_of<'v>(targets: &'v Value, name: &Value) -> Result<Option<&'v Value>, Stop> {
+pub(super) fn counts_of<'v>(targets: &'v Value, name: &Value) -> Result<Option<&'v Value>, Stop> {
     let targets = members_of(targets, "the targets")?;
     match name {
         Value::String(name) => Ok(targets.get_text(name)),

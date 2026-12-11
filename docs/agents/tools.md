@@ -1877,7 +1877,11 @@ files: `run.txt` for a qualified lane, whose lines print where a row's `witnesse
 found in them, `controls.txt` for `miri`, `qualified.json` for `asan`, and `qualified.json` and
 `guest.json` for `qemu`. The Loom lane reads the module's one source under its crate's `src`, a file
 named for the module or one inline `mod MODULE {` block, and prints the count of sites at each
-preemption bound, with `$LOOM` as the version. Each lane prints the evidence's `pins.txt` last.
+preemption bound, with `$LOOM` as the version. Where the evidence holds a `pins.txt`, a credited checker
+lane prints its lines last, and a lane the selection judges from a `report.json`, the Loom lane aside,
+prints them behind its own lines and ahead of the report's `reason` line. The fuzz lanes, the Loom lane,
+a checker lane's red summary, the summary of a lane with no `report.json` and the red summary of a
+failed inventory read print the lines of no `pins.txt`.
 
 | Exit | Cause | Output |
 | --- | --- | --- |
@@ -1890,10 +1894,12 @@ preemption bound, with `$LOOM` as the version. Each lane prints the evidence's `
 The case `tools::lane_summary::tests::each_recorded_lane_summary_prints_the_program_s_lines` compares
 the word's standard output and exit code with 299 rows of `report_recorded.json`, recorded from the
 lane's inline program under Python 3.9.25 over evidence directories, inventories and stand-ins for
-`git`, `cargo` and the launcher. Three differences stand beside those of
+`git`, `cargo` and the launcher. Four differences stand beside those of
 [The lane's reads](#the-lanes-reads). A witness or bound pattern is read by the test selection's
 matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose grammar the check
 `select-tests check` holds the inventory to; a pattern outside that grammar is refused, where Python's
-`re` took every pattern it compiles. A Loom module whose name holds `/`, `*`, `?` or `[` is refused,
+`re` took every pattern it compiles. The search of one pattern in one line of `run.txt` takes at most
+16,777,216 steps, `MAX_STEPS` of the same file, and a search that needs more is refused, where Python's
+`re` searched with no bound. A Loom module whose name holds `/`, `*`, `?` or `[` is refused,
 where the program read the name as a glob. Two harnesses whose seconds compare as unordered, a `NaN`
 among them, keep the report's order in the Kani summary's ten slowest.

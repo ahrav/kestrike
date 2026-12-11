@@ -197,37 +197,66 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
 /// The variable that marks a test's second run, the one [`rerun_with_open_input`] starts.
 const OPEN_INPUT: &str = "KESTRIKE_TOOLS_OPEN_INPUT";
 
-/// `rerun_with_open_input` runs the test `name` of this test executable a second time, with a
-/// pipe that stays open and holds no byte as its standard input, and returns whether that run
-/// passed within 60 seconds. In the second run itself it returns `None`, and the caller then
-/// starts the command it holds to the end of input. A command that waits on the open pipe
-/// keeps the second run past its bound, which ends it.
-pub(crate) fn rerun_with_open_input(name: &str) -> Option<bool> {
+/// [`rerun_with_open_input`] kills the second run if a poll finds it still running and elapsed
+/// time exceeds this limit.
+const OPEN_INPUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `rerun_with_open_input` reruns `module`'s test `name` in this test executable; `module` is a
+/// value of `module_path!()`. The second run's standard input is an open, empty pipe. The call
+/// returns `Some(Ok(()))` if it observes exit status 0 before it enforces [`OPEN_INPUT_LIMIT`]
+/// and the run's standard output contains `test result: ok. 1 passed`. Every other ending
+/// returns `Some(Err(report))`, where `report` holds the fault and both of the run's streams.
+/// If `name` matches no test, the second run exits 0 with zero tests passed, so
+/// `rerun_with_open_input` returns `Some(Err(report))`. In the second run itself the call
+/// returns `None`, so the test can continue with the open input pipe.
+pub(crate) fn rerun_with_open_input(module: &str, name: &str) -> Option<Result<(), String>> {
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     if std::env::var_os(OPEN_INPUT).is_some() {
         return None;
     }
+    let test = crate::restart::case_id(module, name);
+    // Output files let the parent poll for exit without having to drain stdout and stderr
+    // concurrently.
+    let scratch = Scratch::new("open-input");
+    let stream =
+        |file: &str| fs::File::create_new(scratch.0.join(file)).expect("the stream's file is made");
     let executable = std::env::current_exe().expect("the test executable's path");
     let mut second = Command::new(executable)
-        .args([name, "--exact", "--test-threads=1"])
+        .args([test.as_str(), "--exact", "--test-threads=1"])
         .env(OPEN_INPUT, "1")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(stream("stdout"))
+        .stderr(stream("stderr"))
         .spawn()
         .expect("the test executable starts");
     let began = Instant::now();
-    loop {
+    let ended = loop {
         if let Some(status) = second.try_wait().expect("the second run is waited for") {
-            return Some(status.success());
+            break Some(status);
         }
-        if began.elapsed() > Duration::from_secs(60) {
+        if began.elapsed() > OPEN_INPUT_LIMIT {
             second.kill().expect("the second run is stopped");
             second.wait().expect("the second run is reaped");
-            return Some(false);
+            break None;
         }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let read = |file: &str| {
+        let bytes = fs::read(scratch.0.join(file)).expect("the stream's file is read");
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let (stdout, stderr) = (read("stdout"), read("stderr"));
+    let fault = match ended {
+        None => format!("ran past {OPEN_INPUT_LIMIT:?}"),
+        Some(status) if !status.success() => format!("ended with {status}"),
+        Some(_) if !stdout.contains("test result: ok. 1 passed") => {
+            "passed another count of tests than one".to_owned()
+        }
+        Some(_) => return Some(Ok(())),
+    };
+    Some(Err(format!(
+        "the second run of {test} {fault}\nstandard output:\n{stdout}\nstandard error:\n{stderr}"
+    )))
 }
