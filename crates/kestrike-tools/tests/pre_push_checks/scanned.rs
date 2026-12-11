@@ -9,7 +9,7 @@ use super::push::{ADMIT, BINARY, Fixture, finished, spawn_with_input, top};
 use super::sent::tracks_an_unrelated_root;
 
 /// The checks a push of [`ignore_an_existing_test`]'s tip runs through the stand-in.
-const SELECTION: [&str; 1] = [CONTRACT_CHECK];
+const SELECTION: [&str; 2] = [CONTRACT_CHECK; 2];
 
 /// `ignore_an_existing_test` commits a test and then, under `message`, the same test with an ignore
 /// attribute beside a file under `chaos/`, which selects the contract check at a tip that holds it.
@@ -97,7 +97,7 @@ fn a_blocking_finding_on_the_second_ref_line_fails_the_push() {
         "{}",
         run.stderr
     );
-    assert_eq!(fx.ran(), SELECTION);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK; 3]);
 }
 
 #[test]

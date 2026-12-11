@@ -5,7 +5,7 @@ use std::rc::Rc;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
-use crate::failover::loss::{CreateError, Provider};
+use crate::failover::loss::{CreateError, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
@@ -258,6 +258,17 @@ impl Provider for Calls<'_> {
                 Err(CreateError::Unknown)
             }
         }
+    }
+
+    fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
+        Provider::admits(&*self.world, layout)
+    }
+
+    fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        if self.faults.borrow().dead {
+            return Err(SettleError::Unread);
+        }
+        Provider::settle(self.world, token, layout)
     }
 }
 
@@ -1587,6 +1598,7 @@ fn actuate_refuses_a_superseded_rewound_overrun_or_repeated_survey() {
 
 #[test]
 fn each_store_error_maps_to_its_verdict() {
+    use crate::failover::records::LayoutRefusal;
     use crate::failover::standbys::Refusal as PopulationRefusal;
     use crate::storage::store::{Refusal, StoreError};
     let rows = [
@@ -1600,7 +1612,27 @@ fn each_store_error_maps_to_its_verdict() {
         ),
         (ReconcileError::Stale, Verdict::Wait(Reason::Moved)),
         (ReconcileError::Conflict, Verdict::Wait(Reason::Moved)),
+        (
+            ReconcileError::Layout(LayoutRefusal::NoDeltaBlock { units: 18 }),
+            Verdict::Alarm(Reason::Step(ReconcileError::Layout(
+                LayoutRefusal::NoDeltaBlock { units: 18 },
+            ))),
+        ),
+        (
+            ReconcileError::Layout(LayoutRefusal::TooWide { units: 2, max: 1 }),
+            Verdict::Alarm(Reason::Step(ReconcileError::Layout(
+                LayoutRefusal::TooWide { units: 2, max: 1 },
+            ))),
+        ),
         (ReconcileError::Held, Verdict::Wait(Reason::Held)),
+        (
+            ReconcileError::Settle(SettleError::Unread),
+            Verdict::Alarm(Reason::Step(ReconcileError::Settle(SettleError::Unread))),
+        ),
+        (
+            ReconcileError::Settle(SettleError::Ambiguous),
+            Verdict::Alarm(Reason::Step(ReconcileError::Settle(SettleError::Ambiguous))),
+        ),
         (
             ReconcileError::Store(StoreError::Unavailable),
             Verdict::Wait(Reason::Store),
