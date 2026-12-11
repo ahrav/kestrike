@@ -9,11 +9,18 @@
 //! A step past `levels` is the interpreter's `RecursionError`.
 //!
 //! The scan holds each array and object it is inside as an [`Open`] entry: the outermost
-//! [`INLINE`] on its frame and the others on the heap. Its call depth is the same for every text,
-//! and a text nested within `INLINE` levels takes no reservation for its nesting. Where the heap
-//! refuses a place for an entry, the scan continues with every entry in one frame of
-//! [`MAX_DEPTH`] entries, so the refusal changes no result. The scan's other reservations are
-//! those for names, name sets and member spans. A budget above `MAX_DEPTH` reads as `MAX_DEPTH`.
+//! [`INLINE`] on its frame and the others on the heap. With a place for each entry its call depth
+//! is the same for every text, and a text nested within `INLINE` levels takes no reservation for
+//! its nesting. Where the heap refuses a place for an entry, the scan reads the text again from
+//! its start with [`Scan::term`], which holds no entry, reserves nothing for nesting and calls
+//! itself for each level. A refused place is therefore no memory fault: that text gets its result
+//! where the stack holds a call for each of its levels. The scan's other reservations are those
+//! for names, name sets and member spans, and a text read again makes them once more from the
+//! first. Where requests are refused by their size, both readings meet the same refusals, so the
+//! text's result is one. Where a limit on the sum of the address space refuses them, the entries
+//! on the heap and the first reading's reservations take space from the reservations behind them,
+//! and the result follows the requests this scan makes. A budget above `MAX_DEPTH` reads as
+//! `MAX_DEPTH`.
 
 use std::collections::{HashSet, TryReserveError};
 use std::ops::Range;
@@ -168,8 +175,8 @@ enum Step {
     Ended(usize),
     /// The innermost open container closed, and this is the offset behind it.
     Closed(usize),
-    /// The container that opens at this offset has no place among the open containers.
-    Outgrown(usize),
+    /// The heap refused a place for the container that opens here.
+    Refused,
 }
 
 /// The names an open object has had, which the scan holds between two of its members.
@@ -206,6 +213,39 @@ impl Scan<'_> {
         match open + 3 > self.levels {
             true => Fault::Deep,
             false => Fault::Decode(message, at),
+        }
+    }
+
+    /// `term` scans the value at `at`, inside `open` containers, and gives the offset behind it.
+    /// It calls [`Scan::members`] or [`Scan::array`] for a container, and they call `term` for
+    /// each value, so this scan holds no [`Open`] entry, reserves nothing for nesting and takes
+    /// stack for each level. It scans the texts for which [`Scan::nested`] gives no offset.
+    fn term(&self, at: usize, open: usize) -> Result<usize, Fault> {
+        let rest = self.s.get(at..).unwrap_or_default();
+        let constant = |word: &[u8]| rest.starts_with(word).then_some(at + word.len());
+        // The scanner converts `NaN`, `Infinity` and `-Infinity` through a call, which takes one
+        // call level.
+        let called = |word: &[u8]| match constant(word) {
+            Some(_) if open + 1 > self.levels => Err(Fault::Deep),
+            found => Ok(found),
+        };
+        let found = match rest.first() {
+            None => return Err(Fault::Decode(VALUE, at)),
+            Some(b'"') => return self.string(at + 1, open, None),
+            Some(b'{' | b'[') if open + 1 > self.levels => return Err(Fault::Deep),
+            Some(b'{') => return self.members(at + 1, open + 1, None),
+            Some(b'[') => return self.array(at + 1, open + 1),
+            Some(b'n') => constant(b"null"),
+            Some(b't') => constant(b"true"),
+            Some(b'f') => constant(b"false"),
+            Some(b'N') => called(b"NaN")?,
+            Some(b'I') => called(b"Infinity")?,
+            Some(b'-') => called(b"-Infinity")?,
+            Some(_) => None,
+        };
+        match found {
+            Some(next) => Ok(next),
+            None => self.number(at),
         }
     }
 
@@ -351,14 +391,105 @@ impl Scan<'_> {
         }
     }
 
+    /// `members` scans the object whose first name or close stands at `begin`, the innermost of
+    /// `open` containers, with a call of [`Scan::term`] for each member's value, and gives the
+    /// offset behind its close. Where `spans` is given, it appends the spans of each member.
+    fn members(
+        &self,
+        begin: usize,
+        open: usize,
+        mut spans: Option<&mut Vec<MemberSpan>>,
+    ) -> Result<usize, Fault> {
+        let s = self.s;
+        let mut at = self.skip(begin);
+        let mut names = HashSet::new();
+        let mut twice = None;
+        if s.get(at) != Some(&b'}') {
+            loop {
+                if s.get(at) != Some(&b'"') {
+                    return Err(self.raised(NAME, at, open));
+                }
+                let mut name = Vec::new();
+                let wanted = twice.is_none().then_some(&mut name);
+                let start = at;
+                let end = self.string(at + 1, open, wanted)?;
+                at = self.skip(end);
+                if twice.is_none() && names.contains(&name) {
+                    twice = Some(name);
+                } else {
+                    fallible(|| names.try_reserve(1)).map_err(|_| Fault::Memory)?;
+                    names.insert(name);
+                }
+                if s.get(at) != Some(&b':') {
+                    return Err(self.raised(COLON, at, open));
+                }
+                let first = self.skip(at + 1);
+                let last = self.term(first, open)?;
+                if let Some(spans) = spans.as_deref_mut() {
+                    fallible(|| spans.try_reserve(1)).map_err(|_| Fault::Memory)?;
+                    spans.push((start..end, first..last));
+                }
+                at = self.skip(last);
+                match s.get(at) {
+                    Some(b'}') => break,
+                    Some(b',') => at = self.skip(at + 1),
+                    _ => return Err(self.raised(COMMA, at, open)),
+                }
+            }
+        }
+        let hook = 1 + usize::from(twice.is_some());
+        if open + hook > self.levels {
+            return Err(Fault::Deep);
+        }
+        let Some(points) = twice else {
+            return Ok(at + 1);
+        };
+        let mut name = Text::new();
+        let bytes = points
+            .iter()
+            .map(|&p| char::from_u32(p).map_or(3, char::len_utf8))
+            .sum();
+        fallible(|| name.try_reserve(bytes)).map_err(|_| Fault::Memory)?;
+        for point in points {
+            name.push_code_point(point)
+                .expect("the scanner read a code point");
+        }
+        Err(Fault::Repeated(name))
+    }
+
+    /// `array` scans the array whose first value or close stands at `begin`, the innermost of
+    /// `open` containers, with a call of [`Scan::term`] for each value, and gives the offset
+    /// behind its close.
+    fn array(&self, begin: usize, open: usize) -> Result<usize, Fault> {
+        let s = self.s;
+        let mut at = self.skip(begin);
+        if s.get(at) != Some(&b']') {
+            loop {
+                at = self.skip(self.term(at, open)?);
+                match s.get(at) {
+                    Some(b']') => break,
+                    Some(b',') => at = self.skip(at + 1),
+                    _ => return Err(self.raised(COMMA, at, open)),
+                }
+            }
+        }
+        Ok(at + 1)
+    }
+
     /// `nested` scans the array or object that opens at `at` as the text's outermost value and
-    /// gives the offset behind it. Where that value is an object and `spans` is given, `nested`
-    /// appends the spans of each of its members in document order.
+    /// gives the offset behind it, or no offset where the heap refuses a place for an open
+    /// container. Where that value is an object and `spans` is given, `nested` appends the spans
+    /// of each of its members in document order, and leaves `spans` empty and without a buffer
+    /// where it gives no offset.
     ///
     /// The [`INLINE`] entries stand in this frame, which a text that is one scalar never enters:
     /// `nested` is never inlined.
     #[inline(never)]
-    fn nested(&self, at: usize, spans: Option<&mut Vec<MemberSpan>>) -> Result<usize, Fault> {
+    fn nested(
+        &self,
+        at: usize,
+        spans: Option<&mut Vec<MemberSpan>>,
+    ) -> Result<Option<usize>, Fault> {
         let mut inline = [const { Open::Array }; INLINE];
         let mut held = Held {
             first: &mut inline,
@@ -370,8 +501,11 @@ impl Scan<'_> {
     }
 
     /// `walk` scans from `at`, the start of a value inside the open containers of `held`, to the
-    /// offset behind the outermost value. Where that value is an object and `spans` is given,
-    /// `walk` appends the spans of each of its members in document order.
+    /// offset behind the outermost value, or to the first container for which the heap refuses a
+    /// place, where it gives no offset. Where the outermost value is an object and `spans` is
+    /// given, `walk` appends the spans of each of its members in document order; at a refusal it
+    /// empties `spans` and releases their buffer, so a scan that starts the text again makes
+    /// each reservation for a span from the first.
     ///
     /// A value that starts is a scalar or an empty container, which is complete, or it opens a
     /// container, whose first value starts. A complete value closes its container, which is
@@ -382,7 +516,7 @@ impl Scan<'_> {
         at: usize,
         held: &mut Held<'_>,
         mut spans: Option<&mut Vec<MemberSpan>>,
-    ) -> Result<usize, Fault> {
+    ) -> Result<Option<usize>, Fault> {
         let mut step = Ok(Step::Starts(at));
         loop {
             step = match step? {
@@ -395,7 +529,7 @@ impl Scan<'_> {
                         } else if held.opens().is_some() {
                             Ok(Step::Starts(first))
                         } else {
-                            Ok(Step::Outgrown(at))
+                            Ok(Step::Refused)
                         }
                     }
                     Some(b'{') => self.object(at, held),
@@ -403,7 +537,7 @@ impl Scan<'_> {
                 },
                 Step::Named(at) => self.name(at, held),
                 Step::Ended(end) => match held.top() {
-                    None => return Ok(end),
+                    None => return Ok(Some(end)),
                     Some(Open::Array) => {
                         let at = self.skip(end);
                         match self.s.get(at) {
@@ -418,7 +552,13 @@ impl Scan<'_> {
                     held.shut();
                     Ok(Step::Ended(end))
                 }
-                Step::Outgrown(at) => return self.framed(at, held, spans),
+                Step::Refused => {
+                    if let Some(spans) = spans {
+                        spans.clear();
+                        spans.shrink_to_fit();
+                    }
+                    return Ok(None);
+                }
             };
         }
     }
@@ -435,7 +575,7 @@ impl Scan<'_> {
             return Ok(Step::Ended(self.closed(first, level, None)?));
         }
         let Some(place) = held.opens() else {
-            return Ok(Step::Outgrown(at));
+            return Ok(Step::Refused);
         };
         *place = Open::Object(Members::default());
         Ok(Step::Named(first))
@@ -467,34 +607,6 @@ impl Scan<'_> {
         }
     }
 
-    /// `framed` continues the walk at `at`, where a container opens that `held` has no place
-    /// for, with every open container in one frame of [`MAX_DEPTH`] entries. The budget is at
-    /// most `MAX_DEPTH` levels, so each container the walk opens from here has a place in that
-    /// frame. The frame stands in no other function's frame: `framed` is never inlined.
-    #[inline(never)]
-    fn framed(
-        &self,
-        at: usize,
-        held: &mut Held<'_>,
-        spans: Option<&mut Vec<MemberSpan>>,
-    ) -> Result<usize, Fault> {
-        let mut frame = [const { Open::Array }; MAX_DEPTH];
-        let inline = held.first.iter_mut();
-        let moved = inline
-            .map(|entry| std::mem::replace(entry, Open::Array))
-            .chain(std::mem::take(&mut held.rest));
-        for (place, entry) in frame.iter_mut().zip(moved) {
-            *place = entry;
-        }
-        let mut held = Held {
-            first: &mut frame,
-            rest: Vec::new(),
-            open: held.open,
-            member: held.member.clone(),
-        };
-        self.walk(at, &mut held, spans)
-    }
-
     /// `name` scans a member's quoted name at `at` and the colon behind it, in the innermost open
     /// container, an object. It records the name among the object's names and gives the start
     /// of the member's value.
@@ -522,6 +634,16 @@ impl Scan<'_> {
             held.member = (at..end, value);
         }
         Ok(Step::Starts(value))
+    }
+
+    /// `closing` gives `object` for a text whose outermost value ends at `behind` with spaces
+    /// alone behind it, and the fault for any other byte there.
+    fn closing(&self, behind: usize, object: bool) -> Result<bool, Fault> {
+        let end = self.skip(behind);
+        if end != self.s.len() {
+            return Err(Fault::Decode("Extra data", end));
+        }
+        Ok(object)
     }
 
     /// Closing an object consumes one additional call level for the hook.
@@ -560,11 +682,10 @@ pub(super) fn members(text: &str, levels: usize) -> Result<Option<Vec<MemberSpan
     Ok(scan(text, levels, Some(&mut spans))?.then_some(spans))
 }
 
-fn scan(text: &str, levels: usize, spans: Option<&mut Vec<MemberSpan>>) -> Result<bool, Fault> {
-    if text.starts_with('\u{feff}') {
-        let message = "Unexpected UTF-8 BOM (decode using utf-8-sig)";
-        return Err(Fault::Decode(message, 0));
-    }
+/// `scan` gives whether `text` is an object, or the first fault. Its frame stands below every
+/// call the scan makes, so it holds the choice between the two scans and no more: the check
+/// behind the last value stands in [`Scan::closing`].
+fn scan(text: &str, levels: usize, mut spans: Option<&mut Vec<MemberSpan>>) -> Result<bool, Fault> {
     let scan = Scan {
         s: text.as_bytes(),
         levels: levels.min(MAX_DEPTH),
@@ -572,14 +693,26 @@ fn scan(text: &str, levels: usize, spans: Option<&mut Vec<MemberSpan>>) -> Resul
     let at = scan.skip(0);
     let object = scan.s.get(at) == Some(&b'{');
     let behind = match scan.s.get(at) {
-        Some(b'[' | b'{') => scan.nested(at, spans),
+        Some(b'[' | b'{') => match scan.nested(at, spans.as_deref_mut()) {
+            Ok(Some(behind)) => Ok(behind),
+            // The heap refused a place for an open container, and `nested` has returned: the
+            // text starts again, each level of nesting a call.
+            Ok(None) if object && spans.is_some() && scan.levels > 0 => {
+                scan.members(at + 1, 1, spans)
+            }
+            Ok(None) => scan.term(at, 0),
+            Err(fault) => Err(fault),
+        },
+        _ if text.starts_with('\u{feff}') => {
+            let message = "Unexpected UTF-8 BOM (decode using utf-8-sig)";
+            Err(Fault::Decode(message, 0))
+        }
         _ => scan.scalar(at, 0),
     };
-    let end = scan.skip(behind?);
-    if end != text.len() {
-        return Err(Fault::Decode("Extra data", end));
+    match behind {
+        Ok(behind) => scan.closing(behind, object),
+        Err(fault) => Err(fault),
     }
-    Ok(object)
 }
 
 #[cfg(test)]

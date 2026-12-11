@@ -98,14 +98,18 @@ mod short_stack {
     /// of [`role_of_the_reads_on_a_short_stack`].
     const ROLE: &str = "KESTRIKE_RUN_RECORD_SHORT_STACK";
 
-    /// Each text with the bytes of stack its read is given. Under the plain dev profile on
-    /// AArch64 the reads take 5.0, 5.0, 5.9 and 6.6 KiB of them, the last with two of its open
-    /// arrays on the heap, and each takes less under the workspace lane's profile values.
-    const READS: [(&str, usize); 4] = [
-        ("[]", 6_144),
-        ("1", 6_144),
-        ("[[1]]", 8_448),
-        ("[[[[[1]]]]]", 11_776),
+    /// Each text with the bytes of stack its read is given and the bytes above which each
+    /// request of the read is refused. Under the plain dev profile on AArch64 the first four
+    /// reads take 5.1, 5.1, 5.9 and 6.7 KiB of their stack, the fourth with two of its open
+    /// arrays on the heap. The fifth is refused the place for those two, 288 bytes, and takes
+    /// 10.5 KiB with a call for each array. Each read takes less under the workspace lane's
+    /// profile values.
+    const READS: [(&str, usize, usize); 5] = [
+        ("[]", 6_144, usize::MAX),
+        ("1", 6_144, usize::MAX),
+        ("[[1]]", 8_448, usize::MAX),
+        ("[[[[[1]]]]]", 11_776, usize::MAX),
+        ("[[[[[1]]]]]", 11_776, 256),
     ];
 
     /// The lowest address of the calling thread's stack.
@@ -141,28 +145,33 @@ mod short_stack {
     }
 
     /// The verdict with which a read of `bytes` is refused on a thread of its own, the read
-    /// started with at most `left` bytes of stack. A read that needs more ends the executable
-    /// with a stack overflow.
-    fn refused_within(left: usize, mut bytes: Vec<u8>) -> Option<Verdict> {
+    /// started with at most `left` bytes of stack and each of its requests above `limit` bytes
+    /// refused: both bounds hold on the one thread that reads. A read that needs more stack ends
+    /// the executable with a stack overflow.
+    fn refused_within(left: usize, limit: usize, mut bytes: Vec<u8>) -> Option<Verdict> {
         on_small_stack(|| {
             let mut refused = None;
-            let mut read = || refused = Record::read(std::mem::take(&mut bytes)).err();
+            let mut read = || {
+                let bytes = std::mem::take(&mut bytes);
+                refused = crate::heap::limited(limit, || Record::read(bytes).err());
+            };
             below(stack_floor() + left, &mut read);
             refused
         })
     }
 
-    /// With [`ROLE`] set, each text of [`READS`] is read with its bytes of stack.
+    /// With [`ROLE`] set, each text of [`READS`] is read with its bytes of stack under its
+    /// limit on a request.
     #[test]
     fn role_of_the_reads_on_a_short_stack() {
         if std::env::var_os(ROLE).is_none() {
             return;
         }
-        for (text, left) in READS {
+        for (text, left, limit) in READS {
             assert_eq!(
-                refused_within(left, text.as_bytes().to_vec()),
+                refused_within(left, limit, text.as_bytes().to_vec()),
                 Some(Verdict::new(INVALID, "run.json is not a JSON object")),
-                "{text} with {left} bytes of stack"
+                "{text} with {left} bytes of stack and each request above {limit} bytes refused"
             );
         }
     }
@@ -182,7 +191,8 @@ mod short_stack {
         let said = String::from_utf8_lossy(&child.stdout) + String::from_utf8_lossy(&child.stderr);
         assert!(
             child.status.success() && said.contains("1 passed"),
-            "each read gives its verdict within its bytes of stack: {:?}: {said}",
+            "each read gives its verdict within its bytes of stack and its limit on a request: \
+             {:?}: {said}",
             child.status
         );
     }

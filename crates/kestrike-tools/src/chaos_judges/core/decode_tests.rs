@@ -498,19 +498,22 @@ fn an_error_behind_a_closed_member_counts_the_containers_still_open() {
 }
 
 #[test]
-fn an_object_keeps_its_names_and_its_spans_where_the_open_containers_move() {
+fn an_object_keeps_its_names_and_its_spans_where_a_place_for_an_open_container_is_refused() {
     // Each text opens five or more containers past the inline entries, inside an object that then
-    // repeats a name or goes on to a second member; that object is the outermost container or
+    // repeats a name or goes on to a further member; that object is the outermost container or
     // the first one past the inline entries. With no limit those containers stand on the heap.
     // Where each request above 400 bytes is refused the second reservation for them fails, and
-    // above 256 bytes the first, and from there every open container stands in the one frame.
+    // above 256 bytes the first, and from there the scan starts the text again with a call for
+    // each level. The last text closes a member ahead of the refusal, which the second start
+    // records once.
     let deep = nested(Shape::Arrays, INLINE + 5, "1");
     let repeats = format!(r#"{{"a":{deep},"a":2}}"#);
     let (outermost, past) = (repeats.clone(), nested(Shape::Arrays, INLINE, &repeats));
-    let continues = format!(r#"{{"a":{deep},"b":[1]}}"#);
-    let value = 5..5 + deep.len();
+    let continues = format!(r#"{{"a":1,"b":{deep},"c":[1]}}"#);
+    let value = 11..11 + deep.len();
     let spans = vec![
-        (1..4, value.clone()),
+        (1..4, 5..6),
+        (7..10, value.clone()),
         (value.end + 1..value.end + 4, value.end + 5..value.end + 8),
     ];
     for limit in [usize::MAX, 400, 256] {
