@@ -20,6 +20,8 @@ thread_local! {
     static ASKED: Cell<usize> = const { Cell::new(0) };
     // Reading `LIMIT` must not allocate: `Counting` checks it during allocation.
     static LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
+    // `REFUSED` counts requests that `Counting` refuses under this thread's `LIMIT`.
+    static REFUSED: Cell<usize> = const { Cell::new(0) };
 }
 
 thread_local! {
@@ -30,9 +32,16 @@ thread_local! {
 struct Refusals {
     count: usize,
     first: [usize; 2],
+    /// `Observed` returns null for each request of this size.
+    planted: Option<usize>,
 }
 
 struct Observed;
+
+fn planted(size: usize) -> bool {
+    let seen = REAL.try_with(Cell::get).ok().flatten();
+    seen.is_some_and(|seen| seen.planted == Some(size))
+}
 
 fn observed(ptr: *mut u8, size: usize) -> *mut u8 {
     if ptr.is_null() {
@@ -49,17 +58,28 @@ fn observed(ptr: *mut u8, size: usize) -> *mut u8 {
     ptr
 }
 
-// SAFETY: Observed forwards each request to System with its original arguments. Its allocation
+// SAFETY: Observed returns null for a request of the thread's planted size and forwards each
+// other request to System with its original arguments. Null is the contract's result of a
+// failed allocation, and a reallocation that returns null leaves the old block live. Its allocation
 // and reallocation methods return System's pointer unchanged. Recording a null result uses
 // the calling thread's fixed-size Refusals state: a count and the first two request sizes.
 unsafe impl GlobalAlloc for Observed {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if planted(layout.size()) {
+            return observed(null_mut(), layout.size());
+        }
         observed(unsafe { System.alloc(layout) }, layout.size())
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if planted(layout.size()) {
+            return observed(null_mut(), layout.size());
+        }
         observed(unsafe { System.alloc_zeroed(layout) }, layout.size())
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        if planted(size) {
+            return observed(null_mut(), size);
+        }
         observed(unsafe { System.realloc(ptr, layout, size) }, size)
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
@@ -79,6 +99,19 @@ fn allocator() -> &'static dyn GlobalAlloc {
 /// for the duration of work. The result includes the number of null returns from System and
 /// the first two refused request sizes. Other library tests use their usual System path.
 pub(crate) fn with_real_retries<T>(work: impl FnOnce() -> T) -> (T, (usize, [usize; 2])) {
+    with_retries(None, work)
+}
+
+/// `with_retries_refusing` runs `work` as [`with_real_retries`] does, with `Observed`
+/// returning null for each request of `size` bytes.
+pub(crate) fn with_retries_refusing<T>(
+    size: usize,
+    work: impl FnOnce() -> T,
+) -> (T, (usize, [usize; 2])) {
+    with_retries(Some(size), work)
+}
+
+fn with_retries<T>(planted: Option<usize>, work: impl FnOnce() -> T) -> (T, (usize, [usize; 2])) {
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -86,7 +119,11 @@ pub(crate) fn with_real_retries<T>(work: impl FnOnce() -> T) -> (T, (usize, [usi
         }
     }
     assert_eq!(LIMIT.get(), usize::MAX);
-    assert!(REAL.replace(Some(Refusals::default())).is_none());
+    let start = Refusals {
+        planted,
+        ..Refusals::default()
+    };
+    assert!(REAL.replace(Some(start)).is_none());
     let restore = Restore;
     let result = work();
     let seen = REAL.get().unwrap();
@@ -110,7 +147,11 @@ fn ask(bytes: usize) {
 /// `refused` returns `true` when `bytes` exceeds the thread's limit. The check cannot panic. If
 /// `LIMIT` is inaccessible, `refused` returns `false` and `System` handles the request.
 fn refused(bytes: usize) -> bool {
-    LIMIT.try_with(|limit| bytes > limit.get()).unwrap_or(false)
+    let refused = LIMIT.try_with(|limit| bytes > limit.get()).unwrap_or(false);
+    if refused {
+        let _ = REFUSED.try_with(|count| count.set(count.get().wrapping_add(1)));
+    }
+    refused
 }
 
 // SAFETY: `alloc`, `alloc_zeroed`, and `realloc` return null for requests above the thread's limit.
@@ -176,6 +217,14 @@ pub(crate) fn limited<R>(limit: usize, work: impl FnOnce() -> R) -> R {
     }
     let _restore = Restore(LIMIT.replace(limit));
     work()
+}
+
+/// `refusals` returns the result of `work` and the number of this thread's requests that
+/// [`Counting`] refused under the thread's limit while `work` ran.
+pub(crate) fn refusals<R>(work: impl FnOnce() -> R) -> (R, usize) {
+    let before = REFUSED.get();
+    let result = work();
+    (result, REFUSED.get().wrapping_sub(before))
 }
 
 mod tests {

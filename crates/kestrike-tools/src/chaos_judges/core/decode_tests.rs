@@ -1,7 +1,17 @@
 use super::super::parse;
-use super::{COLON, COMMA, Fault, INLINE, NAME, fault, members};
+use super::{COLON, COMMA, Fault, INLINE, MemberSpan, NAME, Open, Scan, VALUE, fault, members};
+use crate::heap::{asked, limited, refusals};
 use crate::json::tests::{SHAPES, Shape, nested, on_small_stack};
 use crate::json::{MAX_DEPTH, Text};
+
+/// `text` must start with `[` or `{`.
+fn walked(text: &str, levels: usize) -> Result<Option<usize>, Fault> {
+    let scan = Scan {
+        s: text.as_bytes(),
+        levels,
+    };
+    scan.nested(0, None)
+}
 
 /// `DIGITS` encodes a JSON array containing a 4301-digit integer, one digit above Python's 4300-digit
 /// conversion limit.
@@ -517,13 +527,18 @@ fn an_object_keeps_its_names_and_its_spans_where_a_place_for_an_open_container_i
         (value.end + 1..value.end + 4, value.end + 5..value.end + 8),
     ];
     for limit in [usize::MAX, 400, 256] {
-        let scanned = crate::heap::limited(limit, || {
-            (
-                fault(&outermost, MAX_DEPTH),
-                members(&outermost, MAX_DEPTH),
-                fault(&past, MAX_DEPTH),
-                members(&continues, MAX_DEPTH),
-            )
+        let (scanned, refused) = refusals(|| {
+            limited(limit, || {
+                (
+                    fault(&outermost, MAX_DEPTH),
+                    members(&outermost, MAX_DEPTH),
+                    fault(&past, MAX_DEPTH),
+                    members(&continues, MAX_DEPTH),
+                )
+            })
+        });
+        let walks = limited(limit, || {
+            [&outermost, &past, &continues].map(|text| walked(text, MAX_DEPTH))
         });
         let repeated = || Fault::Repeated(Text::from("a"));
         assert_eq!(
@@ -536,5 +551,328 @@ fn an_object_keeps_its_names_and_its_spans_where_a_place_for_an_open_container_i
             ),
             "each request above {limit} bytes refused"
         );
+        let (met, stopped) = match limit {
+            usize::MAX => (
+                0,
+                [Err(repeated()), Err(repeated()), Ok(Some(continues.len()))],
+            ),
+            _ => (4, [Ok(None), Ok(None), Ok(None)]),
+        };
+        assert_eq!(
+            (refused, walks),
+            (met, stopped),
+            "above {limit} bytes: the refused requests of the four scans, one place for an \
+             entry each, and what the walk alone gives for each text"
+        );
     }
+}
+
+#[test]
+fn a_text_asks_the_heap_for_a_place_only_past_the_inline_entries() {
+    let entry = size_of::<Open>();
+    let arrays = |depth: usize, inner: &str| nested(Shape::Arrays, depth, inner);
+    let rows = [
+        ("[[[1]]]".to_owned(), 0),
+        ("[[[[1]]]]".to_owned(), 4 * entry),
+        (arrays(1, "1"), 0),
+        (arrays(INLINE, "1"), 0),
+        (arrays(INLINE, "[]"), 0),
+        (arrays(INLINE, "{}"), 0),
+        (arrays(INLINE, "[],{},[]"), 0),
+        (arrays(INLINE + 1, "1"), 4 * entry),
+        (arrays(INLINE + 4, "[]"), 4 * entry),
+        (arrays(INLINE + 5, "1"), 4 * entry + 8 * entry),
+    ];
+    for (text, bytes) in rows {
+        assert_eq!(
+            asked(|| fault(&text, MAX_DEPTH)),
+            (None, bytes),
+            "{text}: the bytes asked of the heap"
+        );
+    }
+}
+
+#[test]
+fn a_fault_behind_a_refused_place_is_the_fault_of_the_second_reading() {
+    let long = "a".repeat(100);
+    let named = format!(r#"[[[[{{"{long}":1}}]]]]"#);
+    let rows = [
+        ("[[[[1 2]]]]", MAX_DEPTH, Some(Fault::Decode(COMMA, 6))),
+        ("[[[[?]]]]", MAX_DEPTH, Some(Fault::Decode(VALUE, 4))),
+        (
+            "[[[[[1]]]]]x",
+            MAX_DEPTH,
+            Some(Fault::Decode("Extra data", 11)),
+        ),
+        ("[[[[[1]]]]]", INLINE + 1, Some(Fault::Deep)),
+        ("[[[[[1]]]]]", INLINE + 2, None),
+        (r#"[[[[{"a":1,"a":2}]]]]"#, 6, Some(Fault::Deep)),
+        (
+            r#"[[[[{"a":1,"a":2}]]]]"#,
+            7,
+            Some(Fault::Repeated(Text::from("a"))),
+        ),
+    ];
+    for (text, levels, expected) in rows {
+        for limit in [usize::MAX, 256] {
+            let ((found, walk), refused) =
+                refusals(|| limited(limit, || (fault(text, levels), walked(text, levels))));
+            assert_eq!(found, expected, "{text} at {levels} levels above {limit}");
+            let stopped = limit == 256;
+            assert_eq!(
+                (walk == Ok(None), refused),
+                (stopped, 2 * usize::from(stopped)),
+                "{text} at {levels} levels above {limit}: the walk stops at a refused place"
+            );
+        }
+    }
+    // The 100-code-point name requires 400 bytes. At `limit == 300`, `walked` reaches the name
+    // and returns `Err(Fault::Memory)`.
+    for (limit, stopped) in [(usize::MAX, false), (300, false), (256, true)] {
+        let (found, walk) = limited(limit, || {
+            (fault(&named, MAX_DEPTH), walked(&named, MAX_DEPTH))
+        });
+        let expected = (limit != usize::MAX).then_some(Fault::Memory);
+        assert_eq!(found, expected, "a name of 400 bytes above {limit}");
+        assert_eq!(walk == Ok(None), stopped, "above {limit}");
+        if limit == 300 {
+            assert_eq!(walk, Err(Fault::Memory));
+        }
+    }
+}
+
+#[test]
+fn a_refused_span_or_name_set_is_a_memory_fault_on_either_reading() {
+    let repeats = format!(r#"{{"a":[[[[1]]]]{}}}"#, r#","a":1"#.repeat(8));
+    let distinct: String = (b'a'..=b'h')
+        .map(|name| format!(r#","{}":1"#, char::from(name)))
+        .collect();
+    let distinct = format!(r#"{{"z":[[[[1]]]]{distinct}}}"#);
+    let spans = |text: &str, levels| {
+        let scan = Scan {
+            s: text.as_bytes(),
+            levels,
+        };
+        let mut spans: Vec<MemberSpan> = Vec::new();
+        scan.nested(0, Some(&mut spans))
+    };
+    let repeated = || Fault::Repeated(Text::from("a"));
+    for (limit, kept, walk) in [
+        (usize::MAX, Err(repeated()), Err(repeated())),
+        (400, Err(Fault::Memory), Err(Fault::Memory)),
+        (256, Err(Fault::Memory), Ok(None)),
+    ] {
+        let found = limited(limit, || {
+            (
+                members(&repeats, MAX_DEPTH),
+                spans(&repeats, MAX_DEPTH),
+                fault(&repeats, MAX_DEPTH),
+            )
+        });
+        assert_eq!(
+            found,
+            (kept, walk, Some(repeated())),
+            "the ninth span of nine members under one name, above {limit}"
+        );
+    }
+    for (limit, kept, walk) in [
+        (usize::MAX, None, Ok(Some(distinct.len()))),
+        (300, Some(Fault::Memory), Err(Fault::Memory)),
+        (256, Some(Fault::Memory), Ok(None)),
+    ] {
+        let found = limited(limit, || {
+            (fault(&distinct, MAX_DEPTH), walked(&distinct, MAX_DEPTH))
+        });
+        assert_eq!(
+            found,
+            (kept, walk),
+            "a name set of nine names above {limit}"
+        );
+    }
+}
+
+#[test]
+fn a_text_at_its_budget_of_levels_reads_the_same_behind_a_refused_place() {
+    let text = r#"{"a":[[[[[1]]]]],"b":2}"#;
+    let spans = vec![(1..4, 5..16), (17..20, 21..22)];
+    for limit in [usize::MAX, 256] {
+        let found = limited(limit, || {
+            (
+                members(text, 6),
+                members(text, 5),
+                fault(text, 6),
+                fault(text, 5),
+                walked(text, 6) == Ok(None),
+            )
+        });
+        let expected = (
+            Ok(Some(spans.clone())),
+            Err(Fault::Deep),
+            None,
+            Some(Fault::Deep),
+            limit == 256,
+        );
+        assert_eq!(found, expected, "each request above {limit} bytes refused");
+    }
+}
+
+#[test]
+fn a_called_constant_takes_one_level_inside_the_open_containers() {
+    for word in ["NaN", "Infinity", "-Infinity"] {
+        for depth in [0, 1, INLINE, INLINE + 1, INLINE + 2] {
+            let text = nested(Shape::Arrays, depth, word);
+            for limit in [usize::MAX, 256] {
+                let found = limited(limit, || [fault(&text, depth), fault(&text, depth + 1)]);
+                assert_eq!(
+                    found,
+                    [Some(Fault::Deep), None],
+                    "{text} at {depth} and {} levels above {limit}",
+                    depth + 1
+                );
+            }
+        }
+    }
+    for word in ["null", "true", "false", "1", "-1"] {
+        let text = nested(Shape::Arrays, INLINE + 2, word);
+        for limit in [usize::MAX, 256] {
+            let found = limited(limit, || fault(&text, INLINE + 2));
+            assert_eq!(found, None, "{text} above {limit}");
+        }
+    }
+}
+
+#[test]
+fn a_budget_above_the_readers_depth_is_read_as_given() {
+    let text = nested(Shape::Arrays, MAX_DEPTH - 1, "{}");
+    assert_eq!(fault(&text, MAX_DEPTH), Some(Fault::Deep));
+    assert_eq!(fault(&text, MAX_DEPTH + 1), None);
+    let deeper = nested(Shape::Arrays, MAX_DEPTH + 1, "1");
+    assert_eq!(fault(&deeper, MAX_DEPTH + 1), None);
+    assert_eq!(fault(&deeper, MAX_DEPTH), Some(Fault::Deep));
+}
+
+const INNER: &[&str] = &[
+    "1",
+    "-1",
+    "1.5e3",
+    "-",
+    "01",
+    r#""s""#,
+    r#""\u00e9\ud83d\ude00""#,
+    r#""\x""#,
+    r#""\u12""#,
+    r#""open"#,
+    "\"\t\"",
+    "null",
+    "true",
+    "false",
+    "nul",
+    "NaN",
+    "Infinity",
+    "-Infinity",
+    "?",
+    "",
+    "[]",
+    "{}",
+    "[",
+    "{",
+    "[1,2]",
+    "[1 2]",
+    "[1,]",
+    "[NaN]",
+    r#"{"a":1}"#,
+    r#"{"a":NaN}"#,
+    r#"{"a":1,"a":2}"#,
+    r#"{"a":1,"a":2,"a":3,"b":4}"#,
+    r#"{"a":{"b":1},"a":2}"#,
+    r#"{"a":{"b":1,"b":2},"a":2}"#,
+    r#"{"a":1 "b":2}"#,
+    r#"{"a" 1}"#,
+    r#"{"a":"#,
+    r#"{"a":1,}"#,
+    "{x}",
+    r#"{"a":[1,{"b":[2,{"c":NaN}]}],"d":{}}"#,
+    r#"[[[[1]]],[[[[2]]]],{"a":[[[3]]],"a":{}},[]]"#,
+    r#"[{"a":[{"b":[{"c":[{}]}]}]},{"a":1,"a":2}]"#,
+];
+
+#[test]
+fn the_walk_and_the_recursive_scan_give_one_result_for_each_text_at_each_budget() {
+    let mut compared = 0_usize;
+    for shape in SHAPES {
+        for depth in 0..=INLINE + 3 {
+            for inner in INNER {
+                let text = nested(shape, depth, inner);
+                if !text.starts_with(['[', '{']) {
+                    continue;
+                }
+                for levels in 0..=depth + 8 {
+                    let scan = Scan {
+                        s: text.as_bytes(),
+                        levels,
+                    };
+                    assert_eq!(
+                        scan.nested(0, None),
+                        scan.term(0, 0).map(Some),
+                        "{text} at {levels} levels"
+                    );
+                    let (mut walk, mut calls) = (Vec::new(), Vec::new());
+                    let walked = scan.nested(0, Some(&mut walk));
+                    let called = match text.starts_with('{') && levels > 0 {
+                        true => scan.members(1, 1, Some(&mut calls)),
+                        false => scan.term(0, 0),
+                    };
+                    assert_eq!(
+                        (walked, walk),
+                        (called.map(Some), calls),
+                        "{text} at {levels} levels, with the member spans"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert!(compared > 5_000, "{compared} texts and budgets compared");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
+    use crate::heap::{with_real_retries, with_retries_refusing};
+    use crate::tools::chaos_validate_contract::{fallible, reserve, short};
+
+    const ROLE: &str = "KESTRIKE_DECODE_RESERVE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it",
+            ROLE,
+        );
+        return;
+    }
+    let place = 4 * size_of::<Open>();
+    let deep = "[[[[[?]]]]]";
+    let value = || Some(Fault::Decode(VALUE, 5));
+
+    reserve();
+    let found = with_real_retries(|| fallible(|| fault(deep, MAX_DEPTH)));
+    assert_eq!((found, short()), ((value(), (0, [0; 2])), false));
+
+    reserve();
+    let found = with_retries_refusing(place, || fallible(|| fault(deep, MAX_DEPTH)));
+    assert_eq!(
+        (found, short()),
+        ((value(), (1, [place, 0])), false),
+        "the place for the fourth open array, refused once with the reserve kept"
+    );
+
+    let named = format!(r#"{{"{}":1}}"#, "a".repeat(100));
+    reserve();
+    let found = with_retries_refusing(400, || fallible(|| fault(&named, MAX_DEPTH)));
+    assert_eq!(
+        (found, short()),
+        ((Some(Fault::Memory), (2, [400, 400])), true),
+        "the 400 bytes of a name's code points, refused before and behind the reserve's release"
+    );
 }
