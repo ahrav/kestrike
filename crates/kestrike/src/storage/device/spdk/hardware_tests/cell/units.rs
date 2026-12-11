@@ -97,7 +97,15 @@ pub(crate) trait Runner: Units {
     /// `deadline` returns an absolute time in microseconds on the caller's clock for the open-record wait.
     fn deadline(&self) -> Result<u64, String>;
 
-    fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String>;
+    /// `shows` returns whether the unit's environment is the one a start of `state`, `ordinal` and `launch`
+    /// submitted, as [`own_unit`] reads it.
+    fn shows(
+        &mut self,
+        unit: &str,
+        state: &Path,
+        ordinal: u64,
+        launch: Option<&Launch>,
+    ) -> Result<bool, String>;
 }
 
 pub(crate) fn prefix(base: &Base) -> String {
@@ -313,17 +321,34 @@ pub(crate) fn show_words(unit: &str) -> Vec<String> {
 }
 
 /// `own_unit` requires exactly one `KESTRIKE_CELL_STATE=` entry and one `KESTRIKE_CELL_ORDINAL=` entry. Their
-/// values must match the UTF-8 path `state` and the decimal string for `ordinal`, respectively.
-pub(crate) fn own_unit(environment: &str, state: &Path, ordinal: u64) -> bool {
+/// values must match the UTF-8 path `state` and the decimal string for `ordinal`, respectively. For a start with a
+/// launch it also requires exactly one entry of each of the launch's two variables, [`Launch::passed`], with the
+/// launch's values, so a unit that another launch submitted under the same path and ordinal is no unit of this
+/// start. For a start with no launch it requires that the environment holds neither variable.
+pub(crate) fn own_unit(
+    environment: &str,
+    state: &Path,
+    ordinal: u64,
+    launch: Option<&Launch>,
+) -> bool {
     let Some(entries) = entries(environment) else {
         return false;
     };
-    let one = |name: &str, value: &str| {
-        let mut held = entries.iter().filter_map(|entry| entry.strip_prefix(name));
-        held.next() == Some(value) && held.next().is_none()
+    let held = |name: &str| -> Vec<&str> {
+        let values = entries.iter().filter_map(|entry| entry.strip_prefix(name));
+        values.collect()
     };
+    let one = |name: &str, value: &str| held(name) == [value];
     let stated = (state.to_str()).is_some_and(|state| one("KESTRIKE_CELL_STATE=", state));
-    stated && one("KESTRIKE_CELL_ORDINAL=", &ordinal.to_string())
+    let launched = match launch {
+        Some(launch) => {
+            (launch.passed().iter()).all(|(name, value)| one(&format!("{name}="), value))
+        }
+        None => ["LAUNCH", "STATE_ID"]
+            .iter()
+            .all(|name| held(&format!("{}=", Reader::name(name))).is_empty()),
+    };
+    stated && one("KESTRIKE_CELL_ORDINAL=", &ordinal.to_string()) && launched
 }
 
 fn entries(environment: &str) -> Option<Vec<String>> {
@@ -701,9 +726,15 @@ impl Runner for Systemd {
         ))
     }
 
-    fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String> {
+    fn shows(
+        &mut self,
+        unit: &str,
+        state: &Path,
+        ordinal: u64,
+        launch: Option<&Launch>,
+    ) -> Result<bool, String> {
         match self.ran("systemctl", &show_words(unit), (true, u64::MAX))? {
-            (status, text) if status.success() => Ok(own_unit(&text, state, ordinal)),
+            (status, text) if status.success() => Ok(own_unit(&text, state, ordinal, launch)),
             (status, _) => Err(format!("systemctl show {unit}: {status}")),
         }
     }

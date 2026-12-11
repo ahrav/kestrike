@@ -1881,9 +1881,11 @@ pub(crate) fn submitted(
     let Err(unopened) = write_open(opened) else {
         return Ok(());
     };
-    // The unit's environment states the path `var` holds, where `base.state` may spell a held descriptor.
+    // The unit's environment states the path `var` holds, where `base.state` may spell a held descriptor, and
+    // the launch's two variables, which tell this start's unit from one of another launch under that path.
     let ceasing = ceasing(ran.as_ref().err(), || {
-        units.shows(&unit, &Reader(var).path("STATE")?, ordinal)
+        let launch = base.launch.as_ref();
+        units.shows(&unit, &Reader(var).path("STATE")?, ordinal, launch)
     });
     let unwound = unwound(ceasing, (units, base, ordinal), &mut || clock(), release);
     Err(unopened.into_iter().chain(unwound.err()).collect())

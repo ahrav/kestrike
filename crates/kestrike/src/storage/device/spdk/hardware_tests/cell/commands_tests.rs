@@ -2975,7 +2975,7 @@ fn a_failed_start_releases_only_behind_a_unit_shown_ended_or_never_started() {
 
     let unknown = Unlaunched::Unknown("systemd-run: unfinished at the limit".to_owned());
     let foreign = "KESTRIKE_CELL_STATE=/var/lib/cell/other KESTRIKE_CELL_ORDINAL=1\n";
-    let shown = ceasing(Some(&unknown), || Ok(own_unit(foreign, dir, 1)));
+    let shown = ceasing(Some(&unknown), || Ok(own_unit(foreign, dir, 1, None)));
     assert_eq!(shown, Ok(Unit::Unshown));
     let mut other = live(u32::MAX);
     kept(run(shown, &mut other, 1_000), "not shown as this start's");
@@ -2991,7 +2991,7 @@ fn a_failed_start_releases_only_behind_a_unit_shown_ended_or_never_started() {
         "a unit whose environment is unread"
     );
 
-    let launched = ceasing(None, || Ok(own_unit(foreign, dir, 1)));
+    let launched = ceasing(None, || Ok(own_unit(foreign, dir, 1, None)));
     assert_eq!(launched, Ok(Unit::Past));
     let mut taken = live(u32::MAX);
     kept(run(launched.clone(), &mut taken, 1_000), "an active unit");
@@ -4989,7 +4989,7 @@ impl super::units::Runner for Marking<'_> {
         panic!("a refused start asked for its unit's deadline")
     }
 
-    fn shows(&mut self, _: &str, _: &Path, _: u64) -> Result<bool, String> {
+    fn shows(&mut self, _: &str, _: &Path, _: u64, _: Option<&Launch>) -> Result<bool, String> {
         panic!("a refused start asked for its unit")
     }
 }
@@ -9789,7 +9789,7 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let behind = &submitted[submitted.find("letran=units.run(&words);").unwrap()..];
     let ends = "letErr(unopened)=write_open(opened)else{returnOk(());};";
     let unwinding = concat!(
-        "letceasing=ceasing(ran.as_ref().err(),||{units.shows(&unit,&Reader(var).path(\"\")?,ordinal)});",
+        "letceasing=ceasing(ran.as_ref().err(),||{letlaunch=base.launch.as_ref();units.shows(&unit,&Reader(var).path(\"\")?,ordinal,launch)});",
         "letunwound=unwound(ceasing,(units,base,ordinal),&mut||clock(),release);",
         "Err(unopened.into_iter().chain(unwound.err()).collect())",
     );
@@ -9855,6 +9855,8 @@ struct Recording<'h> {
     stopped: Vec<String>,
     journal: std::cell::RefCell<Vec<String>>,
     launch: &'h dyn Fn() -> Result<(), Unlaunched>,
+    /// The environment a shown unit states, which `own_unit` then judges; with none, every shown unit is the start's own.
+    environment: Option<String>,
 }
 
 impl<'h> Recording<'h> {
@@ -9865,6 +9867,7 @@ impl<'h> Recording<'h> {
             stopped: Vec::new(),
             journal: std::cell::RefCell::default(),
             launch,
+            environment: None,
         }
     }
 }
@@ -9894,10 +9897,19 @@ impl super::units::Runner for Recording<'_> {
         Ok(9 * 1_000_000)
     }
 
-    fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String> {
+    fn shows(
+        &mut self,
+        unit: &str,
+        state: &Path,
+        ordinal: u64,
+        launch: Option<&Launch>,
+    ) -> Result<bool, String> {
         self.shown
             .push((unit.to_owned(), state.to_owned(), ordinal));
-        Ok(true)
+        Ok(match &self.environment {
+            Some(environment) => own_unit(environment, state, ordinal, launch),
+            None => true,
+        })
     }
 }
 
@@ -9941,6 +9953,18 @@ fn launched_under<'h>(
     clock: &dyn Fn() -> Option<u64>,
     rebased: impl FnOnce(super::inputs::Base) -> super::inputs::Base,
 ) -> (Result<(), Vec<String>>, Recording<'h>) {
+    launched_shown(bound, steps, launch, clock, rebased, None)
+}
+
+/// `launched_shown` submits as [`launched_under`] does, over units whose shown unit states `environment`.
+fn launched_shown<'h>(
+    bound: &Bound,
+    steps: &Steps,
+    launch: &'h dyn Fn() -> Result<(), Unlaunched>,
+    clock: &dyn Fn() -> Option<u64>,
+    rebased: impl FnOnce(super::inputs::Base) -> super::inputs::Base,
+    environment: Option<String>,
+) -> (Result<(), Vec<String>>, Recording<'h>) {
     use super::commands::submit_bound;
     let (base, binding) = admitted_on(bound);
     let base = rebased(base);
@@ -9948,6 +9972,7 @@ fn launched_under<'h>(
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let binder = paired(bound, steps);
     let mut units = Recording::new(launch);
+    units.environment = environment;
     let snapshot = loaded_digest();
     let given = (&base, 1, EXECUTABLE, snapshot.as_str());
     let unopened = submit_bound(&var, &binder, given, &binding, &mut units, clock);
@@ -10630,6 +10655,65 @@ fn a_start_hands_its_unit_its_launch_and_waits_on_the_directory_it_holds() {
                 assert!(entered_state(&bound.state, euid(), &launch).is_ok() != swapped);
             }
             (false, false) => unreachable!("no such row"),
+        }
+    }
+}
+
+/// A start whose submission is refused takes the shown unit as its own only where the unit's environment states the start's launch beside its path and ordinal. A unit that another launch submitted under that path and ordinal, or one that states no launch, is no unit of this start: the unwind stops no unit and releases nothing. A unit that states the start's own launch is stopped and the release runs.
+#[test]
+fn a_refused_start_s_unwind_stops_the_shown_unit_of_its_own_launch_and_no_other_launch_s() {
+    use std::os::unix::process::ExitStatusExt;
+    let _quiet = super::binding::spawn_quiet();
+    let refused = || {
+        let status = std::process::ExitStatus::from_raw(1 << 8);
+        Err(Unlaunched::Refused(status))
+    };
+    for (what, shown, own) in [
+        ("the start's own launch", Some(LAUNCH), true),
+        (
+            "another launch",
+            Some("fedcba9876543210fedcba9876543210"),
+            false,
+        ),
+        ("no launch", None, false),
+    ] {
+        let bound = Bound::on("nvme");
+        let launch = launch_at(&bound.state).unwrap();
+        let mut environment = format!(
+            "KESTRIKE_CELL_STATE={} KESTRIKE_CELL_ORDINAL=1",
+            bound.state.display()
+        );
+        if let Some(id) = shown {
+            let stated = Launch {
+                id: id.to_owned(),
+                state: launch.state,
+            };
+            for (name, value) in stated.passed() {
+                environment.push_str(&format!(" {name}={value}"));
+            }
+        }
+        let rebased = |plain: super::inputs::Base| super::inputs::Base {
+            launch: Some(launch.clone()),
+            ..plain
+        };
+        let (now, steps) = (std::cell::Cell::new(0), Steps::default());
+        let clock = || stepped(&now);
+        let (unopened, units) =
+            launched_shown(&bound, &steps, &refused, &clock, rebased, Some(environment));
+        let reasons = unopened.expect_err("a refused submission");
+        assert_eq!(units.shown.len(), 1, "{what}: the unit is asked for once");
+        let released = released_steps(&steps);
+        let unshown = (reasons.iter()).any(|why| why.contains("is not shown as this start's"));
+        match own {
+            true => {
+                assert_eq!(units.stopped, [LAUNCHED], "{what}: {reasons:?}");
+                assert!(!released.is_empty() && !unshown, "{what}: {reasons:?}");
+            }
+            false => {
+                assert!(units.stopped.is_empty(), "{what}: no unit is stopped");
+                assert!(released.is_empty(), "{what}: nothing is released");
+                assert!(unshown, "{what}: {reasons:?}");
+            }
         }
     }
 }
