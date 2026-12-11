@@ -156,12 +156,14 @@ pub(super) fn probe(
     if custody.interruption()?.is_some() {
         return Err(Error::Held("controller interruption requires drain".into()));
     }
+    let proc = crate::custody::check_proc()?;
     let (id, directory) = directory(store, "probe")?;
     crate::custody::charge(store, &directory, &id)?;
     let path = store.path().join("probes").join(id.as_str());
     let executable = crate::store::canonical_host(Path::new("/proc/self/exe"))
         .map_err(|e| Error::Held(e.to_string()))?;
-    let running = custody.launch(
+    let running = custody.launch_checked(
+        &proc,
         store,
         &directory,
         Launch {

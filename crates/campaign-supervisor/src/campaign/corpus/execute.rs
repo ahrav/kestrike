@@ -183,6 +183,7 @@ pub(in crate::campaign) fn add(
     }
     let limits = super::super::configuration::limits(config);
     super::super::dispatch::ancestor_fit(&custody, limits, config)?;
+    let proc = crate::custody::check_proc()?;
     let (id, dir, staged) = stage(store, bundle, input_bound)?;
     let charge = crate::sim::branch_probe_charge(staged.bytes);
     if charge.bytes > u128::from(config.file_bytes())
@@ -222,7 +223,8 @@ pub(in crate::campaign) fn add(
     let path = store.path().join("probes").join(id.as_str());
     let executable = crate::store::canonical_host(Path::new("/proc/self/exe"))
         .map_err(|e| Error::Held(e.to_string()))?;
-    let running = custody.launch(
+    let running = custody.launch_checked(
+        &proc,
         store,
         &dir,
         Launch {

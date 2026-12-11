@@ -31,11 +31,7 @@ fn proc() -> fs::File {
 }
 
 fn recorded(root: &fs::File, name: &Path, limit: u64) -> Recorded {
-    record(root, name, limit).map(|read| {
-        let text = (read.bytes.clone(), read.device);
-        read.close();
-        text
-    })
+    record(root, name, limit).map(|read| (read.bytes, read.device))
 }
 
 const REFUSED: &str = "returned 0, which is refused as a descriptor number";
@@ -1183,7 +1179,8 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
         let [fifo, long, full, link] = RECORD.map(Path::new);
         let dir = fs::File::open(".").unwrap();
         let read = |path: &Path| {
-            opened(&dir, path).and_then(|file| {
+            let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+            opened(&dir, &name).and_then(|file| {
                 regular(file)?;
                 bounded(file, FDINFO_LIMIT)
             })
@@ -1856,7 +1853,7 @@ fn an_open_fails_where_proc_numbers_another_namespace() {
         let refusals = [
             of_process(own).map(drop),
             of_child(own).map(drop),
-            check_proc(),
+            check_proc().map(drop),
             of_process(own).map(drop),
         ];
         assert_eq!(
@@ -2029,4 +2026,213 @@ fn a_record_on_another_mount_is_refused() {
         ),
         "{outcome:?}"
     );
+}
+
+/// `held_numbers` counts the open descriptor numbers below 4096 with
+/// `fcntl`, so the count reads no file of `/proc`.
+fn held_numbers() -> usize {
+    // SAFETY: `F_GETFD` takes a descriptor number by value and returns
+    // `EBADF` for an unassigned one.
+    let open = |number: &RawFd| unsafe { libc::fcntl(*number, libc::F_GETFD) } != -1;
+    (0..4096).filter(open).count()
+}
+
+fn under_mounts(id: &str, case: impl FnOnce()) {
+    if is_child(id) {
+        report(&entered(id));
+        case();
+        return;
+    }
+    if !unshares(&MOUNTING) {
+        return;
+    }
+    let outcome = ExactChild::spawn_under_through(Launch::spawn, "unshare", &MOUNTING, id, &[])
+        .expect("premise: `unshare` starts")
+        .finish(Instant::now() + DEADLINE);
+    assert!(credited(id, &outcome), "{outcome:?}");
+}
+
+const ROUNDS: usize = 16;
+
+#[test]
+fn a_refused_root_or_record_leaves_no_descriptor_open() {
+    let id = "child::tests::descriptor::a_refused_root_or_record_leaves_no_descriptor_open";
+    under_mounts(id, || {
+        let own = std::process::id();
+        let root = proc();
+        let before = held_numbers();
+        for _ in 0..ROUNDS {
+            let long = record(&root, Path::new("thread-self/status"), 8).unwrap_err();
+            assert_eq!(
+                (long.kind(), long.to_string()),
+                (
+                    io::ErrorKind::InvalidData,
+                    "the entry is longer than 8 bytes".to_owned()
+                )
+            );
+            let table = record(&root, Path::new("thread-self/fd"), FDINFO_LIMIT).unwrap_err();
+            assert_eq!(table.to_string(), "the entry is no regular file");
+        }
+        assert_eq!(
+            held_numbers(),
+            before,
+            "{ROUNDS} refusals of a record's kind and length left records open"
+        );
+        drop(root);
+
+        mounted(Path::new("none"), Path::new("/proc"), c"tmpfs", 0);
+        let before = held_numbers();
+        for _ in 0..ROUNDS {
+            let refusals = [
+                check_proc().map(drop),
+                of_process(own).map(drop),
+                of_child(own).map(drop),
+            ];
+            for refused in refusals {
+                let refused = refused.expect_err("an open passes a `/proc` that is a tmpfs");
+                assert_eq!(
+                    (refused.kind(), refused.to_string()),
+                    (
+                        io::ErrorKind::InvalidData,
+                        "check `/proc`: the entry stands outside the process file system"
+                            .to_owned()
+                    )
+                );
+            }
+        }
+        assert_eq!(
+            held_numbers(),
+            before,
+            "{ROUNDS} refusals of a `/proc` outside the process file system left roots open"
+        );
+    });
+}
+
+fn same_pipe(held: RawFd, write: &mut io::PipeWriter, was: (u64, u64)) -> bool {
+    // SAFETY: `stat` holds integers alone, so all-zero bytes are a value
+    // of it.
+    let mut found: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fstat` takes `held` by value and writes `found`, storage
+    // for one `stat`.
+    let read = unsafe { libc::fstat(held, &raw mut found) };
+    let mut byte = [0_u8; 1];
+    let sent = write.write_all(b"p").is_ok();
+    // SAFETY: `byte` provides writable storage for one byte throughout the
+    // `read` call.
+    let got = unsafe { libc::read(held, byte.as_mut_ptr().cast(), 1) };
+    read == 0 && (found.st_dev, found.st_ino) == was && sent && got == 1 && byte == *b"p"
+}
+
+/// Each listener's filter stays on the thread, so the test exercises
+/// `openat2` before installing the `openat` filter.
+#[test]
+fn an_open_answered_with_a_held_number_leaves_that_number_open() {
+    let id =
+        "child::tests::descriptor::an_open_answered_with_a_held_number_leaves_that_number_open";
+    run(id, DEADLINE, || {
+        let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+        let held = read.as_raw_fd();
+        let was = {
+            use std::os::unix::fs::MetadataExt;
+            let pipe = fs::File::from(OwnedFd::from(read.try_clone().unwrap()));
+            let pipe = pipe.metadata().unwrap();
+            (pipe.dev(), pipe.ino())
+        };
+        check_proc().expect("premise: `/proc` numbers the case");
+        let root_flags = (libc::BPF_JEQ, u32::try_from(ROOT_FLAGS).unwrap());
+        let mut root_open = comparison(
+            libc::SYS_openat,
+            2,
+            root_flags,
+            libc::SECCOMP_RET_USER_NOTIF,
+            libc::SECCOMP_RET_ALLOW,
+        );
+        let answers = [
+            (libc::SYS_openat2, "read the caller's status in `/proc`: "),
+            (libc::SYS_openat, ""),
+        ];
+        for (call, reading) in answers {
+            let listener = if call == libc::SYS_openat {
+                listener(&mut root_open)
+            } else {
+                listened(call)
+            };
+            let forger = answering(listener, call, 1, move |_| Ok(Some(value(i64::from(held)))));
+            let refused = check_proc().expect_err("a pipe passes as an entry of `/proc`");
+            forger.join().unwrap().unwrap();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+            let text = refused.to_string();
+            let told = format!("returned {held}, which is another file than the name gives");
+            assert!(
+                text.starts_with(&format!("check `/proc`: {reading}the open of "))
+                    && text.ends_with(&told),
+                "{text}"
+            );
+            assert!(
+                same_pipe(held, &mut write, was),
+                "the refusal of call {call}'s answer closed or replaced the held pipe"
+            );
+        }
+    });
+}
+
+/// A mount over the caller's `fdinfo` directory leaves the caller's
+/// status readable beneath `/proc`.
+#[test]
+fn a_check_fails_where_the_callers_fdinfo_stands_behind_a_mount() {
+    let id =
+        "child::tests::descriptor::a_check_fails_where_the_callers_fdinfo_stands_behind_a_mount";
+    under_mounts(id, || {
+        check_proc().expect("premise: `/proc` numbers the case");
+        let leader = format!("/proc/self/task/{}/fdinfo", std::process::id());
+        bound(&leader, "/proc/thread-self/fdinfo");
+        proc_numbers_caller(&proc()).expect("premise: the caller's status reads beneath `/proc`");
+        let before = held_numbers();
+        let refused = check_proc().expect_err("a check passes an `fdinfo` behind a mount");
+        assert_eq!(refused.kind(), io::ErrorKind::CrossesDevices, "{refused}");
+        assert_eq!(refused.raw_os_error(), None, "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .starts_with("check `/proc`: read the fdinfo of descriptor "),
+            "{refused}"
+        );
+        assert_eq!(
+            held_numbers(),
+            before,
+            "the refused check left its root open"
+        );
+    });
+}
+
+/// The case mounts a tmpfs over `/proc` behind its check and its child's
+/// start.
+#[test]
+fn a_checked_root_opens_its_child_behind_a_mount_over_proc() {
+    let id = "child::tests::descriptor::a_checked_root_opens_its_child_behind_a_mount_over_proc";
+    under_mounts(id, || {
+        let checked = check_proc().expect("premise: `/proc` numbers the case");
+        let child = control("stall");
+        mounted(Path::new("none"), Path::new("/proc"), c"tmpfs", 0);
+        let again = of_child(child.id()).expect_err("an open passes a `/proc` that is a tmpfs");
+        assert!(again.to_string().starts_with("check `/proc`: "), "{again}");
+        let opened = checked
+            .of_child(child.id())
+            .expect("the held root reads the child's records");
+        let waited = crate::descriptor::waits(opened.as_raw_fd());
+        assert!(waited.is_ok(), "{waited:?}");
+        let by_process = checked.of_process(child.id());
+        assert!(by_process.is_ok(), "{by_process:?}");
+        let outcome = child.kill();
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Crashed {
+                    signal: libc::SIGKILL,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    });
 }

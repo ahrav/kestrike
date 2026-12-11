@@ -165,6 +165,19 @@ pub(crate) fn open_dir_nofollow(path: &CStr) -> io::Result<File> {
     openat2(libc::AT_FDCWD, path, flags, 0, resolve)
 }
 
+type Word = libc::c_long;
+
+/// # Safety
+///
+/// The caller must satisfy the argument requirements for system call
+/// `number`.
+unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
+    let [first, second, third, fourth, fifth, sixth] = words;
+    // SAFETY: the caller's contract covers the words the call uses, and
+    // the kernel ignores each word past the call's own arguments.
+    unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
+}
+
 fn openat2(
     dir: libc::c_int,
     name: &CStr,
@@ -179,12 +192,16 @@ fn openat2(
     how.resolve = resolve;
     // SAFETY: `name` and `how` outlive the call, and the size is `how`'s.
     let fd = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_openat2,
-            dir,
-            name.as_ptr(),
-            &raw const how,
-            size_of::<libc::open_how>(),
+            [
+                Word::from(dir),
+                name.as_ptr() as usize as Word,
+                (&raw const how) as usize as Word,
+                Word::try_from(size_of::<libc::open_how>()).map_err(io::Error::other)?,
+                0,
+                0,
+            ],
         )
     };
     // SAFETY: a nonnegative return is the new descriptor of this open.
@@ -340,11 +357,16 @@ pub(crate) fn mount_id(file: &File) -> io::Result<u64> {
 pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
     // SAFETY: `buffer` is writable for its whole length during the call.
     let filled = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_getdents64,
-            dir.as_raw_fd(),
-            buffer.as_mut_ptr(),
-            buffer.len(),
+            [
+                Word::from(dir.as_raw_fd()),
+                buffer.as_mut_ptr() as usize as Word,
+                Word::try_from(buffer.len()).map_err(io::Error::other)?,
+                0,
+                0,
+                0,
+            ],
         )
     };
     usize::try_from(filled).map_err(|_| io::Error::last_os_error())
@@ -678,7 +700,8 @@ pub(crate) struct Process(File);
 
 impl Process {
     /// Opens a process descriptor for `child`, which the caller has not
-    /// waited for, through [`kept_threads::descriptor::of_child`]: the
+    /// waited for, through [`kept_threads::descriptor::Proc::of_child`]
+    /// beneath the `/proc` root that `proc` holds: the
     /// value `pidfd_open` returns is owned once `/proc` shows it as a
     /// process descriptor of `child`, a wait through it finds a process
     /// this process may wait on, and that process names this one as its
@@ -687,14 +710,17 @@ impl Process {
     /// # Errors
     ///
     /// The `pidfd_open` error unchanged, the one error of this call that
-    /// carries an OS error code; the error of the check of `/proc`, which
-    /// must number this process's PID namespace; `InvalidData` for a value
+    /// carries an OS error code; `InvalidData` for a value
     /// of 0 and for a record that names another process or parent; the
     /// kind of the `waitid` error for a refused wait through the value;
     /// and the kind of the read's error for an unread record. A value that
     /// fails a check stays open and unowned.
-    pub(crate) fn open(child: &std::process::Child) -> io::Result<Self> {
-        kept_threads::descriptor::of_child(child.id()).map(|descriptor| Self(descriptor.into()))
+    pub(crate) fn open(
+        proc: &kept_threads::descriptor::Proc,
+        child: &std::process::Child,
+    ) -> io::Result<Self> {
+        proc.of_child(child.id())
+            .map(|descriptor| Self(descriptor.into()))
     }
 
     /// Opens a process descriptor for the gate `child` as [`Process::open`]
@@ -714,11 +740,12 @@ impl Process {
     /// error other than `ECHILD`. The caller then retains `child` for
     /// [`reap_ended`].
     pub(crate) fn open_or_reap(
+        proc: &kept_threads::descriptor::Proc,
         child: &mut std::process::Child,
         bound: Duration,
         poll: Duration,
     ) -> Result<Self, Refused> {
-        let error = match Self::open(child) {
+        let error = match Self::open(proc, child) {
             Ok(process) => return Ok(process),
             Err(error) => error,
         };
@@ -1184,7 +1211,10 @@ pub(crate) fn this_thread() -> libc::pid_t {
 #[cfg(test)]
 pub(crate) fn interrupt_thread(thread: libc::pid_t, signal: i32) -> io::Result<()> {
     // SAFETY: `tgkill` takes integers and touches no memory of ours.
-    let sent = unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), thread, signal) };
+    let sent = unsafe {
+        let words = [libc::getpid(), thread, signal].map(Word::from);
+        raw(libc::SYS_tgkill, [words[0], words[1], words[2], 0, 0, 0])
+    };
     result(i32::try_from(sent).unwrap_or(-1))
 }
 
@@ -1470,8 +1500,10 @@ pub(crate) mod tests {
         let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
         // SAFETY: `seccomp` reads `program` and the statements of `filter`,
         // which both live through the call.
-        let installed =
-            unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, &raw const program) };
+        let installed = unsafe {
+            let program = (&raw const program) as usize as super::Word;
+            super::raw(libc::SYS_seccomp, [mode, flags, program, 0, 0, 0])
+        };
         assert_eq!(installed, 0, "{}", io::Error::last_os_error());
     }
 
@@ -1496,10 +1528,12 @@ pub(crate) mod tests {
         let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
         let before = zero().expect("premise: descriptor 0 is open");
         let mut held = quiet("/bin/sleep").arg("60").spawn().unwrap();
-        let process = super::Process::open(&held).expect("the kernel's own answer is owned");
+        let proc =
+            kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
+        let process = super::Process::open(&proc, &held).expect("the kernel's own answer is owned");
         assert!(process.reap().unwrap().is_none(), "the child runs");
         pidfd_open_returns_zero();
-        let refused = super::Process::open(&held).map(drop);
+        let refused = super::Process::open(&proc, &held).map(drop);
         let after = zero().ok();
         held.kill().unwrap();
         held.wait().unwrap();
@@ -1529,9 +1563,12 @@ pub(crate) mod tests {
             .unwrap();
         let pid = gate.id();
         assert!(!super::exited(pid).unwrap(), "premise: the gate runs");
+        let proc =
+            kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
         pidfd_open_returns_zero();
         let bound = Duration::from_secs(20);
-        let refused = super::Process::open_or_reap(&mut gate, bound, Duration::from_millis(1));
+        let refused =
+            super::Process::open_or_reap(&proc, &mut gate, bound, Duration::from_millis(1));
         let refused = refused.expect_err("a `pidfd_open` that returns 0 is owned");
         assert_eq!(
             refused.error.kind(),
@@ -1560,6 +1597,8 @@ pub(crate) mod tests {
             .spawn()
             .unwrap();
         let pid = gate.id();
+        let proc =
+            kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
         pidfd_open_returns_zero();
         answers(
             libc::SYS_kill,
@@ -1567,7 +1606,8 @@ pub(crate) mod tests {
         );
         let bound = Duration::from_millis(200);
         let begun = Instant::now();
-        let refused = super::Process::open_or_reap(&mut gate, bound, Duration::from_millis(1));
+        let refused =
+            super::Process::open_or_reap(&proc, &mut gate, bound, Duration::from_millis(1));
         let waited = begun.elapsed();
         let refused = refused.expect_err("a `pidfd_open` that returns 0 is owned");
         assert_eq!(
@@ -1589,7 +1629,10 @@ pub(crate) mod tests {
         let thread = libc::c_long::from(libc::pid_t::try_from(pid).unwrap());
         // SAFETY: `tgkill` takes a thread group, a thread and a signal by
         // value. The gate is unreaped, so `pid` names it.
-        let sent = unsafe { libc::syscall(libc::SYS_tgkill, thread, thread, libc::SIGKILL) };
+        let sent = unsafe {
+            let kill = super::Word::from(libc::SIGKILL);
+            super::raw(libc::SYS_tgkill, [thread, thread, kill, 0, 0, 0])
+        };
         assert_eq!(sent, 0, "{}", io::Error::last_os_error());
         let until = Instant::now() + Duration::from_secs(20);
         while !kept.is_empty() {

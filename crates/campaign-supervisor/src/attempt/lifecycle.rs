@@ -254,6 +254,7 @@ fn start_after(
             Error::Rejected("invalid attempt launcher")
         }
     })?;
+    let proc = crate::custody::check_proc()?;
     let attempts = crate::layout::make_shard(store, crate::layout::ATTEMPTS, &id)?;
     store.mkdir(&attempts, &name(&id))?;
     let root = store
@@ -279,7 +280,7 @@ fn start_after(
         return Err(Error::Held("attempt reservation already present"));
     }
     launch.directory = path;
-    let running = custody.launch(store, &directory, launch)?;
+    let running = custody.launch_checked(&proc, store, &directory, launch)?;
     Ok((
         Attempt {
             directory,

@@ -24,17 +24,21 @@
 //!
 //! If validation of a `pidfd_open` result fails, the module neither owns
 //! nor closes the value and sends no signal through it, so an open
-//! process descriptor can remain unowned in the caller. The number an
-//! open of `/proc` or of a record returned remains open and unowned the
-//! same way where that number fails its own checks: 0, a file of another
-//! kind, a file outside the process file system, or a read past the
-//! bound. A record that passed those checks is closed behind the check of
-//! its content, pass or refusal, so a refusal of the PID namespace, of
-//! the `Pid:` line or of the parent leaves no record open.
+//! process descriptor can remain unowned in the caller.
+//!
+//! The module takes ownership of a `/proc` root or record descriptor once
+//! `owned` verifies that the descriptor and the opened name identify the
+//! same file by device and inode. The module leaves any other number open
+//! and unowned, including 0, because a substituted return value can name
+//! a descriptor the process already holds. The module closes each owned
+//! root or record after its later checks pass or fail, so repeated
+//! refusals release all owned `/proc` descriptors.
 //!
 //! The checks show what the value names and do not show that it is new: a
 //! positive value that the process already held as a process descriptor
-//! of the same process passes every check. The ownership of a returned
+//! of the same process passes every check, and so does a number the
+//! process already held on `/proc` or on the opened record. The
+//! ownership of a returned
 //! descriptor rests on no code of the process, the caller included,
 //! holding one for that process at the call while another party answers
 //! `pidfd_open` in the kernel's place.
@@ -49,7 +53,7 @@
 //! The lookups need `openat2` (Linux 5.6) and the wait through the value
 //! Linux 5.4. The module builds for 64-bit Linux.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -80,8 +84,7 @@ use std::path::Path;
 ///   or above `pid_t`'s range, for which `pidfd_open` is not called, and
 ///   each failed check's error, which leaves the value open and unowned.
 pub fn of_child(child: u32) -> io::Result<OwnedFd> {
-    let (root, numbered) = numbered_proc()?;
-    open_descriptor(child, &root, numbered)
+    numbered_proc().map_err(refused)?.of_child(child)
 }
 
 /// Opens a process descriptor for the process that holds process ID
@@ -95,32 +98,66 @@ pub fn of_child(child: u32) -> io::Result<OwnedFd> {
 ///
 /// As [`of_child`], less the errors of the wait and of the parent check.
 pub fn of_process(process: u32) -> io::Result<OwnedFd> {
-    let (root, numbered) = numbered_proc()?;
-    let (fd, _) = named(process, &root, numbered)?;
-    // SAFETY: `named` just read `fd`, in this thread's descriptor table, as
-    // an open process descriptor of the process that holds `process`.
-    // Where the kernel answered the `pidfd_open`, `fd` is the new
-    // descriptor of that call, which this value alone owns. Where a
-    // seccomp filter or a tracer answered in the kernel's place, `fd`
-    // passed the check because the process already held, at that number, a
-    // process descriptor of that same process. The check does not detect
-    // that case; the ownership of `fd` rests on no code of the process
-    // holding such a descriptor at the call.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    numbered_proc().map_err(refused)?.of_process(process)
 }
 
-/// Checks that `/proc` is the process file system and numbers processes
-/// in the caller's PID namespace, the check [`of_child`] and
-/// [`of_process`] make ahead of their `pidfd_open`. Callers can run
-/// `check_proc` before starting the target process.
-///
-/// # Errors
-///
-/// Opening `/proc` or reading `thread-self/status` can fail, and a `/proc`
-/// of another PID namespace gives `InvalidData`. Each error keeps its
-/// kind, carries no OS error code and begins ``check `/proc`: ``.
-pub fn check_proc() -> io::Result<()> {
-    numbered_proc().map(drop)
+#[derive(Debug)]
+pub struct Proc {
+    root: File,
+    numbered: u64,
+}
+
+impl Proc {
+    pub fn of_child(&self, child: u32) -> io::Result<OwnedFd> {
+        open_descriptor(child, &self.root, self.numbered)
+    }
+
+    pub fn of_process(&self, process: u32) -> io::Result<OwnedFd> {
+        let (fd, _) = named(process, &self.root, self.numbered)?;
+        // SAFETY: `named` just read `fd`, in this thread's descriptor table, as
+        // an open process descriptor of the process that holds `process`.
+        // Where the kernel answered the `pidfd_open`, `fd` is the new
+        // descriptor of that call, which this value alone owns. Where a
+        // seccomp filter or a tracer answered in the kernel's place, `fd`
+        // passed the check because the process already held, at that number, a
+        // process descriptor of that same process. The check does not detect
+        // that case; the ownership of `fd` rests on no code of the process
+        // holding such a descriptor at the call.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+}
+
+pub fn check_proc() -> io::Result<Proc> {
+    let checked = numbered_proc().and_then(|proc| {
+        shows_descriptors(&proc)?;
+        Ok(proc)
+    });
+    checked.map_err(refused)
+}
+
+fn shows_descriptors(proc: &Proc) -> io::Result<()> {
+    let held = proc.root.as_raw_fd();
+    let entry = format!("thread-self/fdinfo/{held}");
+    let read = record(&proc.root, Path::new(&entry), FDINFO_LIMIT).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("read the fdinfo of descriptor {held}, the held `/proc`: {error}"),
+        )
+    })?;
+    if read.device != proc.numbered {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "the fdinfo of descriptor {held}, the held `/proc`, stands on another file \
+                 system than the caller's status"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn refused(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("check `/proc`: {error}"))
 }
 
 pub(crate) type Word = libc::c_long;
@@ -158,15 +195,11 @@ pub(crate) fn returned(call: &str, result: libc::c_long) -> io::Result<RawFd> {
 ///
 /// # Errors
 ///
-/// The error of [`proc_root`] or of [`proc_numbers_caller`], with its kind
-/// and no OS error code, so that an OS error code in an error of
-/// [`of_child`] or of [`of_process`] is `pidfd_open`'s own.
-fn numbered_proc() -> io::Result<(File, u64)> {
-    let checked = proc_root().and_then(|root| {
-        let numbered = proc_numbers_caller(&root)?;
-        Ok((root, numbered))
-    });
-    checked.map_err(|error| io::Error::new(error.kind(), format!("check `/proc`: {error}")))
+/// The error of [`proc_root`] or of [`proc_numbers_caller`].
+fn numbered_proc() -> io::Result<Proc> {
+    let root = proc_root()?;
+    let numbered = proc_numbers_caller(&root)?;
+    Ok(Proc { root, numbered })
 }
 
 /// Calls `pidfd_open` for process ID `process` and returns the value with
@@ -316,12 +349,10 @@ pub(crate) fn names_process(
             format!("`pidfd_open` returned {fd}, whose fdinfo is unread: {error}"),
         )
     })?;
-    let shown = shows_process(&read, fd, pid, numbered);
-    read.close();
-    shown
+    shows_process(&read, fd, pid, numbered)
 }
 
-fn shows_process(read: &Unowned, fd: RawFd, pid: libc::pid_t, numbered: u64) -> io::Result<()> {
+fn shows_process(read: &Record, fd: RawFd, pid: libc::pid_t, numbered: u64) -> io::Result<()> {
     if read.device != numbered {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -362,12 +393,10 @@ pub(crate) fn parented(root: &File, fd: RawFd, pid: libc::pid_t, numbered: u64) 
             ),
         )
     })?;
-    let shown = shows_parent(&read, fd, pid, numbered);
-    read.close();
-    shown
+    shows_parent(&read, fd, pid, numbered)
 }
 
-fn shows_parent(read: &Unowned, fd: RawFd, pid: libc::pid_t, numbered: u64) -> io::Result<()> {
+fn shows_parent(read: &Record, fd: RawFd, pid: libc::pid_t, numbered: u64) -> io::Result<()> {
     if read.device != numbered {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -400,26 +429,54 @@ pub(crate) fn child_of(status: &str, parent: u32) -> bool {
     parents.next() == Some(format!("PPid:\t{parent}").as_str()) && parents.next().is_none()
 }
 
-/// `Unowned` holds a record's bytes and device with the raw descriptor
-/// number used to read them. Dropping an `Unowned` leaves that number open.
-pub(crate) struct Unowned {
-    number: RawFd,
+#[derive(Debug)]
+pub(crate) struct Record {
     pub(crate) bytes: Vec<u8>,
     pub(crate) device: u64,
 }
 
-impl Unowned {
-    /// `record` has already validated the descriptor, so a caller closes
-    /// it behind a refusal of the record's content as behind a pass.
-    pub(crate) fn close(self) {
-        // SAFETY: `OwnedFd::from_raw_fd` requires `number` to be an open
-        // descriptor that this value alone owns. `record` successfully
-        // called `fstat` and `fstatfs` on `number` and read the record
-        // through it. Soundness requires `opened` to transfer exclusive
-        // ownership of the descriptor to `record` and that ownership to
-        // persist until `close`.
-        drop(unsafe { OwnedFd::from_raw_fd(self.number) });
+/// `owned` takes ownership of `number`, the result of an open of `name`
+/// relative to `dir`, once `fstat` on `number` and `fstatat` on the name
+/// report the same device and inode. `fstatat` leaves a final symlink
+/// unfollowed.
+///
+/// # Errors
+///
+/// `owned` returns the error of either status call, and `InvalidData`
+/// when the two calls identify different files. On error, `owned` leaves
+/// descriptor ownership unchanged.
+fn owned(number: RawFd, dir: RawFd, name: &CStr) -> io::Result<File> {
+    let found = status(number)?;
+    // SAFETY: `stat` holds integers alone, so all-zero bytes are a value
+    // of it.
+    let mut named: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fstatat` reads the NUL-terminated `name`, which lives
+    // through the call, and writes `named`, storage for one `stat`.
+    let read = unsafe {
+        libc::fstatat(
+            dir,
+            name.as_ptr(),
+            &raw mut named,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
     }
+    if (found.st_dev, found.st_ino) != (named.st_dev, named.st_ino) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "the open of {name:?} returned {number}, which is another file than the \
+                 name gives"
+            ),
+        ));
+    }
+    // SAFETY: `fstat` read `number` as an open descriptor of the file that
+    // `name` identifies. The comparison establishes file identity. The
+    // caller must retain exclusive ownership of `number` from the
+    // successful open until `File::from_raw_fd` takes ownership.
+    Ok(unsafe { File::from_raw_fd(number) })
 }
 
 /// `record` opens `name` beneath `root` once, with `O_NONBLOCK` so that a FIFO opens
@@ -428,32 +485,29 @@ impl Unowned {
 /// the file contains at most `limit` bytes. It returns `InvalidData` if
 /// `fstatfs` reports another type, for a file of another kind, or if the
 /// read reaches `limit + 1` bytes. Each such error leaves the raw
-/// descriptor open.
-pub(crate) fn record(root: &File, name: &Path, limit: u64) -> io::Result<Unowned> {
-    let number = opened(root, name)?;
-    let device = regular(number)?;
-    in_proc(number)?;
-    let bytes = bounded(number, limit)?;
-    Ok(Unowned {
-        number,
-        bytes,
-        device,
-    })
+/// descriptor closed.
+pub(crate) fn record(root: &File, name: &Path, limit: u64) -> io::Result<Record> {
+    let name = CString::new(name.as_os_str().as_bytes())?;
+    let number = opened(root, &name)?;
+    let read = owned(number, root.as_raw_fd(), &name)?;
+    let device = regular(read.as_raw_fd())?;
+    in_proc(read.as_raw_fd())?;
+    let bytes = bounded(read.as_raw_fd(), limit)?;
+    Ok(Record { bytes, device })
 }
 
 pub(crate) const ROOT_FLAGS: libc::c_int =
     libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 
-/// `proc_root` transfers the `/proc` descriptor into a `File` after both
-/// checks succeed. Each failed check leaves the raw descriptor open.
 pub(crate) fn proc_root() -> io::Result<File> {
+    const PROC: &CStr = c"/proc";
     // SAFETY: The `/proc` C string remains valid throughout `openat`.
     let fd = unsafe {
         raw(
             libc::SYS_openat,
             [
                 Word::from(libc::AT_FDCWD),
-                c"/proc".as_ptr() as usize as Word,
+                PROC.as_ptr() as usize as Word,
                 Word::from(ROOT_FLAGS),
                 0,
                 0,
@@ -463,16 +517,15 @@ pub(crate) fn proc_root() -> io::Result<File> {
     };
     let fd = returned("openat", fd)
         .map_err(|error| io::Error::new(error.kind(), format!("open `/proc`: {error}")))?;
-    if kind(fd)?.0 != libc::S_IFDIR {
+    let root = owned(fd, libc::AT_FDCWD, PROC)?;
+    if kind(root.as_raw_fd())?.0 != libc::S_IFDIR {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("the open of `/proc` returned {fd}, which is no directory"),
         ));
     }
-    in_proc(fd)?;
-    // SAFETY: `openat` must transfer exclusive ownership of an open `fd` to
-    // `proc_root` for `File::from_raw_fd` to take ownership.
-    Ok(unsafe { File::from_raw_fd(fd) })
+    in_proc(root.as_raw_fd())?;
+    Ok(root)
 }
 
 /// Record names resolve beneath the held root. Resolution fails on procfs
@@ -483,8 +536,7 @@ pub(crate) const CONFINED: u64 =
 /// `opened` resolves `name` beneath `root` under [`CONFINED`]. `O_NONBLOCK`
 /// lets a FIFO open without a writer. `openat2` needs Linux 5.6 or later
 /// and fails with `ENOSYS` on an earlier kernel.
-pub(crate) fn opened(root: &File, name: &Path) -> io::Result<RawFd> {
-    let name = CString::new(name.as_os_str().as_bytes())?;
+pub(crate) fn opened(root: &File, name: &CStr) -> io::Result<RawFd> {
     let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY;
     // SAFETY: All-zero bytes form a valid `open_how` because every field
     // has an integer type.
@@ -534,6 +586,11 @@ pub(crate) fn in_proc(fd: RawFd) -> io::Result<()> {
 }
 
 pub(crate) fn kind(fd: RawFd) -> io::Result<(libc::mode_t, u64)> {
+    let found = status(fd)?;
+    Ok((found.st_mode & libc::S_IFMT, found.st_dev))
+}
+
+fn status(fd: RawFd) -> io::Result<libc::stat> {
     // SAFETY: `stat` holds integers alone, so all-zero bytes are a value
     // of it.
     let mut found: libc::stat = unsafe { std::mem::zeroed() };
@@ -544,7 +601,7 @@ pub(crate) fn kind(fd: RawFd) -> io::Result<(libc::mode_t, u64)> {
     if read != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok((found.st_mode & libc::S_IFMT, found.st_dev))
+    Ok(found)
 }
 
 pub(crate) fn regular(fd: RawFd) -> io::Result<u64> {
@@ -623,7 +680,7 @@ pub(crate) fn names_pid(info: &str, pid: libc::pid_t) -> bool {
 }
 
 /// `proc_numbers_caller` checks that `/proc` uses the caller's PID
-/// namespace and closes the status record on both outcomes.
+/// namespace.
 pub(crate) fn proc_numbers_caller(root: &File) -> io::Result<u64> {
     let status = Path::new("thread-self/status");
     let read = record(root, status, STATUS_LIMIT).map_err(|error| {
@@ -632,12 +689,10 @@ pub(crate) fn proc_numbers_caller(root: &File) -> io::Result<u64> {
             format!("read the caller's status in `/proc`: {error}"),
         )
     })?;
-    let numbered = numbers_caller(&read);
-    read.close();
-    numbered
+    numbers_caller(&read)
 }
 
-fn numbers_caller(read: &Unowned) -> io::Result<u64> {
+fn numbers_caller(read: &Record) -> io::Result<u64> {
     let status = String::from_utf8_lossy(&read.bytes);
     let own = std::process::id();
     if in_own_namespace(&status, own) {

@@ -102,6 +102,10 @@ fn name(text: &str) -> Name {
     Name::new(text).expect("lifecycle names are valid components")
 }
 
+pub(crate) fn check_proc() -> Result<kept_threads::descriptor::Proc, Error> {
+    Ok(kept_threads::descriptor::check_proc()?)
+}
+
 pub(crate) fn charge(store: &Store, directory: &Dir, attempt: &Text) -> Result<Creation, Error> {
     let creation = store.create_record(
         directory,
@@ -219,10 +223,19 @@ impl Custody {
     /// Persists intent before exclusive cgroup creation, moves the waiting gate,
     /// persists started, then sends its go byte. The caller has already persisted
     /// the reservation and keeps it charged through every error.
-    /// If [`kept_threads::descriptor::check_proc`] fails, `launch` returns the error
-    /// before it creates the launcher outputs or the intent.
     pub fn launch(
         &mut self,
+        store: &Store,
+        directory: &Dir,
+        launch: Launch,
+    ) -> Result<Running, Error> {
+        let proc = check_proc()?;
+        self.launch_checked(&proc, store, directory, launch)
+    }
+
+    pub(crate) fn launch_checked(
+        &mut self,
+        proc: &kept_threads::descriptor::Proc,
         store: &Store,
         directory: &Dir,
         launch: Launch,
@@ -230,7 +243,6 @@ impl Custody {
         sys::reap_ended(&mut self.unreaped_gates);
         self.check_release()?;
         launch.validate()?;
-        kept_threads::descriptor::check_proc()?;
         let output = directory.duplicate()?;
         let path = self.root.path(&launch.name).map_err(|error| {
             if error.kind() == std::io::ErrorKind::InvalidInput {
@@ -299,7 +311,7 @@ impl Custody {
             launch.limits.cpu_seconds,
         )?;
         let opened =
-            sys::Process::open_or_reap(&mut child, self.timing.kill_wait, self.timing.poll);
+            sys::Process::open_or_reap(proc, &mut child, self.timing.kill_wait, self.timing.poll);
         let process = match opened {
             Ok(process) => process,
             Err(refused) => {

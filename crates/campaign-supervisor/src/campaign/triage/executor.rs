@@ -292,6 +292,7 @@ pub(crate) fn admit(
         }
         return Err(error.into());
     }
+    let proc = crate::custody::check_proc().map_err(Error::custody)?;
     let mut directory = None;
     for component in ["triage", id, "steps"] {
         let parent = directory.as_ref().unwrap_or_else(|| store.root());
@@ -327,7 +328,7 @@ pub(crate) fn admit(
     supervise(custody, running)?;
     crate::custody::charge(store, &step.directory, step.identity())?;
     custody_launch.directory = path;
-    match custody.launch(store, &step.directory, custody_launch) {
+    match custody.launch_checked(&proc, store, &step.directory, custody_launch) {
         Ok(running) => Ok(super::Admission::Started(Box::new((step, running)))),
         Err(error) if error.draining() => Ok(super::Admission::Drain(Some(Box::new(
             step.reconcile(store, custody)?,
