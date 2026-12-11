@@ -60,3 +60,27 @@ fn another_count_of_operands_is_refused_with_the_usage() {
         assert_eq!(answer(&args, &host), Err(Stop::exit(2, USAGE)), "{words:?}");
     }
 }
+
+/// A command the lane starts reads the end of input at once, as under the inline program,
+/// whose commands inherited its exhausted here-document: the lane's own standard input, an
+/// open pipe here, does not reach the command.
+#[test]
+fn a_started_command_reads_the_end_of_input() {
+    use crate::tools::json_field::replay_support::rerun_with_open_input;
+
+    let name = "tools::lane_quarantine::tests::a_started_command_reads_the_end_of_input";
+    if let Some(passed) = rerun_with_open_input(name) {
+        assert!(passed, "the command waited on the lane's standard input");
+        return;
+    }
+    let words = ["/bin/sh", "-c", "read -r line; echo $?"].map(OsString::from);
+    for defaults in [false, true] {
+        let start = Start {
+            words: &words,
+            pinned: &[],
+            defaults,
+        };
+        let ended = started(Path::new("."), &start, None).expect("the shell starts");
+        assert_eq!((ended.code, ended.stdout.as_slice()), (0, &b"1\n"[..]));
+    }
+}

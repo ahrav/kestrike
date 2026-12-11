@@ -38,8 +38,8 @@ pub struct Host<'h> {
     pub names: &'h dyn Fn() -> io::Result<(Text, Text)>,
 }
 
-/// `started` runs `start` in `top` with this process's standard input and captures its two
-/// streams. The child's environment is this process's, or `environment` alone where one is
+/// `started` runs `start` in `top` with the null device as its standard input and captures its
+/// two streams. The child's environment is this process's, or `environment` alone where one is
 /// given, with the start's pinned variables set over it.
 ///
 /// # Errors
@@ -54,7 +54,7 @@ pub fn started(
     command
         .args(&start.words[1..])
         .current_dir(top)
-        .stdin(Stdio::inherit());
+        .stdin(Stdio::null());
     if let Some(environment) = environment {
         command.env_clear();
         command.envs(environment.iter().map(|(name, value)| (name, value)));
