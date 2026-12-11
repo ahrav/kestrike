@@ -22,8 +22,10 @@ use crate::fis_support::absent;
 use crate::pre_push_checks::push::{Run, directory, top, which};
 use crate::restart::executable;
 use crate::rust_lane::Lane;
+use crate::rust_lane::tool::homes;
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
+const LAUNCHER: &str = "scripts/tool.sh";
 
 const INSTALLER: &str = "#!/usr/bin/env bash\necho \"${0##*/}\" >> \"$STUB_INSTALLS\"\nexit 91\n";
 
@@ -356,7 +358,10 @@ fn fetches(directory: &Path) -> Vec<Fetch> {
 /// `tlc_install` makes `root` in `lane`'s scratch directory with a copy of the lane script and of
 /// the committed declaration, and sets each `sha256` there to the digest of [`CURL`]'s output for
 /// that tool; [`JavaDigest::Cut`] truncates `java.sha256` to 63 digits. It runs
-/// `bash scripts/rust-lane.sh tlctools` in `root` with `HOME` set to [`HOME`].
+/// `bash scripts/rust-lane.sh tlctools` in `root` with `HOME` set to [`HOME`]. `root` links the
+/// checkout's launcher, through which the lane reads the declaration with the tool `lane-read`,
+/// and the lane's `RUSTUP_HOME` and `CARGO_HOME` are those of [`homes`], so the launcher finds
+/// the test process's toolchains under the scratch `HOME`.
 ///
 /// # Panics
 ///
@@ -374,6 +379,7 @@ fn tlc_install(lane: &Lane, java: JavaDigest, token: Option<&str>) -> Install {
         directory(&root.join(name), 0o700);
     }
     fs::copy(top().join(SCRIPT), root.join(SCRIPT)).expect("the lane script is copied");
+    symlink(top().join(LAUNCHER), root.join(LAUNCHER)).expect("the launcher is linked");
     let mut declared =
         json::parse(&read(&top().join(DECLARATION))).expect("the declaration is JSON");
     let Value::Object(object) = &mut declared else {
@@ -404,6 +410,7 @@ fn tlc_install(lane: &Lane, java: JavaDigest, token: Option<&str>) -> Install {
     let mut command = lane.lane(&root, Path::new(SCRIPT), &["tlctools"]);
     command
         .env("HOME", HOME)
+        .envs(homes())
         .env("STUB_FETCHES", lane.path("fetches"))
         .env("STUB_UNPACKS", lane.path("unpacks"));
     match token {
