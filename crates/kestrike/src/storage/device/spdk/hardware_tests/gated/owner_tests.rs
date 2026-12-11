@@ -339,6 +339,9 @@ fn seeded_with(
     let (mut shard_record, mut volume_record): (ShardRecord, VolumeRecord) =
         records((shard, &holder, namespace), &sized);
     change(&mut shard_record, &mut volume_record);
+    if shard_record.reach != crate::failover::records::Reach::Shared {
+        client.admit_single_reach_creates();
+    }
     if shard_too {
         client.create_shard(shard_record).unwrap();
     }
@@ -1771,11 +1774,11 @@ impl<'a> Inside<'a, Sim<'a>> for Shifting {
     }
 
     fn wrap(&mut self, capped: Capped<SimDisk>, pair: Pair) -> Capped<Reserving> {
-        self.doubled.wrap(capped, pair)
+        Inside::<Sim<'a>>::wrap(&mut self.doubled, capped, pair)
     }
 
     fn unwrap(&mut self, disk: Capped<Reserving>) -> Capped<SimDisk> {
-        self.doubled.unwrap(disk)
+        Inside::<Sim<'a>>::unwrap(&mut self.doubled, disk)
     }
 }
 
@@ -2013,10 +2016,55 @@ fn planted(dir: &std::path::Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     published
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Staged {
+    Refused,
+    SyncError,
+    Panic,
+}
+
+fn staged(how: Staged, dir: &std::path::Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let staging = dir.join(format!("{name}.tmp"));
+    match how {
+        Staged::Refused => {
+            let published = planted(dir, name, bytes);
+            assert!(published.as_ref().is_err_and(state::foreign_staging));
+            published
+        }
+        Staged::SyncError => {
+            let mut placed = false;
+            let observe = Box::new(move |step| {
+                if step == RecordStep::FileSync && !std::mem::replace(&mut placed, true) {
+                    std::fs::remove_file(&staging).unwrap();
+                    std::fs::write(&staging, FOREIGN).unwrap();
+                }
+            });
+            let sync = (RecordStep::FileSync, Scripted::Errno(libc::EIO));
+            script(vec![sync], observe);
+            let published = state::publish(dir, name, bytes);
+            unscripted();
+            assert!(
+                published
+                    .as_ref()
+                    .is_err_and(|error| !state::foreign_staging(error))
+            );
+            published
+        }
+        Staged::Panic => {
+            std::fs::write(&staging, FOREIGN).unwrap();
+            panic!("the publisher fails behind another writer's staging entry");
+        }
+    }
+}
+
 #[test]
 fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() {
     let arena = shape().arena(TestPlatform::heap(4096));
-    for start in [false, true] {
+    let modes = [Staged::Refused, Staged::SyncError, Staged::Panic];
+    for (start, how) in [false, true]
+        .into_iter()
+        .flat_map(|start| modes.map(|how| (start, how)))
+    {
         let setup = owner_setup();
         let (mut rig, _) = rig(&arena);
         let calls = AtomicU32::new(0);
@@ -2026,9 +2074,7 @@ fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() 
                 false => name.starts_with("cell-open."),
             };
             if named && calls.fetch_add(1, Ordering::AcqRel) == 0 {
-                let published = planted(dir, name, bytes);
-                assert!(published.as_ref().is_err_and(state::foreign_staging));
-                return published;
+                return staged(how, dir, name, bytes);
             }
             state::publish(dir, name, bytes)
         };
@@ -2037,18 +2083,22 @@ fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() 
             ..Run::of(1)
         };
         let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
-        assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
+        assert_eq!(tenured.open, Opened::Refused, "{how:?}: {tenured:?}");
         let name = match start {
             true => "cell-gated.1",
             false => "cell-open.1",
         };
         let staged = std::fs::read(setup.state.join(format!("{name}.tmp")));
-        assert_eq!(staged.ok().as_deref(), Some(FOREIGN), "{name}");
-        assert_eq!(calls.load(Ordering::Acquire), 1, "{name}: {tenured:?}");
+        assert_eq!(staged.ok().as_deref(), Some(FOREIGN), "{name} {how:?}");
+        assert_eq!(
+            calls.load(Ordering::Acquire),
+            1,
+            "{name} {how:?}: {tenured:?}"
+        );
         let skipped = format!("{name} left unwritten");
         assert!(
             (tenured.ended.as_deref()).is_some_and(|ended| ended.contains(&skipped)),
-            "{tenured:?}"
+            "{how:?}: {tenured:?}"
         );
         match start {
             true => {
@@ -2474,4 +2524,232 @@ fn a_rig_that_records_an_unproven_stop_is_refused_ahead_of_every_store_write_and
     assert_eq!(store_records(&setup), before);
     assert_eq!(shard_record(&setup).attempts, 0);
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+}
+
+struct Bursting;
+
+impl Drop for Bursting {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            panic!("the payload's drop panics");
+        }
+    }
+}
+
+#[test]
+fn a_publisher_s_panic_whose_payload_panics_at_its_drop_returns_a_refused_tenure() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    for (first_publish, code, stops) in [(false, "record", 0), (true, "Exit::Fault", 1)] {
+        let setup = owner_setup();
+        let (mut rig, _) = rig(&arena);
+        let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+            if name.starts_with("cell-gated.") && names_a_publish(name, bytes) == first_publish {
+                std::panic::panic_any(Bursting);
+            }
+            state::publish(dir, name, bytes)
+        };
+        let run = Run {
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), rig.stops),
+            (Opened::Refused, code, stops),
+            "{tenured:?}"
+        );
+        assert!(tenured.start_unsettled, "{tenured:?}");
+    }
+}
+
+#[test]
+fn a_held_maintenance_buffer_is_refused_bounds_ahead_of_every_store_write() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let held = arena.pools().acquire(PoolKind::Maintenance).unwrap();
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "bounds"),
+        "{tenured:?}"
+    );
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains("free maintenance buffers")),
+        "{tenured:?}"
+    );
+    assert!(no_store(&setup) && absent(&setup.state.join("cell-gated.1")));
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+    drop(held);
+    let corrected = tenure_of(&mut rig, &mut Doubled::new(), &setup, 2);
+    assert_eq!(
+        (corrected.open, corrected.code.as_str()),
+        (Opened::Cold, "opened fresh"),
+        "{corrected:?}"
+    );
+}
+
+#[test]
+fn a_carried_shard_record_of_another_reach_is_refused_ahead_of_the_sequence() {
+    use crate::failover::records::Reach;
+    for reach in [Reach::Attached, Reach::Instance] {
+        let setup = owner_setup();
+        seeded_for(&setup, |record| record.reach = reach, true);
+        let local = setup.state.join(crate::bind::AUTHORITY_NAME);
+        let before = std::fs::read(&local).unwrap();
+        let code = format!("Exit::Refused SingleReach(Reach({reach:?}))");
+        refused_with_no_driver(&setup, Run::of(1), &code);
+        assert_eq!(shard_record(&setup).attempts, 0, "{reach:?}");
+        assert_eq!(std::fs::read(&local).unwrap(), before, "{reach:?}");
+    }
+}
+
+struct Replanned<'a> {
+    sim: Sim<'a>,
+    later_depth: u16,
+    plans: Cell<u32>,
+}
+
+impl<'a> crate::storage::warm_cycle::Rig<'a> for Replanned<'a> {
+    type Disk = Capped<SimDisk>;
+
+    const PATIENCE: crate::storage::warm_cycle::Patience =
+        <Sim<'a> as crate::storage::warm_cycle::Rig<'a>>::PATIENCE;
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s crate::storage::Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> crate::storage::warm_cycle::RigVolume<'s, 'a, Self::Disk> {
+        crate::storage::warm_cycle::Rig::attach(&mut self.sim, storage, authority)
+    }
+
+    fn step(
+        &mut self,
+        volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, Self::Disk>,
+        out: &mut Vec<crate::storage::ReadEvent<'a>>,
+    ) {
+        crate::storage::warm_cycle::Rig::step(&mut self.sim, volume, out);
+    }
+
+    fn fault(
+        &mut self,
+        volume: crate::storage::warm_cycle::RigVolume<'_, 'a, Self::Disk>,
+        captured: crate::storage::warm_cycle::Captured,
+    ) {
+        crate::storage::warm_cycle::Rig::fault(&mut self.sim, volume, captured);
+    }
+
+    fn close(&mut self, volume: crate::storage::warm_cycle::RigVolume<'_, 'a, Self::Disk>) {
+        crate::storage::warm_cycle::Rig::close(&mut self.sim, volume);
+    }
+}
+
+impl<'a> CellRig<'a> for Replanned<'a> {
+    fn arena(&self) -> &'a BufferArena<TestPlatform> {
+        self.sim.arena()
+    }
+
+    fn serial(&self) -> &str {
+        self.sim.serial()
+    }
+
+    fn cap(&self) -> u64 {
+        self.sim.cap()
+    }
+
+    fn scope(&self) -> (&str, u64) {
+        self.sim.scope()
+    }
+
+    fn planner(&self) -> super::super::cell::shape::Planner {
+        let mut planner = self.sim.planner();
+        if self.plans.replace(self.plans.get() + 1) > 0 {
+            planner.table_depth = self.later_depth;
+        }
+        planner
+    }
+
+    fn authority(&mut self) -> Result<ServingAuthority, Refused> {
+        self.sim.authority()
+    }
+
+    fn records(&mut self) -> Option<&mut super::super::cell::binding::Records> {
+        self.sim.records()
+    }
+
+    fn try_attach<'s>(
+        &mut self,
+        storage: &'s crate::storage::Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> Result<crate::storage::warm_cycle::RigVolume<'s, 'a, Self::Disk>, Refused> {
+        self.sim.try_attach(storage, authority)
+    }
+
+    fn driver(&mut self) -> Result<Self::Disk, Refused> {
+        self.sim.driver()
+    }
+
+    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
+        self.sim.device_dir()
+    }
+
+    fn service(&mut self) {
+        self.sim.service();
+    }
+
+    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), super::super::cell::owner::Cut> {
+        self.sim.stop_driver(disk)
+    }
+
+    fn contain<T>(&mut self, held: T) {
+        self.sim.contain(held);
+    }
+}
+
+impl<'a> Inside<'a, Replanned<'a>> for Doubled {
+    type Disk = Capped<Reserving>;
+
+    fn limits(&self) -> ReservationLimits {
+        Inside::<Sim<'a>>::limits(self)
+    }
+
+    fn issued(&self, rig: &Replanned<'a>, caller: Pair) -> Pair {
+        Inside::<Sim<'a>>::issued(self, &rig.sim, caller)
+    }
+
+    fn binds(&self, rig: &Replanned<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
+        Inside::<Sim<'a>>::binds(self, &rig.sim, local)
+    }
+
+    fn unproven(&self, rig: &Replanned<'a>) -> bool {
+        Inside::<Sim<'a>>::unproven(self, &rig.sim)
+    }
+
+    fn wrap(&mut self, capped: Capped<SimDisk>, pair: Pair) -> Capped<Reserving> {
+        Inside::<Sim<'a>>::wrap(self, capped, pair)
+    }
+
+    fn unwrap(&mut self, disk: Capped<Reserving>) -> Capped<SimDisk> {
+        Inside::<Sim<'a>>::unwrap(self, disk)
+    }
+}
+
+#[test]
+fn the_planner_the_preflight_checked_is_the_planner_the_tenure_attaches_under() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (sim, drivers) = rig(&arena);
+    let mut rig = Replanned {
+        sim,
+        later_depth: 7,
+        plans: Cell::new(0),
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Cold, "opened fresh"),
+        "{tenured:?}"
+    );
+    assert_eq!((rig.plans.get(), drivers.get(), rig.sim.stops), (1, 1, 1));
 }

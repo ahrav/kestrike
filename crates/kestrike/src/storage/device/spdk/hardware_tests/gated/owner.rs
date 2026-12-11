@@ -29,6 +29,7 @@ use super::super::cell::commands;
 use super::super::cell::device::Spdk;
 use super::super::cell::measure::Stopped;
 use super::super::cell::owner::{CellRig, Cut, FORM, Opened, Refused, Shape, variant};
+use super::super::cell::shape::Planner;
 use super::super::cell::state;
 use super::sizing::{self, INTERVALS, Pattern, Sized};
 use crate::bind::FreshRecords;
@@ -45,11 +46,12 @@ use crate::failover::records::{
 };
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
+use crate::failover::single_reach::SingleReachCheck;
 use crate::host::duties::{Open, Periods, Records};
 use crate::host::fencer::{Fencer, Release};
 use crate::host::recover::{Reached, Recovery, Role, Sources};
 use crate::host::serve::{Attachment, Custody, Endpoint, Handover, Served, Unbrought, teardown};
-use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
+use crate::host::{Duties, Exit, HostGate, Inputs, Lane, Refusal};
 use crate::net::link::Faults;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::net::{Keys, OwnerConfig, PacketPool};
@@ -60,8 +62,9 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BootClock, CaptureConfig, CapturePolicy, CpuSet, Disk, EngineBudget, OpenReason, PoolKind,
-    QuiesceProgress, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError, Storage,
+    BootClock, BufferArena, CaptureConfig, CapturePolicy, CpuSet, Disk, EngineBudget, OpenReason,
+    PoolKind, QuiesceProgress, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError,
+    Storage,
 };
 
 const START_FORM: u64 = 1;
@@ -370,9 +373,9 @@ impl Scope<'_> {
             ));
         }
         let publish = || (self.publish)(self.dir, name, bytes);
-        let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(publish))
+        let written = crate::storage::contain(publish)
             .unwrap_or_else(|_| Err(io::Error::other("the record's publisher panicked")));
-        if written.as_ref().is_err_and(state::foreign_staging) {
+        if written.is_err() && state::staged(self.dir, name) {
             kept.store(true, Ordering::Release);
         }
         if start {
@@ -682,6 +685,11 @@ fn prepared(
     let (role, recorded, record) = crate::host::survey(&mut client, shard, &holder)
         .map_err(|error| Ending::clean(store_code(&error)))?;
     let ours = matches!(role, Role::Fresh | Role::Restart);
+    if ours && record.reach != Reach::Shared {
+        let check = SingleReachCheck::Reach(record.reach);
+        let refused = Exit::Refused(Refusal::SingleReach(check));
+        return Err(Ending::clean(exit_code(&refused)));
+    }
     if ours {
         sizing::carried(&recorded.layout, &sized.layout)
             .map_err(Ending::named("sizing-carried"))?;
@@ -737,12 +745,18 @@ fn pages_hold<S: Store, L: WatermarkLog>(
     Ok(())
 }
 
+struct Checked<'a> {
+    limits: ReservationLimits,
+    planner: Planner,
+    arena: &'a BufferArena<TestPlatform>,
+}
+
 fn kept<'a, R: CellRig<'a>, T>(rig: &RefCell<&mut R>, held: T, what: &str) -> Result<(), Cut> {
     rig.borrow_mut().contain(held);
     Err(Cut::unproven(what))
 }
 
-fn preflight<'a, R, W>(rig: &R, inside: &W, gated: &Gated<'_>) -> Result<ReservationLimits, Ending>
+fn preflight<'a, R, W>(rig: &R, inside: &W, gated: &Gated<'_>) -> Result<Checked<'a>, Ending>
 where
     R: CellRig<'a>,
     W: Inside<'a, R>,
@@ -783,16 +797,20 @@ where
         );
         return Err(Ending::named("bounds")(why));
     }
-    carried(rig, limits, gated.shape).map_err(Ending::named("bounds"))?;
-    Ok(limits)
+    let (planner, arena) = (rig.planner(), rig.arena());
+    carried((&planner, arena), limits, gated.shape).map_err(Ending::named("bounds"))?;
+    Ok(Checked {
+        limits,
+        planner,
+        arena,
+    })
 }
 
-fn carried<'a, R: CellRig<'a>>(
-    rig: &R,
+fn carried(
+    (planner, arena): (&Planner, &BufferArena<TestPlatform>),
     limits: ReservationLimits,
     shape: &Shape,
 ) -> Result<(), String> {
-    let planner = rig.planner();
     let depth = u32::from(planner.table_depth);
     let burst = planner.tick.submit_burst.max(planner.tick.terminal_burst);
     if burst > depth {
@@ -810,7 +828,14 @@ fn carried<'a, R: CellRig<'a>>(
              depth of {depth}"
         ));
     }
-    let pool = rig.arena().report(PoolKind::Reservation);
+    let maintenance = arena.report(PoolKind::Maintenance).free;
+    if values.metadata_commands > maintenance {
+        let needed = values.metadata_commands;
+        return Err(format!(
+            "the shape's {needed} metadata commands pass the arena's {maintenance} free maintenance buffers"
+        ));
+    }
+    let pool = arena.report(PoolKind::Reservation);
     if commands > pool.free {
         let free = pool.free;
         return Err(format!(
@@ -852,7 +877,11 @@ where
     W: Inside<'a, R>,
 {
     let gate = HostGate::qualified();
-    let limits = preflight(rig, inside, &gated)?;
+    let Checked {
+        limits,
+        planner,
+        arena,
+    } = preflight(rig, inside, &gated)?;
     let bounded = |error: &dyn std::fmt::Debug| Ending::named("bounds")(format!("{error:?}"));
     let bounds = Bounds::new(
         limits.registrants(),
@@ -892,8 +921,6 @@ where
         storage,
     } = prepared(&gated, scope, &sized, (bounds, limits))?;
     let peers = crate::host::inputs::peers(&holder, &recorded, |_| None).unwrap_or_default();
-    let planner = rig.planner();
-    let arena = rig.arena();
     let rig = RefCell::new(rig);
     let inside = RefCell::new(inside);
     let unplanned = TestPlatform::heap(4096);
@@ -1121,10 +1148,10 @@ where
                 return;
             };
             let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
-            let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let written = crate::storage::contain(|| {
                 (scope.start(named, seeded_here, first))
                     .and_then(|()| scope.accepted(open, code_here, session))
-            }));
+            });
             let panicked = || record_error(&io::Error::other("the writer panicked"));
             let written = written.unwrap_or_else(|_| Err(panicked()));
             drop(report.send(written));
