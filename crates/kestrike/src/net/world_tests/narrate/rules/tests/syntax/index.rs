@@ -1002,6 +1002,24 @@ impl<'ast> Visit<'ast> for Index {
         }
     }
 
+    fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
+        if self.active(&field.attrs) {
+            visit::visit_field_pat(self, field);
+        }
+    }
+
+    fn visit_field(&mut self, field: &'ast syn::Field) {
+        if self.active(&field.attrs) {
+            visit::visit_field(self, field);
+        }
+    }
+
+    fn visit_variant(&mut self, variant: &'ast syn::Variant) {
+        if self.active(&variant.attrs) {
+            visit::visit_variant(self, variant);
+        }
+    }
+
     fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
         let description = self.macro_names.last().map_or_else(
             || "unparsed syntax".to_owned(),
