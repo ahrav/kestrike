@@ -1,7 +1,7 @@
 //! Each rule expression resolves against the bindings in scope at that use.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, atomic::Ordering::Relaxed};
 
 use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
@@ -13,8 +13,7 @@ use syn::{
 };
 
 use super::{
-    Arc, Bound, Call, Event, File, Function, Owner, Site, Value, config, config::Attributes,
-    modules,
+    Bound, Call, Event, File, Function, Owner, Site, Value, config, config::Attributes, modules,
 };
 
 mod bindings;
