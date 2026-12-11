@@ -97,6 +97,8 @@ impl Program {
     /// A command that starts a gate, or an executable that is a script,
     /// needs this; the kernel opens an ELF executable a command names by
     /// [`Program::path`] before it closes the descriptor.
+    /// If the process that called `pass` calls `command.exec()`, the hook
+    /// returns `EINVAL`.
     pub fn pass(&self, command: &mut Command) {
         self.0.pass(command);
     }
@@ -401,6 +403,8 @@ impl Approved<'_> {
     ///
     /// The command's program is [`Program::path`], and the command passes
     /// the executable's descriptor to the process it starts.
+    /// If the process that called `command` calls `exec()` on the returned
+    /// command, the hook returns `EINVAL`.
     pub fn command(&self) -> Command {
         let libraries = self.archive.library_path();
         let mut command = loader::command(

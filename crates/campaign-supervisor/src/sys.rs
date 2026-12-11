@@ -251,15 +251,24 @@ pub(crate) fn above_stdio(file: File) -> io::Result<File> {
 /// descriptor's close-on-exec flag before its `exec`. This process's own
 /// descriptor keeps the flag, so a child of another command closes its
 /// copy at its `exec`. `command` keeps `file` open while it lives.
+/// If the process that called `pass` calls `command.exec()`, the hook
+/// returns `EINVAL` before clearing `FD_CLOEXEC`.
 pub(crate) fn pass(command: &mut Command, file: std::sync::Arc<File>) {
+    let caller = std::process::id();
     // SAFETY: the hook runs in the forked child before exec, where only
     // async-signal-safe calls are sound. It calls `fcntl` with F_SETFD,
     // which takes integers and touches no memory, and the `io::Error` it
     // returns stores its error number inline. The closure owns a
     // reference to `file`, so the descriptor is open in this process when
     // the child is forked and in the child when the hook runs.
+    // `getpid` is async-signal-safe.
     unsafe {
-        command.pre_exec(move || result(libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0)));
+        command.pre_exec(move || {
+            if libc::getpid().cast_unsigned() == caller {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            }
+            result(libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0))
+        });
     }
 }
 
@@ -1380,6 +1389,35 @@ mod tests {
             let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
             assert_eq!(flags, libc::FD_CLOEXEC, "this process's flag");
         }
+    }
+
+    /// An `exec` in place of the process that called `pass` fails with
+    /// `EINVAL` from the hook, ahead of the program's lookup, and leaves
+    /// that process's descriptor close-on-exec.
+    #[test]
+    fn a_passed_descriptor_refuses_an_exec_in_place_and_keeps_its_flag() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        const ID: &str =
+            "sys::tests::a_passed_descriptor_refuses_an_exec_in_place_and_keeps_its_flag";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        let file = std::sync::Arc::new(std::fs::File::open("/bin/true").unwrap());
+        let number = file.as_raw_fd();
+        // SAFETY: F_GETFD takes integers and touches no memory.
+        let flags = || unsafe { libc::fcntl(number, libc::F_GETFD) };
+        assert_eq!(flags(), libc::FD_CLOEXEC, "premise: the open sets the flag");
+        let mut command = Command::new("/absent/program");
+        super::pass(&mut command, std::sync::Arc::clone(&file));
+        let refused = command.exec();
+        assert_eq!(refused.raw_os_error(), Some(libc::EINVAL), "{refused}");
+        assert_eq!(flags(), libc::FD_CLOEXEC, "this process's flag");
+        let mut spawned = Command::new(format!("/proc/self/fd/{number}"));
+        super::pass(&mut spawned, file);
+        let ran = spawned.status().unwrap();
+        assert!(ran.success(), "a spawn of a passed command: {ran}");
     }
 
     #[test]
