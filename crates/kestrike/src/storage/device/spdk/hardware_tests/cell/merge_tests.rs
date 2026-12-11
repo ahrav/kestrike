@@ -1561,7 +1561,12 @@ fn a_unit_of_another_executable_than_the_merge_s_is_refused_ahead_of_the_build_s
     // The merge reports an executable_sha256 mismatch before it reports the defect introduced by each case.
     let mut shape = shape("a", u64::from(MAX_READ_AHEAD) + 1);
     shape["read_ops"] = 1_250_000.into();
-    let later: [(&str, Value); 3] = [("shape", shape), ("made", 1.into()), ("exit", 1.into())];
+    let later: [(&str, Value); 4] = [
+        ("shape", shape),
+        ("made", 1.into()),
+        ("exit", 1.into()),
+        ("form", (super::owner::FORM + 1).into()),
+    ];
     for (key, value) in later {
         let mut pair = Pair::golden();
         for at in 0..2 {
@@ -1598,6 +1603,23 @@ fn a_unit_of_another_executable_than_the_merge_s_is_refused_ahead_of_the_build_s
     assert_eq!((exit, &record["refusal"]), (1, &json!(unread)), "{record}");
     assert_eq!(record["units"], json!([]));
     assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+    drop(pair);
+
+    let reads = std::cell::Cell::new(0);
+    let counted = || {
+        reads.set(reads.get() + 1);
+        Ok(EXECUTABLE.to_owned())
+    };
+    let pair = Pair::golden();
+    let wide = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(pair.units[0].path(), wide).unwrap();
+    let (exit, record) = merging_as(&pair, &counted);
+    let refusal = record["refusal"].as_str().unwrap();
+    assert!(exit == 1 && refusal.starts_with("unit 1 "), "{record}");
+    assert_eq!(reads.get(), 0, "{record}");
+    drop(pair);
+    let (exit, record) = merging_as(&Pair::golden(), &counted);
+    assert_eq!((exit, reads.get()), (0, 1), "{record}");
 }
 
 #[test]
@@ -1608,17 +1630,25 @@ fn the_merge_s_digest_of_its_executable_is_the_sha_256_of_the_test_executable_s_
 }
 
 #[test]
-fn a_descriptor_that_is_closed_or_open_for_reading_alone_is_no_standard_output_of_the_merge() {
-    use std::os::fd::AsRawFd;
+fn a_descriptor_in_another_access_mode_than_writing_is_no_standard_output_of_the_merge() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let opened = |read: bool, write: bool| {
         let mut options = std::fs::OpenOptions::new();
-        options.read(read).write(write).open("/dev/null").unwrap()
+        let file = options.read(read).write(write).open("/dev/null");
+        OwnedFd::from(file.unwrap())
     };
-    let checked = |file: &std::fs::File| super::merge::writable(file.as_raw_fd());
-    let reading = "standard output is open for reading alone".to_owned();
-    assert_eq!(checked(&opened(true, false)), Err(reading));
+    let checked = |descriptor: &OwnedFd| super::merge::writable(descriptor.as_raw_fd());
+    let unwritable = Err("standard output is not open for writing".to_owned());
+    assert_eq!(checked(&opened(true, false)), unwritable);
     assert_eq!(checked(&opened(false, true)), Ok(()));
     assert_eq!(checked(&opened(true, true)), Ok(()));
+    // SAFETY: the path is a NUL-terminated literal, and access mode 3 opens the file for neither reads nor
+    // writes.
+    let neither = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_ACCMODE) };
+    assert!(neither >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `open` returned `neither` to this caller alone.
+    let neither = unsafe { OwnedFd::from_raw_fd(neither) };
+    assert_eq!(checked(&neither), unwritable);
     // The test assumes `libc::c_int::MAX` is an invalid descriptor.
     let closed = super::merge::writable(libc::c_int::MAX).unwrap_err();
     assert!(
@@ -1627,14 +1657,15 @@ fn a_descriptor_that_is_closed_or_open_for_reading_alone_is_no_standard_output_o
     );
 }
 
-pub(crate) const STARTED: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::a_merge_started_with_its_standard_output_open_for_reading_alone_is_refused_ahead_of_its_first_write";
+pub(crate) const STARTED: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started_with_it_closed_prints_to_dev_null";
 
 fn merge_started(
     run: &Path,
     units: [&Path; 2],
     said: &Path,
-    out: std::fs::File,
+    out: Option<std::fs::File>,
 ) -> (Option<i32>, String) {
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     let joined = units.map(|unit| unit.to_str().unwrap()).join(":");
@@ -1645,16 +1676,27 @@ fn merge_started(
         "--ignored",
         "--nocapture",
     ];
-    let quiet = super::binding::spawn_quiet();
-    let child = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args(words)
         .env("KESTRIKE_CELL_STATE", run)
         .env("KESTRIKE_CELL_UNITS", joined)
         .env_remove("KESTRIKE_CELL_GENERATOR_PPM")
         .stdin(Stdio::null())
-        .stdout(out)
-        .stderr(std::fs::File::create_new(said).unwrap())
-        .spawn();
+        .stderr(std::fs::File::create_new(said).unwrap());
+    if out.is_none() {
+        // SAFETY: the closure runs in the forked child ahead of its exec and makes one async-signal-safe call,
+        // `close`, on the child's own descriptor 1.
+        unsafe {
+            command.pre_exec(|| match libc::close(libc::STDOUT_FILENO) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            })
+        };
+    }
+    let out = out.map_or_else(Stdio::null, Stdio::from);
+    let quiet = super::binding::spawn_quiet();
+    let child = command.stdout(out).spawn();
     drop(quiet);
     let mut child = child.unwrap();
     let (began, limit) = (Instant::now(), Duration::from_secs(120));
@@ -1672,8 +1714,9 @@ fn merge_started(
 }
 
 #[test]
-fn a_merge_started_with_its_standard_output_open_for_reading_alone_is_refused_ahead_of_its_first_write()
+fn a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started_with_it_closed_prints_to_dev_null()
  {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
     let mut pair = Pair::golden();
     let built = super::merge::built().unwrap();
     for at in 0..2 {
@@ -1686,28 +1729,52 @@ fn a_merge_started_with_its_standard_output_open_for_reading_alone_is_refused_ah
     let (run, units) = (run.path(), [units[0].path(), units[1].path()]);
     let scratch = Scratch::new();
     let at = |name: &str| scratch.path().join(name);
-    super::tools_tests::reaping(|| {
-        let reading = std::fs::File::open("/dev/null").unwrap();
-        let (exit, said) = merge_started(run, units, &at("refused"), reading);
-        assert_eq!(exit, Some(2), "{said}");
-        let named = said.starts_with("merge: standard output is open for reading alone\n");
-        assert!(named, "{said}");
-        assert_eq!(read(run, RECORD), None);
-        assert_eq!(read(run, CELL_SAMPLES), None);
+    let stored = || {
+        let line = read(run, RECORD)?;
+        let record: Value = serde_json::from_str(&line).unwrap();
+        Some((line, record["exit"].clone(), record["refusal"].clone()))
+    };
 
-        let printed = at("printed");
-        let writing = std::fs::File::create_new(&printed).unwrap();
-        let (exit, said) = merge_started(run, units, &at("merged"), writing);
-        assert_eq!(exit, Some(0), "{said}");
-        let printed = std::fs::read_to_string(&printed).unwrap();
-        let mut lines = printed.lines();
-        let line = lines.find_map(|line| line.strip_prefix("RECORD ")).unwrap();
-        let record: Value = serde_json::from_str(line).unwrap();
-        let read_back = (&record["exit"], &record["refusal"]);
-        assert_eq!(read_back, (&json!(0), &Value::Null), "{record}");
-        assert_eq!(read(run, RECORD), Some(format!("{line}\n")));
-        assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
-    });
+    let (earlier, stale) = (earlier_record(), "an earlier merge's samples\n");
+    state::publish(run, RECORD, earlier.as_bytes()).unwrap();
+    state::publish(run, CELL_SAMPLES, stale.as_bytes()).unwrap();
+    let entries = || {
+        let entries = std::fs::read_dir(run).unwrap();
+        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = entries();
+    let reading = std::fs::File::open("/dev/null").unwrap();
+    let (exit, said) = merge_started(run, units, &at("refused"), Some(reading));
+    assert_eq!(exit, Some(2), "{said}");
+    let named = said.starts_with("merge: standard output is not open for writing\n");
+    assert!(named, "{said}");
+    assert_eq!(read(run, RECORD), Some(earlier));
+    assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(stale));
+    assert_eq!(entries(), before);
+
+    let (exit, said) = merge_started(run, units, &at("closed"), None);
+    assert_eq!(exit, Some(0), "{said}");
+    let (_, exit, refusal) = stored().unwrap();
+    assert_eq!((exit, refusal), (json!(0), Value::Null));
+    assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
+    let usage = super::merge::USAGE.replace('\n', " ");
+    let stated = "A standard output that is closed when the merge starts reaches the merge as /dev/null, \
+                  which the Rust runtime opens in the place of a closed standard descriptor: the merge prints \
+                  RECORD there, as under >/dev/null.";
+    assert!(usage.contains(stated));
+
+    let printed = at("printed");
+    let writing = std::fs::File::create_new(&printed).unwrap();
+    let (exit, said) = merge_started(run, units, &at("merged"), Some(writing));
+    assert_eq!(exit, Some(0), "{said}");
+    let printed = std::fs::read_to_string(&printed).unwrap();
+    let mut lines = printed.lines();
+    let line = lines.find_map(|line| line.strip_prefix("RECORD ")).unwrap();
+    let (line, exit, refusal) = (format!("{line}\n"), json!(0), Value::Null);
+    assert_eq!(stored(), Some((line, exit, refusal)));
+    assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
 }
 
 #[test]
@@ -2868,32 +2935,36 @@ fn a_shape_whose_read_arrays_alone_pass_the_attach_budget_is_refused_and_one_rea
 
 pub(crate) const FILTERED: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::units_with_a_shape_merge_on_a_thread_whose_affinity_read_ends_the_process";
 
-fn affinity_read_ends() -> Option<libc::c_int> {
+/// A byte on the pipe proves that `sched_getaffinity` returned in the child.
+fn affinity_read_ends() -> (Option<libc::c_int>, bool) {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    let (mut returned, read) = std::io::pipe().unwrap();
     let quiet = super::binding::spawn_quiet();
-    // SAFETY: The child inherits only the calling thread and uses stack storage for `setrlimit` and
-    // `sched_getaffinity`.
+    // SAFETY: The child inherits only the calling thread. `sched_getaffinity` uses the child's stack-allocated
+    // `mask`; `write` reads from a static C string.
     let copy = unsafe { libc::fork() };
     if copy == 0 {
-        let none = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
         let mut mask = std::mem::MaybeUninit::<libc::cpu_set_t>::uninit();
-        // SAFETY: `none` and `mask` live through their calls, `mask` holds the byte count passed with it, and
+        // SAFETY: `mask` holds the byte count passed with it, the one-byte buffer lives through `write`, and
         // `_exit` terminates the child directly.
         unsafe {
-            libc::setrlimit(libc::RLIMIT_CORE, &raw const none);
             libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), mask.as_mut_ptr());
+            libc::write(read.as_raw_fd(), c"r".as_ptr().cast(), 1);
             libc::_exit(0)
         }
     }
     drop(quiet);
+    drop(read);
     assert!(copy > 0, "{}", std::io::Error::last_os_error());
     let mut status = 0;
     // SAFETY: `waitpid` writes the wait status of the child `copy` to `status`, which lives through the call.
     let waited = unsafe { libc::waitpid(copy, &raw mut status, 0) };
     assert_eq!(waited, copy, "{}", std::io::Error::last_os_error());
-    libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status))
+    let mut sent = Vec::new();
+    returned.read_to_end(&mut sent).unwrap();
+    let ended = libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status));
+    (ended, !sent.is_empty())
 }
 
 /// The merge checks a shape's buffer length against the rig's chunk length constant, so two units with a shape
@@ -2902,10 +2973,18 @@ fn affinity_read_ends() -> Option<libc::c_int> {
 #[test]
 fn units_with_a_shape_merge_on_a_thread_whose_affinity_read_ends_the_process() {
     super::tools_tests::in_a_child_this_process_reaps(FILTERED, || {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `none` lives through the call, which lowers this one-case child's core limit ahead of the
+        // filter.
+        let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
+        assert_eq!(lowered, 0, "{}", std::io::Error::last_os_error());
         super::tools_tests::end_at_calls(&[libc::SYS_sched_getaffinity]);
         assert_eq!(
             affinity_read_ends(),
-            Some(libc::SIGSYS),
+            (Some(libc::SIGSYS), false),
             "premise: under the filter a read of the affinity ends its process"
         );
         let mut pair = Pair::golden();
@@ -3457,6 +3536,7 @@ enum Put {
     Landed(std::io::ErrorKind),
     Spaced(std::io::ErrorKind),
     Long(std::io::ErrorKind),
+    Trailed(std::io::ErrorKind),
 }
 
 /// A removal that fails with `PermissionDenied`: `Refused` leaves its file, and `Unlinked` removes the file ahead
@@ -3506,6 +3586,7 @@ fn failing(pair: &Pair, mute: bool, puts: &[Option<Put>], removals: &[(&str, Rem
                 long.resize(state::TEXT_LIMIT + 1, b' ');
                 stored(long, kind)
             }
+            Some(Put::Trailed(kind)) => stored([bytes, b" "].concat(), kind),
         }
     };
     let mut asked = Vec::new();
@@ -3906,10 +3987,11 @@ fn a_stored_refusal_of_the_sent_line_s_value_in_other_bytes_is_read_as_another_r
     let kept = [(RECORD, Removal::Refused)];
     let limit = state::TEXT_LIMIT;
     let others = [
-        (Put::Spaced(std::io::ErrorKind::Other), None),
-        (Put::Long(std::io::ErrorKind::Other), Some(limit + 1)),
+        (Put::Spaced(std::io::ErrorKind::Other), 0, None),
+        (Put::Long(std::io::ErrorKind::Other), 0, Some(limit + 1)),
+        (Put::Trailed(std::io::ErrorKind::Other), 1, None),
     ];
-    for (other, length) in others {
+    for (other, feeds, length) in others {
         let pair = Pair::golden();
         let failed = failing(&pair, false, &[lost, Some(other)], &kept);
         assert_eq!((failed.exit, failed.records), (1, 2));
@@ -3922,7 +4004,8 @@ fn a_stored_refusal_of_the_sent_line_s_value_in_other_bytes_is_read_as_another_r
             None => spaces == 1,
         };
         let ends = &line[line.len() - 8..];
-        assert!(padded && !line.contains('\n'), "{spaces}: {ends:?}");
+        let fed = line.matches('\n').count();
+        assert!(padded && fed == feeds, "{spaces} {fed}: {ends:?}");
         let read = state::read(pair.run.path(), RECORD).map_err(|error| error.kind());
         assert_eq!(read.is_err(), length.is_some(), "{read:?}");
         assert_eq!(

@@ -180,67 +180,18 @@ const UNRECORDED_START: &str = "storage::device::spdk::hardware_tests::cell::bin
 const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables";
 const UNFINISHED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_is_reaped";
 const FILTERED_MERGE: &str = super::merge_tests::FILTERED;
-const RESTORED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::the_owner_of_a_one_case_child_leaves_sigchld_as_it_found_it";
+const OUTLIVED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status";
 const STARTED_MERGE: &str = super::merge_tests::STARTED;
 const LINGERING: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself";
 const STAYS: &str = "cell launcher fixture: stays alive as process ";
 const ENDS: &str = "cell launcher fixture: ends by itself";
 const LINGER: Duration = Duration::from_secs(3);
 
-/// `OWNING` stores the active `reaping` call count and the `SIGCHLD` disposition the first active call found.
-static OWNING: std::sync::Mutex<(usize, Option<libc::sigaction>)> =
-    std::sync::Mutex::new((0, None));
-
-/// `sigchld` returns the previous `SIGCHLD` disposition and installs `next` if supplied.
-fn sigchld(next: Option<&libc::sigaction>) -> io::Result<libc::sigaction> {
-    let mut found = std::mem::MaybeUninit::<libc::sigaction>::uninit();
-    let next = next.map_or(std::ptr::null(), std::ptr::from_ref);
-    // SAFETY: `next` is null or points at a disposition that lives through the call, and `found` is storage for one disposition, which the kernel fills when the call returns 0.
-    let read = unsafe { libc::sigaction(libc::SIGCHLD, next, found.as_mut_ptr()) };
-    match read {
-        // SAFETY: a call that returns 0 wrote the old disposition to `found`.
-        0 => Ok(unsafe { found.assume_init() }),
-        _ => Err(io::Error::last_os_error()),
-    }
-}
-
-/// `reaping` runs `body` with `SIGCHLD` at its default. The first active call saves the `SIGCHLD` disposition and sets the default so the caller can wait for a child even if the process inherited `SIG_IGN`. The last active call restores the saved disposition.
-pub(crate) fn reaping<T>(body: impl FnOnce() -> T) -> T {
-    let owning = || {
-        OWNING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
-    {
-        let mut owning = owning();
-        if owning.0 == 0 {
-            owning.1 = Some(sigchld(None).expect("the disposition of SIGCHLD is read"));
-            assert_eq!(children_awaited(), Ok(()));
-        }
-        owning.0 += 1;
-    }
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
-    let restored = {
-        let mut owning = owning();
-        owning.0 -= 1;
-        let found = (owning.0 == 0).then(|| owning.1.take()).flatten();
-        found.map_or(Ok(()), |found| sigchld(Some(&found)).map(drop))
-    };
-    match ran {
-        Ok(value) => {
-            restored.expect("the disposition of SIGCHLD is restored");
-            value
-        }
-        Err(panic) => std::panic::resume_unwind(panic),
-    }
-}
-
-/// `in_a_child_this_process_reaps` runs `body` as case `id` in a one-case child of the test executable, under `reaping`.
+/// `in_a_child_this_process_reaps` runs `body` as case `id` in a one-case child of the test executable. The default `SIGCHLD` disposition lets the parent collect the child's exit status even if the parent inherited `SIG_IGN`.
 pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
-    reaping(|| {
-        assert!(!ignored(libc::SIGCHLD));
-        crate::exact_child::run(id, Duration::from_secs(60), body);
-    });
+    assert_eq!(children_awaited(), Ok(()));
+    assert!(!ignored(libc::SIGCHLD));
+    crate::exact_child::run(id, Duration::from_secs(60), body);
 }
 
 /// Sets the signal state of a test executable between its fork and its exec: `SIGCHLD` and `SIGXFSZ` ignored, `SIGUSR1` and `SIGXFSZ` blocked.
@@ -271,9 +222,17 @@ fn launcher(id: &str, said: &Path) -> Command {
     launched
 }
 
-fn launched_alone(id: &str, said: &Path, clock: Clock<'_>) -> Result<(ExitStatus, String), Ran> {
+fn launched_alone(
+    id: &str,
+    said: &Path,
+    marker: Option<&str>,
+    clock: Clock<'_>,
+) -> Result<(ExitStatus, String), Ran> {
     use std::os::unix::process::CommandExt;
     let mut launched = launcher(id, said);
+    if let Some(marker) = marker {
+        launched.env(marker, "1");
+    }
     // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
     unsafe { launched.pre_exec(launcher_s_signals) };
     super::units::ran(id, launched, true, clock)
@@ -297,23 +256,22 @@ fn probed<T: Send + 'static>(
     limit: Duration,
     probe: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
-    let (done, value) = channel();
-    let thread = std::thread::spawn(move || drop(done.send(probe())));
-    match value.recv_timeout(limit) {
-        Ok(value) => Ok(value),
-        Err(RecvTimeoutError::Timeout) => panic!("the probe thread is unfinished at {limit:?}"),
-        Err(RecvTimeoutError::Disconnected) => {
-            let panic = thread
-                .join()
-                .expect_err("a probe that sends no value panics");
-            let said = panic.downcast_ref::<String>().map(String::as_str);
-            match said.or_else(|| panic.downcast_ref::<&str>().copied()) {
-                Some(said) if said.contains(INSTALLS) => {
-                    Err("this host refuses a seccomp filter".to_owned())
-                }
-                _ => std::panic::resume_unwind(panic),
-            }
+    let (done, ended) = channel();
+    std::thread::spawn(move || {
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(probe));
+        done.send(ended).is_ok()
+    });
+    let panic = match ended.recv_timeout(limit) {
+        Ok(Ok(value)) => return Ok(value),
+        Ok(Err(panic)) => panic,
+        Err(error) => panic!("the probe thread is unfinished at {limit:?}: {error}"),
+    };
+    let said = panic.downcast_ref::<String>().map(String::as_str);
+    match said.or_else(|| panic.downcast_ref::<&str>().copied()) {
+        Some(said) if said.contains(INSTALLS) => {
+            Err("this host refuses a seccomp filter".to_owned())
         }
+        _ => std::panic::resume_unwind(panic),
     }
 }
 
@@ -350,7 +308,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (IDENTITY, 5),
         (UNFINISHED, 2),
         (FILTERED_MERGE, 1),
-        (RESTORED, 1),
+        (OUTLIVED, 3),
         (STARTED_MERGE, 2),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
@@ -375,7 +333,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         let said = scratch.path().join("stderr");
         let mut clock = super::measure::clock_us;
         let limit = clock().unwrap() + limit_us;
-        let ran = launched_alone(id, &said, (&mut clock, limit));
+        let ran = launched_alone(id, &said, None, (&mut clock, limit));
         let said = error_stream(&said);
         let (status, printed) =
             ran.unwrap_or_else(|ran| panic!("{id}: {}\n{said}", String::from(ran)));
@@ -387,23 +345,51 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
 }
 
 #[test]
-fn the_owner_of_a_one_case_child_leaves_sigchld_as_it_found_it() {
-    let found = ignored(libc::SIGCHLD);
-    if !found && !crate::exact_child::is_child(RESTORED) {
+fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status() {
+    const MARKED: &str = "KESTRIKE_CELL_CASE_OUTLIVED";
+    let body = || std::thread::sleep(Duration::from_millis(500));
+    if crate::exact_child::is_child(OUTLIVED) {
+        return in_a_child_this_process_reaps(OUTLIVED, body);
+    }
+    if std::env::var_os(MARKED).is_none() {
+        assert_eq!(children_awaited(), Ok(()));
         let scratch = Scratch::new();
         let said = scratch.path().join("stderr");
         let mut clock = super::measure::clock_us;
         let limit_us = (super::commands_tests::CHILD_LIMIT_S + 30) * 1_000_000;
         let limit = clock().unwrap() + limit_us;
-        let ran = launched_alone(RESTORED, &said, (&mut clock, limit));
+        let ran = launched_alone(OUTLIVED, &said, Some(MARKED), (&mut clock, limit));
         let said = error_stream(&said);
         let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
         let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
         assert!(passed, "{status:?}\n{printed}\n{said}");
         return;
     }
-    in_a_child_this_process_reaps(RESTORED, || assert!(!ignored(libc::SIGCHLD)));
-    assert_eq!(ignored(libc::SIGCHLD), found);
+    assert!(
+        ignored(libc::SIGCHLD),
+        "premise: the launcher starts the marked process with SIGCHLD ignored"
+    );
+    let other = std::thread::spawn(|| {
+        let began = Instant::now();
+        while ignored(libc::SIGCHLD) {
+            let waited = began.elapsed();
+            assert!(waited < Duration::from_secs(20), "{waited:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(children_awaited(), Ok(()));
+        let quiet = super::binding::spawn_quiet();
+        let child = Command::new("/bin/sh")
+            .args(["-c", "sleep 2; exit 3"])
+            .stdout(Stdio::null())
+            .spawn();
+        drop(quiet);
+        child.unwrap()
+    });
+    in_a_child_this_process_reaps(OUTLIVED, body);
+    let mut child = other.join().unwrap();
+    assert!(!ignored(libc::SIGCHLD));
+    let ended = child.wait().map(|status| status.code());
+    assert_eq!(ended.ok(), Some(Some(3)));
 }
 
 /// The launcher clears both inherited spellings of the one-case child marker: `EXACT_CHILD` and `KESTRIKE_EXACT_CHILD`.
@@ -440,57 +426,111 @@ fn a_probe_s_fault_other_than_a_refused_filter_fails_its_caller() {
         said.starts_with("the probe thread is unfinished at"),
         "{said}"
     );
+
+    struct Held(std::sync::mpsc::Receiver<()>);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let _ = self.0.recv_timeout(Duration::from_secs(10));
+        }
+    }
+    thread_local! {
+        static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
+    }
+    let (release, held) = channel::<()>();
+    let lingers = AssertUnwindSafe(move || {
+        HELD.with(|slot| *slot.borrow_mut() = Some(Held(held)));
+        panic!("a fault ahead of a slow exit")
+    });
+    let began = Instant::now();
+    let faulted = catch_unwind(|| probed::<()>(limit, lingers));
+    let returned = began.elapsed();
+    drop(release);
+    let said = faulted.unwrap_err();
+    assert_eq!(
+        said.downcast_ref::<&str>(),
+        Some(&"a fault ahead of a slow exit")
+    );
+    assert!(returned < Duration::from_secs(5), "{returned:?}");
+}
+
+fn bound_as_word(ahead: &[&str], operand: &[&str]) -> bool {
+    let [name] = operand else {
+        return false;
+    };
+    let word = ["libc", "::", "c_ulong"];
+    ahead.split(|token| *token == ";").any(|statement| {
+        let from = statement.iter().rposition(|token| *token == "let");
+        let statement = from.map_or(&[][..], |from| &statement[from + 1..]);
+        let Some(equals) = statement.iter().position(|token| *token == "=") else {
+            return false;
+        };
+        let (left, value) = (&statement[..equals], &statement[equals + 1..]);
+        let colon = left.iter().position(|token| *token == ":");
+        let (pattern, annotation) =
+            colon.map_or((left, &[][..]), |at| (&left[..at], &left[at + 1..]));
+        let typed = annotation.windows(3).any(|run| run == word)
+            && (annotation.iter())
+                .all(|token| matches!(*token, "(" | ")" | "," | "libc" | "::" | "c_ulong"));
+        let converted = value.starts_with(&["libc", "::", "c_ulong", "::", "from"])
+            || value.ends_with(&["as", "libc", "::", "c_ulong"]);
+        pattern.contains(name) && (typed || converted)
+    })
 }
 
 /// `prctl_operands` counts top-level arguments in tokenized `prctl` calls, treating nested delimiters as part of an argument.
-fn prctl_operands(text: &str) -> Vec<(usize, usize)> {
+fn prctl_operands(text: &str) -> Vec<(usize, usize, usize)> {
     let tokens = crate::oracle::guard_tests::tokens(text);
     let mut found = Vec::new();
     for at in 0..tokens.len() {
         if tokens[at] != "prctl" || tokens.get(at + 1) != Some(&"(") {
             continue;
         }
-        let (mut depth, mut arguments, mut filled) = (0_usize, 0_usize, false);
-        for token in &tokens[at + 1..] {
+        let (mut depth, mut from) = (0_usize, at + 2);
+        let mut operands: Vec<&[&str]> = Vec::new();
+        for (ahead, token) in tokens[at + 1..].iter().enumerate() {
+            let here = at + 1 + ahead;
             match *token {
-                "(" | "[" | "{" => {
-                    filled |= depth > 0;
-                    depth += 1;
-                }
-                ")" | "]" | "}" => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                "," if depth == 1 => {
-                    arguments += usize::from(filled);
-                    filled = false;
-                }
-                _ => filled = true,
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 || (depth == 1 && *token == ",") {
+                operands.extend((from < here).then(|| &tokens[from..here]));
+                from = here + 1;
+            }
+            if depth == 0 {
+                break;
             }
         }
+        let function = tokens[..at].iter().rposition(|token| *token == "fn");
+        let ahead = &tokens[function.unwrap_or(0)..at];
+        let words = operands.iter().skip(1);
+        let words = words
+            .filter(|operand| bound_as_word(ahead, operand))
+            .count();
         let line = text[..tokens[at].as_ptr() as usize - text.as_ptr() as usize]
             .matches('\n')
             .count();
-        found.push((line + 1, arguments + usize::from(filled)));
+        found.push((line + 1, operands.len(), words));
     }
     found
 }
 
 #[test]
-fn every_prctl_call_in_the_cell_s_sources_passes_the_option_and_four_operands() {
+fn every_prctl_call_in_the_cell_s_sources_passes_the_option_and_four_operands_of_the_word_type() {
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/storage/device/spdk/hardware_tests/cell");
     let mut tree = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
     let calls = tree.iter().flat_map(|(path, text)| {
         let read = prctl_operands(text).into_iter();
-        read.map(move |(line, operands)| (path.as_str(), line, operands))
+        read.map(move |(line, operands, words)| (path.as_str(), line, operands, words))
     });
-    let calls: Vec<(&str, usize, usize)> = calls.collect();
-    let short: Vec<_> = calls.iter().filter(|call| call.2 != 5).collect();
-    assert_eq!(short, Vec::<&(&str, usize, usize)>::new());
+    let calls: Vec<(&str, usize, usize, usize)> = calls.collect();
+    let other: Vec<_> = (calls.iter())
+        .filter(|call| (call.2, call.3) != (5, 4))
+        .collect();
+    assert_eq!(other, Vec::<&(&str, usize, usize, usize)>::new());
     let installer = calls.iter().filter(|call| call.0 == "tools_tests.rs");
     assert_eq!(
         installer.count(),
@@ -498,9 +538,9 @@ fn every_prctl_call_in_the_cell_s_sources_passes_the_option_and_four_operands() 
         "the scan reads the filter's two calls"
     );
     let two = "fn made() { unsafe { libc::prctl(option, mode, &raw const program) }; }";
-    assert_eq!(prctl_operands(two), [(1, 3)]);
-    let four = "fn made() {\n    libc::prctl(\n        option,\n        of(mode, 1),\n        &raw const program,\n        0,\n        0,\n    );\n}";
-    assert_eq!(prctl_operands(four), [(2, 5)]);
+    assert_eq!(prctl_operands(two), [(1, 3, 0)]);
+    let made = "fn made() {\n    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);\n    let mode = libc::c_ulong::from(libc::SECCOMP_MODE_FILTER);\n    let address = (&raw const program).expose_provenance() as libc::c_ulong;\n    libc::prctl(\n        option,\n        mode,\n        address,\n        unused,\n        unused,\n    );\n    libc::prctl(option, set, &raw const program, unused, 0);\n}\nfn other() {\n    libc::prctl(option, mode, address, unused, unused);\n}";
+    assert_eq!(prctl_operands(made), [(5, 5, 4), (12, 5, 2), (15, 5, 0)]);
 }
 
 #[test]
@@ -535,7 +575,7 @@ fn the_case_launcher_scrubs_an_inherited_stalled_marker() {
         .unwrap()
         .checked_add((LIMIT_S - 5) * 1_000_000)
         .unwrap();
-    let ran = launched_alone(STALLED_MISMATCH, &said, (&mut clock, limit));
+    let ran = launched_alone(STALLED_MISMATCH, &said, None, (&mut clock, limit));
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
     let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
     assert!(
@@ -632,7 +672,7 @@ fn a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_
             None => (began.elapsed() < child_limit).then_some(0),
         }
     };
-    let ran = launched_alone(LINGERING, &said, (&mut clock, 200_000));
+    let ran = launched_alone(LINGERING, &said, None, (&mut clock, 200_000));
     let text = error_stream(&said);
     let unfinished = Ran::Unknown(format!("{LINGERING}: unfinished at the limit"));
     assert_eq!(ran, Err(unfinished), "{text}");
@@ -645,7 +685,7 @@ fn a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_
     let said = scratch.path().join("whole");
     let mut clock = super::measure::clock_us;
     let limit = clock().unwrap() + super::commands_tests::CHILD_LIMIT_S * 1_000_000;
-    let ran = launched_alone(LINGERING, &said, (&mut clock, limit));
+    let ran = launched_alone(LINGERING, &said, None, (&mut clock, limit));
     let text = error_stream(&said);
     let (status, printed) =
         ran.unwrap_or_else(|ran| panic!("{LINGERING}: {}\n{text}", String::from(ran)));
@@ -2094,16 +2134,9 @@ fn filter_calls(calls: &[libc::c_long], action: u32) {
         io::Error::last_os_error()
     );
     let mode = libc::c_ulong::from(libc::SECCOMP_MODE_FILTER);
-    // SAFETY: `prctl` reads four `unsigned long` operands after the option. `PR_SET_SECCOMP` with `SECCOMP_MODE_FILTER` takes the address of a `sock_fprog` and two operands of 0. `program` and its statements live through the call, during which the kernel copies both.
-    let installed = unsafe {
-        libc::prctl(
-            libc::PR_SET_SECCOMP,
-            mode,
-            &raw const program,
-            unused,
-            unused,
-        )
-    };
+    let address = (&raw const program).expose_provenance() as libc::c_ulong;
+    // SAFETY: `prctl` reads four `unsigned long` operands after the option. For `PR_SET_SECCOMP` with `SECCOMP_MODE_FILTER`, `address` holds the address of `program`, a `sock_fprog` that lives through the call with its statements, and the kernel copies both during the call.
+    let installed = unsafe { libc::prctl(libc::PR_SET_SECCOMP, mode, address, unused, unused) };
     assert_eq!(installed, 0, "{INSTALLS}: {}", io::Error::last_os_error());
 }
 

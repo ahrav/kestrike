@@ -145,9 +145,11 @@ its removal failed behind the unlink; the samples file stays, and the
 command ends with exit 1 and names the record's failed removal on standard error; where the record that then
 stands is the exit 1 line the merge last sent, whose write failed behind its rename, the merge tries the
 samples file's removal as well. Exit 2: this text, for a
-standard output that is closed or open for reading alone, which the merge checks ahead of every other step, a
+standard output that is not open for writing, which the merge checks ahead of every other step, a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
-missing directory, two units of one directory, the run's owner lock or the removal of an earlier file.";
+missing directory, two units of one directory, the run's owner lock or the removal of an earlier file. A
+standard output that is closed when the merge starts reaches the merge as /dev/null, which the Rust runtime
+opens in the place of a closed standard descriptor: the merge prints RECORD there, as under >/dev/null.";
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
@@ -355,18 +357,27 @@ pub(crate) struct Unit {
     text: String,
 }
 
-fn canonical(bytes: Option<Vec<u8>>, name: &str) -> Result<Value, String> {
+fn written(bytes: Option<Vec<u8>>, name: &str) -> Result<Value, String> {
     let bytes = bytes.ok_or_else(|| format!("no {name}"))?;
     let other = || format!("{name} is not of the form the measure command writes");
     let text = String::from_utf8(bytes).map_err(|_| other())?;
     let value: Value =
         serde_json::from_str(text.strip_suffix('\n').ok_or_else(other)?).map_err(|_| other())?;
-    let formed = value.is_object() && format!("{value}\n") == text;
-    match (formed, value["form"].as_u64()) {
-        (false, _) => Err(other()),
-        (true, Some(FORM)) => Ok(value),
-        (true, _) => Err(format!("{name} is of another form")),
+    match value.is_object() && format!("{value}\n") == text {
+        true => Ok(value),
+        false => Err(other()),
     }
+}
+
+fn of_form(value: Value, name: &str) -> Result<Value, String> {
+    match value["form"].as_u64() {
+        Some(FORM) => Ok(value),
+        _ => Err(format!("{name} is of another form")),
+    }
+}
+
+fn canonical(bytes: Option<Vec<u8>>, name: &str) -> Result<Value, String> {
+    of_form(written(bytes, name)?, name)
 }
 
 /// `read_text` returns `Ok(None)` for a missing file and `Err` for a file larger than `state::TEXT_LIMIT` bytes.
@@ -713,13 +724,14 @@ pub(crate) fn built() -> io::Result<String> {
 
 fn head(dir: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
     let other = |name: &str| format!("{name} is not of the form the measure command writes");
-    let record = read_json(dir, RECORD)?;
+    let record = written(read_text(dir, RECORD)?, RECORD)?;
     // `head` requires a matching `executable_sha256` before interpreting the record under the merging build's rules.
     if record["executable_sha256"].as_str() != Some(built) {
         return Err(format!(
             "{RECORD} is of another executable than the one that runs the merge"
         ));
     }
+    let record = of_form(record, RECORD)?;
     let read = Record::deserialize(&record).map_err(|_| other(RECORD))?;
     if read.exit != 0 {
         return Err(format!("{RECORD} reads exit {}", read.exit));
@@ -1373,9 +1385,10 @@ pub(crate) fn command(
     }
     let ruled = (given.units.iter().enumerate())
         .try_for_each(|(k, dir)| entry_rule(dir, user).map_err(named(k, dir)));
-    let digest =
-        built().map_err(|error| format!("the executable that runs the merge: {:?}", error.kind()));
-    let read = ruled.and(digest);
+    let digest = || {
+        built().map_err(|error| format!("the executable that runs the merge: {:?}", error.kind()))
+    };
+    let read = ruled.and_then(|()| digest());
     let (units, outcome) = match read.and_then(|digest| read_units(&given, FILE_LIMIT, &digest)) {
         Ok((locks, units)) => {
             let checked = apart(&units).and_then(|()| in_step(&units));
@@ -1430,7 +1443,7 @@ pub(crate) fn command(
     i32::from(closing.written["exit"] != 0)
 }
 
-/// `writable` returns `Err` for a descriptor that is closed or open for reading alone. Rust's standard output reports a write that the kernel refuses with `EBADF` as written, so the merge checks descriptor 1 ahead of its first step.
+/// The merge checks descriptor 1 first because Rust's standard output reports writes rejected with `EBADF` as successful.
 pub(crate) fn writable(descriptor: libc::c_int) -> Result<(), String> {
     // SAFETY: `F_GETFL` reads the status flags of `descriptor` and takes no memory.
     let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
@@ -1439,10 +1452,8 @@ pub(crate) fn writable(descriptor: libc::c_int) -> Result<(), String> {
             "standard output is unread: {}",
             io::Error::last_os_error()
         )),
-        flags if flags & libc::O_ACCMODE == libc::O_RDONLY => {
-            Err("standard output is open for reading alone".to_owned())
-        }
-        _ => Ok(()),
+        flags if matches!(flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR) => Ok(()),
+        _ => Err("standard output is not open for writing".to_owned()),
     }
 }
 
