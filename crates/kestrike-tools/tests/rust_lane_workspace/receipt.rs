@@ -15,7 +15,7 @@ fn workspace_credit(lane: &Lane, file: &str, bytes: Option<&[u8]>, about: &str) 
     symlink(top().join("scripts"), lane.path("scripts")).expect("link the checkout's scripts");
     new_file(&lane.path("evidence/exit.txt"), b"0\n");
     new_file(&lane.path("evidence/report.json"), b"{\"code\": 0}\n");
-    let credited = credit(lane, lane.dir(), "workspace");
+    let credited = credit(lane, "workspace");
     let receipt = parsed(&lane.read("evidence/receipt.json"));
     assert_eq!(string(member(&receipt, "completion")), "completed");
     let Value::Object(inputs) = member(&receipt, "inputs") else {

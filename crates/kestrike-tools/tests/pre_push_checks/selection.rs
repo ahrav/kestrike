@@ -181,8 +181,9 @@ fn each_links_input_runs_its_checks() {
         &[
             (&lines[0], &check),
             (&lines[1], &check),
+            (&lines[2], &[Check::SelectTests, Check::Admit]),
             (&lines[3], &loaded),
-            (&lines[4], &check),
+            (&lines[4], &[Check::SelectTests, Check::Admit, Check::Links]),
             (&lines[5], &[Check::Links, Check::LinksSelfTest]),
             (&lines[6], &[Check::LinksSelfTest]),
             (&lines[7], &check),

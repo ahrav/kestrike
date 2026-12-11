@@ -559,6 +559,7 @@ fn each_admission_input_runs_its_checks() {
         ".github/workflows/agent-checks.yml",
         "verification/atomics/census.json",
         "quint/session.qnt",
+        "tla/Lifecycle.cfg",
         "verification/intake/dsw-4.json",
         "verification/intake/exclusions/old/notes.md",
         "verification/intake/old\nrow.md",
@@ -780,9 +781,15 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     let links = members(&["tla/M.tla", "scripts/judge-cited.py"]);
     assert_eq!(
         selected(&["tla/M.tla"], Some(&none), Some(&links)),
-        [Check::Links]
+        [Check::SelectTests, Check::Admit, Check::Links]
     );
-    assert_eq!(selected(&["tla/Other.tla"], Some(&none), Some(&links)), []);
+    for path in ["tla/Other.tla", "tla/config/base"] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&links)),
+            [Check::SelectTests, Check::Admit],
+            "{path}"
+        );
+    }
     assert_eq!(
         selected(&["scripts/judge-cited.py"], Some(&none), Some(&links)),
         [Check::SelectTests, Check::Admit, Check::Links]
@@ -843,6 +850,8 @@ fn each_links_input_runs_its_checks_by_the_selection() {
         );
     }
     for path in [
+        "tlax/Model.tla",
+        "docs/tla/Model.tla",
         "crates/kestrike-tools/srcx/classes.rs",
         "crates/kestrike-tools/Cargo.toml",
         "crates/kestrike-tools/tests/model_links.rs",
