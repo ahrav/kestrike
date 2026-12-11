@@ -134,10 +134,15 @@ fn noncharacter(ch: char) -> bool {
 }
 
 pub(crate) fn passable(env: &[(String, String)]) -> Result<(), String> {
-    match (env.iter()).find(|(_, value)| value.chars().any(noncharacter)) {
-        Some((name, _)) => Err(format!("{name}: a value with no Unicode noncharacter")),
-        None => Ok(()),
+    for (name, value) in env {
+        if value.chars().any(char::is_control) {
+            return Err(format!("{name}: a value with no control character"));
+        }
+        if value.chars().any(noncharacter) {
+            return Err(format!("{name}: a value with no Unicode noncharacter"));
+        }
     }
+    Ok(())
 }
 
 fn caller_ruled((euid, host): (u32, &Host)) -> Result<(), String> {

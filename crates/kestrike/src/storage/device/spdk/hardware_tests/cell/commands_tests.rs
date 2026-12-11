@@ -13348,7 +13348,7 @@ fn start_reads_its_manifest_through_the_directory_its_placement_walk_reached() {
 #[test]
 fn start_refuses_a_noncharacter_in_each_value_it_passes_to_its_unit() {
     use super::binding::Binder;
-    use super::commands::{Owner, start_by};
+    use super::commands::{Owner, passable, start_by};
     let host = super::binding::Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
         eprintln!("skipped: start's rows need the host's PID namespace");
@@ -13357,17 +13357,28 @@ fn start_refuses_a_noncharacter_in_each_value_it_passes_to_its_unit() {
     let _quiet = super::binding::spawn_quiet();
     let (scratch, admitted) = launchable_in(private_scratch());
     let root = scratch.path();
-    let odd = root.join("in\u{fdd0}puts");
-    std::fs::create_dir(&odd).unwrap();
-    for name in ["workload.json", "wc"] {
-        std::fs::copy(root.join("inputs").join(name), odd.join(name)).unwrap();
+    let (odd, returned) = (root.join("in\u{fdd0}puts"), root.join("in\rputs"));
+    for dir in [&odd, &returned] {
+        std::fs::create_dir(dir).unwrap();
+        for name in ["workload.json", "wc"] {
+            std::fs::copy(root.join("inputs").join(name), dir.join(name)).unwrap();
+        }
     }
-    let path = |name: &str| odd.join(name).to_str().unwrap().to_owned();
+    let path = |dir: &Path, name: &str| dir.join(name).to_str().unwrap().to_owned();
     const PASSED: &[(&str, &str)] = &[("KESTRIKE_CELL_VOLUME", "vol-\u{ffff}")];
+    const DELETE: &[(&str, &str)] = &[("KESTRIKE_CELL_VOLUME", "vol-\u{7f}")];
     let rows = [
-        ("WORKLOAD", Some(path("workload.json")), &[][..], 0),
-        ("WC_MANIFEST", Some(path("wc")), &[][..], 0),
+        ("WORKLOAD", Some(path(&odd, "workload.json")), &[][..], 0),
+        ("WC_MANIFEST", Some(path(&odd, "wc")), &[][..], 0),
         ("VOLUME", None, PASSED, 1),
+        (
+            "WORKLOAD",
+            Some(path(&returned, "workload.json")),
+            &[][..],
+            0,
+        ),
+        ("WC_MANIFEST", Some(path(&returned, "wc")), &[][..], 0),
+        ("VOLUME", None, DELETE, 1),
     ];
     let stood = held_tree(root);
     for (short, value, passed, made) in rows {
@@ -13402,6 +13413,16 @@ fn start_refuses_a_noncharacter_in_each_value_it_passes_to_its_unit() {
     }
     assert_eq!(stood.after(), stood.before, "start wrote nothing");
     assert_eq!(started_as(&admitted, &host, Counted(0)), (7, 1, 1));
+    let named = |value: &str| passable(&[("NAME".to_owned(), value.to_owned())]);
+    for control in ["\r", "\u{1}", "\t", "\n", "\u{7f}", "\u{85}"] {
+        let refused = Err("NAME: a value with no control character".to_owned());
+        assert_eq!(named(&format!("a{control}b")), refused, "{control:?}");
+    }
+    for odd in ["\u{fdd0}", "\u{fdef}", "\u{fffe}", "\u{10ffff}"] {
+        let refused = Err("NAME: a value with no Unicode noncharacter".to_owned());
+        assert_eq!(named(&format!("a{odd}b")), refused, "{odd:?}");
+    }
+    assert_eq!(named("/a path/of-text.\u{e9}\u{fffd}"), Ok(()));
 }
 
 /// The owner thread queues diagnostics from lock acquisition through end-record publication.

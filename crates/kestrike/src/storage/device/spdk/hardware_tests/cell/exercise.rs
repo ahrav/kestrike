@@ -68,7 +68,8 @@ Required variables:
                              stop accepts control characters that are not white space in the state path
                              for recovery; other commands refuse them.
                              Commands other than stop refuse Unicode noncharacters in the state path, and
-                             start refuses one in any value that it passes to its unit.
+                             start refuses one, and a control character, in any value that it passes to
+                             its unit.
                              start opens the state directory once and, from its lifecycle lock on, reads
                              and writes its records in that directory, whatever the path names later.
                              It hands its owner two more variables: KESTRIKE_CELL_LAUNCH, 32 hexadecimal
