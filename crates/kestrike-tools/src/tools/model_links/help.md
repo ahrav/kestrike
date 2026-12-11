@@ -74,8 +74,10 @@ A parse refusal names the model. An unknown outcome names the model and case.
 A detected link cycle counts as outside the tree. A model lookup that exhausts its link budget
 reports an unreadable model unless the check identifies a cycle. Model opens require `openat2`
 (Linux 5.6 or later). When the initial confined lookup meets an absolute alias, the tool walks
-one component at a time. The walk assumes a stable directory route. Absolute targets start at
-the held root and parent steps stay below it or return to it. All hops share a 40-link limit.
+one component at a time. The walk assumes a stable directory route. An absolute target stays
+inside the tree only where its spelling starts with the resolved root's, part by part, and a
+parent step only where it stays below the root or returns to it. A target spelled through a link
+beside the root that names the root counts as outside the tree. All hops share a 40-link limit.
 The walk rechecks directory identities from the root before the data open. A trailing `/` or a
 final `/.` requires a directory. Coverage uses the enrolled filename.
 The registry and models supply bytes from regular file descriptors opened in nonblocking mode.
