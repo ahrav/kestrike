@@ -1,33 +1,163 @@
-//! The tools binary holds one recorder of the standard descriptors that were closed at its start.
+//! On Linux, the tools binary holds one recorder of the standard descriptors closed at its start.
 //!
-//! The Rust runtime opens the null device on each closed descriptor of 0, 1 and 2. The initializer
-//! that `src/tools/chaos_validate_contract.rs` places in `.init_array` records the closed
-//! descriptors before the runtime starts, and `closed_at_start` gives that record. [`report`]
-//! reads the tokens of each source under the package's `src/`, so it covers every `cfg` branch.
-//! It emits one line per `link_section` identifier, naming the section specified by the string
-//! literal after `=`, and one line per `closed_at_start` that follows `fn`. For a source that
-//! holds a `link_section` identifier, it also emits one line per call of `fcntl` whose operands
-//! name `F_GETFD`, with the operand count. The test compares the output of [`report`] with
-//! [`RECORDED`]: one initializer, one reader and one call with three operands, the third being
-//! the operand that a C library's variadic `fcntl` reads. [`report`] emits a diagnostic line for
-//! each lexing failure and each malformed `link_section = "..."` assignment. Either diagnostic
-//! makes the output differ from [`RECORDED`].
+//! The Rust runtime opens the null device on each closed descriptor of 0, 1 and 2. On Linux, the
+//! initializer that `src/tools/chaos_validate_contract.rs` places in `.init_array` records the
+//! closed descriptors before the runtime starts, and `closed_at_start` gives that record. On
+//! every other target, `closed_at_start` returns `false`.
+//!
+//! [`sources`] walks the package's `src/` and selects each `.rs` file whose text holds a word of
+//! [`WORDS`]. [`report`] reads the tokens of each selected source, so it covers every `cfg`
+//! branch of that source. It emits one line per `link_section` identifier, naming the section
+//! from the string literal after `=` and the tokens of the item the attribute annotates, and one
+//! line per `closed_at_start` that follows `fn`. For a source that holds a `link_section`
+//! identifier, it also emits one line per call of `fcntl` whose operands name `F_GETFD`, with the
+//! call's operand tokens. The first test compares the report for the package with [`RECORDED`]:
+//! one `extern "C" fn()` static initialized to `record`, one definition of `closed_at_start`, and
+//! one call whose third operand is spelled `0 as libc::c_ulong`, the type that musl's variadic
+//! `fcntl` reads. [`report`] emits a diagnostic line for each selected source that fails to lex
+//! and each malformed `link_section = "..."` assignment. Either diagnostic makes the output
+//! differ from [`RECORDED`].
+//!
+//! The comparison checks source tokens, so it covers the registrations spelled in the selected
+//! sources. The runtime test checks that the harness writes help to standard error when standard
+//! output starts closed.
 
 use std::fs;
 use std::io::Read as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
-use kestrike_tools::rust_tokens::{self, Bracket, Kind, LiteralKind};
+use kestrike_tools::rust_tokens::{self, Bracket, Kind, LiteralKind, Tokens};
 
 const RECORDED: [&str; 3] = [
-    "src/tools/chaos_validate_contract.rs: a call of fcntl with F_GETFD has 3 operands",
+    "src/tools/chaos_validate_contract.rs: a call of fcntl with F_GETFD passes fd , libc :: F_GETFD , 0 as libc :: c_ulong",
     "src/tools/chaos_validate_contract.rs: a function closed_at_start is defined",
-    "src/tools/chaos_validate_contract.rs: a link_section names .init_array",
+    "src/tools/chaos_validate_contract.rs: a link_section names .init_array on static RECORD : extern \"C\" fn () = record ;",
 ];
 
 /// A raw identifier's text also holds the word, so [`sources`] selects each source that can hold
 /// either identifier by the word's presence in its text.
 const WORDS: [&str; 2] = ["link_section", "closed_at_start"];
+
+struct Source<'a> {
+    text: &'a str,
+    tokens: &'a Tokens,
+}
+
+impl<'a> Source<'a> {
+    fn word(&self, at: usize) -> Option<&'a str> {
+        let entry = self.tokens.entries().get(at)?;
+        let spelled = &self.text[entry.range()];
+        matches!(entry.kind(), Kind::Ident { .. })
+            .then(|| spelled.strip_prefix("r#").unwrap_or(spelled))
+    }
+
+    fn spelled(&self, at: usize) -> &'a str {
+        let entry = &self.tokens.entries()[at];
+        match entry.kind() {
+            Kind::Ident { .. } => self.word(at).expect("the entry is an identifier"),
+            Kind::Group {
+                bracket: Bracket::Brace,
+                ..
+            } => "{..}",
+            _ => &self.text[entry.range()],
+        }
+    }
+
+    fn bracket(&self, at: usize) -> Option<Bracket> {
+        match self.tokens.entries().get(at)?.kind() {
+            Kind::Group { bracket, .. } => Some(*bracket),
+            _ => None,
+        }
+    }
+
+    fn annotated(&self, at: usize) -> Option<String> {
+        let entries = self.tokens.entries();
+        let mut group = entries[at].group();
+        let attribute = loop {
+            let index = group?;
+            let sign = index.checked_sub(1).map(|sign| &entries[sign]);
+            if self.bracket(index) == Some(Bracket::Square)
+                && sign.is_some_and(|sign| {
+                    &self.text[sign.range()] == "#" && sign.group() == entries[index].group()
+                })
+            {
+                break index;
+            }
+            group = entries[index].group();
+        };
+        let direct = self.tokens.direct_entries(entries[attribute].group())?;
+        let mut item = Vec::new();
+        for (index, entry) in direct.skip_while(|(index, _)| *index <= attribute) {
+            let spelled = self.spelled(index);
+            let leads = spelled == "#"
+                || self.bracket(index) == Some(Bracket::Square)
+                || matches!(entry.kind(), Kind::DocComment);
+            if item.is_empty() && leads {
+                continue;
+            }
+            item.push(spelled);
+            if spelled == ";" || self.bracket(index) == Some(Bracket::Brace) {
+                break;
+            }
+        }
+        Some(item.join(" "))
+    }
+
+    fn section(&self, at: usize) -> String {
+        let entries = self.tokens.entries();
+        let entry = &entries[at];
+        let sign = entries
+            .get(at + 1)
+            .is_some_and(|sign| &self.text[sign.range()] == "=" && sign.group() == entry.group());
+        let value = entries
+            .get(at + 2)
+            .filter(|value| sign && value.group() == entry.group());
+        let Some(Kind::Literal {
+            kind: LiteralKind::Str | LiteralKind::RawStr,
+            content: Some(content),
+        }) = value.map(|value| value.kind())
+        else {
+            return format!(
+                "line {}: a link_section names its section by no string literal",
+                entry.line()
+            );
+        };
+        let section = &self.text[content.clone()];
+        match self.annotated(at) {
+            Some(item) => format!("a link_section names {section} on {item}"),
+            None => format!("a link_section names {section} outside an attribute"),
+        }
+    }
+
+    fn asked(&self, at: usize) -> Option<String> {
+        let entries = self.tokens.entries();
+        let call = entries.get(at + 1)?;
+        if self.bracket(at + 1) != Some(Bracket::Parenthesis) || call.group() != entries[at].group()
+        {
+            return None;
+        }
+        let end = call.range().end;
+        let names = (at + 2..entries.len())
+            .take_while(|inner| entries[*inner].range().start < end)
+            .any(|inner| self.word(inner) == Some("F_GETFD"));
+        if !names {
+            return None;
+        }
+        let mut operands: Vec<&str> = self
+            .tokens
+            .direct_entries(Some(at + 1))?
+            .map(|(index, _)| self.spelled(index))
+            .collect();
+        if operands.last() == Some(&",") {
+            operands.pop();
+        }
+        Some(format!(
+            "a call of fcntl with F_GETFD passes {}",
+            operands.join(" ")
+        ))
+    }
+}
 
 fn lines(text: &str) -> Vec<String> {
     let tokens = match rust_tokens::read(text) {
@@ -40,69 +170,20 @@ fn lines(text: &str) -> Vec<String> {
             )];
         }
     };
-    let entries = tokens.entries();
-    let word = |at: usize| {
-        let entry = entries.get(at)?;
-        let spelled = &text[entry.range()];
-        matches!(entry.kind(), Kind::Ident { .. })
-            .then(|| spelled.strip_prefix("r#").unwrap_or(spelled))
+    let source = Source {
+        text,
+        tokens: &tokens,
     };
     let mut sections = Vec::new();
     let mut found = Vec::new();
     let mut asked = Vec::new();
-    for (at, entry) in entries.iter().enumerate() {
-        match word(at) {
-            Some("link_section") => {
-                let sign = entries.get(at + 1).is_some_and(|sign| {
-                    &text[sign.range()] == "=" && sign.group() == entry.group()
-                });
-                let value = entries
-                    .get(at + 2)
-                    .filter(|value| sign && value.group() == entry.group());
-                match value.map(|value| value.kind()) {
-                    Some(Kind::Literal {
-                        kind: LiteralKind::Str | LiteralKind::RawStr,
-                        content: Some(content),
-                    }) => sections.push(format!("a link_section names {}", &text[content.clone()])),
-                    _ => sections.push(format!(
-                        "line {}: a link_section names its section by no string literal",
-                        entry.line()
-                    )),
-                }
-            }
-            Some("closed_at_start") if at > 0 && word(at - 1) == Some("fn") => {
+    for at in 0..tokens.entries().len() {
+        match source.word(at) {
+            Some("link_section") => sections.push(source.section(at)),
+            Some("closed_at_start") if at > 0 && source.word(at - 1) == Some("fn") => {
                 found.push("a function closed_at_start is defined".to_owned());
             }
-            Some("fcntl") => {
-                let call = entries.get(at + 1).filter(|call| {
-                    matches!(
-                        call.kind(),
-                        Kind::Group {
-                            bracket: Bracket::Parenthesis,
-                            ..
-                        }
-                    )
-                });
-                let Some(call) = call else { continue };
-                let mut inside = entries[at + 2..]
-                    .iter()
-                    .take_while(|inner| inner.range().start < call.range().end);
-                if !inside.any(|inner| &text[inner.range()] == "F_GETFD") {
-                    continue;
-                }
-                let direct: Vec<&str> = tokens
-                    .direct_entries(Some(at + 1))
-                    .expect("the call's entry is a group")
-                    .map(|(_, operand)| &text[operand.range()])
-                    .collect();
-                let operands = direct
-                    .split(|spelled| *spelled == ",")
-                    .filter(|operand| !operand.is_empty())
-                    .count();
-                asked.push(format!(
-                    "a call of fcntl with F_GETFD has {operands} operands"
-                ));
-            }
+            Some("fcntl") => asked.extend(source.asked(at)),
             _ => {}
         }
     }
@@ -126,109 +207,171 @@ fn report(sources: &[(String, String)]) -> Vec<String> {
     report
 }
 
-/// The paths are relative to the package root.
-fn sources() -> Vec<(String, String)> {
-    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+fn read_source(path: &Path) -> Result<String, String> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    let opened = file.metadata().map_err(|error| error.to_string())?;
+    if !opened.is_file() {
+        return Err("the opened source is no regular file".to_owned());
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|error| error.to_string())?;
+    Ok(text)
+}
+
+fn sources(package: &Path) -> Result<Vec<(String, String)>, String> {
     let mut pending = vec![PathBuf::from("src")];
     let mut found = Vec::new();
     while let Some(directory) = pending.pop() {
-        let listing = fs::read_dir(package.join(&directory))
-            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-        for entry in listing {
-            let entry = entry.unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-            let path = directory.join(entry.file_name());
+        let failed = |error: std::io::Error| format!("{}: {error}", directory.display());
+        for entry in fs::read_dir(package.join(&directory)).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            let name = entry.file_name();
+            let path = directory.join(&name);
             let kind = entry
                 .file_type()
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+                .map_err(|error| format!("{}: {error}", path.display()))?;
             if kind.is_dir() {
                 pending.push(path);
                 continue;
             }
-            assert!(
-                kind.is_file(),
-                "{}: an entry of src/ is a regular file or a directory",
-                path.display()
-            );
+            if !kind.is_file() {
+                if name.as_encoded_bytes().starts_with(b".") {
+                    continue;
+                }
+                return Err(format!(
+                    "{}: an entry of src/ is a regular file or a directory",
+                    path.display()
+                ));
+            }
             if path.extension().is_none_or(|ending| ending != "rs") {
                 continue;
             }
-            let mut file = fs::File::open(package.join(&path))
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            let opened = file
-                .metadata()
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            assert!(
-                opened.is_file(),
-                "{}: the opened source is a regular file",
-                path.display()
-            );
-            let mut text = String::new();
-            file.read_to_string(&mut text)
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let text = read_source(&package.join(&path))
+                .map_err(|error| format!("{}: {error}", path.display()))?;
             if WORDS.iter().any(|word| text.contains(word)) {
                 let path = path
                     .to_str()
-                    .unwrap_or_else(|| panic!("{}: the path is UTF-8", path.display()));
+                    .ok_or_else(|| format!("{}: the path is no UTF-8", path.display()))?;
                 found.push((path.to_owned(), text));
             }
         }
     }
-    found
+    found.sort();
+    Ok(found)
 }
 
 #[test]
 fn one_initializer_records_the_closed_descriptors_and_one_function_gives_the_record() {
-    let sources = sources();
+    let sources = sources(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .unwrap_or_else(|refused| panic!("{refused}"));
     assert!(
         sources
             .iter()
-            .any(|(path, _)| path == "src/tools/chaos_run_scenario.rs"),
-        "the listing holds a tool root that asks for the record"
+            .any(|(_, text)| text.contains(WORDS[1]) && !text.contains(WORDS[0])),
+        "the selection reaches a source that holds the reader's name alone"
     );
     assert_eq!(report(&sources), RECORDED);
 }
 
+const RECORDER: &str = "extern \"C\" fn record() {\n    for fd in 0..3 {\n        \
+     unsafe { libc::fcntl(fd, libc::F_GETFD, 0 as libc::c_ulong) };\n    }\n}\n\
+     #[cfg(target_os = \"linux\")]\n#[used]\n#[unsafe(link_section = \".init_array\")]\n\
+     static RECORD: extern \"C\" fn() = record;\n\
+     pub fn closed_at_start(fd: usize) -> bool {\n    fd < 3\n}\n";
+
+const CALL: &str = "libc::fcntl(fd, libc::F_GETFD, 0 as libc::c_ulong)";
+const STATIC: &str = "static RECORD: extern \"C\" fn() = record;";
+
 #[test]
 fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
     let planted = |text: &str| report(&[("src/planted.rs".to_owned(), text.to_owned())]);
-    let recorder = "extern \"C\" fn record() {\n    unsafe { libc::fcntl(0, libc::F_GETFD, 0 as libc::c_ulong) };\n}\n\
-                    #[used]\n#[unsafe(link_section = \".init_array\")]\nstatic RECORD: extern \"C\" fn() = record;\n\
-                    pub fn closed_at_start(fd: usize) -> bool {\n    fd < 3\n}\n";
-    let one = [
-        "src/planted.rs: a call of fcntl with F_GETFD has 3 operands",
-        "src/planted.rs: a function closed_at_start is defined",
-        "src/planted.rs: a link_section names .init_array",
+    let one =
+        RECORDED.map(|line| line.replace("src/tools/chaos_validate_contract.rs", "src/planted.rs"));
+    assert_eq!(planted(RECORDER), one);
+    assert_eq!(
+        planted(&RECORDER.replace(CALL, &CALL.replace(")", ",)"))),
+        one,
+        "a trailing comma leaves the call's line as it is"
+    );
+    let asks = |call: &str| planted(&RECORDER.replace(CALL, call)).swap_remove(0);
+    let rows = [
+        ("libc::fcntl(fd, libc::F_GETFD)", "fd , libc :: F_GETFD"),
+        ("libc::fcntl(fd, libc::r#F_GETFD)", "fd , libc :: F_GETFD"),
+        (
+            "libc::fcntl(fd, libc::F_GETFD, 0)",
+            "fd , libc :: F_GETFD , 0",
+        ),
+        (
+            "libc::fcntl(pick::<A, B>(fd), libc::F_GETFD)",
+            "pick :: < A , B > (fd) , libc :: F_GETFD",
+        ),
+        (
+            "libc::fcntl(fd, libc::F_GETFD, #[cfg(target_env = \"musl\")] 0 as libc::c_ulong)",
+            "fd , libc :: F_GETFD , # [cfg(target_env = \"musl\")] 0 as libc :: c_ulong",
+        ),
+        (
+            "libc::fcntl(fd, wrap(F_GETFD), zero(1, 2))",
+            "fd , wrap (F_GETFD) , zero (1, 2)",
+        ),
     ];
-    assert_eq!(planted(recorder), one);
-    let second = recorder.replace(", 0 as libc::c_ulong", "");
+    for (call, operands) in rows {
+        let line = format!("src/planted.rs: a call of fcntl with F_GETFD passes {operands}");
+        assert_eq!(asks(call), line, "{call}");
+        assert_ne!(line, one[0], "{call}");
+    }
+    let raw = RECORDER.replace(
+        CALL,
+        &format!("{CALL};\n        libc::fcntl(fd, libc::r#F_GETFD)"),
+    );
+    assert_eq!(
+        planted(&raw)[..2],
+        [
+            "src/planted.rs: a call of fcntl with F_GETFD passes fd , libc :: F_GETFD".to_owned(),
+            one[0].clone(),
+        ],
+        "a raw spelling of the command beside the accepted call gives a line of its own"
+    );
+    let second = RECORDER.replace(", 0 as libc::c_ulong", "");
     let both = report(&[
-        ("src/planted.rs".to_owned(), recorder.to_owned()),
+        ("src/planted.rs".to_owned(), RECORDER.to_owned()),
         ("src/second.rs".to_owned(), second),
     ]);
     assert_eq!(
         both,
         [
-            one[0],
-            one[1],
-            one[2],
-            "src/second.rs: a call of fcntl with F_GETFD has 2 operands",
+            one[0].as_str(),
+            one[1].as_str(),
+            one[2].as_str(),
+            "src/second.rs: a call of fcntl with F_GETFD passes fd , libc :: F_GETFD",
             "src/second.rs: a function closed_at_start is defined",
-            "src/second.rs: a link_section names .init_array",
+            "src/second.rs: a link_section names .init_array on static RECORD : extern \"C\" fn () = record ;",
         ],
         "a second recorder and a second reader each give their lines"
+    );
+    let two = "static RECORD: [extern \"C\" fn(); 2] = [record, other];";
+    assert_eq!(
+        planted(&RECORDER.replace(STATIC, two))[2],
+        "src/planted.rs: a link_section names .init_array on static RECORD : [extern \"C\" fn(); 2] = [record, other] ;",
+        "one attribute over two callbacks gives another line than the one recorder's"
     );
     let rows: [(&str, &[&str]); 8] = [
         (
             "#[cfg_attr(target_os = \"linux\", unsafe(link_section = \".init_array.00099\"))]\n\
-             static A: fn() = a;\nfn a() {\n    fcntl(fd.into(), F_GETFD, zero(1, 2),);\n}\n",
-            &[
-                "src/planted.rs: a call of fcntl with F_GETFD has 3 operands",
-                "src/planted.rs: a link_section names .init_array.00099",
-            ],
+             \x2f\x2f\x2f Starts once.\n#[used]\nstatic A: fn() = a;\n",
+            &["src/planted.rs: a link_section names .init_array.00099 on static A : fn () = a ;"],
         ),
         (
-            "#[r#link_section = r\".ctors\"]\nstatic A: fn() = a;\n",
-            &["src/planted.rs: a link_section names .ctors"],
+            "#[r#link_section = r\".ctors\"]\nfn a() {\n    b();\n}\n",
+            &["src/planted.rs: a link_section names .ctors on fn a () {..}"],
+        ),
+        (
+            "register!(link_section = \".init_array\");\n",
+            &["src/planted.rs: a link_section names .init_array outside an attribute"],
         ),
         (
             "\n#[link_section = concat!(\".init\", \"_array\")]\nstatic A: fn() = a;\n",
@@ -244,20 +387,115 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
         ),
         ("fn f() -> bool {\n    closed_at_start(2)\n}\n", &[]),
         (
-            "// link_section = \".init_array\"\nconst A: &str = \"fn closed_at_start\";\n",
+            "\x2f\x2f link_section = \".init_array\"\nconst A: &str = \"fn closed_at_start\";\n",
             &[],
-        ),
-        (
-            "fn f() {\n    (\n",
-            &[
-                "src/planted.rs: line 2 does not lex: a token does not lex: an unpaired or mismatched \
-               bracket, an unclosed comment, a doc comment or a literal that is unclosed or malformed, \
-               a malformed identifier or lifetime, a number that ends elsewhere than the compiler's \
-               lexer ends it, or a character that starts no token",
-            ],
         ),
     ];
     for (text, lines) in rows {
         assert_eq!(planted(text), lines, "{text}");
     }
+    assert_eq!(
+        planted("fn f() {\n    (\n"),
+        [format!(
+            "src/planted.rs: line 2 does not lex: {}",
+            rust_tokens::Reason::Lex
+        )]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_walk_passes_over_a_hidden_link_and_refuses_each_other_entry_that_is_no_regular_file() {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::symlink;
+    use std::time::Duration;
+
+    let scratch = kestrike_tools::temp_dir::make_temp_dir(
+        "start-recorder-",
+        crate::scratch_support::scratch_root(),
+    )
+    .expect("the scratch is made");
+    let src = scratch.join("src");
+    fs::create_dir_all(src.join("tools")).expect("the tree is made");
+    fs::write(src.join("tools/recorder.rs"), RECORDER).expect("the recorder is written");
+    fs::write(src.join("plain.rs"), "fn f() {}\n").expect("a source is written");
+    fs::write(src.join(".hidden.rs"), "pub fn closed_at_start() {}\n").expect("written");
+    fs::write(src.join("rows.json"), "[\"link_section\"]\n").expect("written");
+    symlink("absent", src.join(".#recorder.rs")).expect("the lock link is made");
+    let found = sources(&scratch).expect("the tree reads");
+    let paths: Vec<&str> = found.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, ["src/.hidden.rs", "src/tools/recorder.rs"]);
+
+    let linked = src.join("linked.rs");
+    symlink("tools/recorder.rs", &linked).expect("the link is made");
+    assert_eq!(
+        sources(&scratch),
+        Err("src/linked.rs: an entry of src/ is a regular file or a directory".to_owned())
+    );
+    let looped = std::io::Error::from_raw_os_error(libc::ELOOP).to_string();
+    assert_eq!(read_source(&linked), Err(looped));
+    fs::remove_file(&linked).expect("the link is removed");
+
+    let pipe = src.join("pipe.rs");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: `name` is a NUL-terminated path that lives across the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    assert_eq!(
+        sources(&scratch),
+        Err("src/pipe.rs: an entry of src/ is a regular file or a directory".to_owned())
+    );
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let reader = {
+        let pipe = pipe.clone();
+        std::thread::spawn(move || sender.send(read_source(&pipe)))
+    };
+    let refused = receiver.recv_timeout(Duration::from_secs(30));
+    if refused.is_err() {
+        let _ = fs::OpenOptions::new().write(true).open(&pipe);
+    }
+    let _ = reader.join();
+    assert_eq!(
+        refused,
+        Ok(Err("the opened source is no regular file".to_owned())),
+        "the open of a pipe with no writer returns at once"
+    );
+    fs::remove_dir_all(&scratch).expect("the scratch is removed");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_harness_writes_its_help_on_standard_error_where_it_started_without_standard_output() {
+    use std::process::{Command, Stdio};
+
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let started = |closed: &str| {
+        Command::new("/bin/sh")
+            .args(["-c", &format!("exec \"$@\"{closed}"), "sh"])
+            .arg(env!("CARGO_BIN_EXE_kestrike-tools"))
+            .arg(&top)
+            .args(["chaos-run-scenario", "--help"])
+            .env_clear()
+            .stdin(Stdio::null())
+            .output()
+            .expect("the harness starts")
+    };
+    let open = started("");
+    assert_eq!(open.status.code(), Some(2), "{open:?}");
+    assert!(
+        open.stdout.starts_with(b"usage: chaos-run-scenario "),
+        "{open:?}"
+    );
+    assert!(open.stderr.is_empty(), "{open:?}");
+    let closed = started(" 1>&-");
+    assert_eq!(
+        (closed.status.code(), &closed.stdout, &closed.stderr),
+        (Some(2), &Vec::new(), &open.stdout),
+        "the help goes to standard error where descriptor 1 was closed at the start"
+    );
+    let neither = started(" 1>&- 2>&-");
+    assert_eq!(
+        (neither.status.code(), &neither.stdout, &neither.stderr),
+        (Some(2), &Vec::new(), &Vec::new()),
+        "the help goes nowhere where descriptors 1 and 2 were closed at the start"
+    );
 }
