@@ -6,7 +6,8 @@ The harness is six things:
 
 1. this directory, `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`;
 2. the line `mod cell;` in `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`;
-3. the test functions `warmed`, `install_run` and `install_tick` and the default method `Rig::read_failure` in
+3. the test functions `warmed`, `install_run`, `install_tick` and `read_arrays` and the default method
+   `Rig::read_failure` in
    `crates/kestrike/src/storage/volume/warm_cycle_tests.rs`,
    carried as `cell/warmed.patch`, a diff against the start commit's file;
 4. the test build's definition of the warm load's install tick `INSTALL_RUN` in
@@ -41,7 +42,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `authority_pair` | the pair of the token an authority's machine holds, read through the gate fixture | the fixture pair, which the token of the start form's one authority holds |
 | `Records` | the soak's store handle | a type with no value, so no start-form rig holds a handle |
 | `Reach` | the shard record's reach | a type with no value |
-| `read_step` | the soak's read step, run where the rig holds a handle | never called, since no handle exists |
+| `read_step` | the soak's read step, run where the rig holds a handle, with the rig's count of consecutive closed reads: it fails at the soak's bound of them | never called, since no handle exists |
 | `format` | the soak's format: the volume's format, under a pending label on single reach | the volume's `format` |
 | `begin_replay` | the soak's replay transition behind the record window | the volume's `begin_replay` from `Loaded` |
 | `window_open` | the soak's record-window check | `true` |
@@ -230,7 +231,25 @@ operator's to keep empty.
 
 Run them in bash from the root of a checkout of the commit that holds this file. `head` is that commit. Each
 block is one parenthesized command, which runs in a subshell: paste or run it whole, as a command of its
-own. It sets `set -e -o pipefail` inside the parentheses, so it ends at the first failure that its own text
+own. The run form of a publishing block, the first block or a later build's, is a fresh, non-interactive
+bash that reads no startup file, under an
+environment that its command line names, with the block's text in a file:
+`env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" bash --noprofile --norc <block-file>`.
+It hands the block the calling shell's `TMPDIR`, or `/tmp` where that shell holds none or an empty one: the
+cell's cases make their scratch directories under it, and an empty value gives them a relative path.
+The form passes no `CARGO_HOME`, `RUSTUP_HOME` or `RUSTUP_TOOLCHAIN`: under it Cargo's home is `$HOME/.cargo`,
+whose configuration file is the one the operator keeps empty, rustup's home is `$HOME/.rustup`, and the
+toolchain is the one rustup selects there.
+What this text states of a publishing block's byte comparisons holds for a block run in that form. A block
+pasted into another shell runs under that shell's options, functions, signal handlers, hash table of command
+locations and aliases, and this text bounds none of them. The block of "Reading a pair" takes its four
+inputs from the shell it is pasted into, so it has no run form, and it holds neither the opening `hash -r`
+nor the unset of `LC_ALL`. The guards in a block's own lines (`hash -r` at its opening,
+the unsets of its names, `command` and the `LC_ALL=C` prefixes) stay as a second defense behind the run form.
+The opening `hash -r` empties bash's table of remembered command locations, so a location that the calling
+shell held for a name starts no command of the block; in a shell whose hashing is turned off (`set +h`) that
+line fails and ends the block. A block sets
+`set -e -o pipefail` inside the parentheses, so it ends at the first failure that its own text
 does not handle, a command that feeds a pipeline included, and nothing of the block runs behind such a
 refusal: a `cargo tree` that fails ends its block at the command that holds it, a later build ahead of the
 listing's hash and comparison, a further tree of the start form at its compare with the kind's listing and
@@ -243,8 +262,8 @@ none of those places. Behind that line each block, the block of "Reading a pair"
 `nocasematch` off, so its patterns match by exact case in a shell whose caller set that option. Each block
 sets every name it uses, `kind`
 included, so the later block needs nothing of the first block's shell. Its subshell inherits the variables of
-the shell it is pasted into with their attributes, so each block first unsets `IFS` and every name that it
-assigns or exports outside a command's prefix, first as a name reference and then as a variable: a
+the shell it is pasted into with their attributes, so each block first unsets `IFS`, `LC_ALL` and every name
+that it assigns or exports outside a command's prefix, first as a name reference and then as a variable: a
 lower-case, upper-case or integer attribute or a name reference that the caller's shell declared on one of
 them changes no value the block stores, and a read-only one ends the block at that line. `unset -v` removes
 the variable of the nearest scope alone: where the block runs inside a function, a name that the function
@@ -253,8 +272,14 @@ attributes. Behind the two unsets the block therefore ends, with a message, wher
 one of those names, and behind its unset of `GIT_NO_REPLACE_OBJECTS` it ends the same way for that name. A
 block is pasted at a shell's top level, or run in a function that declares none of its names. With them it removes
 a name reference, and no ordinary variable, from `GIT_NO_REPLACE_OBJECTS`, `KESTRIKE_MEASURE_INSTALL_RUN` and
-the five names it sets as a command's prefix: an assignment or an export through a name reference sets the
-variable it refers to, and the command gets no variable of the name the block wrote. Behind its refusal of
+four names it sets as a command's prefix alone, the two dev profile values, the codegen unit count and `ROOT`:
+an assignment or an export through a name reference sets the
+variable it refers to, and the command gets no variable of the name the block wrote. `LC_ALL` is set as a
+command's prefix alone and stands among the names the block unsets as a variable and checks: behind a name
+reference that a second calling scope declares, the prefix `LC_ALL=C` would set the variable it refers to and
+its command would read its lines under the caller's locale, so the block ends there with the message. An
+`LC_ALL` that the calling shell exports is unset with the other names, and a command of the block that
+carries no prefix runs under the locale that the caller's `LANG` and other `LC_` variables give. Behind its refusal of
 the names that `git rev-parse --local-env-vars` lists and ahead of its export, it unsets
 `GIT_NO_REPLACE_OBJECTS` as a variable: bash exports no array, and the refusal reads an inherited empty
 array of that name as unset, so the export of that array would reach no Git command. A
@@ -264,13 +289,14 @@ it ends.
 ```bash
 (
 set -e -o pipefail
+hash -r
 shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
   listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \
   second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
-  CARGO_TERM_QUIET CARGO_TERM_VERBOSE
+  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
-  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT
+  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT
 unset -v "$@"
 test -z "$(declare -p "$@" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
@@ -382,7 +408,7 @@ overlaid() {
     git -C "$tree" status --porcelain --untracked-files=all "$@" >&2; return 1; }
   sha256sum --quiet -c <<EOF
 445e6b370a85d3290f23592fa9e0ca93971ed896c4db568779408a60398423d2  $tree/$parent
-ae644d8d6c1b027a6385fe2981622bd27d5ed37f0c826fbcaa2ff522fb0a7168  $tree/$volume/warm_cycle_tests.rs
+8e93ede982c233a3a443f93123b1c7d4f2e027e7df3c4e123ca6f872e9db1ea6  $tree/$volume/warm_cycle_tests.rs
 bbe11e7d81e091e459bf714ad552aca9cc3a606a28d6d491fd181a29dfa88f2e  $tree/$volume/warm.rs
 EOF
 }
@@ -395,14 +421,20 @@ packages() {
     END { if (bad) exit 1; if (n != "") print n, v, s, c }' | LC_ALL=C sort
 }
 adapted() {
-  local tracked own change rows added
+  local tracked own change other rows added
   tracked="$(git -C "$root" cat-file blob "$head:Cargo.lock" | packages)" || return 1
   own="$(packages < Cargo.lock)" || return 1
-  change="$(diff /dev/fd/3 /dev/fd/4 3<<<"$tracked" 4<<<"$own")" || test "$?" = 1 || return 1
-  rows="$(grep '^[<>]' <<<"$change")" || test "$?" = 1 || return 1
+  change="$({ command diff /dev/fd/3 /dev/fd/4 || test "$?" = 1; } 3<<<"$tracked" 4<<<"$own" && echo closed)" || return 1
+  test "${change##*$'\n'}" = closed || return 1; change="${change%closed}"; change="${change%$'\n'}"
+  other="$({ LC_ALL=C command grep -c -v -E -e '^[0-9]+(,[0-9]+)?[acd][0-9]+(,[0-9]+)?$' -e '^[<>] ' -e '^---$' -e '^$' \
+    || test "$?" = 1; } <<<"$change" && echo closed)" || return 1
+  test "$other" = 0$'\n'closed || return 1
+  rows="$({ LC_ALL=C command grep '^[<>]' || test "$?" = 1; } <<<"$change" && echo closed)" || return 1
+  test "${rows##*$'\n'}" = closed || return 1; rows="${rows%closed}"; rows="${rows%$'\n'}"
+  test "$tracked" = "$own" || test -n "$rows" || return 1
   printf 'adapted: packages left out (<) and packages added or moved (>):\n%s\n' "$rows" >&2
-  added="$(grep -c '^>' <<<"$rows")" || test "$?" = 1 || return 1
-  test -n "$own" && test "$added" = 0
+  added="$({ LC_ALL=C command grep -c '^>' || test "$?" = 1; } <<<"$rows" && echo closed)" || return 1
+  test -n "$own" && test "$added" = 0$'\n'closed
 }
 listing() {
   cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
@@ -463,7 +495,7 @@ clean "$root"
 git worktree add --detach "$tree" "$start"
 git archive "$head" "${overlay[@]}" | tar -x -C "$tree"
 sha256sum --quiet -c <<EOF
-91040ca3cba1dcf97ca0e737d56dcc62b150059923f9013d0910d16c04b38854  $tree/$cell/warmed.patch
+9e7c47f3c18a7c8cf5a3dc08251a5d4fe31dc1c7d61e1f9f35095ec2970b3fa9  $tree/$cell/warmed.patch
 40ff9a44d548f4b9290b83eb8891a9789558d1501cf20513d6d13fb65891df1f  $tree/$cell/tick.patch
 EOF
 git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch"
@@ -601,13 +633,14 @@ stands beside the kind's directory as the first build's checkout does:
 ```bash
 (
 set -e -o pipefail
+hash -r
 shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
   listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \
   second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
-  CARGO_TERM_QUIET CARGO_TERM_VERBOSE
+  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
-  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT
+  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT
 unset -v "$@"
 test -z "$(declare -p "$@" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
@@ -776,8 +809,9 @@ depends unit-test-attribute ''
 depends kept-threads 'libc v0.2.191,loom v0.7.2'
 regular "$kind/closure.txt"
 env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$kind"
-grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
-  | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
+LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
+  | LC_ALL=C command grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
+  | LC_ALL=C command grep -v -x -F 'litrs v1.1.0' \
   | cmp - "$kind/closure.txt"
 
 lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
@@ -1120,10 +1154,10 @@ as no pair.
   later tree's target directory enters by Cargo's own freshness check alone. A block therefore rests on its
   caller, who runs it in a clone or worktree made for that run that no other process writes. A later build made in a fresh private checkout of
   the captured commit closes this limit; the blocks make none.
-- The functions `warmed`, `install_run` and `install_tick` and the default method `Rig::read_failure` reach the
-  start checkout as the file
+- The functions `warmed`, `install_run`, `install_tick` and `read_arrays` and the default method
+  `Rig::read_failure` reach the start checkout as the file
   `cell/warmed.patch`, a diff against the start commit's `storage/volume/warm_cycle_tests.rs`, in two hunks: four added lines for the
-  default `Rig::read_failure` that the cell's rigs override, and 59 for the three functions. The test build's
+  default `Rig::read_failure` that the cell's rigs override, and 70 for the four functions. The test build's
   definition of `INSTALL_RUN` reaches it as the file `cell/tick.patch`, one hunk against the start commit's
   `storage/volume/warm.rs` whose changed lines stand behind the line `#[cfg(test)]`, so no line that a build
   outside tests compiles changes in either form. The archive's extraction puts both files into the start tree,
@@ -1155,8 +1189,8 @@ as no pair.
   the kind's directory stands and holds no `start-form.lock`, the block ends at `mkdir`, which refuses a
   directory that stands.
 - The repository tracks `Cargo.lock` at its root. A kind's measured runs are built from one resolved set of
-  the packages the executable links, but for the named lines: `kept-threads` is a library that a later tree's
-  test executable links and the start form's does not. A later build runs every Cargo command with `--locked` under the file
+  the packages the executable links, but for the named lines: `kept-threads` and `litrs` are libraries that a
+  later tree's test executable links and the start form's does not. A later build runs every Cargo command with `--locked` under the file
   its commit tracks, and each read of its checkout ends the block where that file is modified. Beside each
   read the function `locked` holds the file itself: a regular file and no link, whose blob, taken without
   filters, is the commit's. The start
@@ -1171,7 +1205,25 @@ as no pair.
   `key = "value"`, `dependencies = [`, a quoted row with its comma, `]`, the file's `version = N`, a comment
   line and an empty line. `adapted` takes `diff`'s own
   status and ends the block above 1, and each `grep` that filters the rows stands in a step of its own that
-  ends the block above 1, so a comparison that failed does not read as no package added. Ahead of any read
+  ends the block above 1, so a comparison that failed does not read as no package added. Each of the four
+  commands stands in a group that reads its here-strings and turns the command's status 1 into 0, so a step
+  that ends with another status than 0 ends the block: a here-string that bash cannot write leaves status 1
+  and starts no command, and the block ends there as it does at a command that failed. Each group prints the
+  line `closed` behind its command, and the step ends the block where its value does not end with that line:
+  where bash cannot make the pipe of a command substitution, such as under a limit on open descriptors, the
+  assignment takes the empty string with status 0. The function's other lines end the block at such a value as
+  well: the line that holds two listings that differ against a comparison with no row, and the comparison
+  of each count with `0`. `adapted` reads `diff`'s normal format alone. It ends the
+  block where a line of the comparison is none of that format's lines (a change command such as `3a4` or
+  `1,2c1,3`, a row behind `< ` or `> `, the line `---`), as with a `diff` on the `PATH` that prints the
+  unified format, and where the two listings differ and the comparison holds no row. `diff` and the three
+  `grep` commands start through `command`, which passes over an alias and a function of that name in the calling
+  shell and runs the program bash finds for the name, at a location its hash table of commands holds or
+  else on the `PATH`; the block's opening `hash -r` emptied that table, and under the run form it starts
+  empty. Each of those three
+  `grep` commands runs under `LC_ALL=C` and so reads a line by its bytes: under another locale GNU grep prints
+  no line whose bytes are no text of that locale's encoding and still exits 0, and a package added under such
+  a name would be counted as none. Ahead of any read
   or write under `$kind` the block ends where that name is a link, and behind the `mkdir` of a first build
   where it is no directory. The block takes a
   lock on the kind's directory ahead of its first write there, `flock` on `$kind/.publish.lock` without
@@ -1205,19 +1257,33 @@ as no pair.
   of the workspace reads alike in every tree, whatever characters the root's path holds. The `sed` cuts the
   mark `(*)` of a package printed before, with the spaces at a line's end. The listing is sorted and its
   repeated lines dropped by their bytes (`LC_ALL=C`), so it reads alike under every locale.
-- A later build prints the SHA-256 of its whole listing and then takes two lines out of it ahead of the `cmp`,
-  each by a whole-line, fixed-text filter of its own:
-  `unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)` and
-  `kept-threads v0.1.0 (crates/kept-threads) child`. They are the two lines a later tree may hold beyond the
-  first build's listing. The first crate is the `#[test]` attribute of the library's unit-test targets. The
-  second is the supervisor that runs one case alone in a child process, taken with the feature `child` alone.
-  Both are dev-dependencies of the library's test targets, which the start commit's manifest does not name.
-  The two lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
-  compares every other line of the listing. Another version, path or feature of either crate leaves a line
-  that neither filter takes, and so does a third crate's line, so the `cmp` ends the build there. A
-  dependency either crate gains is held by the lock file: the listing holds each package once, so a
+- A later build prints the SHA-256 of its whole listing and then takes three lines out of it ahead of the
+  `cmp`, each by a whole-line, fixed-text filter of its own, run under `LC_ALL=C`:
+  `unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)`,
+  `kept-threads v0.1.0 (crates/kept-threads) child` and `litrs v1.1.0`. They are the three lines a later tree
+  may hold beyond the first build's listing. The first crate is the `#[test]` attribute of the library's
+  unit-test targets. The second is the supervisor that runs one case alone in a child process, taken with the
+  feature `child` alone. The third is a parser of Rust literals from crates.io, taken with no feature: the
+  test module `net/world_tests/narrate/rules/tests.rs` decodes a string literal with it,
+  `oracle/guard_tests.rs` names it among the crate roots the manifest's dependencies bind, and no file of the
+  cell's directory uses it. All three are dev-dependencies of the library's test targets, which the start
+  commit's manifest does not name.
+  The three lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
+  compares every other line of the listing. Under `LC_ALL=C` each filter compares a line by its bytes: under
+  another locale GNU grep prints no line whose bytes are no text of that locale's encoding and still exits 0,
+  so such a line would leave the listing ahead of the `cmp`. Each filter starts `grep` through `command`: bash
+  expands an alias where it reads a command, and it reads a block whole ahead of the block's first line, so a
+  line of the block clears no alias of the shell the block is pasted into, and `command` passes over an alias
+  and a function named `grep` in that shell and runs the program bash finds for the name, at a location its
+  hash table of commands holds or else on the `PATH`. The block's opening `hash -r` emptied that table. Under
+  the run form the table starts empty and the
+  shell holds no alias and no function; an alias or a function named `command` stands outside the recipe.
+  Another version, path or feature of one of the three crates
+  leaves a line that no filter takes, and so does a fourth crate's line, so the `cmp` ends the build there. A
+  dependency one of the crates gains is held by the lock file: the listing holds each package once, so a
   dependency on a package it already names with the features it lists, such as `quote`, leaves every line as
-  it stood. Ahead of the filters the function `depends` reads each crate's dependencies as Cargo resolves
+  it stood. Ahead of the filters the function `depends` reads the dependencies of each of the workspace's two
+  crates among the three, `unit-test-attribute` and `kept-threads`, as Cargo resolves
   them under the tracked `Cargo.lock`: one `cargo tree --locked` on the crate, over every target and feature
   and over normal, build and dev edges, so the read is of the lock as Cargo reads it, whatever its spelling.
   It drops the crate's own row and the mark of a repeated row and takes each remaining row once, whole. A row
@@ -1231,9 +1297,17 @@ as no pair.
   resolved them when the set was reviewed. It reads no expected value from the tree's own lock file. The
   block ends where either crate resolves with another row, a package of an allowed name at another version
   or from another source included, and it prints the crate and the rows it read. A crate that the
-  listing does not name is skipped. A change that ends the block here asks a ruling of its own: another
-  version, path or feature of either crate, a third crate's line, or another dependency of either crate,
-  by name, version or source.
+  listing does not name is skipped. The block makes no call of `depends` for `litrs`, so nothing reads that
+  crate's dependencies as Cargo resolves them: Cargo 1.99.0 refuses the function's
+  read, a `cargo tree -p litrs` over every feature, for a package outside the workspace
+  (`cannot specify features for packages outside of workspace`). The tracked `Cargo.lock` holds that crate:
+  its entry there names the version 1.1.0, crates.io as the source, a checksum and no dependency, the
+  manifest asks for the version as `=1.1.0`, and every Cargo command of the block runs with `--locked` under
+  that file, which `locked` holds to the commit's blob. At that version the crate takes a dependency through
+  a feature alone, and a feature the crate is taken with stands in its line of the listing, so the filter
+  leaves such a line to the `cmp`. A change that ends the block here asks a ruling of its
+  own: another version, path or feature of one of the three crates, a fourth crate's line, or another
+  dependency of `unit-test-attribute` or `kept-threads`, by name, version or source.
   A kind's first build writes its whole listing as the kind's, and a further
   tree of the start form compares its whole listing with that file.
 - A `cmp` that fails means the later tree's manifests or its tracked lock file change a package of the

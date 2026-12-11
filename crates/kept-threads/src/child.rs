@@ -70,6 +70,7 @@ use crate::{Kept, forget_payload};
 
 mod launch;
 
+use launch::paused;
 pub use launch::{Launch, Launched, signals_sent};
 
 /// The supervisor calls a `Start` with the child's finished [`Launch`]. A
@@ -107,7 +108,7 @@ const KEPT_BYTES: usize = 64 * 1024;
 static READERS: Kept<()> = Kept::new();
 
 /// [`GRACE`] bounds the wait for the child to exit after the kernel refuses
-/// the supervisor's `SIGKILL` with an error other than `ESRCH`.
+/// the supervisor's `SIGKILL`.
 pub const GRACE: Duration = Duration::from_secs(5);
 
 /// At startup, each supervisor tries to reap exited children from
@@ -249,7 +250,7 @@ pub enum Outcome {
         stderr: Vec<String>,
     },
     /// The child was still running at the deadline, the kernel refused the
-    /// supervisor's `SIGKILL` with an error other than `ESRCH`, and the
+    /// supervisor's `SIGKILL`, and the
     /// child was still running when [`GRACE`] ended. The module keeps the
     /// child and reaps it at a later start, once it has exited. `stdout`
     /// and `stderr` hold the lines collected before `finish` returned.
@@ -445,9 +446,7 @@ impl ExactChild {
                     self.settled = true;
                     return self.exited(status);
                 }
-                Ok(None) if Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(10));
-                }
+                Ok(None) if Instant::now() < deadline && paused(Duration::from_millis(10)) => {}
                 Ok(None) => {
                     let reaped = self.kill_and_reap();
                     if !reaped {
@@ -489,8 +488,7 @@ impl ExactChild {
     ///
     /// # Panics
     ///
-    /// If the kill or the wait fails. `kill` settles the supervisor before
-    /// panicking on a failed wait and on a kill that fails with `ESRCH`.
+    /// If the kill or the wait fails.
     pub fn kill(mut self) -> Outcome {
         if !self.settled
             && let Err(error) = self.signal()
@@ -547,20 +545,20 @@ impl ExactChild {
             match self.child().try_wait() {
                 Ok(Some(_)) => return true,
                 Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return true,
-                Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+                Ok(None) if Instant::now() < until && paused(Duration::from_millis(10)) => {}
                 Ok(None) | Err(_) => return !reap_unreaped(self.started.take()),
             }
         }
     }
 
     /// `signal` counts one attempt and sends `SIGKILL` through the child's
-    /// process descriptor. A send that fails with `ESRCH` settles the
-    /// supervisor.
+    /// process descriptor.
     fn signal(&mut self) -> io::Result<()> {
         let sent = self.child().kill();
-        self.settled |= sent
+        let gone = sent
             .as_ref()
             .is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH));
+        self.settled |= gone && self.child().released();
         sent
     }
 
