@@ -11,11 +11,11 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
 
-use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RAN, JUDGES_TEST, contract, contract_command};
+use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN, contract, contract_command};
 use super::push::last_announced;
 use super::push::{
     Fixture, LIMIT, alive, executable, finished, group_ended, process_id, signal, signal_tool,
-    spawn_with_input, top, waited, which,
+    spawn_with_input, waited, which,
 };
 
 /// `announced` is the line the tool prints before it starts the command `check` at `head`.
@@ -28,9 +28,9 @@ fn first() -> String {
     contract_command()
 }
 
-/// `second` is the command of the judges' test, the second check of a tip of [`hanging`].
+/// `second` is the command of the judges' cases, the second check of a tip of [`hanging`].
 fn second() -> String {
-    format!("python3 -I {JUDGES_TEST}")
+    JUDGES_RUN.to_owned()
 }
 
 /// `scanned` is the scan's announcement of the range from `base` to `head`.
@@ -169,12 +169,18 @@ fn invoked(fx: &Fixture) -> Vec<String> {
 }
 
 /// `hanging` is a fixture whose base holds the contract check's script with the marker line `first`
-/// and the judges' test with the marker line `second`, and a commit above that base whose changed
-/// files select both checks, the contract check first.
+/// and the judges' library root, and a commit above that base whose changed files select both
+/// checks, the contract check first. A `second` of `# hang` holds the judges' stand-in `cargo` until
+/// the case ends it.
 fn hanging(first: &str, second: &str) -> (Fixture, String) {
     let mut fx = Fixture::new();
-    let (held, head) = fx.checks(first, second);
+    let (held, head) = fx.checks(first);
     fx.base = held;
+    match second {
+        "" => {}
+        "# hang" => fx.set("STUB_HOLD", "1"),
+        other => panic!("the judges' stand-in takes no marker {other:?}"),
+    }
     (fx, head)
 }
 
@@ -279,7 +285,9 @@ fn two_signals_in_a_row_remove_the_worktree_once() {
 }
 
 /// A check whose leader exited and was reaped gets no signal when a later check is cancelled: the child it
-/// left in its group runs on, while the running check's group ends.
+/// left in its group runs on, while the running check's group ends. The judges' Cargo row, the later
+/// check, runs on Linux alone, so the case does too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_leader_that_ended_before_the_signal_gets_none() {
     let (fx, head) = hanging("# linger", "# hang");
@@ -315,7 +323,7 @@ fn a_leader_that_ended_before_the_signal_gets_none() {
         survived,
         "the child of the reaped leader received no signal"
     );
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
@@ -325,7 +333,7 @@ fn a_leader_that_ended_before_the_signal_gets_none() {
 #[test]
 fn an_ignored_signal_is_still_recorded() {
     let (fx, head) = hanging("# hang", "");
-    let mut command = fx.tool_at(top());
+    let mut command = fx.tool();
     // SAFETY: the closure runs in the child before `execve` and calls `signal`, which is
     // async-signal-safe; its error path reads `errno`.
     unsafe {
@@ -655,6 +663,8 @@ fn a_signal_during_the_guard_s_read_of_pushed_records_exits_with_the_signal() {
 
 /// A SIGTERM that first arrives while the worktree is removed after every check passed exits 143; the
 /// worktree is removed once and unregistered, and nothing is printed after the last check's announcement.
+/// The judges' Cargo row, the last check, runs on Linux alone, so the case does too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_signal_during_the_removal_after_passing_checks_exits_with_the_signal() {
     let (fx, head) = hanging("", "");
@@ -674,7 +684,7 @@ fn a_signal_during_the_removal_after_passing_checks_exits_with_the_signal() {
         "{}",
         run.stderr
     );
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
     assert_eq!(invoked(&fx), ["remove"]);
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());

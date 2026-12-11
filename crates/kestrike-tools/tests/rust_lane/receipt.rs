@@ -1,25 +1,79 @@
-//! Lane fixtures share the live credit step so they follow changes to the workflow's command.
+//! Lane fixtures run the workflow's credit arguments with Cargo's `kestrike-tools` binary.
 
+use std::ffi::OsString;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Value};
 
 use super::{Lane, own_path};
+use crate::restart::shell_word;
 use crate::rust_lane_workflows::workflow::receipt_credit;
 
-/// The credit step's limit. The step's admission of the committed catalog takes most of a minute
-/// in the launcher's build of the tool.
 const CREDIT: Duration = Duration::from_secs(120);
 
-pub(crate) fn credit(lane: &Lane, root: &Path, job: &str) -> Value {
+/// The verifier uses `own_path()` for `PATH` even when `env` supplies a `PATH` value.
+pub(crate) fn credit_command(lane: &Lane, job: &str, env: &[(&str, OsString)]) -> Command {
+    let root = lane.dir();
+    let launcher = root
+        .join("scripts/tool.sh")
+        .canonicalize()
+        .expect("the fixture's launcher resolves");
+    let top = launcher
+        .parent()
+        .and_then(Path::parent)
+        .expect("the launcher is under the checkout's scripts directory");
+    let credit = receipt_credit(job);
+    let arguments = credit
+        .strip_prefix("bash scripts/tool.sh ")
+        .expect("the workflow's credit step starts through the launcher");
+    let binary = Path::new(env!("CARGO_BIN_EXE_kestrike-tools"));
     let mut command = lane.command("bash");
     command
         .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
-        .arg(receipt_credit(job))
+        .arg(format!(
+            "{} {} {arguments}",
+            shell_word(binary),
+            shell_word(top)
+        ))
         .current_dir(root)
+        .envs(env.iter().cloned())
         .env("PATH", own_path());
-    let run = lane.run_within(command, CREDIT);
+    command
+}
+
+#[test]
+fn verifier_path_takes_precedence_over_the_lane_environment() {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::symlink;
+
+    use crate::pre_push_checks::push::top;
+
+    let lane = Lane::new();
+    symlink(top().join("scripts"), lane.path("scripts")).expect("link the checkout's scripts");
+    let guest = [
+        ("PATH", OsString::from("/guest-bin")),
+        ("RUNNER_TEMP", OsString::from("/guest-tmp")),
+    ];
+    let host_path = own_path();
+    for overlay in [&[][..], &guest[..]] {
+        let command = credit_command(&lane, "workspace", overlay);
+        let actual = |key: &str| {
+            command
+                .get_envs()
+                .find(|(name, _)| *name == key)
+                .and_then(|(_, value)| value)
+        };
+        assert_eq!(actual("PATH"), Some(host_path.as_os_str()));
+        if !overlay.is_empty() {
+            assert_eq!(actual("RUNNER_TEMP"), Some(OsStr::new("/guest-tmp")));
+        }
+    }
+}
+
+pub(crate) fn credit(lane: &Lane, job: &str) -> Value {
+    let run = lane.run_within(credit_command(lane, job, &[]), CREDIT);
     let output = parsed(&run.stdout);
     for (exit, code) in [(0, 0_u64), (1, 1_u64)] {
         if member(&output, "code") == &Value::Integer(code.into()) {

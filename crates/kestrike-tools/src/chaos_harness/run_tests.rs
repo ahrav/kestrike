@@ -6,16 +6,27 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::chaos_harness::tests::alone;
-use crate::chaos_harness::tests::object;
+use crate::chaos_judges::core::evidence_support::object;
 use crate::chaos_judges::core::row_digest;
 use crate::chaos_judges::core::values::member;
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 
-const SCENARIO: &str = r#"{"id": "ks-upload", "judge": "chaos/judges/core/validity.py ks-upload",
+const JUDGES: [Judge<'static>; 2] = [
+    Judge {
+        tool: "chaos-judge-validity",
+        digest: "the validity digest",
+    },
+    Judge {
+        tool: "chaos-judge-invariant",
+        digest: "the invariant digest",
+    },
+];
+
+const SCENARIO: &str = r#"{"id": "ks-upload", "judge": "chaos-judge-validity ks-upload",
   "load": {"reference": "upload; no figure", "workers": 2, "batch_s": 3, "for_s": 4, "count_restarts": 1},
   "deadline_s": 600, "invariants": ["ks-one"]}"#;
-const INVARIANT: &str = r#"{"id": "ks-one", "judge": "chaos/judges/core/invariant.py ks-one",
+const INVARIANT: &str = r#"{"id": "ks-one", "judge": "chaos-judge-invariant ks-one",
   "control": {"expect": "the rule text"}}"#;
 
 const CAMPAIGN: &str = r#"#!/bin/sh
@@ -93,7 +104,6 @@ impl Bench {
         for directory in ["top", "top/chaos", "stand", "archive", "roots", "cgroup"] {
             fs::create_dir(at(directory)).expect("the directory is new");
         }
-        crate::chaos_harness::tests::scripts(&at("top"));
         let ledger = format!(r#"{{"invariants": [{INVARIANT}], "scenarios": [{SCENARIO}]}}"#);
         fs::write(at("top/chaos/ledger.json"), ledger).expect("the ledger");
         fs::write(at("archive/build"), b"the build\n").expect("the build record");
@@ -140,12 +150,11 @@ impl Bench {
     /// `receipt` sets the receipt the stand-in judge of `row` writes: the judgement's binding with
     /// `outcome`, in which the judge fills the evidence map and the run's start.
     fn receipt(&self, row: &str, outcome: &str, mode: &str, defect: &str) {
-        let name = if row == "ks-upload" {
-            "chaos/judges/core/validity.py"
+        let tool = if row == "ks-upload" {
+            JUDGES[0]
         } else {
-            "chaos/judges/core/invariant.py"
+            JUDGES[1]
         };
-        let digest = crate::python::hexdigest(b"judge");
         let scenario = format!(r#""ks-upload": "{}""#, row_digest(&object(SCENARIO)));
         let own = format!(r#""ks-one": "{}", "#, row_digest(&object(INVARIANT)));
         let own = if row == "ks-upload" { "" } else { &own };
@@ -153,9 +162,11 @@ impl Bench {
         let text = format!(
             r#"{{"key": {{"row": "{row}", "scenario": "ks-upload", "mode": "{mode}", "defect": "{defect}",
  "command": ["{name}", "{row}"], "evidence": @EVIDENCE@, "system_build": "{build}",
- "harness": {{"chaos-run-scenario": "the harness digest"}}, "judge": {{"chaos/judges/core/validity.py": "{digest}", "chaos/judges/core/invariant.py": "{digest}"}},
+ "harness": {{"chaos-run-scenario": "the harness digest"}}, "judge": {{"{name}": "{digest}"}},
  "rows": {{{own}{scenario}}}, "outcome": "{outcome}", "detail": "a run broke the rule text"}},
  "run": {{"run_id": "run-1", "started": "@STARTED@", "judged": "@STARTED@"}}}}"#,
+            name = tool.tool,
+            digest = tool.digest,
         );
         self.set(&format!("receipt.{row}"), &text);
     }
@@ -173,6 +184,7 @@ impl Bench {
             top: &top,
             tool: "chaos-run-scenario",
             digest: "the harness digest",
+            judges: &JUDGES,
             program: &self.program,
         };
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
@@ -192,7 +204,7 @@ impl Bench {
             &args,
             &environ,
             tree,
-            crate::chaos_harness::judging::tree_sources,
+            crate::chaos_harness::tests::built,
             out,
             err,
         )
@@ -527,8 +539,8 @@ fn a_complete_run_records_itself_writes_the_evidence_and_keeps_each_judges_recei
     assert_eq!(err, "");
     assert_eq!(
         out,
-        "ks-upload was judged by chaos/judges/core/validity.py under the-top\nks-one was judged by \
-         chaos/judges/core/invariant.py under the-top\nks-upload: held\nks-one: held\n"
+        "ks-upload was judged by chaos-judge-validity under the-top\nks-one was judged by \
+         chaos-judge-invariant under the-top\nks-upload: held\nks-one: held\n"
     );
     assert_eq!(code, 0);
     let record = bench.record();
@@ -817,8 +829,8 @@ fn a_fault_in_the_sweep_stands_in_the_record_and_the_run_is_judged() {
     let (out, err) = (text(out.bytes), text(err.bytes));
     assert_eq!(
         out,
-        "ks-upload was judged by chaos/judges/core/validity.py under the-top\nks-one was judged by \
-         chaos/judges/core/invariant.py under the-top\nks-upload: incomplete\nks-one: incomplete\n",
+        "ks-upload was judged by chaos-judge-validity under the-top\nks-one was judged by \
+         chaos-judge-invariant under the-top\nks-upload: incomplete\nks-one: incomplete\n",
         "both judges run behind the fault"
     );
     let early = "run_scenario: the run stopped early: RunError: campaign sim capabilities printed no \
@@ -852,8 +864,8 @@ fn a_run_under_an_ignored_sigchld_reads_each_exit_as_0_as_the_script_does() {
     assert_eq!(err, "");
     assert_eq!(
         out,
-        "ks-upload was judged by chaos/judges/core/validity.py under the-top\nks-one was judged by \
-         chaos/judges/core/invariant.py under the-top\nks-upload: held\nks-one: held\n"
+        "ks-upload was judged by chaos-judge-validity under the-top\nks-one was judged by \
+         chaos-judge-invariant under the-top\nks-upload: held\nks-one: held\n"
     );
     assert_eq!(code, 0);
     for exit in [
@@ -1075,6 +1087,7 @@ fn the_usage_and_the_help_wrap_at_the_width_columns_names_as_the_script_wraps_th
         top: &bench.top,
         tool: "chaos-run-scenario",
         digest: "the harness digest",
+        judges: &JUDGES,
         program: &bench.program,
     };
     let said = |columns: &str, word: &str| {
@@ -1083,7 +1096,7 @@ fn the_usage_and_the_help_wrap_at_the_width_columns_names_as_the_script_wraps_th
         let environ: Environ = named.into_iter().collect();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let args = [OsString::from(word)];
-        let built = crate::chaos_harness::judging::tree_sources;
+        let built = crate::chaos_harness::tests::built;
         let code = run_under(&start, &args, &environ, tree, built, &mut out, &mut err);
         assert_eq!(code, 2, "COLUMNS={columns} {word}");
         (out, err)

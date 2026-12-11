@@ -1,4 +1,5 @@
-//! Entry point for running a chaos scenario and its ledger judges.
+//! `run` runs one chaos scenario, or its dry run, through the chaos harness, which starts each judge
+//! as a tool of this binary.
 
 pub const NAME: &str = "chaos-run-scenario";
 
@@ -13,9 +14,9 @@ mod harness {
     use std::path::Path;
 
     use super::NAME;
-    use crate::chaos_harness::Start;
     use crate::chaos_harness::closed_at_start;
     use crate::chaos_harness::run::{Streams, run_scenario_on};
+    use crate::chaos_harness::{Judge, Start};
     use crate::judges;
     use crate::process::ignore_file_size_signal;
     use crate::stream::emit;
@@ -42,7 +43,8 @@ mod harness {
     /// writing the startup diagnostic fails. Otherwise, `run` ignores SIGXFSZ, as
     /// the script's interpreter does, so a write past the soft file size
     /// limit fails with `EFBIG`. The harness starts each campaign command and each judge with the
-    /// signal at its default action, and runs each judge in the resolved `top` through `python3 -I -B`. The usage and the help wrap for the terminal on standard output
+    /// signal at its default action, and each judge as `/proc/self/exe` with the resolved `top` and
+    /// the judge tool's name. The usage and the help wrap for the terminal on standard output
     /// when `COLUMNS` is unset or fails to specify a positive integer. `run` passes the harness
     /// the startup closure status of standard output and standard error separately.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
@@ -63,11 +65,21 @@ mod harness {
                 ));
             }
         };
-        let program = ["python3", "-I", "-B"].map(OsString::from);
+        let program = OsString::from("/proc/self/exe");
+        let library = |name: &str| judges::digest(name).expect("the build hashes the library");
+        let judged = library("chaos_judges");
+        let judges: Vec<Judge<'_>> = crate::chaos_contract::tools::judge_tools()
+            .map(|tool| Judge {
+                tool,
+                digest: judged,
+            })
+            .collect();
+        let program = [program, top.clone().into_os_string()];
         let start = Start {
             top: &top,
             tool: NAME,
-            digest: judges::digest("chaos_harness").expect("the build hashes the harness"),
+            digest: library("chaos_harness"),
+            judges: &judges,
             program: &program,
         };
         let environ: crate::environ::Environ = std::env::vars_os().collect();

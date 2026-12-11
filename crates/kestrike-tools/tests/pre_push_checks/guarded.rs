@@ -14,6 +14,7 @@ fn failed(path: &str, commit: &str, said: &str) -> String {
     format!("failed: {path} at {} {said}", &commit[..12])
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_chaos_record_with_an_account_number_fails_the_push() {
     let fx = Fixture::new();
@@ -68,7 +69,7 @@ fn a_chaos_record_with_an_account_number_fails_the_push() {
     let head = fx.commit(&files);
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, "test_judges.py"]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, super::chaos_checks::JUDGES_RUN]);
     for (path, _, shown) in refused {
         assert_eq!(
             run.stderr.matches(&failed(shown, &head, REFUSED)).count(),
@@ -340,24 +341,7 @@ fn a_new_branch_without_origin_main_guards_the_chaos_records_of_its_tip() {
 
 #[test]
 fn the_recorded_run_is_a_record_the_pre_push_hook_guards() {
-    let reach =
-        fs::read_to_string(top().join("chaos/tests/test_reach.py")).expect("the reach suite reads");
-    let declared: Vec<&str> = reach
-        .lines()
-        .filter_map(|line| line.strip_prefix("RECORDED = TESTS / "))
-        .collect();
-    assert_eq!(declared.len(), 1, "the reach suite declares RECORDED once");
-    let mut record = String::from("chaos/tests");
-    for part in declared[0].split(" / ") {
-        let name = part
-            .strip_prefix('"')
-            .and_then(|part| part.strip_suffix('"'))
-            .unwrap_or_else(|| panic!("{part} is a double-quoted name"));
-        record.push('/');
-        record.push_str(name);
-    }
-    record.push_str("/run.json");
-    let record = record.as_str();
+    let record = "chaos/tests/runs/fixture-reach-live/run.json";
     assert!(
         top().join(record).is_file(),
         "the checkout holds the recorded run at {record}"

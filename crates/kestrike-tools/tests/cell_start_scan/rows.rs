@@ -396,7 +396,8 @@ pub const KINDS: [(&str, &str); 42] = [
 pub const SPAWNER: &str = concat!(
     "use kept_threads::child;\n",
     "pub(crate) use kept_threads::child::{\n    DRAINS, Outcome, credited, entered, is_child, report, signals_sent,\n};\n",
-    "fn quiet(command: &mut Command) -> io::Result<Child> {\n    let quiet = spawn_quiet();\n    let child = command.spawn();\n    drop(quiet);\n    child\n}\n",
+    "use kept_threads::child::{Launch, Launched};\n",
+    "fn quiet(launch: &mut Launch) -> io::Result<Launched> {\n    let quiet = spawn_quiet();\n    let child = launch.spawn();\n    drop(quiet);\n    child\n}\n",
     "pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {\n    fn inner() {}\n    child::run_through(quiet, id, deadline, body);\n}\n",
     "impl ExactChild {\n    pub(crate) fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {\n        child::ExactChild::spawn_through(quiet, id, env).map(Self)\n    }\n",
     "    pub(crate) fn spawn_under(program: &str, leading: &[&str], id: &str) -> io::Result<Self> {\n        child::ExactChild::spawn_under_through(self::quiet, program, leading, id, &[]).map(Self)\n    }\n}\n",
@@ -441,7 +442,7 @@ pub const SPAWNER_PLANTS: [(&str, &str, &str); 8] = [
     (
         "    drop(quiet);\n    child\n",
         "    child\n",
-        "quiet {letquiet=spawn_quiet();letchild=command.spawn();child}",
+        "quiet {letquiet=spawn_quiet();letchild=launch.spawn();child}",
     ),
 ];
 
