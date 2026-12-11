@@ -17,27 +17,36 @@ impl HeldLog {
     ///
     /// # Safety
     ///
-    /// During the call that installs the callback, the caller must keep other threads from logging through SPDK and from initializing the environment.
+    /// During the call that installs the callback, the caller must keep other threads from logging through SPDK.
     pub(crate) unsafe fn begin() -> Option<Self> {
-        // SAFETY: `initialize` sets the latch before its first native step. During callback installation, the caller excludes concurrent SPDK logging and environment initialization.
+        // SAFETY: During callback installation, the caller excludes concurrent SPDK logging.
         unsafe { Self::begin_at(Environment::latched()) }
     }
 
+    /// When a hold would install the callback, `begin_at` returns `None` if `latched` is true or the latch becomes set before `Environment::ahead` checks it.
+    ///
     /// # Safety
     ///
-    /// The contract of `begin` holds, and `latched` is false only while no thread of an SPDK environment runs.
+    /// During the call that installs the callback, the caller must exclude concurrent SPDK logging.
     pub(crate) unsafe fn begin_at(latched: bool) -> Option<Self> {
         if LIVE.swap(true, Ordering::AcqRel) {
             return None;
         }
-        if latched && !INSTALLED.load(Ordering::Acquire) {
-            LIVE.store(false, Ordering::Release);
-            return None;
-        }
         // SAFETY: On the installing call, the caller keeps other threads from logging through SPDK until `begin_at` returns.
-        unsafe { sys::spdk_sys_log_hold() };
-        INSTALLED.store(true, Ordering::Release);
-        Some(Self(()))
+        let hold = || unsafe { sys::spdk_sys_log_hold() };
+        let held = match INSTALLED.load(Ordering::Acquire) {
+            true => {
+                hold();
+                true
+            }
+            false => !latched && Environment::ahead(hold),
+        };
+        if held {
+            INSTALLED.store(true, Ordering::Release);
+            return Some(Self(()));
+        }
+        LIVE.store(false, Ordering::Release);
+        None
     }
 }
 
@@ -67,3 +76,7 @@ impl Drop for HeldLog {
         LIVE.store(false, Ordering::Release);
     }
 }
+
+#[cfg(test)]
+#[path = "held_log_tests.rs"]
+mod tests;

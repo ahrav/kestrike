@@ -19,6 +19,7 @@ use std::ffi::CString;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use spdk_sys as sys;
 
@@ -148,6 +149,19 @@ pub(crate) enum Finalizer {
 /// outcome a later `initialize` with a valid configuration returns
 /// `AlreadyInitialized`.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
+
+/// `LATCHING` keeps `initialize_with` from swapping the latch between `ahead_of`'s clear-latch check and the return of `install`.
+static LATCHING: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+fn ahead_of(latch: &AtomicBool, install: impl FnOnce()) -> bool {
+    let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+    if latch.load(Ordering::Acquire) {
+        return false;
+    }
+    install();
+    true
+}
 
 /// The native steps of initialization, in the order
 /// [`Environment::initialize_with`] calls them, and the finalizers that
@@ -391,6 +405,11 @@ impl Environment {
         INITIALIZED.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
+    pub(crate) fn ahead(install: impl FnOnce()) -> bool {
+        ahead_of(&INITIALIZED, install)
+    }
+
     /// Initializes the process's environment on the calling thread.
     ///
     /// # Errors
@@ -428,8 +447,11 @@ impl Environment {
         }
         let core_mask = CString::new(format!("[{}]", config.core)).map_err(|_| EnvError::Config)?;
         let main_core = i32::try_from(config.core).map_err(|_| EnvError::Config)?;
-        if steps.latch().swap(true, Ordering::AcqRel) {
-            return Err(EnvError::AlreadyInitialized);
+        {
+            let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+            if steps.latch().swap(true, Ordering::AcqRel) {
+                return Err(EnvError::AlreadyInitialized);
+            }
         }
         steps.pre_init().map_err(EnvError::PreInit)?;
         let mut allowed: Vec<sys::spdk_pci_addr> = config

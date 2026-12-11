@@ -22,9 +22,10 @@ unsafe extern "C" {
     );
 }
 
-/// `SPDK_LOG_ERROR` and `SPDK_LOG_NOTICE` of `spdk/log.h`.
+/// `ERROR`, `NOTICE`, and `DEBUG` correspond to `SPDK_LOG_ERROR`, `SPDK_LOG_NOTICE`, and `SPDK_LOG_DEBUG` in `spdk/log.h`.
 const ERROR: c_int = 0;
 const NOTICE: c_int = 2;
+const DEBUG: c_int = 4;
 
 const HELD: usize = 65536;
 const LINE: usize = 1279;
@@ -49,14 +50,17 @@ fn refused_parse() {
     assert_ne!(parsed, 0);
 }
 
-fn said(level: c_int, text: &CStr) {
+fn said(level: c_int, text: &CStr) -> bool {
     let line = [text.to_bytes(), b"\n"].concat();
-    said_bare(level, &CString::new(line).unwrap());
+    said_bare(level, &CString::new(line).unwrap())
 }
 
-fn said_bare(level: c_int, text: &CStr) {
+fn said_bare(level: c_int, text: &CStr) -> bool {
+    if !(ERROR..=DEBUG).contains(&level) {
+        return false;
+    }
     let (file, func, format) = (c"case.c", c"said", c"%s");
-    // SAFETY: each string is NUL-terminated and outlives the call, and the format's one `%s` reads `text`.
+    // SAFETY: each string is NUL-terminated and outlives the call, the format's one `%s` reads `text`, and `level` is within `ERROR..=DEBUG`.
     unsafe {
         spdk_log(
             level,
@@ -67,6 +71,7 @@ fn said_bare(level: c_int, text: &CStr) {
             text.as_ptr(),
         );
     }
+    true
 }
 
 fn hold() {
@@ -159,6 +164,10 @@ fn a_log_child_holds_takes_and_releases_the_library_s_lines() {
             0
         )
     );
+
+    assert!(!said(DEBUG + 1, c"past the last named level"));
+    assert!(!said(ERROR - 1, c"below the first level of a line"));
+    assert_eq!(taken(HELD), (String::new(), 0));
 
     release();
     refused_parse();
