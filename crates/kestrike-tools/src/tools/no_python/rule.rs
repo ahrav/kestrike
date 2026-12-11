@@ -179,14 +179,15 @@ pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
 const OPENS: &str = "pub const LEFT: &[(&str, &str)] = &[";
 
 /// `listed` reads the rows of the port list from `source`, the text of its source file: after
-/// the one [`OPENS`], each row is `(`, the path between double quotes, a comma, the line
+/// the one [`OPENS`], which opens a line, each row is `(`, the path between double quotes, a comma, the line
 /// between `r#"` and `"#`, an optional comma, `)` and a comma, with white space between the
 /// pieces, and `];` ends the list with white space alone behind it. It returns `None` for a
 /// text of any other form, a path that holds a backslash or a line feed and a line that holds
 /// a line feed among them.
 pub fn listed(source: &str) -> Option<Vec<(String, String)>> {
-    let (_, mut rest) = source.split_once(OPENS)?;
-    if rest.contains(OPENS) {
+    let (ahead, mut rest) = source.split_once(OPENS)?;
+    // The constant opens a line, so a comment that holds the same words opens no list.
+    if rest.contains(OPENS) || !(ahead.is_empty() || ahead.ends_with('\n')) {
         return None;
     }
     let mut rows = Vec::new();

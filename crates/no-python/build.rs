@@ -1,6 +1,7 @@
 //! The script judges the index of the checkout this package stands in by the rule of the tool
-//! `no-python`, whose three source files it compiles, and stops the build with one line for each
-//! fault. A build of the workspace therefore fails where the pre-commit hook would.
+//! `no-python`, whose two source files `rule.rs` and `tree.rs` it compiles, and stops the build
+//! with one line for each fault. A build of the workspace therefore fails where the pre-commit
+//! hook would.
 //!
 //! Git runs in the checkout's top directory without the variables that point it at another
 //! repository, work tree, index or object store, so the script reads the index of the checkout
@@ -14,8 +15,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 
-#[path = "../kestrike-tools/src/tools/no_python/left.rs"]
-mod left;
 #[path = "../kestrike-tools/src/tools/no_python/rule.rs"]
 mod rule;
 // The script reads the index alone, so the variant that names a commit is never built here.

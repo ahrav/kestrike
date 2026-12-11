@@ -71,7 +71,7 @@ fn help() -> String {
          {LEFT_PATH} of the tree, holds the lines that\n\
          start a Python interpreter today: a tree passes with exactly the lines of its own\n\
          list, and fails for each other such line and for each line of the list it lacks. A\n\
-         tree with no such file is read by the list this tool was built with.\n\n\
+         tree with no such file has no verdict.\n\n\
          Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails,\n\
          where a reply of Git has another form than the tool reads, where COMMIT names no\n\

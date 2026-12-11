@@ -263,10 +263,16 @@ fn built_in(repo: &Repo, directory: &Path) -> (Option<i32>, String) {
 
 /// `built_into` is [`built_in`] with `target` as the target directory.
 fn built_into(repo: &Repo, directory: &Path, target: &Path) -> (Option<i32>, String) {
+    cargo_in(repo, directory, target, &["check"])
+}
+
+/// `cargo_in` runs `cargo` with `words` and `--workspace --offline --quiet` in `directory`.
+fn cargo_in(repo: &Repo, directory: &Path, target: &Path, words: &[&str]) -> (Option<i32>, String) {
     let mut cargo = repo.command(env!("CARGO"));
     cargo
         .current_dir(directory)
-        .args(["check", "--workspace", "--offline", "--quiet"])
+        .args(words)
+        .args(["--workspace", "--offline", "--quiet"])
         .env("CARGO_TARGET_DIR", target)
         .env("GIT_DIR", repo.temp.join("absent.git"))
         .env("GIT_INDEX_FILE", repo.temp.join("absent.index"))
@@ -334,6 +340,15 @@ fn a_build_of_the_workspace_fails_on_each_change_in_the_index_and_passes_without
             "{copy:?}: {said}"
         );
     }
+    // A test build of the workspace runs the script as a check does.
+    let tests = repo.temp.join("test-target");
+    let tested = || cargo_in(&repo, &repo.repo, &tests, &["test", "--no-run"]);
+    assert_eq!(tested(), (Some(0), String::new()));
+    (CHANGES[0].stage)(&repo);
+    let (code, said) = tested();
+    assert_eq!(code, Some(101), "{said}");
+    assert!(said.contains(CHANGES[0].faults[0]), "{said}");
+    restored(&repo, &base);
     // A second checkout that builds into the first one's target directory gets its own verdict,
     // and the first keeps its own behind it: Cargo runs the script for the checkout it builds.
     let other = passing("no-python-build-other");
@@ -506,15 +521,44 @@ fn a_tree_is_held_to_the_port_list_at_its_own_path() {
         (Some(1), String::new(), lines("the index", &[&gone]))
     );
     restored(&repo, &base);
-    // Without a list of its own the tree is read by the list the tool was built with.
-    repo.git(&["rm", "-q", "--cached", "--", LEFT_PATH]);
-    assert_eq!(read(tool(&repo, &["--staged"], "")), passed("the index"));
-    added(&repo, LANE, &format!("{lane}{LANE_LINE}\n"));
-    let fault = format!("{LANE}: the line starts a Python interpreter: {LANE_LINE}");
-    assert_eq!(
-        read(tool(&repo, &["--staged"], "")),
-        (Some(1), String::new(), lines("the index", &[&fault]))
+    // Two tips on the two sides of a port pass in one push, each by its own list: the second
+    // drops the first row of the list and that row's line.
+    let (path, line) = LEFT[0];
+    let ported: String = LEFT[1..]
+        .iter()
+        .map(|(path, line)| format!("    (\"{path}\", r#\"{line}\"#),\n"))
+        .collect();
+    let held = fs::read_to_string(repo.repo.join(path)).expect("the listed file reads");
+    let cut = held.replacen(&format!("{line}\n"), "", 1);
+    assert_ne!(held, cut, "the listed file holds the row's line");
+    added(&repo, path, &cut);
+    added(
+        &repo,
+        LEFT_PATH,
+        &format!("pub const LEFT: &[(&str, &str)] = &[\n{ported}];\n"),
     );
+    let port = repo.commit(&[] as &[(&str, &str)]);
+    let both = format!(
+        "refs/heads/a {base} refs/heads/a {ZERO}\nrefs/heads/b {port} refs/heads/b {ZERO}\n"
+    );
+    let passes = passed(&base).1 + &passed(&port).1;
+    assert_eq!(
+        read(tool(&repo, &["--pushed"], &both)),
+        (Some(0), passes, String::new())
+    );
+    // The row without its line, and the line without its row, fail in the index.
+    added(&repo, path, &held);
+    let run = tool(&repo, &["--staged"], "");
+    assert_eq!(
+        (run.code, run.stderr.lines().count()),
+        (Some(1), 1),
+        "{}",
+        run.stderr
+    );
+    restored(&repo, &base);
+    // A tree with no list at the path has no verdict.
+    repo.git(&["rm", "-q", "--cached", "--", LEFT_PATH]);
+    no_verdict(&repo, &["--staged"], "", "the tree holds no port list at");
     restored(&repo, &base);
     for list in [
         "pub const LEFT: &[(&str, &str)] = &[(\"a.sh\", \"python3\")];\n",
@@ -544,10 +588,17 @@ fn the_index_is_read_whole_from_below_the_top() {
         .current_dir(below);
     let run = finished(spawn_with_input(&mut command, ""));
     let fault = ["top.py: the file's name is a Python file's"];
+    let refused = (Some(1), String::new(), lines("the index", &fault));
+    assert_eq!(read(run), refused);
     assert_eq!(
-        read(run),
-        (Some(1), String::new(), lines("the index", &fault))
+        read(tool(&repo, &["--staged"], "")),
+        refused,
+        "from the top"
     );
+    // Without the file the index passes from below the top as it does from the top.
+    repo.git(&["rm", "-q", "--cached", "--", "top.py"]);
+    let run = finished(spawn_with_input(&mut command, ""));
+    assert_eq!(read(run), passed("the index"));
 }
 
 /// An unmerged path is read once, at the side of the branch being merged into, so the lines of
@@ -609,11 +660,15 @@ fn a_file_outside_the_scanned_ones_is_read_whole_only_where_it_opens_as_a_script
 }
 
 /// A stand-in `git` that writes a megabyte to standard error ahead of each `cat-file` and then
-/// starts the `git` of `STAND_PATH` with its own arguments.
+/// starts the `git` of `STAND_PATH` with its own arguments, or exits with `LOUD_EXIT` where the
+/// variable is set.
 const LOUD_GIT: &str = r#"#!/bin/sh
 PATH=$STAND_PATH
 export PATH
-if [ "$1" = cat-file ]; then head -c 1048576 /dev/zero | tr '\0' 'e' >&2; fi
+if [ "$1" = cat-file ]; then
+  head -c 1048576 /dev/zero | tr '\0' 'e' >&2
+  if [ -n "${LOUD_EXIT-}" ]; then exit "$LOUD_EXIT"; fi
+fi
 exec git "$@"
 "#;
 
@@ -639,6 +694,14 @@ fn a_batch_that_fills_its_standard_error_ends_with_the_verdict() {
         );
     let run = finished(spawn_with_input(&mut command, ""));
     assert_eq!(read(run), passed("the index"));
+    // The same Git, failing behind its megabyte, gives no verdict in one line that holds its words.
+    let run = finished(spawn_with_input(command.env("LOUD_EXIT", "3"), ""));
+    assert_eq!((run.code, run.stdout.as_str()), (Some(2), ""));
+    assert!(
+        run.stderr.contains("; git cat-file --batch: eeee"),
+        "the line holds Git's words"
+    );
+    assert_eq!(run.stderr.matches('\n').count(), 1);
 }
 
 /// A link and a submodule are read by their paths alone, in the index and in a commit, and a
@@ -776,7 +839,7 @@ fn a_reply_of_git_of_another_form_has_no_verdict() {
     let record = |fields: &str| format!("{fields}\tfile\0").into_bytes();
     let another = "a record has another form";
     let header = "which is not that blob's header and bytes";
-    let rows: [Answer<'_>; 12] = [
+    let rows: [Answer<'_>; 13] = [
         (
             &["--staged"],
             "ls-files",
@@ -861,6 +924,13 @@ fn a_reply_of_git_of_another_form_has_no_verdict() {
             0,
             header,
         ),
+        (
+            &["--staged"],
+            "cat-file",
+            format!("{id} blob 9223372036854775807\n").into_bytes(),
+            0,
+            "does not fit in memory",
+        ),
     ];
     for (args, word, reply, exit, sentence) in rows {
         let run = answered(&repo, args, word, &reply, exit);
@@ -880,10 +950,14 @@ fn a_reply_of_git_of_another_form_has_no_verdict() {
         );
     }
     // The stand-in's answers are whole listings, so the empty one is a tree with no entry, which
-    // lacks every line of the list the tool was built with.
+    // holds no port list.
     let run = answered(&repo, &["--staged"], "ls-files", b"", 0);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(run.stderr.lines().count(), LEFT.len(), "{}", run.stderr);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("the tree holds no port list at"),
+        "{}",
+        run.stderr
+    );
 }
 
 /// The command line names one tree: the help exits 0 on standard output, and a command line

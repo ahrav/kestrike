@@ -1375,9 +1375,8 @@ a tree is held to its own list whatever checkout built the tool: a change that s
 without its row, or a row without its line, fails at the hook that reads that index. The text has one
 form: after `pub const LEFT: &[(&str, &str)] = &[`, each row is the path between double quotes and
 the line between `r#"` and `"#` in parentheses, and `];` ends the list. A list of another form, and
-an entry at the list's path that is no regular file, give no verdict. A tree that holds no entry at
-the path, as a commit older than the rule, is read by the list the tool was built with, which admits
-no line that list lacks. The case
+an entry at the list's path that is no regular file, give no verdict, and so does a tree that holds
+no entry at the path, as a commit older than the rule. The case
 `no_python::rule::the_checkout_s_port_list_reads_as_the_list_the_crate_is_built_with` holds the two
 readings of the checkout's list to the same rows.
 
@@ -1385,9 +1384,9 @@ readings of the checkout's list to the same rows.
 
 | Entry | Tree | Started by |
 | --- | --- | --- |
-| `no-python --staged` | The whole index, from any directory of the work tree; an unmerged path at its stage 2, the side of the branch being merged into | `.githooks/pre-commit`, behind the comment-marker scan |
+| `no-python --staged` | The whole index, from any directory of the work tree; an unmerged path once, at its stage 2, the side of the branch being merged into, and where that side holds none at stage 3, else at stage 1 | `.githooks/pre-commit`, behind the comment-marker scan |
 | `no-python --pushed` | The tree of each ref line's local commit on standard input, a deleted ref's line aside | `.githooks/pre-push`, ahead of `pre-push-checks` |
-| The build script of `crates/no-python` | The index of the checkout Cargo builds, read as `--staged` reads it | Every build of the workspace: `cargo check --workspace`, `cargo clippy --workspace` and `cargo test --workspace` among them |
+| The build script of `crates/no-python` | The index of the checkout Cargo builds, read as `--staged` reads it | A build that selects the whole workspace, as `cargo check --workspace`, `cargo clippy --workspace` and `cargo test --workspace`; a build of named packages (`-p kestrike`) leaves the package out |
 | `no-python --commit HEAD` | The tree of the checkout's head, a pull request's test merge | The step `No Python` of the job `comment-policy` of `.github/workflows/agent-checks.yml` |
 
 The hosted step runs on a pull request of this repository, on a push to `main`, on the workflow's
@@ -1399,8 +1398,9 @@ push reads its own head. `main` moves by one merge for each pull request, whose 
 read ahead of it.
 
 The package `no-python` holds the build script and a library with no item, whose test target holds
-no case and makes a test build of the workspace build the package. The script compiles the rule's three source
-files, `left.rs`, `rule.rs` and `tree.rs`, which name only the standard library, runs Git in the
+no case and makes a test build of the workspace build the package. The script compiles the rule's two source
+files `rule.rs` and `tree.rs`, which name only the standard library, and reads the port list from
+the index as every entry does. It runs Git in the
 checkout's top directory without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
 `GIT_OBJECT_DIRECTORY`, and tells Cargo to watch the index file, so Cargo runs it again after each
 `git add`, commit or checkout and rebuilds no other crate for it. It stops the build with one line for

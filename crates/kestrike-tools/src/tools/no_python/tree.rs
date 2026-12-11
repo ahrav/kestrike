@@ -13,7 +13,6 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin};
 
-use super::left::LEFT;
 use super::rule::{Finding, faults, findings, listed, scanned};
 
 /// The port list's path from the top of a tree.
@@ -28,7 +27,8 @@ pub type Start<'a> = &'a dyn Fn(&[&str], bool) -> io::Result<Child>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tree<'a> {
     /// The whole index of the work tree `Start` runs Git in or below. An unmerged path is read
-    /// at its stage 2, the side of the branch being merged into, so each path is read once.
+    /// once: at its stage 2, the side of the branch being merged into, and where that side
+    /// holds none, at the other side's stage or the common ancestor's.
     Staged,
     /// The tree of the commit, or of the tag or tree, whose full object id this is.
     Commit(&'a str),
@@ -67,22 +67,20 @@ type Entry = (Vec<u8>, Option<Vec<u8>>);
 
 /// `entries` reads a listing written under `-z`. A record is `<mode> <id> <stage>`, a tab and
 /// the path for the index, and `<mode> <type> <id>`, a tab and the path for a commit. The mode
-/// is 100644 or 100755 for a regular file, 120000 for a link and 160000 for a submodule. Of the
-/// index, `entries` keeps the records of stage 0 and stage 2.
+/// is 100644 or 100755 for a regular file, 120000 for a link and 160000 for a submodule. Of an
+/// unmerged path of the index, `entries` keeps one record: stage 2, else stage 3, else stage 1.
 fn entries(listing: &[u8], tree: Tree<'_>) -> Option<Vec<Entry>> {
     let Some(whole) = listing.strip_suffix(b"\0") else {
         return listing.is_empty().then(Vec::new);
     };
-    let mut found = Vec::new();
+    let mut found: Vec<(Entry, u8)> = Vec::new();
     for record in whole.split(|&byte| byte == 0) {
         let tab = record.iter().position(|&byte| byte == b'\t')?;
         let (fields, path) = (&record[..tab], &record[tab + 1..]);
         let fields: Vec<&[u8]> = fields.split(|&byte| byte == b' ').collect();
-        let (mode, kind, id, kept) = match (tree, fields.as_slice()) {
-            (Tree::Staged, [mode, id, [stage @ b'0'..=b'3']]) => {
-                (mode, None, id, matches!(stage, b'0' | b'2'))
-            }
-            (Tree::Commit(_), [mode, kind, id]) => (mode, Some(*kind), id, true),
+        let (mode, kind, id, stage) = match (tree, fields.as_slice()) {
+            (Tree::Staged, [mode, id, [stage @ b'0'..=b'3']]) => (mode, None, id, *stage),
+            (Tree::Commit(_), [mode, kind, id]) => (mode, Some(*kind), id, b'0'),
             _ => return None,
         };
         // A submodule's entry names a commit and every other entry a blob.
@@ -94,11 +92,19 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Option<Vec<Entry>> {
         if !is_object_id(id) || path.is_empty() {
             return None;
         }
-        if kept {
-            found.push((path.to_vec(), regular.then(|| id.to_vec())));
+        let entry = (path.to_vec(), regular.then(|| id.to_vec()));
+        // The stages of an unmerged path stand together in ascending order. The path is read
+        // once: at stage 2 where it has one, else at stage 3, else at stage 1.
+        match (stage, found.last_mut()) {
+            (b'2' | b'3', Some((last, taken))) if last.0 == path => {
+                if stage == b'2' || *taken != b'2' {
+                    (*last, *taken) = (entry, stage);
+                }
+            }
+            _ => found.push((entry, stage)),
         }
     }
-    Some(found)
+    Some(found.into_iter().map(|(entry, _)| entry).collect())
 }
 
 /// `reply` reads one reply of `git cat-file --batch` for the blob `id`: the line `<id> blob
@@ -149,9 +155,14 @@ fn reply(batch: &mut impl BufRead, id: &[u8], whole: bool) -> Result<Vec<u8>, St
     } else {
         io::copy(&mut batch.by_ref().take(rest), &mut io::sink())
     };
+    let taken = taken.map_err(failed)?;
     let mut end = [0];
-    let ended = batch.read_exact(&mut end).is_ok() && end == *b"\n";
-    if taken.map_err(failed)? != rest || !ended {
+    let ended = match batch.read_exact(&mut end) {
+        Ok(()) => end == *b"\n",
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => false,
+        Err(error) => return Err(failed(error)),
+    };
+    if taken != rest || !ended {
         return Err(other());
     }
     Ok(held)
@@ -306,18 +317,16 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
 }
 
 /// `judged` returns the faults of `tree` by the rule, one line each, and no line for a tree
-/// that passes. The port list is the one the tree holds at [`LEFT_PATH`]; a tree that holds no
-/// entry there is read by [`LEFT`], the list this build holds, which admits no line that the
-/// list lacks.
+/// that passes. The port list is the one the tree holds at [`LEFT_PATH`].
 ///
 /// # Errors
 ///
-/// `judged` returns the errors of [`read`], and one sentence where the tree's port list has
-/// another form than [`listed`] reads.
+/// `judged` returns the errors of [`read`], and one sentence where the tree holds no port list
+/// and where its port list has another form than [`listed`] reads.
 pub fn judged(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<String>, String> {
     let held = read(start, tree)?;
     let Some(source) = &held.list else {
-        return Ok(faults(&held.found, LEFT));
+        return Err(format!("the tree holds no port list at {LEFT_PATH}"));
     };
     let rows = std::str::from_utf8(source)
         .ok()
