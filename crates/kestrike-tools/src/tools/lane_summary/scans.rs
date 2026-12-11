@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::json::Value;
 use crate::python::{self, int_text, str_3_9, truthy, type_name};
-use crate::text::Text;
+use crate::text::{Text, text};
 use crate::tools::json_field::document::{
     Stop, backslashed, get, iterate, join, load, members, utf8,
 };
@@ -41,18 +41,6 @@ fn exit_code(code: &Text) -> Result<Text, Stop> {
     let digits = code.to_str().ok_or_else(refused)?;
     let code = int_text(digits).map_err(|_| refused())?;
     Ok(Text::from(code.to_string()))
-}
-
-fn pieces(parts: &[&Text]) -> Text {
-    let mut line = Text::new();
-    for part in parts {
-        line.push_text(part);
-    }
-    line
-}
-
-fn word(text: &str) -> Text {
-    Text::from(text)
 }
 
 /// The words a site's line ends with: `; ` and the site's reason where it has one, then
@@ -125,28 +113,28 @@ pub fn barriers(report: &OsStr, summary: &OsStr, code: &Text) -> Result<String, 
         None => None,
     };
     let mut lines = vec![
-        pieces(&[
-            &word("### Barrier scan: "),
-            &word(credited(&report)?),
-            &word(" (exit "),
-            &code,
-            &word(")"),
-        ]),
-        pieces(&[
-            &word("- revision "),
-            &shown(within(identity, "revision")?),
-            &word(", run "),
-            &shown(within(ci, "GITHUB_RUN_ID")?),
-            &word(" attempt "),
-            &shown(within(ci, "GITHUB_RUN_ATTEMPT")?),
-            &word("; the scan gates rust-gate and credits no obligation record"),
-        ]),
-        pieces(&[
-            &word("- `"),
-            &str_3_9(members(&report, &["executable"])?),
-            &word("` sha256 "),
-            &shown(get(&report, "sha256")?),
-        ]),
+        text!(
+            "### Barrier scan: ",
+            credited(&report)?,
+            " (exit ",
+            code,
+            ")"
+        ),
+        text!(
+            "- revision ",
+            shown(within(identity, "revision")?),
+            ", run ",
+            shown(within(ci, "GITHUB_RUN_ID")?),
+            " attempt ",
+            shown(within(ci, "GITHUB_RUN_ATTEMPT")?),
+            "; the scan gates rust-gate and credits no obligation record"
+        ),
+        text!(
+            "- `",
+            str_3_9(members(&report, &["executable"])?),
+            "` sha256 ",
+            shown(get(&report, "sha256")?)
+        ),
     ];
     for site in sites(&report)? {
         let words = match get(&site, "barriers")? {
@@ -158,24 +146,26 @@ pub fn barriers(report: &OsStr, summary: &OsStr, code: &Text) -> Result<String, 
             })?,
             None => 0,
         };
-        lines.push(pieces(&[
-            &word("- "),
-            &str_3_9(members(&site, &["site"])?),
-            &word(": "),
-            &str_3_9(members(&site, &["verdict"])?),
-            &word(", `"),
-            &str_3_9(members(&site, &["symbol"])?),
-            &word("` at "),
-            &shown(get(&site, "address")?),
-            &word(" size "),
-            &shown(get(&site, "size")?),
-            &word(&format!(", {words} DMB words")),
-            &ending(&site)?,
-        ]));
+        lines.push(text!(
+            "- ",
+            str_3_9(members(&site, &["site"])?),
+            ": ",
+            str_3_9(members(&site, &["verdict"])?),
+            ", `",
+            str_3_9(members(&site, &["symbol"])?),
+            "` at ",
+            shown(get(&site, "address")?),
+            " size ",
+            shown(get(&site, "size")?),
+            ", ",
+            words,
+            " DMB words",
+            ending(&site)?
+        ));
     }
     if truthy_member(&report, "reason")?.is_some() {
         let reason = str_3_9(members(&report, &["reason"])?);
-        lines.push(pieces(&[&word("- refused: "), &reason]));
+        lines.push(text!("- refused: ", reason));
     }
     append(summary, &lines)
 }
@@ -196,48 +186,48 @@ pub fn tag_compare(report: &OsStr, summary: &OsStr, code: &Text) -> Result<Strin
     let report = load(report)?;
     let identity = truthy_member(&report, "identity")?;
     let mut lines = vec![
-        pieces(&[
-            &word("### Tag comparison inspection: "),
-            &word(credited(&report)?),
-            &word(" (exit "),
-            &code,
-            &word(")"),
-        ]),
-        pieces(&[
-            &word("- "),
-            &shown(get(&report, "machine")?),
-            &word(" `"),
-            &shown(within(identity, "executable")?),
-            &word("` sha256 "),
-            &shown(get(&report, "sha256")?),
-            &word(", revision "),
-            &shown(within(identity, "revision")?),
-            &word(", LTO "),
-            &shown(within(identity, "lto")?),
-        ]),
+        text!(
+            "### Tag comparison inspection: ",
+            credited(&report)?,
+            " (exit ",
+            code,
+            ")"
+        ),
+        text!(
+            "- ",
+            shown(get(&report, "machine")?),
+            " `",
+            shown(within(identity, "executable")?),
+            "` sha256 ",
+            shown(get(&report, "sha256")?),
+            ", revision ",
+            shown(within(identity, "revision")?),
+            ", LTO ",
+            shown(within(identity, "lto")?)
+        ),
     ];
     for site in sites(&report)? {
-        lines.push(pieces(&[
-            &word("- "),
-            &str_3_9(members(&site, &["site"])?),
-            &word(" (expects "),
-            &str_3_9(members(&site, &["expect"])?),
-            &word("): "),
-            &str_3_9(members(&site, &["verdict"])?),
-            &word(", `"),
-            &str_3_9(members(&site, &["symbol"])?),
-            &word("` at "),
-            &shown(get(&site, "address")?),
-            &word(" size "),
-            &shown(get(&site, "size")?),
-            &word(", decision "),
-            &shown(get(&site, "decision")?),
-            &ending(&site)?,
-        ]));
+        lines.push(text!(
+            "- ",
+            str_3_9(members(&site, &["site"])?),
+            " (expects ",
+            str_3_9(members(&site, &["expect"])?),
+            "): ",
+            str_3_9(members(&site, &["verdict"])?),
+            ", `",
+            str_3_9(members(&site, &["symbol"])?),
+            "` at ",
+            shown(get(&site, "address")?),
+            " size ",
+            shown(get(&site, "size")?),
+            ", decision ",
+            shown(get(&site, "decision")?),
+            ending(&site)?
+        ));
     }
     if truthy_member(&report, "reason")?.is_some() && truthy_member(&report, "sites")?.is_none() {
         let reason = str_3_9(members(&report, &["reason"])?);
-        lines.push(pieces(&[&word("- refused: "), &reason]));
+        lines.push(text!("- refused: ", reason));
     }
     append(summary, &lines)
 }

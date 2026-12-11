@@ -1826,13 +1826,18 @@ started no tool before these reads, so each pays the build in such a checkout.
 `fuzz-credit control LOG CODE` judges the fuzz lane's wrong-byte control: it exits 0 where `CODE`, read
 as Python's `int` reads it, is nonzero and `LOG` holds the line
 `fuzz: audited and tore down planted: planted: complete violation` ahead of the words `deadly signal`,
-and 1 otherwise, with nothing on either stream. `fuzz-credit target RECORD LOG TARGET SEEDS RUNS` credits
-a timed run. The run's counts are the `key=digits` pairs of the last line of `LOG` that opens with
-`fuzz: TARGET `, and `RUNS` holds the run's count of executions and its seconds. The tool exits 1 with one
+and 1 otherwise: with nothing on either stream for a control that earns no credit, and with one line on
+standard error, `fuzz-credit: <reason>`, for a `LOG` it cannot read or a `CODE` that is no integer.
+`fuzz-credit target RECORD LOG TARGET SEEDS RUNS` credits a timed run. The run's counts are the
+`key=digits` pairs of the last line of `LOG` that opens with `fuzz: TARGET `, and `RUNS` holds the run's
+count of executions and its seconds. The tool exits 1 with one
 line on standard error, and leaves `RECORD` as it stood, where the log holds no such line
 (`it printed no counts line`), where the executions or the `executed` count are at most `SEEDS` plus one
 or the `failure` count is absent or nonzero (`it did not run past its seeds without a failure`), and
-where `nonseed_pass` is absent or zero (`no generated input passed the oracle`). Otherwise it sets
+where `nonseed_pass` is absent or zero (`no generated input passed the oracle`). It refuses, with exit 1
+and the line `fuzz-credit: <reason>`, a `LOG` or a `RECORD` it cannot read, `SEEDS` or `RUNS` that do not
+hold their integers, a `RECORD` that is no JSON object or holds a `parsers` that is no object, and a
+`RECORD` it cannot write. Otherwise it sets
 `campaign` of the JSON object in `RECORD`, or the target's member of `parsers` for another target, to the
 seeds, the runs, the seconds and each count, and writes the object back on one line without a line feed,
 as Python's `json.dump` wrote it. The lane takes both streams of this start as the reason of a refused
@@ -1842,8 +1847,9 @@ run.
 heading with the verdict and the scan's exit `CODE`, a line of the report's identity, a line for each
 site and the reason of a refused scan; the tag comparison prints the reason only where the report holds
 no site. A member the report lacks prints as `None`. Both exit 0 behind the append and 1 with one line,
-`lane-summary: <reason>`, for a report they cannot read or whose form they do not take; the summary then
-gains no line. A command line of another form exits 2 with the usage, and a failed write to a standard
+`lane-summary: <reason>`, for a `CODE` that is no integer, for a report they cannot read or whose form
+they do not take, and for a `SUMMARY` they cannot open; the summary then gains no line. A command line
+of another form exits 2 with the usage, and a failed write to a standard
 stream exits 120. The cases `tools::fuzz_credit::tests::each_recorded_judgment_ends_as_the_program_did_and_leaves_its_record`
 and `tools::lane_summary::tests::each_recorded_summary_holds_the_program_s_lines` replay 78 and 84 rows
 recorded from the lane's inline programs under Python 3.9.25, with the record and the summary each
