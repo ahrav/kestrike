@@ -12,8 +12,10 @@ block device.
   `git ls-files -z --cached --others --exclude-standard '*.rs' | xargs -0 rustfmt && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
   then only the tests for the changed code and `/doc-rigor`. Select tests by
   the crate and module touched, for example
-  `cargo test -p kestrike --lib -- net::` for a change under
-  `crates/kestrike/src/net/`, and add the tests of any module whose
+  `cargo test -p kestrike --lib -- storage::` and then
+  `cargo test -p kestrike --test storage_unit -- storage::` for a change under
+  `crates/kestrike/src/storage/` (a change under `net/` or `failover/` runs
+  `--test net_unit` or `--test failover_unit` beside `--lib`), and add the tests of any module whose
   callers the change reaches. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before
@@ -38,8 +40,17 @@ block device.
   the receipt verifier (`crates/kestrike-tools/src/verify_receipts/`), run
   `bash scripts/tool.sh select-tests check` and
   `bash scripts/tool.sh verify-receipts admit`. Both must pass; Cargo checks do
-  not exercise these contracts. `admit` runs on Linux alone: from another host,
-  run it on a Linux host before the push. `check` runs the selector's rules and none of
+  not exercise these contracts. Run `check` as well before pushing a change
+  to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
+  or to a module of `storage`, `failover` or `net` that defines its own
+  `unit_test!`. `check` holds each such case under `storage::` to the
+  library's test target, holds the modules of `storage` and of `failover`
+  that define their own `unit_test!` to its lists of them, and requires in
+  the inventory's entries of `storage_unit`, `failover_unit` and `net_unit`
+  each test of that target a `workspace` record cites; the pre-push hook
+  starts it for neither change.
+  `check` and `admit` run on Linux alone: from another host,
+  run them on a Linux host before the push. `check` runs the selector's rules and none of
   its library's cases, which compare the inventory with the sources: after a
   change to the inventory or under `crates/kestrike-tools/src/selector/`, also
   run
@@ -272,7 +283,7 @@ your own judgment.
 - A change is done when you have verified it: tests pass, benchmarks are not
   worse, and you ran it. Don't report work you haven't checked.
 - If you break something, you fix it. Revert first, then investigate.
-- Keep the project's records current: DECISIONS.md, SPEND.md, the roadmap, and
+- Keep the project's records current: DECISIONS.md, the roadmap, and
   this file. If an instruction here is outdated, rewrite it and say why in the
   commit.
 
@@ -283,7 +294,7 @@ There are two, and they hold in every situation:
   accounts or infrastructure the system depends on. Deleting or replacing
   individual parts as the design evolves is fine.
 - Do not commit to spend above [$1M total]. Track what you provision and its
-  running cost in docs/SPEND.md so the total is always known.
+  running cost in your campaign's own record so the total is always known.
 
 Everything else is yours. Don't ask.
 
@@ -292,7 +303,7 @@ End each run with a short report for a reader who saw none of your work: what
 changed, what you decided and why, what you tried that failed, and what comes
 next. List every behavior change, including small ones.
 
-**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason. A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here. This repository is public, so no spend figure, account number, host name or credential is written into it; `docs/SPEND.md` says where the spend record is kept and who holds the sum. The roadmap is kept in the tracker, as the parent specifications and their tickets. Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` covers, each file it lists and each file under a directory it lists, which the chaos contract freezes and which changes by one route, the one that the entry of 2026-12-10 under "Guidance" in `docs/DECISIONS.md` states (a sitting of three judges, of two model families or more, approves the change's exact diff by name under that entry's vote rule, the lead of its ticket marks its pull request ready, and the driver of the campaign that works the ticket merges it by hand, behind the driver's gate on `main`'s tip and a passing secret scan of the pull request's exact head; the full commit id of that merge is the freeze), and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it. A run or a step that a safety classifier stops is blocked on purpose: it stays stopped, you report it as stopped with the path of its record, and you go on with other work.
+**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason. A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here. This repository is public, so no spend figure, account number, host name or credential is written into it. The campaigns that work on this project record what they provision, and what it costs a day, in their own records, outside this repository, where the owner reads it. The spend limit under "Hard limits" above is held against the sum of those records. An agent provisions only inside a campaign, through the role of that campaign that provisions. Before it commits spend, that role writes the commitment into its campaign's record and then holds the sum of every campaign's record, that entry included, against the limit; where the sum would pass the limit, the role takes the entry out and provisions nothing. An entry whose provisioning did not complete stays in the record until that role has read that nothing was provisioned, and the role then takes it out. A role that cannot read them all provisions nothing that costs money. An agent that works outside a campaign, or that cannot ask that role, provisions nothing that costs money. The roadmap is kept in the tracker, as the parent specifications and their tickets. Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` covers, each file it lists and each file under a directory it lists, which the chaos contract freezes and which changes by one route, the one that the entry of 2026-12-10 under "Guidance" in `docs/DECISIONS.md` states (a sitting of three judges, of two model families or more, approves the change's exact diff by name under that entry's vote rule, the lead of its ticket marks its pull request ready, and the driver of the campaign that works the ticket merges it by hand, behind the driver's gate on `main`'s tip and a passing secret scan of the pull request's exact head; the full commit id of that merge is the freeze), and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it. A run or a step that a safety classifier stops is blocked on purpose: it stays stopped, you report it as stopped with the path of its record, and you go on with other work.
 
 Beside the section, three rules hold:
 

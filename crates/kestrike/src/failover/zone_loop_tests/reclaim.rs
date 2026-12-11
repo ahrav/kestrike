@@ -13,7 +13,7 @@ use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::standbys::{Census, Need};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
-use crate::failover::zone_loop::plan::{Context, Step, Survey, plan};
+use crate::failover::zone_loop::plan::{Context, Moves, Step, Survey, plan};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
 use crate::failover::zone_loop::status::{Blocker, Exposure, ShardState};
 use crate::storage::store::Key;
@@ -1928,6 +1928,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         overdue: &none,
         units: &[],
         withheld: &withheld,
+        moving: &Moves::NONE,
     };
     let planned = plan(&observation, &context);
     let end = |number: u32, host: Host| Step::End {

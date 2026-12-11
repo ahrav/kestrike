@@ -15,7 +15,7 @@ use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN, contract, contract_command
 use super::push::last_announced;
 use super::push::{
     Fixture, LIMIT, alive, executable, finished, group_ended, process_id, signal, signal_tool,
-    spawn_with_input, top, waited, which,
+    spawn_with_input, waited, which,
 };
 
 /// `announced` is the line the tool prints before it starts the command `check` at `head`.
@@ -333,7 +333,7 @@ fn a_leader_that_ended_before_the_signal_gets_none() {
 #[test]
 fn an_ignored_signal_is_still_recorded() {
     let (fx, head) = hanging("# hang", "");
-    let mut command = fx.tool_at(top());
+    let mut command = fx.tool();
     // SAFETY: the closure runs in the child before `execve` and calls `signal`, which is
     // async-signal-safe; its error path reads `errno`.
     unsafe {

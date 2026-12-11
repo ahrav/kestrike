@@ -225,7 +225,7 @@ fn placed(value: &Value, tree: &Tree) -> Value {
     swapped(value, &Text::from("{root}"), &tree.spelled())
 }
 
-/// `kernel` converts each recorded `memlock` limit of `-1` to `RLIM_INFINITY`.
+/// The recorded `memlock` value `-1` encodes the all-ones 64-bit limit.
 fn kernel(row: &Value) -> Kernel {
     let words = items(field(row, "uname"));
     let processor = match field(row, "processor") {
@@ -903,8 +903,36 @@ fn the_receipt_preserves_a_wide_finite_memlock_limit_beside_infinity() {
 
 #[test]
 fn the_words_of_uname_alone_are_the_words_the_kernel_read_joins() {
+    const ROLE: &str = "KESTRIKE_HARDWARE_KNOWN_MEMLOCK";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "the_words_of_uname_alone_are_the_words_the_kernel_read_joins",
+            ROLE,
+        );
+        return;
+    }
+    let mut limits = libc::rlimit64 {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: The getter and setter use the live `rlimit64` object for this process's limits.
+    unsafe {
+        assert_eq!(libc::getrlimit64(libc::RLIMIT_MEMLOCK, &raw mut limits), 0);
+        limits.rlim_max = limits.rlim_max.min(8192);
+        limits.rlim_cur = limits.rlim_max.min(4096);
+        assert_eq!(
+            libc::setrlimit64(libc::RLIMIT_MEMLOCK, &raw const limits),
+            0
+        );
+    }
     let words = Kernel::words().expect("uname answers");
     let kernel = Kernel::read().expect("the kernel's values read");
+    assert_eq!(
+        kernel.memlock,
+        [limits.rlim_cur, limits.rlim_max].map(u64::cast_signed)
+    );
     assert_eq!(Text::join(" ", &words), kernel.uname());
     assert_eq!(&words[4], kernel.machine());
     assert_eq!(&words[5], kernel.processor());

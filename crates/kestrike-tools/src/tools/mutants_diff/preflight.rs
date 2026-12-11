@@ -29,12 +29,14 @@ pub(super) const CONFIG: &str = ".cargo/mutants.toml";
 const MAIN: &str = "refs/remotes/origin/main";
 const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 const DEFAULT_PATH: &str = "/bin:/usr/bin";
-pub(super) const DEFAULT_TESTS: [&str; 12] = [
+pub(super) const DEFAULT_TESTS: [&str; 14] = [
     "--lib",
     "--test",
     "net_unit",
     "--test",
     "failover_unit",
+    "--test",
+    "storage_unit",
     "--",
     "--skip",
     "bind::",
