@@ -163,6 +163,7 @@ fn every_row_of_the_warm_label_table_holds() {
         (Committed(OWN), below(OWN), UNREADABLE, None),
         (Committed(OWN), below(OWN), layout(), None),
         (Committed(OWN), foreign(), below(OWN), None),
+        (Committed(OTHER), foreign(), below(OWN), Some(OtherDevice)),
         (
             Committed(OWN),
             below(OTHER),
@@ -460,3 +461,6 @@ impl Drop for Reset {
         root::PLANT.with(|plant| plant.set(None));
     }
 }
+
+#[path = "label_position_tests.rs"]
+mod positions;
