@@ -50,11 +50,12 @@ fn refused_parse() {
 }
 
 fn said(level: c_int, text: &CStr) {
-    said_as(level, c"%s\n", text);
+    let line = [text.to_bytes(), b"\n"].concat();
+    said_bare(level, &CString::new(line).unwrap());
 }
 
-fn said_as(level: c_int, format: &CStr, text: &CStr) {
-    let (file, func) = (c"case.c", c"said");
+fn said_bare(level: c_int, text: &CStr) {
+    let (file, func, format) = (c"case.c", c"said", c"%s");
     // SAFETY: each string is NUL-terminated and outlives the call, and the format's one `%s` reads `text`.
     unsafe {
         spdk_log(
@@ -118,7 +119,7 @@ fn a_log_child_holds_takes_and_releases_the_library_s_lines() {
         (LINE - STAMP - SAID.len(), 'z'),
         (LINE - STAMP - SAID.len() + 1, '\n'),
     ] {
-        said_as(ERROR, c"%s", &CString::new("z".repeat(body)).unwrap());
+        said_bare(ERROR, &CString::new("z".repeat(body)).unwrap());
         let (held, refused) = taken(HELD);
         assert_eq!(
             (held.len(), held.chars().last(), refused),
@@ -147,6 +148,16 @@ fn a_log_child_holds_takes_and_releases_the_library_s_lines() {
     assert_eq!(
         (&held[STAMP..], refused),
         (&*format!("{SAID}held behind an emptied buffer\n"), 0)
+    );
+
+    said(ERROR, c"100%% and %d stay as the text has them");
+    let (held, refused) = taken(HELD);
+    assert_eq!(
+        (&held[STAMP..], refused),
+        (
+            &*format!("{SAID}100%% and %d stay as the text has them\n"),
+            0
+        )
     );
 
     release();
