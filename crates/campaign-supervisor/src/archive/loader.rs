@@ -75,7 +75,8 @@ pub(super) fn resolve_before(
 /// [`resolve`] for a publication: the pinned `interpreter` lists the
 /// build's `executable` at its path, so the interpreter resolves a
 /// library search path relative to the executable's origin as it does
-/// for a start at that path.
+/// for a start at that path when the final component names the
+/// executable directly.
 pub(super) fn resolve_publishing(
     interpreter: &Pinned,
     loader: &str,
