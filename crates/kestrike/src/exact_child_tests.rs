@@ -462,7 +462,7 @@ fn signals_under_filters() {
     let [eperm_drop, eperm_kill, esrch_drop, esrch_kill] = [(); 4].map(|()| control("fill"));
     let running = [killed.id(), stalled.id(), dropped.id()];
     let refused = [eperm_drop.id(), eperm_kill.id()];
-    let kept = [esrch_drop.id(), esrch_kill.id()];
+    let exited = [esrch_drop.id(), esrch_kill.id()];
 
     answered(&BY_PROCESS_ID, libc::SECCOMP_RET_KILL_PROCESS);
     let (killed, kill) = attempts(|| killed.kill());
@@ -504,20 +504,20 @@ fn signals_under_filters() {
 
     answered(&[libc::SYS_pidfd_send_signal], errno_action(libc::ESRCH));
     assert!(
-        within(until, || kept.iter().all(|pid| zombie(*pid))),
-        "premise: children {kept:?} end by {DEADLINE:?}"
+        within(until, || exited.iter().all(|pid| zombie(*pid))),
+        "premise: children {exited:?} end by {DEADLINE:?}"
     );
     let (_, esrch_dropped) = attempts(|| drop(esrch_drop));
     let (esrch_killed, esrch_kills) = attempts(|| esrch_kill.kill());
     let esrch_killed = esrch_killed.expect_err("a kill refused with ESRCH fails");
     assert_eq!(
         panic_text(&*esrch_killed),
-        format!("kill child {}: {esrch}", kept[1])
+        format!("kill child {}: {esrch}", exited[1])
     );
     assert_eq!(
-        kept.map(zombie),
+        exited.map(reaped),
         [true; 2],
-        "an ended child stays unwaited behind a signal refused with ESRCH"
+        "a wait follows a signal refused with ESRCH"
     );
 
     exact_child::report(&format!(

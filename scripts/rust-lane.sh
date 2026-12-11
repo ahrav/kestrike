@@ -7,9 +7,10 @@ set -Eeuo pipefail
 # refuses a path that holds a `..` step, so the leading `..` steps of a relative
 # EVIDENCE are folded here against the physical starting directory, which is
 # where the kernel takes them, and a run of slashes behind a step goes with it,
-# since the run parts two steps as one slash does. Every later component stays
-# as it is named: an evidence directory that is a link stays a link, and that
-# writer refuses it.
+# since the run parts two steps as one slash does. `rust-lane.sh` strips each
+# trailing `/` and `/.` from `EVIDENCE` and preserves every other component as
+# named: an evidence directory that is a link stays a link, and that writer
+# refuses it.
 case $EVIDENCE in
   /*) ;;
   .. | ../*)
@@ -138,6 +139,8 @@ unset COPY_PID
 # reaped by the time the grace runs: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
 # a finished background job in its table until it next reads a command string, a trap's among them, or ends its
 # wait for a foreground command, and `wait -n` on the process ID of a job that is gone waits for the grace alone.
+# Ahead of that `wait -n`, `stop_group` looks every 50 milliseconds until the leader or the grace timer has ended,
+# as `deadline` does and for its reason, so the `wait -n` meets an ended job and waits for no later child.
 #
 # Bash reaps an ended child in its SIGCHLD handler, which can run between any two commands, and the kernel can give
 # a reaped leader's number to a new process once no process holds it as its group or session ID. `stop_group`
@@ -166,7 +169,19 @@ stop_group() {
   grace=$!
   record=''
   read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
-  [[ ${record##*) } != ?" $BASHPID "* ]] || wait -n "$leader" "$grace" || true
+  if [[ ${record##*) } == ?" $BASHPID "* ]]; then
+    while :; do
+      for entry in "$leader" "$grace"; do
+        record=''
+        builtin read -r -d '' record 2>/dev/null < "/proc/$entry/stat" || true
+        [[ ${record##*) } == [!Z]" $BASHPID "* ]] || break 2
+      done
+      now=0
+      builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || now=$?
+      [ "$now" -gt 128 ] || break
+    done
+    wait -n "$leader" "$grace" || true
+  fi
   # The cutoff is the start time of a process forked here, read from that process's own record, so it shares the
   # clock and the unit of every start time the scan compares. Taking it before the leader check keeps it ahead of
   # any process that reuses the leader PID after the check. A matching parent ID qualifies the group for KILL. A
@@ -316,8 +331,22 @@ trap on_signal TERM INT
 # group to the lane's stop handler until `drain_group` returns. On a timeout, TIMER stays empty throughout
 # `stop_group`. STARTING is set from ahead of the command's start until CHILD and TIMER name the command and the
 # timer, and a stop the handler put off in between runs on the line behind.
+#
+# Bash's `wait -n` looks through its job table for an ended job and then blocks in `waitpid` for any child. Its
+# SIGCHLD handler reaps a job that ends between the look and the block, and the block then lasts until another
+# child of the shell ends: the timer, at the limit. So `deadline` calls `wait -n` only once this shell has reaped
+# the command or the timer has ended. Until then it reads both records every 50 milliseconds: a record with this
+# shell as its parent and a state other than `Z` shows a child that runs. A record in state `Z` is an ended child
+# the shell has yet to reap, which the `waitpid` of the `wait -n` returns at once, and a reaped child is an ended
+# job in the table, which the look finds. The stop handler can run inside the pause's `read`, where Bash holds
+# SIGCHLD blocked, so its `stop_group` meets the state `Z` where `deadline` meets a record that is gone. The pause
+# between two looks is a `read` with a timeout on a new pseudoterminal, which no process writes to, so a look
+# starts no process. A command's end reaches `deadline` within one pause, whatever ended beside it. Where
+# `/dev/ptmx` cannot be opened, or `/proc` shows no record of the two, `deadline` goes to the `wait -n` at once,
+# and an end in its window then waits for the timer. The reads are the builtin's, whatever function a caller
+# defines over `read`.
 deadline() {
-  local limit code=0 finished drain= started
+  local limit code=0 finished drain= started id record pause
   [ "$1" != --drain ] || { drain=1; shift; }
   limit=$1
   shift
@@ -327,6 +356,16 @@ deadline() {
   sleep "$limit" &
   TIMER=$! started=$STARTING STARTING=''
   [ "$started" != stopped ] || on_signal
+  while :; do
+    for id in "$CHILD" "$TIMER"; do
+      record=''
+      builtin read -r -d '' record 2>/dev/null < "/proc/$id/stat" || true
+      [[ ${record##*) } == [!Z]" $BASHPID "* ]] || break 2
+    done
+    pause=0
+    builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || pause=$?
+    [ "$pause" -gt 128 ] || break
+  done
   wait -n -p finished "$CHILD" "$TIMER" || code=$?
   if [ "$finished" = "$TIMER" ]; then
     TIMER=''
@@ -1983,8 +2022,8 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested refusal= held summary made
-  local -a argv identity=() artifact=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made head
+  local -a argv identity=() artifact=() sources=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
   export GIT_NO_REPLACE_OBJECTS=1
   if [ "$shard" = join ]; then
@@ -2071,16 +2110,11 @@ quint() {
   # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
   export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   target_dir
+  head=$("${own[@]}" git rev-parse --verify --quiet HEAD) || head=
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
-  [ ! -e .cargo/config ] || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
-  changed=$("${own[@]}" git -c core.fsmonitor=false status --porcelain -z --untracked-files=all --ignored=matching -- crates/kestrike-tools \
-    crates/kept-threads crates/unit-test-attribute scripts/tool.sh | tr '\0' '\n') || fail "git status could not list the trace writer's sources"
-  [ -z "$changed" ] || fail "the trace writer's sources differ from the commit: ${changed%%$'\n'*}"
-  hidden=$("${own[@]}" git -c core.fsmonitor=false ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
-    | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
-  [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
+  judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
   unset -v QUINT_TOOLS
   trap '[ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS"' EXIT
   mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"
@@ -2100,6 +2134,7 @@ quint() {
   deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
+  judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true

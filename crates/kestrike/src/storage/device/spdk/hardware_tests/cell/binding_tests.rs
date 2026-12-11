@@ -1,4 +1,6 @@
 use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
@@ -568,6 +570,7 @@ const SOAK_START: &str = concat!(
     "pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(\n",
     "    _volume: &mut crate::storage::Volume<'_, '_, P, D>,\n",
     "    records: &mut Records,\n",
+    "    _closed: &mut u32,\n",
     ") -> Result<(), crate::soak::SoakFailure> {\n",
     "    match *records {}\n",
     "}\n",
@@ -647,11 +650,12 @@ const REPLACEMENTS: [(&str, &str, &str); 44] = [
     (ADAPTER, "mod kinds;\n\n", ""),
     (
         ADAPTER,
-        "pub(crate) struct Recorded(NvmeBinding);\n",
+        "pub(crate) struct Recorded(NvmeBinding, Mappings);\n",
         concat!(
             "pub(crate) struct Recorded {\n",
             "    nvme: NvmeBinding,\n",
             "    serial: String,\n",
+            "    whole: Mappings,\n",
             "}\n",
         ),
     ),
@@ -845,24 +849,15 @@ const REPLACEMENTS: [(&str, &str, &str); 44] = [
             "    if serial_of(&nvme.volume).as_deref() != Some(nvme.serial.as_str()) {\n",
             "        return Err(\"the mappings file records a serial of another volume ID\".to_owned());\n",
             "    }\n",
+            "    let recorded = Recorded(nvme.clone(), mappings.clone());\n",
         ),
         concat!(
             "    let serial = serial_of(&nvme.volume).ok_or(\"the mappings file records no volume ID\")?;\n",
             "    let recorded = Recorded {\n",
             "        nvme: nvme.clone(),\n",
             "        serial,\n",
+            "        whole: mappings.clone(),\n",
             "    };\n",
-        ),
-    ),
-    (
-        ADAPTER,
-        concat!(
-            "        Ok(()) => Ok((Recorded(nvme.clone()), true)),\n",
-            "        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((Recorded(nvme.clone()), false)),\n",
-        ),
-        concat!(
-            "        Ok(()) => Ok((recorded, true)),\n",
-            "        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((recorded, false)),\n",
         ),
     ),
     (
@@ -878,6 +873,9 @@ const REPLACEMENTS: [(&str, &str, &str); 44] = [
             "fn exercised(mappings: &Mappings) -> Result<String, String> {\n",
             "    if !boot_id(&mappings.boot) {\n",
             "        return Err(\"the mappings record: a stored boot ID that is empty or malformed\".to_owned());\n",
+            "    }\n",
+            "    if !instance_id(&mappings.instance) {\n",
+            "        return Err(format!(\"the mappings record: {UNFORMED_INSTANCE}\"));\n",
             "    }\n",
             "    let nvme = volume_alone(mappings)?;\n",
             "    let (held, rule) = match nvme.kind {\n",
@@ -906,6 +904,81 @@ const REPLACEMENTS: [(&str, &str, &str); 44] = [
             "/// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. The start form's record holds no kind, so the read is `recorded_serial`.\n",
             "pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {\n",
             "    recorded_serial(state)\n",
+            "}\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "pub(crate) fn staging_refused(error: &io::Error) -> bool {\n",
+            "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Staging)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn install_refused(error: &io::Error) -> bool {\n",
+            "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn unstaged(_target: &Path) {}\n",
+            "\n",
+            "pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {\n",
+            "    lock.0.directory().anchored()\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn state_held(lock: Option<&OwnerLock>, state: &Path) -> Result<(), String> {\n",
+            "    let Some(lock) = lock else {\n",
+            "        return Ok(());\n",
+            "    };\n",
+            "    let named = fs::metadata(state).and_then(|named| lock.0.directory().is(&named));\n",
+            "    match named {\n",
+            "        Ok(true) => Ok(()),\n",
+            "        Ok(false) => {\n",
+            "            Err(\"the state directory's path names another directory than the locked one\".to_owned())\n",
+            "        }\n",
+            "        Err(error) => Err(format!(\"the state directory: {:?}\", error.kind())),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {\n",
+            "    Mappings::remove_in(&bind::HeldDirectory::open(dir)?, name.as_ref())\n",
+            "}\n",
+            "\n",
+            "fn record_discarded(lock: &OwnerLock) -> io::Result<()> {\n",
+            "    Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())\n",
+            "}\n",
+        ),
+        concat!(
+            "pub(crate) fn staging_refused(_error: &io::Error) -> bool {\n",
+            "    false\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn install_refused(_error: &io::Error) -> bool {\n",
+            "    false\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn unstaged(target: &Path) {\n",
+            "    let mut staged = target.to_owned().into_os_string();\n",
+            "    staged.push(\".tmp\");\n",
+            "    let _ = fs::remove_file(staged);\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {\n",
+            "    lock.0.state_dir().to_owned()\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn state_held(_lock: Option<&OwnerLock>, _state: &Path) -> Result<(), String> {\n",
+            "    Ok(())\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {\n",
+            "    let path = dir.join(name);\n",
+            "    match Mappings::discard(&path) {\n",
+            "        Err(error) if error.kind() == io::ErrorKind::NotFound => Mappings::sync_directory_of(&path),\n",
+            "        done => done,\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "fn record_discarded(lock: &OwnerLock) -> io::Result<()> {\n",
+            "    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))\n",
             "}\n",
         ),
     ),
@@ -971,11 +1044,15 @@ const REPLACEMENTS: [(&str, &str, &str); 44] = [
     ),
     (
         ADAPTER,
-        "            Ok(mappings) => Ok(mappings.nvme.map(Recorded)),\n",
+        "            Ok(mappings) => Ok(mappings.nvme.clone().map(|nvme| Recorded(nvme, mappings))),\n",
         concat!(
-            "            Ok(mappings) => Ok(mappings\n",
-            "                .nvme\n",
-            "                .and_then(|nvme| serial_of(&nvme.volume).map(|serial| Recorded { nvme, serial }))),\n",
+            "            Ok(mappings) => Ok((mappings.nvme.clone()).and_then(|nvme| {\n",
+            "                serial_of(&nvme.volume).map(|serial| Recorded {\n",
+            "                    nvme,\n",
+            "                    serial,\n",
+            "                    whole: mappings,\n",
+            "                })\n",
+            "            })),\n",
         ),
     ),
     (
@@ -1106,10 +1183,39 @@ const REPLACEMENTS: [(&str, &str, &str); 44] = [
         SOAK,
         concat!(
             "pub(crate) use crate::failover::records::Reach;\n",
+            "use crate::",
+            "soak::{CLOSED_READS, SoakFailure, Step};\n",
             "pub(crate) use crate::",
-            "soak::{\n",
-            "    Draw, Records, Tenancy, begin_replay, draw, format, read_step, window_open,\n",
-            "};\n",
+            "soak::{Draw, Records, Tenancy, begin_replay, draw, format, window_open};\n",
+            "\n",
+            "/// `read_step` runs the soak's read step and counts in `closed` the consecutive due reads that found the record\n",
+            "/// window closed. A renewing read resets the count, and a read that is not due leaves it.\n",
+            "///\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// The soak's read step's errors, and [`SoakFailure::Unrenewed`] at `CLOSED_READS` consecutive closed reads, the\n",
+            "/// bound at which the soak ends a run whose window stays closed.\n",
+            "pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(\n",
+            "    volume: &mut crate::storage::Volume<'_, '_, P, D>,\n",
+            "    records: &mut Records,\n",
+            "    closed: &mut u32,\n",
+            ") -> Result<(), SoakFailure> {\n",
+            "    let store = match crate::",
+            "soak::read_step(volume, records)? {\n",
+            "        Step::Idle => return Ok(()),\n",
+            "        Step::Renewed => {\n",
+            "            *closed = 0;\n",
+            "            return Ok(());\n",
+            "        }\n",
+            "        Step::Closed { store } => store,\n",
+            "    };\n",
+            "    *closed = closed.saturating_add(1);\n",
+            "    let reads = *closed;\n",
+            "    match reads >= CLOSED_READS {\n",
+            "        true => Err(SoakFailure::Unrenewed { reads, store }),\n",
+            "        false => Ok(()),\n",
+            "    }\n",
+            "}\n",
         ),
         SOAK_START,
     ),
@@ -1195,9 +1301,9 @@ fn digest_stated(name: &str) -> &'static str {
     digest
 }
 
-/// `warmed.patch` adds `Rig::read_failure` and `warmed` to the start checkout in two addition-only hunks. Each hunk's added lines must match exactly one contiguous block in this tree's `storage/volume/warm_cycle_tests.rs`.
+/// `warmed.patch` adds `Rig::read_failure` and the four functions from `warmed` to `read_arrays` to the start checkout in two addition-only hunks. Each hunk's added lines must match exactly one contiguous block in this tree's `storage/volume/warm_cycle_tests.rs`.
 #[test]
-fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
+fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_method_and_four_functions() {
     let patch = include_str!("warmed.patch");
     let file = include_str!("../../../../volume/warm_cycle_tests.rs");
     let removed = |line: &&str| line.starts_with('-') && !line.starts_with("---");
@@ -1211,13 +1317,14 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
         }
     }
     let sizes: Vec<usize> = hunks.iter().map(Vec::len).collect();
-    assert_eq!(sizes, [4, 59], "{hunks:#?}");
+    assert_eq!(sizes, [4, 70], "{hunks:#?}");
     let starts: [&[&str]; 2] = [
         &["    fn read_failure(&self) -> Option<String> {"],
         &[
             "pub(crate) fn warmed(",
             "pub(crate) fn install_run(",
             "pub(crate) fn install_tick(",
+            "pub(crate) fn read_arrays(",
         ],
     ];
     let lines: Vec<&str> = file.lines().collect();
@@ -1446,14 +1553,20 @@ const BINDER: &str = concat!("bind-", trees!());
 const PAIR: &str = concat!("pair-", trees!(), ".sha256");
 const COUNT: &str = concat!("measure-", trees!(), ".units");
 const FOUND: &str = "install_run found ";
-const FILTER: &str = "grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\";
+/// The filters of a later block's listing in their order, each a whole line of the block; [`COMPARE`]
+/// follows the last of them.
+const FILTERS: [&str; 3] = [
+    "LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\",
+    "  | LC_ALL=C command grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \\",
+    "  | LC_ALL=C command grep -v -x -F 'litrs v1.1.0' \\",
+];
+const COMPARE: &str = r#"  | cmp - "$kind/closure.txt""#;
 const DEPENDS: [&str; 2] = [
     "depends unit-test-attribute ''",
     "depends kept-threads 'libc v0.2.191,loom v0.7.2'",
 ];
 const IGNORED: &str = "trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE";
 const UNIGNORED: &str = "trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE";
-const SECOND: &str = "  | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \\";
 const BUILT: &str = "  cargo test --locked -p kestrike --lib --no-run 2>&1 | built)\"";
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 ";
 const RUN_TAIL: &str = "  storage::device::spdk::hardware_tests::cell::";
@@ -1462,9 +1575,9 @@ const CLEARED: [&str; 8] = [
     "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \\",
     "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \\",
     "  second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
-    "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE",
+    "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL",
     "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \\",
-    "  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT",
+    "  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT",
     r#"unset -v "$@""#,
     DECLARED,
 ];
@@ -1757,7 +1870,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"exec 9>> "$kind/.publish.lock""#,
         r#"flock -n 9 || { echo "another run holds $kind" >&2; false; }"#,
     ];
-    let mut keys = vec!["(", "set -e -o pipefail", "shopt -u nocasematch"];
+    let mut keys = vec!["(", "set -e -o pipefail", "hash -r", "shopt -u nocasematch"];
     keys.extend(CLEARED);
     keys.extend([
         &unset,
@@ -1838,13 +1951,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"printf '%s  the whole listing of %s\n' "${whole%% *}" "$head""#,
         ]);
         keys.extend(DEPENDS);
-        keys.extend([
-            r#"regular "$kind/closure.txt""#,
-            HOLD,
-            FILTER,
-            SECOND,
-            r#"  | cmp - "$kind/closure.txt""#,
-        ]);
+        keys.extend([r#"regular "$kind/closure.txt""#, HOLD]);
+        keys.extend(FILTERS);
+        keys.push(COMPARE);
     }
     keys.extend([
         "lane=\"$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\",
@@ -1966,17 +2075,14 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if lines.iter().position(counting) < lines.iter().position(summed) {
         return Err("a count line stands ahead of the end of the second read".to_owned());
     }
-    let compared = [
-        (SECOND, FILTER),
-        (r#"  | cmp - "$kind/closure.txt""#, SECOND),
-    ];
-    if !first && (compared.iter()).any(|(line, before)| prior(line) != Some(*before)) {
+    let chain: Vec<&str> = FILTERS.into_iter().chain([COMPARE]).collect();
+    if !first && chain.windows(2).any(|pair| prior(pair[1]) != Some(pair[0])) {
         return Err("a command stands between a filter and the compare".to_owned());
     }
     if block.matches(VARIABLE).count() != 3 {
         return Err("the variable stands in another place".to_owned());
     }
-    if block.matches("grep -v").count() != 2 * usize::from(!first) {
+    if block.matches("grep -v").count() != FILTERS.len() * usize::from(!first) {
         return Err("a filter of the listing stands in another place".to_owned());
     }
     let cargo = |line: &&str| {
@@ -2188,14 +2294,25 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (
-            " CARGO_PROFILE_RELEASE_CODEGEN_UNITS LC_ALL ROOT\n",
-            " LC_ALL ROOT\n",
+            " CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT\n",
+            " ROOT\n",
+            key,
+        ),
+        (
+            " CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL\n",
+            " CARGO_TERM_QUIET CARGO_TERM_VERBOSE\n",
+            key,
+        ),
+        (
+            " CARGO_TERM_VERBOSE LC_ALL\nunset -n \"$@\" GIT_NO_REPLACE_OBJECTS ",
+            " CARGO_TERM_VERBOSE\nunset -n \"$@\" LC_ALL GIT_NO_REPLACE_OBJECTS ",
             key,
         ),
         ("unset -v \"$@\"\n", "", key),
         ("unset -v \"$@\"\n", "unset \"$@\"\n", key),
         ("set -- IFS name exported names ", "set -- IFS names ", key),
         ("set -- IFS name ", "set -- name ", key),
+        ("set -e -o pipefail\nhash -r\n", "set -e -o pipefail\n", key),
         (
             "unset -v \"$@\"\ntest -z",
             "test -z \"${KESTRIKE_MEASURE_INSTALL_RUN+set}\"\nunset -v \"$@\"\ntest -z",
@@ -2284,7 +2401,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let listing = "  listing | cmp - \"$kind/closure.txt\"\n";
     let filtered = "  listing | grep -v -x -F 'a line' | cmp - \"$kind/closure.txt\"\n";
     let compare = "  | cmp - \"$kind/closure.txt\"\n";
-    let third = "  | grep -v -x -F 'a line' \\\n  | cmp - \"$kind/closure.txt\"\n";
+    let further = "  | grep -v -x -F 'a line' \\\n  | cmp - \"$kind/closure.txt\"\n";
     let placed = "  mv -T \"$closure\" \"$kind/closure.txt\"\n  mv -T \"$seeded\" \"$kind/start-form.lock\" ||";
     let swapped = "  mv -T \"$seeded\" \"$kind/start-form.lock\"\n  mv -T \"$closure\" \"$kind/closure.txt\" ||";
     let made = "test -e \"$kind/start-form.lock\" || mkdir \"$kind\"\n";
@@ -2308,9 +2425,88 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             later,
             false,
-            "| grep -v -x -F 'kept-threads",
-            "| grep -v -F 'kept-threads",
+            "| LC_ALL=C command grep -v -x -F 'kept-threads",
+            "| LC_ALL=C command grep -v -F 'kept-threads",
             key,
+        ),
+        (later, false, "'litrs v1.1.0'", "'litrs v1.1.1'", key),
+        (
+            later,
+            false,
+            "| LC_ALL=C command grep -v -x -F 'litrs",
+            "| LC_ALL=C command grep -v -F 'litrs",
+            key,
+        ),
+        (
+            later,
+            false,
+            "| LC_ALL=C command grep -v -x -F 'litrs",
+            "| LC_ALL=C command grep -v -x 'litrs",
+            key,
+        ),
+        (later, false, &[FILTERS[2], "\n"].concat(), "", key),
+        (
+            later,
+            false,
+            "LC_ALL=C command grep -v -x -F 'unit-test-attribute",
+            "LC_ALL=C grep -v -x -F 'unit-test-attribute",
+            key,
+        ),
+        (
+            later,
+            false,
+            "| LC_ALL=C command grep -v -x -F 'kept-threads",
+            "| LC_ALL=C grep -v -x -F 'kept-threads",
+            key,
+        ),
+        (
+            later,
+            false,
+            "| LC_ALL=C command grep -v -x -F 'litrs",
+            "| LC_ALL=C grep -v -x -F 'litrs",
+            key,
+        ),
+        (
+            later,
+            false,
+            "LC_ALL=C command grep -v -x -F 'unit-test-attribute",
+            "command grep -v -x -F 'unit-test-attribute",
+            key,
+        ),
+        (
+            later,
+            false,
+            "| LC_ALL=C command grep -v -x -F 'kept-threads",
+            "| command grep -v -x -F 'kept-threads",
+            key,
+        ),
+        (
+            later,
+            false,
+            "| LC_ALL=C command grep -v -x -F 'litrs",
+            "| command grep -v -x -F 'litrs",
+            key,
+        ),
+        (
+            later,
+            false,
+            "  | LC_ALL=C command grep -v -x -F 'kept-threads",
+            "  | cat \\\n  | LC_ALL=C command grep -v -x -F 'kept-threads",
+            "a command stands between a filter",
+        ),
+        (
+            later,
+            false,
+            "  | LC_ALL=C command grep -v -x -F 'litrs",
+            "  | cat \\\n  | LC_ALL=C command grep -v -x -F 'litrs",
+            "a command stands between a filter",
+        ),
+        (
+            later,
+            false,
+            "regular \"$kind/closure.txt\"\n",
+            "regular \"$kind/closure.txt\"\ngrep -v -x -F 'a line' <<<\"$listed\" > /dev/null\n",
+            "a filter of the listing",
         ),
         (
             later,
@@ -2499,7 +2695,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             later,
             false,
             compare,
-            third,
+            further,
             "a command stands between a filter",
         ),
         (
@@ -2742,18 +2938,24 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "adapted",
         &[
             "adapted() {",
-            "  local tracked own change rows added",
+            "  local tracked own change other rows added",
             r#"  tracked="$(git -C "$root" cat-file blob "$head:Cargo.lock" | packages)" || return 1"#,
             r#"  own="$(packages < Cargo.lock)" || return 1"#,
-            r#"  change="$(diff /dev/fd/3 /dev/fd/4 3<<<"$tracked" 4<<<"$own")" || test "$?" = 1 || return 1"#,
-            r#"  rows="$(grep '^[<>]' <<<"$change")" || test "$?" = 1 || return 1"#,
+            r#"  change="$({ command diff /dev/fd/3 /dev/fd/4 || test "$?" = 1; } 3<<<"$tracked" 4<<<"$own" && echo closed)" || return 1"#,
+            r#"  test "${change##*$'\n'}" = closed || return 1; change="${change%closed}"; change="${change%$'\n'}""#,
+            r#"  other="$({ LC_ALL=C command grep -c -v -E -e '^[0-9]+(,[0-9]+)?[acd][0-9]+(,[0-9]+)?$' -e '^[<>] ' -e '^---$' -e '^$' \"#,
+            r#"    || test "$?" = 1; } <<<"$change" && echo closed)" || return 1"#,
+            r#"  test "$other" = 0$'\n'closed || return 1"#,
+            r#"  rows="$({ LC_ALL=C command grep '^[<>]' || test "$?" = 1; } <<<"$change" && echo closed)" || return 1"#,
+            r#"  test "${rows##*$'\n'}" = closed || return 1; rows="${rows%closed}"; rows="${rows%$'\n'}""#,
+            r#"  test "$tracked" = "$own" || test -n "$rows" || return 1"#,
             r#"  printf 'adapted: packages left out (<) and packages added or moved (>):\n%s\n' "$rows" >&2"#,
-            r#"  added="$(grep -c '^>' <<<"$rows")" || test "$?" = 1 || return 1"#,
-            r#"  test -n "$own" && test "$added" = 0"#,
+            r#"  added="$({ LC_ALL=C command grep -c '^>' || test "$?" = 1; } <<<"$rows" && echo closed)" || return 1"#,
+            r#"  test -n "$own" && test "$added" = 0$'\n'closed"#,
             "}",
         ],
     );
-    assert_eq!(function(first, "adapted").lines().count(), 10);
+    assert_eq!(function(first, "adapted").lines().count(), 16);
     checks(
         later,
         "depends",
@@ -3009,6 +3211,15 @@ fn ran(
 
 fn os(text: &str) -> &std::ffi::OsStr {
     std::ffi::OsStr::new(text)
+}
+
+fn ahead_on_path(dirs: &[&std::path::Path]) -> Option<std::ffi::OsString> {
+    if dirs.iter().any(|dir| !dir.is_absolute()) {
+        return None;
+    }
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let ahead = dirs.iter().map(|dir| dir.to_path_buf());
+    std::env::join_paths(ahead.chain(std::env::split_paths(&inherited))).ok()
 }
 
 fn executable(path: &std::path::Path, text: &str) {
@@ -3496,6 +3707,53 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
                 "a name reference on {prefix}, the first block: {own}"
             );
         }
+        let given = "LC_ALL=C env | grep -x 'LC_ALL=C'\n";
+        let started = script.replacen("echo passed\n", given, 1);
+        assert_ne!(started, script);
+        for (row, caller, unguarded) in [
+            (
+                "a name reference on LC_ALL in two calling scopes",
+                format!(
+                    "declare -n LC_ALL=other\ng() {{ local -n LC_ALL=inner; h; }}\nh() {{\n{started}}}\ng\n"
+                ),
+                (Some(1), ""),
+            ),
+            (
+                "LC_ALL declared by the function that runs the block",
+                format!("h() {{\nlocal LC_ALL=POSIX\n{started}}}\nh\n"),
+                (Some(0), "LC_ALL=C\n"),
+            ),
+        ] {
+            assert_eq!(
+                ran(dir, &caller, &[]),
+                (Some(1), scoped.to_owned()),
+                "{row}, the first block: {own}"
+            );
+            let open = caller.replacen(&format!("{DECLARED}\n"), "", 1);
+            assert_ne!(open, caller, "{row}");
+            let found = ran(dir, &open, &[]);
+            assert_eq!(
+                (found.0, found.1.as_str()),
+                unguarded,
+                "{row}, the check taken out, the first block: {own}"
+            );
+        }
+        let table = "hash -t grep > /dev/null 2>&1 && echo remembered || echo cleared\n";
+        let started = script.replacen("echo passed\n", table, 1);
+        assert_ne!(started, script);
+        let caller = format!("hash -p /nonexistent/grep grep\n{started}");
+        assert_eq!(
+            ran(dir, &caller, &[]),
+            (Some(0), "cleared\n".to_owned()),
+            "a location the caller's shell holds for grep, the first block: {own}"
+        );
+        let open = caller.replacen("set -e -o pipefail\nhash -r\n", "set -e -o pipefail\n", 1);
+        assert_ne!(open, caller);
+        assert_eq!(
+            ran(dir, &open, &[]),
+            (Some(0), "remembered\n".to_owned()),
+            "a location the caller's shell holds for grep, the table's line taken out, the first block: {own}"
+        );
         for held in [
             "readonly name",
             "readonly exported",
@@ -3756,6 +4014,13 @@ fn each_block_checks_the_program_that_cargo_runs_as_its_compiler_whole_directly_
     let split = "a --crate-name kestrike --test -C codegen-units=1 \nb/rustc";
     let guard = dir.join("guard");
     let (stubs, tools, ended) = (guard.join("bin"), guard.join("tools"), guard.join("ended"));
+    let Some(standins) = ahead_on_path(&[&stubs, &tools]) else {
+        println!(
+            "not run: the compiler's case, whose stand-in Cargo stands under {}, a path that PATH cannot name",
+            guard.display()
+        );
+        return;
+    };
     let held = guard.join("a\nb");
     for made in [&stubs, &tools, &ended, &held] {
         std::fs::create_dir_all(made).unwrap();
@@ -3910,7 +4175,6 @@ fn each_block_checks_the_program_that_cargo_runs_as_its_compiler_whole_directly_
         let to = from + block[from..].find(&end).expect("the measure build") + end.len();
         [
             strict,
-            "PATH=\"$STUBS:$TOOLS:$PATH\"\n",
             &defined,
             &block[from..to],
             "printf 'measured %s\\n' \"$measured\"\n",
@@ -3919,8 +4183,7 @@ fn each_block_checks_the_program_that_cargo_runs_as_its_compiler_whole_directly_
     };
     let (log, statement, lines) = (guard.join("log"), guard.join("stated"), guard.join("built"));
     let set = [
-        ("STUBS", stubs.as_os_str()),
-        ("TOOLS", tools.as_os_str()),
+        ("PATH", standins.as_os_str()),
         ("LOG", log.as_os_str()),
         ("STATED", statement.as_os_str()),
         ("BUILT", lines.as_os_str()),
@@ -4034,10 +4297,310 @@ fn each_block_checks_the_program_that_cargo_runs_as_its_compiler_whole_directly_
 }
 
 #[test]
+fn the_run_form_names_the_block_s_environment_and_an_absolute_scratch_directory() {
+    let recipe = include_str!("start-commit-recipe.md");
+    let open = "`env -i PATH=";
+    assert_eq!(recipe.matches(open).count(), 1);
+    let from = recipe.find(open).expect("the run form") + 1;
+    let to = from + recipe[from..].find('`').expect("the run form's end");
+    let form = recipe[from..to].replacen("<block-file>", "\"$PWD/block\"", 1);
+    assert_ne!(form, recipe[from..to]);
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let block = "printf '%s\\n' \"$TMPDIR\" \"${MARKER-absent}\"\n";
+    std::fs::write(dir.join("block"), block).unwrap();
+    for (row, caller, held) in [
+        ("no TMPDIR in the calling shell", "unset TMPDIR", "/tmp"),
+        ("an empty TMPDIR in the calling shell", "TMPDIR=", "/tmp"),
+        (
+            "a TMPDIR of the calling shell",
+            "export TMPDIR=/somewhere",
+            "/somewhere",
+        ),
+    ] {
+        let script = format!("{caller}\n{form}\n");
+        let found = ran(dir, &script, &[("MARKER", os("1"))]);
+        assert_eq!(found, (Some(0), format!("{held}\nabsent\n")), "{row}");
+    }
+}
+
+/// The locales of the host, as `locale -a` lists them, in which GNU grep reads a line as no text, each
+/// with a directory name whose bytes are no text of its encoding: a name in UTF-8 under the first listed
+/// of four encodings that are neither C nor UTF-8, and a name that holds the byte `0xe9` alone under the
+/// first listed of two UTF-8 locales. A host that lists none of them gives none.
+fn undecodable(dir: &std::path::Path) -> Vec<(&'static str, Vec<u8>)> {
+    let listed = ran(dir, "locale -a\n", &[]).1;
+    let first = |names: &[&'static str]| {
+        (names.iter().copied()).find(|name| listed.lines().any(|line| line == *name))
+    };
+    let other = first(&["ja_JP.eucjp", "zh_TW.big5", "ko_KR.euckr", "zh_CN.gb2312"]);
+    let utf8 = first(&["C.utf8", "en_US.utf8"]);
+    (other
+        .map(|locale| (locale, "\u{540d}\u{524d}".as_bytes().to_vec()))
+        .into_iter())
+    .chain(utf8.map(|locale| (locale, b"caf\xe9".to_vec())))
+    .collect()
+}
+
+/// The later block's lines from its check of `closure.txt` through its first build, run on stand-in
+/// listings against a stand-in `closure.txt`, with a stand-in Cargo that leaves a mark where the build
+/// starts. A listing that holds the kind's lines with any of the three named lines among them passes the
+/// `cmp` and reaches the build. A listing with one further line ends at the `cmp`, which reports where
+/// the two differ, and starts no build: a named crate at another version, with another feature set or
+/// under a longer name, a line that differs from a named line at one of its dots, and a fourth crate.
+/// Under a locale in which the further line is no text, the filters still hand it to the `cmp`.
+#[test]
+fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line_to_the_compare() {
+    let [_, later] = blocks();
+    let check = "regular \"$kind/closure.txt\"\n";
+    let build = [BUILT, "\n"].concat();
+    let from = later.find(check).expect("the check of the kind's listing");
+    let to = later[from..].find(&build).expect("the first build") + from + build.len();
+    let script = [
+        "set -e -o pipefail\nkind=\"$PWD\"\nroot=\"$PWD\"\nlisted=\"$LISTED\"\n",
+        function(later, "regular"),
+        function(later, "built"),
+        &later[from..to],
+    ]
+    .concat();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let mark = dir.join("built");
+    let (bin, locale) = (dir.join("bin"), dir.join("locale"));
+    let (Some(standin), Some(stated)) = (ahead_on_path(&[&bin]), ahead_on_path(&[&locale, &bin]))
+    else {
+        println!(
+            "not run: the filters' case, whose stand-in Cargo stands under {}, a path that PATH cannot name",
+            dir.display()
+        );
+        return;
+    };
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::create_dir(dir.join("scripts")).unwrap();
+    std::fs::write(dir.join("scripts/tool.sh"), LAUNCHER).unwrap();
+    let cargo =
+        "#!/bin/sh\n: > \"$MARK\"\necho '  Executable unittests src/lib.rs (target/lane)'\n";
+    executable(&dir.join("bin/cargo"), cargo);
+    let kind = ["anyhow v1.0.105 default,std", "zmij v1.0.23"];
+    std::fs::write(dir.join("closure.txt"), kind.join("\n") + "\n").unwrap();
+    let found = |script: &str, added: &[&[u8]], set: &[(&str, &std::ffi::OsStr)]| {
+        let mut listed: Vec<&[u8]> = kind.iter().map(|line| line.as_bytes()).collect();
+        listed.extend(added);
+        listed.sort_unstable();
+        let listed = std::ffi::OsString::from_vec(listed.join(&b'\n'));
+        let mut all = vec![("PATH", standin.as_os_str())];
+        all.extend(set);
+        all.extend([("LISTED", listed.as_os_str()), ("MARK", mark.as_os_str())]);
+        let _ = std::fs::remove_file(&mark);
+        let (code, output) = ran(dir, script, &all);
+        let differ = output.contains("closure.txt differ: ");
+        ((code, differ, mark.exists()), output)
+    };
+    let judged = |row: &str, added: &[&[u8]], passes: bool, set: &[(&str, &std::ffi::OsStr)]| {
+        let (found, output) = found(&script, added, set);
+        match passes {
+            true => assert_eq!(found, (Some(0), false, true), "{row}: {output}"),
+            false => assert_eq!(found, (Some(1), true, false), "{row}: {output}"),
+        }
+    };
+    let attribute = "unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)";
+    let supervisor = "kept-threads v0.1.0 (crates/kept-threads) child";
+    let literals = "litrs v1.1.0";
+    let newer = attribute.replace("v0.1.0", "v0.2.0");
+    let rows: [(&str, &[&str], bool); 18] = [
+        ("the kind's lines alone", &[], true),
+        ("the attribute's line alone", &[attribute], true),
+        ("the supervisor's line alone", &[supervisor], true),
+        ("the third line alone", &[literals], true),
+        (
+            "the three named lines",
+            &[attribute, supervisor, literals],
+            true,
+        ),
+        (
+            "the third crate at another version",
+            &["litrs v1.1.1"],
+            false,
+        ),
+        (
+            "the third crate with a feature",
+            &["litrs v1.1.0 check_suffix"],
+            false,
+        ),
+        (
+            "the third line with a longer version",
+            &["litrs v1.1.01"],
+            false,
+        ),
+        (
+            "a longer name that ends in the third crate's",
+            &["xlitrs v1.1.0"],
+            false,
+        ),
+        (
+            "another byte at a dot of the third line",
+            &["litrs v1x1.0"],
+            false,
+        ),
+        ("the third line behind a space", &[" litrs v1.1.0"], false),
+        (
+            "the supervisor with no feature",
+            &["kept-threads v0.1.0 (crates/kept-threads)"],
+            false,
+        ),
+        (
+            "the supervisor with a second feature",
+            &["kept-threads v0.1.0 (crates/kept-threads) child,threads"],
+            false,
+        ),
+        (
+            "another byte at a dot of the supervisor's line",
+            &["kept-threads v0x1.0 (crates/kept-threads) child"],
+            false,
+        ),
+        ("the attribute at another version", &[&newer], false),
+        (
+            "a longer name that ends in the attribute's",
+            &["xunit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)"],
+            false,
+        ),
+        (
+            "another byte at a dot of the attribute's line",
+            &["unit-test-attribute v0.1x0 (proc-macro) (crates/unit-test-attribute)"],
+            false,
+        ),
+        (
+            "a fourth crate",
+            &[attribute, supervisor, literals, "indoc v2.0.7"],
+            false,
+        ),
+    ];
+    for (row, added, passes) in rows {
+        let added: Vec<&[u8]> = added.iter().map(|line| line.as_bytes()).collect();
+        judged(row, &added, passes, &[]);
+    }
+    for (locale, name) in undecodable(dir) {
+        let further = [b"extra v0.1.0 (crates/".as_slice(), &name, b")"].concat();
+        let row = format!("a fourth crate whose line is no text under {locale}");
+        let set = [
+            ("LC_ALL", os("")),
+            ("LC_CTYPE", os(locale)),
+            ("LC_MESSAGES", os("C")),
+        ];
+        judged(&row, &[literals.as_bytes(), &further], false, &set);
+    }
+    let seen = dir.join("seen");
+    let used = || {
+        let used = match std::fs::read_to_string(&seen) {
+            Ok(used) => Some(used),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("the log of the stand-in: {error}"),
+        };
+        let _ = std::fs::remove_file(&seen);
+        used
+    };
+    let drops = concat!(
+        "#!/bin/sh\nprintf 'grep\\n' >> \"$SEEN\"\n",
+        "grep \"$@\" | grep -v -x -F 'indoc v2.0.7'\n",
+    );
+    executable(&dir.join("bin/lenient"), drops);
+    let fourth: Vec<&[u8]> = [attribute, supervisor, literals, "indoc v2.0.7"]
+        .iter()
+        .map(|line| line.as_bytes())
+        .collect();
+    let aliased = "alias grep=lenient\ngrep -c x /dev/null || true\n";
+    let shadowed = "grep() { lenient \"$@\"; }\ngrep -c x /dev/null || true\n";
+    for (row, caller) in [
+        ("a fourth crate under the caller's alias of grep", aliased),
+        (
+            "a fourth crate under the caller's function named grep",
+            shadowed,
+        ),
+    ] {
+        let caller = ["shopt -s expand_aliases\n", caller, &script].concat();
+        let (found, output) = found(&caller, &fourth, &[("SEEN", seen.as_os_str())]);
+        assert_eq!(
+            (found, used().as_deref()),
+            ((Some(1), true, false), Some("grep\n")),
+            "{row}: {output}"
+        );
+    }
+    std::fs::create_dir(&locale).unwrap();
+    let states = concat!(
+        "#!/bin/sh\nprintf '%s\\n' \"${LC_ALL-unset}\" >> \"$SEEN\"\n",
+        "PATH=\"${PATH#*:}\" exec grep \"$@\"\n",
+    );
+    executable(&dir.join("locale/grep"), states);
+    let cleared = [DECLARED, "\n"].concat();
+    let to = later.find(&cleared).expect("the check of the names") + cleared.len();
+    let own = script
+        .strip_prefix("set -e -o pipefail\n")
+        .expect("the options");
+    let block = format!("{}{own})\n", &later[..to]);
+    let recorded = [("PATH", stated.as_os_str()), ("SEEN", seen.as_os_str())];
+    let scoped = "a calling scope declares a name this block sets\n";
+    let named: Vec<&[u8]> = fourth[..3].to_vec();
+    for (row, caller, passes) in [
+        ("no declaration of LC_ALL", block.clone(), true),
+        (
+            "a name reference on LC_ALL at the top level",
+            format!("declare -n LC_ALL=other\n{block}"),
+            true,
+        ),
+        (
+            "a name reference on LC_ALL in two calling scopes",
+            format!(
+                "declare -n LC_ALL=other\ng() {{ local -n LC_ALL=inner; h; }}\nh() {{\n{block}}}\ng\n"
+            ),
+            false,
+        ),
+        (
+            "LC_ALL declared by the function that runs the block",
+            format!("h() {{\nlocal LC_ALL=POSIX\n{block}}}\nh\n"),
+            false,
+        ),
+    ] {
+        let (found, output) = found(&caller, &named, &recorded);
+        let wanted = match passes {
+            true => ((Some(0), false, true), Some("C\nC\nC\n"), false),
+            false => ((Some(1), false, false), None, true),
+        };
+        assert_eq!(
+            (found, used().as_deref(), output.ends_with(scoped)),
+            wanted,
+            "{row}: {output}"
+        );
+    }
+    let caller = format!("hash -p \"$PWD/bin/lenient\" grep\n{block}");
+    let (held, output) = found(&caller, &fourth, &recorded);
+    assert_eq!(
+        (held, used().as_deref()),
+        ((Some(1), true, false), Some("C\nC\nC\n")),
+        "a fourth crate under a location the caller's shell holds for grep: {output}"
+    );
+    let open = caller.replacen("set -e -o pipefail\nhash -r\n", "set -e -o pipefail\n", 1);
+    assert_ne!(open, caller);
+    let (found, output) = found(&open, &fourth, &recorded);
+    let stood_in = used().map(|log| log.lines().filter(|line| *line == "grep").count());
+    assert_eq!(
+        (found, stood_in),
+        ((Some(0), false, true), Some(3)),
+        "a fourth crate under a location the caller's shell holds for grep, the table's line taken out: {output}"
+    );
+}
+
+#[test]
 fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_what_it_refuses() {
     let [first, later] = blocks();
     let scratch = Scratch::new();
     let dir = scratch.path();
+    if ahead_on_path(&[dir]).is_none() {
+        println!(
+            "not run: the functions' case, whose stand-ins stand under {}, a path that PATH cannot name",
+            dir.display()
+        );
+        return;
+    }
     let strict = "set -e -o pipefail\n";
     let package = |name: &str| format!("[[package]]\nname = \"{name}\"\nversion = \"1\"\n\n");
     let exits_2 = "#!/bin/sh\nexit 2\n";
@@ -4123,6 +4686,203 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             std::fs::remove_file(adapted.join("bin").join(name)).unwrap();
         }
     }
+    for (locale, name) in undecodable(dir) {
+        let named = [b"[[package]]\nname = \"".as_slice(), &name].concat();
+        let own = [one.as_bytes(), &named, b"\"\nversion = \"1\"\n\n"].concat();
+        std::fs::write(adapted.join("tracked.lock"), &both).unwrap();
+        std::fs::write(adapted.join("Cargo.lock"), own).unwrap();
+        let set = [
+            ("STUBS", os("")),
+            ("LC_ALL", os("")),
+            ("LC_CTYPE", os(locale)),
+            ("LC_MESSAGES", os("C")),
+        ];
+        let (code, output) = ran(&adapted, &script, &set);
+        let found = (
+            code,
+            output.contains("\n> "),
+            output.contains("stands outside the forms Cargo writes"),
+        );
+        let row = format!("a package added whose name is no text under {locale}");
+        assert_eq!(found, (Some(1), true, false), "{row}: {output}");
+    }
+    let bulky = |name: &str| {
+        let rest =
+            "version = \"1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        format!(
+            "[[package]]\nname = \"{name}\"\n{rest}checksum = \"{}\"\n\n",
+            "ab".repeat(32)
+        )
+    };
+    let held: String = (0..1000).map(|at| bulky(&format!("held{at}"))).collect();
+    let further: String = (0..1000).map(|at| bulky(&format!("more{at}"))).collect();
+    let grown = format!("{held}{further}");
+    let unwritable = "cannot create temp file for here-document";
+    let planted = |row: &str, tracked: &str, own: &str, step: Option<&str>| {
+        std::fs::write(adapted.join("tracked.lock"), tracked).unwrap();
+        std::fs::write(adapted.join("Cargo.lock"), own).unwrap();
+        let limited = match step {
+            Some(line) => {
+                let limit = format!("  ulimit -f 0\n{line}");
+                let planted = script.replacen(line, &limit, 1);
+                assert_ne!(planted, script, "{row}");
+                format!("trap '' XFSZ\n{planted}")
+            }
+            None => script.clone(),
+        };
+        ran(&adapted, &limited, &[("STUBS", os(""))])
+    };
+    let (code, output) = planted("a thousand packages left out", &grown, &held, None);
+    assert_eq!(
+        (code, output.contains(unwritable)),
+        (Some(0), false),
+        "a thousand packages left out"
+    );
+    let (code, output) = planted("a thousand packages added", &held, &grown, None);
+    assert_eq!(
+        (code, output.contains(unwritable)),
+        (Some(1), false),
+        "a thousand packages added"
+    );
+    let added: Vec<&str> = (output.lines())
+        .filter(|line| line.starts_with("> "))
+        .collect();
+    assert_eq!(added.len(), 1000, "the rows of the packages added");
+    let rows: usize = added.iter().map(|line| line.len() + 1).sum();
+    let listing = rows - 2 * added.len();
+    let capacity = {
+        let (_reader, writer) = io::pipe().expect("a pipe");
+        // SAFETY: `fcntl` with `F_GETPIPE_SZ` takes a descriptor and touches no memory of the caller.
+        let size = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
+        usize::try_from(size).expect("the capacity of a pipe")
+    };
+    for (row, step, bytes) in [
+        (
+            "the comparison's two inputs cannot be written",
+            "  change=\"$(",
+            listing,
+        ),
+        (
+            "the comparison's rows cannot be written",
+            "  rows=\"$(",
+            rows,
+        ),
+        ("the added rows cannot be written", "  added=\"$(", rows),
+    ] {
+        if bytes <= capacity {
+            println!(
+                "not run: {row}: the rows of its here-string hold {bytes} bytes, no more than the {capacity} bytes of a pipe"
+            );
+            continue;
+        }
+        let (code, output) = planted(row, &held, &grown, Some(step));
+        assert_eq!(
+            (code, output.contains(unwritable)),
+            (Some(1), true),
+            "{row}, a here-string whose rows hold {bytes} bytes, above a pipe of {capacity}: {}",
+            output.lines().rev().take(3).collect::<Vec<_>>().join("\n")
+        );
+    }
+    let seen = adapted.join("seen");
+    let logs = "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$SEEN\"\nexec \"$@\"\n";
+    executable(&adapted.join("bin/seen"), logs);
+    let aliased = concat!(
+        "PATH=\"$STUBS$PATH\"\nshopt -s expand_aliases\n",
+        "alias diff='seen diff -u' grep='seen grep --color=always'\n",
+        "diff /dev/null /dev/null\ngrep -c x /dev/null || true\n",
+    );
+    let shadowed = concat!(
+        "PATH=\"$STUBS$PATH\"\n",
+        "diff() { seen diff -u \"$@\"; }\ngrep() { seen grep --color=always \"$@\"; }\n",
+        "diff /dev/null /dev/null\ngrep -c x /dev/null || true\n",
+    );
+    for (row, caller) in [
+        ("the caller's aliases of diff and grep", aliased),
+        ("the caller's functions named diff and grep", shadowed),
+    ] {
+        std::fs::write(adapted.join("tracked.lock"), &both).unwrap();
+        std::fs::write(adapted.join("Cargo.lock"), package("a") + &package("c")).unwrap();
+        let _ = std::fs::remove_file(&seen);
+        let set = [("STUBS", os(&stubs)), ("SEEN", seen.as_os_str())];
+        let (code, output) = ran(&adapted, &[caller, &script].concat(), &set);
+        let used = std::fs::read_to_string(&seen).unwrap_or_default();
+        assert_eq!(
+            (code, output.contains("\n> "), used.as_str()),
+            (Some(1), true, "diff\ngrep\n"),
+            "{row}: {output}"
+        );
+    }
+    let unified =
+        "#!/bin/sh\nprintf 'diff\\n' >> \"$SEEN\"\nPATH=\"${PATH#*:}\" exec diff -u \"$@\"\n";
+    let silent = "#!/bin/sh\nprintf 'diff\\n' >> \"$SEEN\"\nexit 1\n";
+    let rewritten = concat!(
+        "#!/bin/sh\nprintf 'diff\\n' >> \"$SEEN\"\n",
+        "PATH=\"${PATH#*:}\" diff \"$@\" | sed 's/^> /+ /'\n",
+    );
+    for (row, standin) in [
+        ("a diff on the PATH that prints the unified format", unified),
+        (
+            "a diff on the PATH that prints no line for inputs that differ",
+            silent,
+        ),
+        (
+            "a diff on the PATH that prints the added row in another form beside a row left out",
+            rewritten,
+        ),
+    ] {
+        std::fs::write(adapted.join("tracked.lock"), &both).unwrap();
+        std::fs::write(adapted.join("Cargo.lock"), package("a") + &package("c")).unwrap();
+        executable(&adapted.join("bin/diff"), standin);
+        let _ = std::fs::remove_file(&seen);
+        let set = [("STUBS", os(&stubs)), ("SEEN", seen.as_os_str())];
+        let (code, output) = ran(&adapted, &script, &set);
+        let used = std::fs::read_to_string(&seen).unwrap_or_default();
+        std::fs::remove_file(adapted.join("bin/diff")).unwrap();
+        assert_eq!(
+            (code, output.contains("adapted: packages"), used.as_str()),
+            (Some(1), false, "diff\n"),
+            "{row}: {output}"
+        );
+    }
+    let unpiped = "cannot make pipe for command substitution";
+    for (row, step) in [
+        (
+            "no pipe for the substitution of the comparison",
+            "  change=\"$(",
+        ),
+        (
+            "no pipe for the substitution that counts the lines of another form",
+            "  other=\"$(",
+        ),
+        ("no pipe for the substitution of the rows", "  rows=\"$("),
+        (
+            "no pipe for the substitution that counts the added rows",
+            "  added=\"$(",
+        ),
+    ] {
+        std::fs::write(adapted.join("tracked.lock"), &both).unwrap();
+        std::fs::write(adapted.join("Cargo.lock"), package("a") + &package("c")).unwrap();
+        let at = script.find(step).expect(row);
+        let mut end = at;
+        loop {
+            end += script[end..].find('\n').expect("the step's end") + 1;
+            if !script[..end].ends_with("\\\n") {
+                break;
+            }
+        }
+        let limited = format!(
+            "{}  ulimit -S -n 3\n{}  ulimit -S -n 64\n{}",
+            &script[..at],
+            &script[at..end],
+            &script[end..]
+        );
+        let (code, output) = ran(&adapted, &limited, &[("STUBS", os(""))]);
+        assert_eq!(
+            (code, output.contains(unpiped)),
+            (Some(1), true),
+            "{row}: {output}"
+        );
+    }
 
     let reads = dir.join("reads");
     std::fs::create_dir(&reads).unwrap();
@@ -4187,12 +4947,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     }
 
     let depends = dir.join("depends");
+    let standin = ahead_on_path(&[&depends.join("bin")]).expect("a directory that PATH names");
     std::fs::create_dir_all(depends.join("bin")).unwrap();
     let cargo = "#!/bin/sh\ntest -n \"$ROWS\" || exit 101\ncat \"$ROWS\"\n";
     executable(&depends.join("bin/cargo"), cargo);
     let script = [
         strict,
-        "PATH=\"$PWD/bin:$PATH\"\nlisted=\"$LISTED\"\n",
+        "listed=\"$LISTED\"\n",
         function(later, "depends"),
         DEPENDS[1],
         "\n",
@@ -4268,7 +5029,11 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             true => listed.as_os_str(),
             false => os(""),
         };
-        let set = [("LISTED", os(names)), ("ROWS", read)];
+        let set = [
+            ("PATH", standin.as_os_str()),
+            ("LISTED", os(names)),
+            ("ROWS", read),
+        ];
         let (code, output) = ran(&depends, &script, &set);
         let said = (output.split_once("with the dependencies: ")).map(|(_, read)| read.trim_end());
         match wanted {
@@ -7020,7 +7785,10 @@ fn a_refused_release_leaves_the_record_in_place_the_handoff_removed_and_the_owne
         "release: the handoff directory: PermissionDenied, and its removal: DirectoryNotEmpty";
     assert_eq!(released, Err(standing.to_owned()));
     assert_eq!(foreign.record(), before.0);
-    let left = names(&["kept", "mappings.tmp"]);
+    let left = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => names(&["kept", "mappings.tmp"]),
+        false => names(&["kept"]),
+    };
     assert_eq!(listing(&foreign.state.join(HANDOFF)), left);
     assert_eq!(foreign.overrides(), overrides(UNRESTORED, UNRESTORED));
 
@@ -7162,12 +7930,19 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
     let cleared = |source| between(source, "pub(crate) fn cleared(", "\n}\n");
     assert_eq!(cleared(built), cleared(start));
     assert!(cleared(built).contains("(step: Binding, lock: &OwnerLock)"));
-    assert!(cleared(built).contains("Mappings::discard(&bind::mappings_path(lock.0.state_dir()))"));
+    assert!(cleared(built).contains("record_discarded(lock)"));
+    let discard = |source| between(source, "fn record_discarded(", "\n}\n");
+    let held = "Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())";
+    let by_path = "Mappings::discard(&bind::mappings_path(lock.0.state_dir()))";
+    assert!(discard(start).contains(by_path));
+    assert!(built == start || discard(built).contains(held));
     let order = [
         "let lock = OwnerLock::acquire(&self.state_dir)",
         "self.release_under(lock, serial, whole)",
         "pub(crate) fn release_under(\n        &self,\n        lock: OwnerLock,",
-        "marked(&self.state_dir, &boot)",
+        "let state = lock.0.state_dir();",
+        "if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == state) {",
+        "marked(state, &boot)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
         "let live = (self.host.shown(serial))",
         "if live.is_some_and(|live| !live.sits_at(&admitted)) {",
@@ -7197,7 +7972,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             1
         );
         let helpers = helpers(source);
-        let writers = ["Mappings::discard(", ".write(&bind::mappings_path("];
+        let writers = ["record_discarded(lock)", ".write(&bind::mappings_path("];
         for writer in writers {
             assert_eq!(helpers.matches(writer).count(), 1, "{writer}");
         }
@@ -7430,6 +8205,49 @@ fn a_release_under_a_stop_mark_of_this_boot_is_refused_with_the_mark_the_record_
     drop(locked(&bound.state));
 }
 
+/// A release reads the stop mark in the directory its owner lock holds and refuses, ahead of any read, a lock of another directory than its binder's, with the record, the device and both directories as they stood. A binder made of a held directory's spelling, as the owner makes its own, stays in that directory once the configured path names another one: under the lock of the held directory the mark there refuses the release, and a lock taken at the configured path is of another directory.
+#[test]
+fn a_release_reads_the_stop_mark_of_the_directory_its_lock_holds_and_refuses_a_lock_of_another() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (_, boot) = bound.mappings.pair();
+    let other = bound.state.with_file_name("other");
+    super::owner_tests::private(&other);
+    drop(locked(&other));
+    let stood = || {
+        let dirs = (listing(&bound.state), listing(&other));
+        (bound.record(), dirs, bound.overrides())
+    };
+    let before = stood();
+    let another = "release: the owner lock is of another state directory".to_owned();
+    let configured = bound.binder();
+    for whole in [None, Some(&bound.recorded)] {
+        let released = configured.release_under(locked(&other), SERIAL, whole);
+        assert_eq!(released, Err(another.clone()));
+        assert_eq!(stood(), before);
+    }
+
+    let held = std::fs::File::open(&bound.state).unwrap();
+    let spelled = super::commands::pinned(&held);
+    let owner = Binder::new(bound.host.clone(), spelled.clone());
+    std::fs::write(bound.state.join("cell-unstopped"), boot).unwrap();
+    let aside = bound.state.with_file_name("aside");
+    std::fs::rename(&bound.state, &aside).unwrap();
+    super::owner_tests::private(&bound.state);
+    let lock = locked(&spelled);
+    assert_eq!(lock.0.state_dir(), std::fs::canonicalize(&aside).unwrap());
+    let marked = owner
+        .release_under(lock, SERIAL, Some(&bound.recorded))
+        .unwrap_err();
+    let unproven = "release: a driver's stop was unproven in this boot";
+    assert!(marked.starts_with(unproven), "{marked}");
+    let at_path = owner.release_under(locked(&bound.state), SERIAL, Some(&bound.recorded));
+    assert_eq!(at_path, Err(another), "a lock taken at the configured path");
+    let record = std::fs::read(mappings_path(&aside)).ok();
+    assert_eq!(record, before.0, "the record in the held directory");
+    assert_eq!(bound.overrides(), before.2);
+}
+
 #[test]
 fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refuses_a_broken_one() {
     let scratch = Scratch::new();
@@ -7512,6 +8330,16 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
         format_3.replace("nvme.original_driver=nvme", "nvme.original_driver="),
         format_3.replace("instance=i-0123456789abcdef0\n", ""),
         format_3.replace("nvme.capacity=68719476736", "nvme.capacity=68719476736=0"),
+        format_3.replace("instance=i-0123456789abcdef0", "instance=i-xyz"),
+        format_3.replace("boot=6f2a9a1c-0000-4000-8000-000000000001", "boot="),
+        format_3.replace(
+            "boot=6f2a9a1c-0000-4000-8000-000000000001",
+            "boot=6f2a9a1c-0000-4000-8000-00000000000",
+        ),
+        format_3.replace(
+            "boot=6f2a9a1c-0000-4000-8000-000000000001",
+            "boot=6F2A9A1C-0000-4000-8000-000000000001",
+        ),
     ];
     for text in broken {
         std::fs::write(&path, &text).unwrap();
@@ -7535,6 +8363,66 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert!(read().is_err(), "a directory at the record's path");
+}
+
+/// `recorded_serial` checks the stored boot ID's form. It refuses an empty or malformed ID with the record's bytes in place, and returns the stored serial for a well-formed ID of an earlier boot.
+#[test]
+fn recorded_serial_refuses_a_record_whose_stored_boot_id_is_empty_or_malformed() {
+    use super::commands::Owner;
+    let scratch = Scratch::new();
+    let state = scratch.path();
+    let path = mappings_path(state);
+    let binder = Binder::new(Host::system(), state.to_owned());
+    let base = super::exercise_tests::base(state);
+    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
+    super::state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let why = "the mappings record: a stored boot ID that is empty or malformed";
+    let refused = Err(why.to_owned());
+    let damaged = [
+        "",
+        "6f2a9a1c-0000-4000-8000-00000000000",
+        "6F2A9A1C-0000-4000-8000-000000000009",
+        "6f2a9a1c000040008000000000000009",
+    ];
+    for boot in damaged {
+        Record::sample().write(state);
+        rebooted(state, boot);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(super::binding::recorded_serial(state), refused, "{boot:?}");
+        assert_eq!(binder.recorded_serial(), refused, "{boot:?}");
+        let held = super::exercise::serial_held(state, &base);
+        assert_eq!(held.as_ref().map_err(String::as_str), Err(why), "{boot:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{boot:?}");
+    }
+    Record::sample().write(state);
+    rebooted(state, "6f2a9a1c-0000-4000-8000-000000000009");
+    let read = super::binding::recorded_serial(state);
+    assert_eq!(read, Ok(Some(SERIAL.to_owned())), "an earlier boot");
+
+    let why = "the mappings record: a stored instance ID that is empty or malformed";
+    let refused = Err(why.to_owned());
+    for instance in ["", "i-xyz", "i-0123456789ABCDEF0", "0123456789abcdef0"] {
+        Record::sample().write(state);
+        restated(&path, "instance", instance);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            super::binding::recorded_serial(state),
+            refused,
+            "{instance:?}"
+        );
+        assert_eq!(binder.recorded_serial(), refused, "{instance:?}");
+        let held = super::exercise::serial_held(state, &base);
+        assert_eq!(
+            held.as_ref().map_err(String::as_str),
+            Err(why),
+            "{instance:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{instance:?}");
+    }
+    Record::sample().write(state);
+    restated(&path, "instance", "i-0123456789abcdef1");
+    let read = super::binding::recorded_serial(state);
+    assert_eq!(read, Ok(Some(SERIAL.to_owned())), "another host's instance");
 }
 
 pub(crate) fn restated(path: &std::path::Path, field: &str, value: &str) {
@@ -7564,6 +8452,10 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
     let _quiet = spawn_quiet();
     let elsewhere = "release: override failed: the write names another address than the record's";
     let unfit = "release: override failed: the override does not fit the driver link of the recorded address";
+    let forged = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => unfit,
+        false => "release: Mappings(Format(\"original_driver\"))",
+    };
     let rows = [
         (
             "the directory removed",
@@ -7593,7 +8485,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         (
             "another original driver, which holds the function",
             Swap::Fields(&[("nvme.original_driver", "uio_pci_generic")]),
-            unfit,
+            forged,
             "uio_pci_generic",
         ),
         (
@@ -7602,7 +8494,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
                 ("nvme.original_driver", "uio_pci_generic"),
                 ("nvme.original_override", "nvme"),
             ]),
-            unfit,
+            forged,
             "uio_pci_generic",
         ),
     ];
@@ -7734,10 +8626,8 @@ fn a_record_of_a_malformed_or_empty_boot_id_is_refused_and_stands_with_its_volum
         let before = unmoved();
         let lock = locked(&bound.state);
         let unread = held(&lock, pair).unwrap_err();
-        assert!(
-            unread.starts_with("the mappings file: "),
-            "{boot:?}: {unread}"
-        );
+        let unformed = "the mappings file: a stored boot ID that is empty or malformed";
+        assert_eq!(unread, unformed, "{boot:?}");
         assert_eq!(probed(&base, &bound.host, &lock), Err(unread), "{boot:?}");
         let admitted = admitted_volume(&lock, pair, SERIAL, None);
         assert_eq!(admitted, Err(Refused::new("mappings")), "{boot:?}");
@@ -7857,6 +8747,14 @@ fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_
         planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
         refused_as("release: the admitted serial: Duplicate");
         std::fs::remove_dir_all(class.join("nvme3")).unwrap();
+        if include_str!("binding.rs") != include_str!("binding_start.rs") {
+            let aside = bound.host.sys().join("aside");
+            std::fs::rename(&class, &aside).unwrap();
+            std::fs::write(&class, "").unwrap();
+            refused_as("release: the admitted serial: Unverifiable(\"controllers\")");
+            std::fs::remove_file(&class).unwrap();
+            std::fs::rename(&aside, &class).unwrap();
+        }
 
         std::fs::remove_dir_all(class.join("nvme2")).unwrap();
         assert_eq!(bound.host.resolved(SERIAL), Err("NotFound".to_owned()));
@@ -8134,6 +9032,36 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     stated(&bound.host, "nvme1", SERIAL);
     fresh.written(&bound.restored, RESTORED).unwrap();
     assert_eq!(std::fs::read_to_string(&bound.restored).unwrap(), RESTORED);
+
+    let another = "the recorded address holds another volume than the recorded one";
+    let held_back = |row: &str| {
+        std::fs::write(&bound.restored, UNRESTORED).unwrap();
+        let found = Restoring::of(&bound.host, &bound.recorded);
+        let refused = found.written(&bound.restored, RESTORED).expect_err(row);
+        assert_eq!(refused.to_string(), another, "{row}");
+        assert_eq!(
+            bound.overrides(),
+            overrides(UNRESTORED, UNRESTORED),
+            "{row}"
+        );
+    };
+    let namespace = bound.host.sys().join("class/nvme/nvme1/nvme1n1");
+    for (attribute, other) in [("nsid", "2\n"), ("size", "8\n")] {
+        let kept = std::fs::read_to_string(namespace.join(attribute)).unwrap();
+        std::fs::write(namespace.join(attribute), other).unwrap();
+        held_back(attribute);
+        std::fs::write(namespace.join(attribute), kept).unwrap();
+    }
+    stated(&bound.host, "nvme1", THIRD_SERIAL);
+    planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
+    let shown = bound.host.resolved(SERIAL).unwrap();
+    assert_eq!(shown.bdf(), "0000:00:1d.0");
+    held_back("the serial at another address");
+    std::fs::remove_dir_all(bound.host.sys().join("class/nvme/nvme3")).unwrap();
+    stated(&bound.host, "nvme1", SERIAL);
+    let found = Restoring::of(&bound.host, &bound.recorded);
+    found.written(&bound.restored, RESTORED).unwrap();
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
 }
 
 #[test]
@@ -8154,11 +9082,17 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     let source = include_str!("measure.rs");
     let read = concat!(
         "    let controller = returned(host, serial, whole)?;\n",
-        "    node_read(host, controller.namespace(), |rdev| {\n",
-        "        same_node(host.host().sys(), rdev, serial, whole)\n",
-        "    })\n",
+        "    let (host, namespace) = (host.host().clone(), controller.namespace().to_owned());\n",
+        "    let (serial, whole) = (serial.to_owned(), whole.clone());\n",
+        "    Some(Box::new(move || {\n",
+        "        node_read(&host, &namespace, |rdev| {\n",
+        "            same_node(host.sys(), rdev, &serial, &whole)\n",
+        "        })\n",
+        "    }))\n",
     );
     assert_eq!(source.matches(read).count(), 1);
+    let whole = "    kernel_node(host, serial, whole)?()\n";
+    assert_eq!(source.matches(whole).count(), 1);
     let opened = &source[source.find("\nfn node_read(").unwrap()..];
     let opened = &opened[..opened.find("\n}\n").unwrap()];
     let steps = [

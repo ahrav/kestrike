@@ -446,11 +446,15 @@ name created during generation and preserves the file already at that name.
 
 The tool `judge-quint` is the Quint judge's one implementation: the Python judge left with the
 change that turned the workflow's join, the `quint` lane's five starts and the receipt verifier's five uses
-to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serves twelve words. `trees`,
-`identity`, `shard`, `artifact` and `host-run` are the lane's: `trees --node DIR --modules DIR` and
+to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serves thirteen words. `trees`,
+`identity`, `shard`, `artifact`, `host-run` and `sources` are the lane's: `trees --node DIR --modules DIR` and
 `identity --java PATH --node PATH --apalache DIR --quint PATH --evidence DIR [--shard N]` print nothing at exit
 0, `shard --shard N` prints that shard's case names one a line, `artifact --shard N` the name of the directory a
-join reads the shard from, and `host-run` a host run's name. `judge --evidence DIR [--revision SHA]` writes
+join reads the shard from, and `host-run` a host run's name. `sources --revision SHA` prints nothing at exit 0
+where HEAD names the commit `SHA`, an empty `SHA` standing for a checkout without a commit, no entry stands at
+the root `.cargo/config`, and each file under the paths the lane's two builds read (`BUILT` of
+`crates/kestrike-tools/src/judge_quint/sources.rs`) is tracked, unchanged from the commit and held by an index
+entry Git compares; the lane starts it ahead of its tools' build and again behind its runner. `judge --evidence DIR [--revision SHA]` writes
 `report.json` and `receipt.json`, and for a join `quint-shards.json` and `pins.txt`, in the evidence directory,
 prints the report as one line and exits with the report's code, 0 to 3; `pins --evidence DIR [--revision SHA]`
 prints the `cases` entries of a run it credits with the registry's `cases` map unread, or its refusal with the
@@ -722,7 +726,26 @@ with `the evidence directory is unreadable: OSError`, where the script lists it.
 records which of the descriptors 0, 1 and 2 the process started without during `.init_array`
 processing on Linux alone (`record` of `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`);
 on another target each standard descriptor reads as open, and a tool writes to the null device the
-Rust runtime opened where the script's interpreter holds `None`. `chaos-validate-contract` starts on
+Rust runtime opened where the script's interpreter holds `None`. That recorder is the one initializer
+the package's sources register, and the validator, the judges, the harness and the fence probe read it
+through `closed_at_start` of the same file. The first case of
+`cargo test -p kestrike-tools --test tools -- start_recorder::` reads the tokens of each `.rs` file under
+the package's `src/` whose text holds `link_section` or `closed_at_start`. It compares source tokens
+alone: a pass covers the registrations spelled in those files. It says nothing of an initializer that a
+dependency or the Rust runtime links in, of which function a tool calls, or of a source compiled from
+another place or under another suffix. It fails on a second `link_section`, whatever section it names; on
+a `link_section` whose item, with its outer attributes, is other than
+`#[cfg(target_os = "linux")] #[used] #[unsafe(link_section = ".init_array")] static RECORD: extern "C" fn() = record;`
+at the file's top level; on a second `fn closed_at_start`; on operands in the recorder's file that
+directly follow the identifier `fcntl`, name `F_GETFD` and differ in their tokens from
+`fd, libc::F_GETFD, 0 as libc::c_ulong`; and on an identifier `F_GETFD` in that file outside such
+operands. Its walk fails where `src` is a link, and on a visible entry that is neither a regular file
+nor a directory where its name ends in `.rs`, where it leads to a directory, or where the read of what
+it leads to fails. It passes over a hidden entry of that kind by its name alone, an editor's lock
+link among them, and over each other visible one, as a backup link that leads to a file. A second case
+plants each of those forms.
+On Linux, a third case walks a planted tree, and a fourth starts the built `chaos-run-scenario --help`
+with descriptor 1 closed and requires the help on standard error. `chaos-validate-contract` starts on
 every target, and off Linux it also keeps UTF-8 for names, arguments and output whatever the locale,
 where on Linux it takes the codec of the locale's codeset
 (`chaos_contract::locale::of_environment`). A judge's results under an address space limit rest on
@@ -1809,13 +1832,18 @@ started no tool before these reads, so each pays the build in such a checkout.
 `fuzz-credit control LOG CODE` judges the fuzz lane's wrong-byte control: it exits 0 where `CODE`, read
 as Python's `int` reads it, is nonzero and `LOG` holds the line
 `fuzz: audited and tore down planted: planted: complete violation` ahead of the words `deadly signal`,
-and 1 otherwise, with nothing on either stream. `fuzz-credit target RECORD LOG TARGET SEEDS RUNS` credits
-a timed run. The run's counts are the `key=digits` pairs of the last line of `LOG` that opens with
-`fuzz: TARGET `, and `RUNS` holds the run's count of executions and its seconds. The tool exits 1 with one
+and 1 otherwise: with nothing on either stream for a control that earns no credit, and with one line on
+standard error, `fuzz-credit: <reason>`, for a `LOG` it cannot read or a `CODE` that is no integer.
+`fuzz-credit target RECORD LOG TARGET SEEDS RUNS` credits a timed run. The run's counts are the
+`key=digits` pairs of the last line of `LOG` that opens with `fuzz: TARGET `, and `RUNS` holds the run's
+count of executions and its seconds. The tool exits 1 with one
 line on standard error, and leaves `RECORD` as it stood, where the log holds no such line
 (`it printed no counts line`), where the executions or the `executed` count are at most `SEEDS` plus one
 or the `failure` count is absent or nonzero (`it did not run past its seeds without a failure`), and
-where `nonseed_pass` is absent or zero (`no generated input passed the oracle`). Otherwise it sets
+where `nonseed_pass` is absent or zero (`no generated input passed the oracle`). It refuses, with exit 1
+and the line `fuzz-credit: <reason>`, a `LOG` or a `RECORD` it cannot read, `SEEDS` or `RUNS` that do not
+hold their integers, a `RECORD` that is no JSON object or holds a `parsers` that is no object, and a
+`RECORD` it cannot write. Otherwise it sets
 `campaign` of the JSON object in `RECORD`, or the target's member of `parsers` for another target, to the
 seeds, the runs, the seconds and each count, and writes the object back on one line without a line feed,
 as Python's `json.dump` wrote it. The lane takes both streams of this start as the reason of a refused
@@ -1825,8 +1853,9 @@ run.
 heading with the verdict and the scan's exit `CODE`, a line of the report's identity, a line for each
 site and the reason of a refused scan; the tag comparison prints the reason only where the report holds
 no site. A member the report lacks prints as `None`. Both exit 0 behind the append and 1 with one line,
-`lane-summary: <reason>`, for a report they cannot read or whose form they do not take; the summary then
-gains no line. A command line of another form exits 2 with the usage, and a failed write to a standard
+`lane-summary: <reason>`, for a `CODE` that is no integer, for a report they cannot read or whose form
+they do not take, and for a `SUMMARY` they cannot open; the summary then gains no line. A command line
+of another form exits 2 with the usage, and a failed write to a standard
 stream exits 120. The cases `tools::fuzz_credit::tests::each_recorded_judgment_ends_as_the_program_did_and_leaves_its_record`
 and `tools::lane_summary::tests::each_recorded_summary_holds_the_program_s_lines` replay 78 and 84 rows
 recorded from the lane's inline programs under Python 3.9.25, with the record and the summary each
