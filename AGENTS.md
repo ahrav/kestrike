@@ -108,10 +108,38 @@ block device.
   `crates/campaign-supervisor/src/protocol/summary.rs`, also run
   `cargo test -p kestrike-tools --lib -- chaos_`, the cases of the chaos
   libraries, which hold the judges' copies of the supervisor's tables to those
-  four files. The hook runs those cases on Linux alone.
+  four files.
   With `git config --local core.hooksPath .githooks`, the pre-push hook runs
-  each of them on the pushed tips that need it; no CI job runs them. See
+  three rows on the pushed tips that need them: the contract check
+  (`bash scripts/tool.sh chaos-validate-contract` with the arguments above)
+  and, on Linux alone, the receipt replay
+  (`bash scripts/tool.sh chaos-receipt-replay`) and the judges' row
+  (`cargo test --locked --package kestrike-tools --lib -- chaos_`). No CI job
+  runs those three rows. For each ref that selects the contract check or the
+  judges' row, the hook runs the same row at the ref's base (the remote's
+  reported commit, or the origin/main merge base for a new ref) and compares
+  the two results. A validator finding that the base's output lacks refuses
+  the push. A chaos case that fails at the tip refuses the push as new only
+  where the base's report names the same case as passed; where the base's
+  report names it as failed, the failure passes the comparison. A failing case
+  that the base ignored or did not run leaves the comparison incomplete, and
+  an incomplete comparison refuses the push, as does a missing base or a
+  report from either side that is cut short. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
+  The row runs at a base that the tip's history holds and whose tree holds
+  the row's marker file wherever the tip's tree holds it; against any other
+  base every finding at the tip is new and a failing case leaves the
+  comparison incomplete. The same holds for the contract check against a
+  base whose tree holds the ledger and no entry at the validator's tool
+  root, a commit older than the validator.
+  The Linux integration case
+  `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
+  is not a hook row. It runs in `cargo test -p kestrike-tools --test tools`,
+  a test target of CI's workspace suite. It starts the built harness through a
+  copy of the launcher with stand-ins for `rustup`, Cargo and rustc, and needs
+  a user service manager that grants
+  `systemd-run --user --scope -p Delegate=yes`. A real launcher build needs
+  `rustup` and the workflow's pinned toolchain.
 - Before pushing a change to `verification/models/links.json`, a model it
   enrolls, a file one of its rows names or the tools crate's
   library sources under `crates/kestrike-tools/src/`, run
@@ -186,7 +214,7 @@ Apply these rules to every commit and PR.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
-- Write every new script, helper and tool in Rust: a tool of `crates/kestrike-tools` run through `scripts/tool.sh`, or a test of its crate. `bash scripts/tool.sh python-rise --base <base commit>` checks each commit on the first-parent line after the base by itself, so a later commit does not mend an earlier one; the hosted job runs it on pull requests and on pushes to `main` ([the Python rise check](docs/agents/tools.md#the-python-rise-check)). A commit on `main`'s first-parent line needs a covering entry of `verification/python-exceptions.json` in the tree of its base to change a `.py` file in any way but deleting it (to add it, to rename it, to add, remove or change a line, or to change its mode), to add a row file or raise its count, to add a shell file, or to raise a file's count of lines that start a Python interpreter. The exception is an entry of `verification/python-exceptions.json` that names the path, the reason in one sentence, the heading of the entry of `docs/DECISIONS.md` that rules it, the issue that tracks the file's deletion and the date by which the file leaves. The check reads that file as the base commit holds it, so the entry lands on `main` in an earlier pull request than the change that uses it, and a reviewer reports every pull request that adds or changes one. The reason says why the work cannot be Rust now; that Python or shell is quicker to write is none. A `.py` file that stays until its port is under the same rule: its entry stands on `main` before the commit that changes it, and a commit that grows it also sets the file's row file to its new count in the same commit. A fix of a gate that fails on `main` and has to change a `.py` file is recorded as such an entry, whose reason names the gate. No entry admits a file that is no `.py` file and whose first line names a Python interpreter. A new helper written into an existing shell file breaks this rule as well; the check does not read that, and it stays the reviewer's.
+- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head.
 
 ## Documentation
 

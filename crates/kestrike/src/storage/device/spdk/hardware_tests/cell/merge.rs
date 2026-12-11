@@ -1,4 +1,4 @@
-//! The ignored `merge` case combines the files of one run's units. Each unit corresponds to one `measure` command. Only a successful merge produces `cell-samples`, which contains the common header, one span per phase from the earliest `begin_us` to the latest `end_us`, and all units' rows in `KESTRIKE_CELL_UNITS` order. For each phase, `cell-record` reports `rows`, `hit_bytes` and acknowledged `fill_bytes` per unit and in total.
+//! The ignored `merge` case combines the files of one run's units. Each unit corresponds to one `measure` command. A merge whose checks pass publishes `cell-samples` ahead of its `cell-record`, and the record of exit 0 states the merge's success. `cell-samples` contains the common header, one span per phase from the earliest `begin_us` to the latest `end_us`, and all units' rows in `KESTRIKE_CELL_UNITS` order. For each phase, `cell-record` reports `rows`, `hit_bytes` and acknowledged `fill_bytes` per unit and in total.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -20,17 +20,18 @@ use super::binding::{KIND, OwnerLock, serial_admitted, serial_normal};
 use super::device::limits;
 use super::inputs::{CLASSES, MAX_RECORD, Placed, Reader, SEED_LIMIT, node_name, placed};
 use super::measure::{PATTERN_BYTES, settled, share_ppm, state_rule, tagged};
-use super::owner::{FORM, Overlap};
+use super::owner::{CHUNK_LEN, ENGINE_BUDGET, FORM, Overlap};
 use super::phases::WORDS;
 use super::record::{IDENTITY, RECORD, SAMPLES};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
 use super::shape::{DRY_BACKING, Values, budgeted, granted};
 use super::state;
 use super::tape::Header;
-use super::tools::sha256_of;
+use super::tools::{sha256_of, sha256_through};
 use crate::storage::geometry::OBJECT_LIMIT;
 use crate::storage::os::HugepageSize;
-use crate::storage::{IO_UNIT, MAX_CPUS, MAX_READ_AHEAD};
+use crate::storage::warm_cycle::read_arrays;
+use crate::storage::{EngineBudget, IO_UNIT, MAX_CPUS, MAX_READ_AHEAD};
 
 pub(crate) const USAGE: &str = "\
 merge: the samples of N measure units of one run, merged into one samples file and one record of the run.
@@ -79,7 +80,8 @@ whose cell-record stands, and reads each unit's cell-record, cell-identity and c
 once each, through one descriptor. A unit's samples file holds the header its record names and the five phases in
 order, and the units' files and the merged file stand in memory together: at most about 16 GiB.
 It refuses, naming the unit: a unit's directory that is no directory of mode 0700 owned by the command's user
-or whose owner lock is held; a record, identity or samples file
+or whose owner lock is held; a record whose executable_sha256 is not the SHA-256 of the executable that runs
+the merge; a record, identity or samples file
 that is missing, of another form or not the form the measure command writes: a record and an identity hold each
 key the measure command writes, of the JSON type it writes, and no other key; a record whose exit is not 0, or
 is 0 beside a cut, teardown, unstopped, release, judge, limit or unsynced mark, with no kernel_read, or beside a
@@ -87,7 +89,8 @@ hit counted under gets_reported_from_draining; an executable_sha256, tools_sha25
 64 lowercase hexadecimal digits, or a wc_manifest_sha256 that is neither that nor null; a seed of 16777216 or
 more; a shape with a read_ops or a metadata_commands of 0, read and receive pools whose counts pass 32 bits,
 pools whose records take more than 268435456 bytes or whose backing takes more than 34359738368 bytes, the
-input check's two byte bounds, a
+input check's two byte bounds, a read_ops whose read records, ready set and waiting set take more than the
+268435456 bytes of an attach's budget, a
 table_depth below 8 or above the 192 commands that the driver's default I/O queue of 256 entries holds,
 read_commands of 0, read_commands, metadata_commands and the rig's 2 reservation commands that together reach
 table_depth, a read_ahead above the build's limit, or a buffer_bytes that is no power of two from 8192 to
@@ -104,7 +107,11 @@ above the unit's share or above 16384 pages, the 32 GiB that the measure command
 above its free count; an identity whose serial the build's rule refuses or whose namespace is not letters and
 digits alone. The serial's rule in a build of the commit that holds this file: 1 to 20 printable ASCII
 characters with no space and no =, or a volume ID (vol or vol- and hexadecimal digits). In a build of the start
-commit, whose measure command has the EBS kind alone: a volume ID. It also refuses:
+commit, whose measure command has the EBS kind alone: a volume ID. Each bound and rule above is the one of the
+build that runs the merge, the bytes of the read records, the read_ahead limit and the serial's rule among
+them, and the merge takes a unit of that executable alone: a run's units are merged by the executable that
+measured them. It also refuses:
+a run where the merge's read of its own executable fails;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
@@ -129,26 +136,33 @@ judge runs on the merged file.
 Exit 0: the merged cell-samples and the run's cell-record of exit 0 stand and RECORD is printed. Exit 1: a
 refusal, a write that failed or a print of RECORD that failed; the cell-record that stands reads exit 1 with
 its refusal and a samples_sha256 of null, and no cell-samples stands, but for two cases stated below: a record
-of exit 0 that can be neither written again nor removed, and a samples file whose removal fails. Behind a
+that can be neither written again nor removed, which may read exit 0 or be absent, and a samples file whose
+removal fails. Behind a
 record's write that failed, or
 a print of RECORD that failed, the merge writes the record again
 with exit 1, or removes it, before it removes the samples
 file; the record written again holds the refusal the first one held, then the failure, or the limit in the
 place of both where its causes are left out; a removal that
 fails is named on standard error and, where RECORD is printed and states its causes, in the printed refusal,
-and its file may stand. A record of exit 1 that
-stands as the merge wrote it, read back at the failed print, stays as it was written. The lines of an exit 1
+and its file may stand. A failed print skips that retraction in one case: the record to print reads exit 1
+and the stored cell-record holds, byte for byte, the line the merge last sent to publish. In every other
+case, a record to print of exit 0, a stored file of another line and a failed read among them, the merge
+tries the retraction above. The lines of an exit 1
 on standard error are written behind the release of the run's lock, with the record and the samples file as they
 then stay. Where
 the record was
 written again and the samples file's removal then fails, the merge writes the record once more with that
 refusal. Where the failed record can be neither written again nor removed, it stands as the failed write or
-the failed print left it, a record of exit 0 among the cases, the samples file stays beside it, and the
+the failed print left it, a record of exit 0 among the cases, or is absent, where no write of it landed or
+its removal failed behind the unlink; the samples file stays, and the
 command ends with exit 1 and names the record's failed removal on standard error; where the record that then
-stands is the one written again, whose write failed behind its rename, the merge tries the samples file's
-removal as well. Exit 2: this text, for a
+stands is the exit 1 line the merge last sent, whose write failed behind its rename, the merge tries the
+samples file's removal as well. Exit 2: this text, for a
+standard output that is not open for writing, which the merge checks ahead of every other step, a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
-missing directory, two units of one directory, the run's owner lock or the removal of an earlier file.";
+missing directory, two units of one directory, the run's owner lock or the removal of an earlier file. A
+standard output that is closed when the merge starts reaches the merge as /dev/null, which the Rust runtime
+opens in the place of a closed standard descriptor: the merge prints RECORD there, as under >/dev/null.";
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
@@ -371,18 +385,27 @@ pub(crate) struct Unit {
     text: String,
 }
 
-fn canonical(bytes: Option<Vec<u8>>, name: &str) -> Result<Value, String> {
+fn written(bytes: Option<Vec<u8>>, name: &str) -> Result<Value, String> {
     let bytes = bytes.ok_or_else(|| format!("no {name}"))?;
     let other = || format!("{name} is not of the form the measure command writes");
     let text = String::from_utf8(bytes).map_err(|_| other())?;
     let value: Value =
         serde_json::from_str(text.strip_suffix('\n').ok_or_else(other)?).map_err(|_| other())?;
-    let formed = value.is_object() && format!("{value}\n") == text;
-    match (formed, value["form"].as_u64()) {
-        (false, _) => Err(other()),
-        (true, Some(FORM)) => Ok(value),
-        (true, _) => Err(format!("{name} is of another form")),
+    match value.is_object() && format!("{value}\n") == text {
+        true => Ok(value),
+        false => Err(other()),
     }
+}
+
+fn of_form(value: Value, name: &str) -> Result<Value, String> {
+    match value["form"].as_u64() {
+        Some(FORM) => Ok(value),
+        _ => Err(format!("{name} is of another form")),
+    }
+}
+
+fn canonical(bytes: Option<Vec<u8>>, name: &str) -> Result<Value, String> {
+    of_form(written(bytes, name)?, name)
 }
 
 /// `read_text` returns `Ok(None)` for a missing file and `Err` for a file larger than `state::TEXT_LIMIT` bytes.
@@ -623,21 +646,21 @@ struct Identity {
 }
 
 impl Shaped {
-    fn attachable(&self) -> bool {
-        let values = Values {
+    fn values(&self) -> Values {
+        Values {
             read_ops: self.read_ops,
             read_commands: self.read_commands,
             read_ahead: self.read_ahead,
             buffer_bytes: self.buffer_bytes,
             table_depth: self.table_depth,
             metadata_commands: self.metadata_commands,
-        };
+        }
+    }
+
+    fn formed(&self) -> bool {
+        let values = self.values();
         let depth = u32::from(self.table_depth);
-        let pools = values.pools().and_then(Result::ok);
-        let pooled = pools.is_some_and(|pools| budgeted(&pools).is_ok());
-        let chunk = crate::storage::test_volume_with(IO_UNIT, 1, 1)
-            .record
-            .chunk_len;
+        let pooled = values.pools().is_some_and(|pools| pools.is_ok());
         let table = granted(IO_UNIT as u64, &values).is_ok_and(|granted| depth <= granted.depth);
         let shares = limits().is_ok_and(|limits| {
             let taken = [
@@ -650,11 +673,24 @@ impl Shaped {
         self.read_ops > 0
             && self.read_commands > 0
             && pooled
-            && self.buffer_bytes.is_multiple_of(chunk)
+            && self.buffer_bytes.is_multiple_of(CHUNK_LEN)
             && depth >= TICK.submit_burst.max(TICK.terminal_burst)
             && table
             && shares
             && self.read_ahead <= MAX_READ_AHEAD
+    }
+
+    fn charged(&self) -> Result<(), String> {
+        if let Some(Ok(pools)) = self.values().pools() {
+            budgeted(&pools)?;
+        }
+        let arrays = read_arrays(self.read_ops);
+        let held = EngineBudget::new(ENGINE_BUDGET).charge(arrays);
+        held.map(drop).map_err(|_| {
+            format!(
+                "the read records, the ready set and the waiting set take {arrays} bytes, above {ENGINE_BUDGET}"
+            )
+        })
     }
 }
 
@@ -685,7 +721,7 @@ impl Record {
     fn header(&self) -> Option<String> {
         let ruled = Reader(&|_| Some(OsString::from(&self.run))).run().is_ok();
         let digest = |stated: &Option<String>| stated.as_deref().is_some_and(|text| hex(text, 64));
-        let shaped = |Keyed(shape): &Keyed<Shaped>| hex(&shape.sha256, 64) && shape.attachable();
+        let shaped = |Keyed(shape): &Keyed<Shaped>| hex(&shape.sha256, 64) && shape.formed();
         let header = Header {
             kind: self.kind.clone(),
             seed: self.seed,
@@ -709,9 +745,21 @@ impl Record {
     }
 }
 
-fn head(dir: &Path, bound_ppm: u64) -> Result<Head, String> {
+/// `built` returns the running executable's SHA-256, the digest a measure command writes as `executable_sha256`.
+pub(crate) fn built() -> io::Result<String> {
+    sha256_through(&File::open("/proc/self/exe")?)
+}
+
+fn head(dir: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
     let other = |name: &str| format!("{name} is not of the form the measure command writes");
-    let record = read_json(dir, RECORD)?;
+    let record = written(read_text(dir, RECORD)?, RECORD)?;
+    // `head` requires a matching `executable_sha256` before interpreting the record under the merging build's rules.
+    if record["executable_sha256"].as_str() != Some(built) {
+        return Err(format!(
+            "{RECORD} is of another executable than the one that runs the merge"
+        ));
+    }
+    let record = of_form(record, RECORD)?;
     let read = Record::deserialize(&record).map_err(|_| other(RECORD))?;
     if read.exit != 0 {
         return Err(format!("{RECORD} reads exit {}", read.exit));
@@ -720,6 +768,11 @@ fn head(dir: &Path, bound_ppm: u64) -> Result<Head, String> {
         return Err(format!("{RECORD} reads exit 0 beside a failure"));
     }
     let header = read.header().ok_or_else(|| other(RECORD))?;
+    if let Some(Keyed(shape)) = &read.shape {
+        let past =
+            |why| format!("{RECORD} holds a shape above a byte bound of the merging build: {why}");
+        shape.charged().map_err(past)?;
+    }
     let Some(Keyed(generator)) = &read.generator else {
         return Err(format!("{RECORD} reads a generator of null"));
     };
@@ -849,7 +902,18 @@ fn passes(limit: u64) -> String {
     format!("the merged file would pass {limit} bytes")
 }
 
-pub(crate) fn read_units(given: &Given, limit: u64) -> Result<(Vec<OwnerLock>, Vec<Unit>), String> {
+#[cfg(test)]
+thread_local! {
+    pub(crate) static UNIT_LOCKED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// `built` is the merge executable's SHA-256, which `read_units` compares with each unit's `executable_sha256`.
+pub(crate) fn read_units(
+    given: &Given,
+    limit: u64,
+    built: &str,
+) -> Result<(Vec<OwnerLock>, Vec<Unit>), String> {
     if given.units.is_empty() {
         return Err(NO_UNIT.to_owned());
     }
@@ -868,8 +932,13 @@ pub(crate) fn read_units(given: &Given, limit: u64) -> Result<(Vec<OwnerLock>, V
         let lock = OwnerLock::acquire(dir);
         let lock =
             lock.map_err(|error| named(k, dir)(format!("the owner lock: {:?}", error.kind())))?;
+        let held = super::binding::held_state(&lock);
         locks.push(lock);
-        let head = head(dir, given.bound_ppm).map_err(named(k, dir))?;
+        #[cfg(test)]
+        if let Some(behind) = UNIT_LOCKED.take() {
+            behind();
+        }
+        let head = head(&held, given.bound_ppm, built).map_err(named(k, dir))?;
         if head.len > limit {
             let over = format!(
                 "{SAMPLES} holds {} bytes, above a samples file's limit of {limit}",
@@ -877,18 +946,25 @@ pub(crate) fn read_units(given: &Given, limit: u64) -> Result<(Vec<OwnerLock>, V
             );
             return Err(named(k, dir)(over));
         }
-        heads.push(head);
+        heads.push((held, head));
     }
     let lines = WORDS.len() as u64 * PHASE_LINES_MAX;
     let rows = |head: &Head| {
         head.len
             .saturating_sub(head.figures.header.len() as u64 + 1 + lines)
     };
-    if heads.iter().map(rows).fold(0, u64::saturating_add) > limit {
+    let read = heads.iter().map(|(_, head)| rows(head));
+    if read.fold(0, u64::saturating_add) > limit {
         return Err(passes(limit));
     }
     let units = (given.units.iter().zip(heads).enumerate())
-        .map(|(k, (dir, head))| unit(dir, head).map_err(named(k, dir)))
+        .map(|(k, (dir, (held, head)))| {
+            let read = unit(&held, head).map(|mut unit| {
+                unit.dir.clone_from(dir);
+                unit
+            });
+            read.map_err(named(k, dir))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((locks, units))
 }
@@ -1218,6 +1294,8 @@ fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
 }
 
 pub(crate) struct Effects<'e> {
+    /// `built` returns the merge executable's SHA-256 on success.
+    pub(crate) built: &'e dyn Fn() -> io::Result<String>,
     pub(crate) placed: &'e dyn Fn(&Path) -> io::Result<(u64, u64)>,
     pub(crate) lock: &'e mut dyn FnMut(&Path) -> io::Result<OwnerLock>,
     pub(crate) publish: &'e mut Publish<'e>,
@@ -1227,17 +1305,24 @@ pub(crate) struct Effects<'e> {
 
 struct Closing<'c, 'e> {
     given: &'c Given,
+    state: &'c Path,
     publish: &'c mut Publish<'e>,
     remove: &'c mut Remove<'e>,
+    /// The record prepared for standard output. Behind the last publication it gains the notes of the removals
+    /// that failed, unless its refusal states the record limit in the place of its causes.
     written: Value,
+    /// The line `put` last prepared: handed to `publish`, or held back while `foreign` is set. `stands`
+    /// compares the stored file with it.
+    sent: String,
     why: Vec<String>,
     left: Vec<String>,
     unstated: bool,
+    foreign: bool,
 }
 
 impl Closing<'_, '_> {
     fn discard(&mut self, name: &str) -> bool {
-        match (self.remove)(&self.given.state, name) {
+        match (self.remove)(self.state, name) {
             Ok(()) => true,
             Err(error) => {
                 let kind = error.kind();
@@ -1283,13 +1368,19 @@ impl Closing<'_, '_> {
                 line = self.unitless();
             }
         }
-        (self.publish)(&self.given.state, RECORD, line.as_bytes())
+        self.sent = line;
+        if self.foreign {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        let put = (self.publish)(self.state, RECORD, self.sent.as_bytes());
+        let foreign = |error: &io::Error| state::foreign_staging(error) || state::replaced(error);
+        self.foreign = put.as_ref().is_err_and(foreign);
+        put
     }
 
     fn stands(&self) -> bool {
-        let line = format!("{}\n", self.written);
-        let read = read_text(&self.given.state, RECORD);
-        read.is_ok_and(|read| read.as_deref() == Some(line.as_bytes()))
+        let read = read_text(self.state, RECORD);
+        read.is_ok_and(|read| read.as_deref() == Some(self.sent.as_bytes()))
     }
 
     fn retract(&mut self, failure: String) {
@@ -1319,6 +1410,7 @@ pub(crate) fn command(
     effects: Effects<'_>,
 ) -> i32 {
     let Effects {
+        built,
         placed,
         lock,
         publish,
@@ -1343,12 +1435,17 @@ pub(crate) fn command(
             ));
         }
     };
-    if let Err(why) = unmarked(&given.state).and_then(|()| cleared(&given.state, remove)) {
+    let held = super::binding::held_state(&lock);
+    if let Err(why) = unmarked(&held).and_then(|()| cleared(&held, remove)) {
         return usage(&why);
     }
     let ruled = (given.units.iter().enumerate())
         .try_for_each(|(k, dir)| entry_rule(dir, user).map_err(named(k, dir)));
-    let (units, outcome) = match ruled.and_then(|()| read_units(&given, FILE_LIMIT)) {
+    let digest = || {
+        built().map_err(|error| format!("the executable that runs the merge: {:?}", error.kind()))
+    };
+    let read = ruled.and_then(|()| digest());
+    let (units, outcome) = match read.and_then(|digest| read_units(&given, FILE_LIMIT, &digest)) {
         Ok((locks, units)) => {
             let checked = apart(&units).and_then(|()| in_step(&units));
             let outcome = checked.and_then(|()| Ok((merged(&units, FILE_LIMIT)?, summed(&units)?)));
@@ -1359,18 +1456,23 @@ pub(crate) fn command(
     };
     let mut closing = Closing {
         given: &given,
+        state: &held,
         publish,
         remove,
         written: Value::Null,
+        sent: String::new(),
         why: Vec::new(),
         left: Vec::new(),
         unstated: false,
+        foreign: false,
     };
     let (phases, samples_sha256) = match outcome {
-        Ok((text, phases)) => match (closing.publish)(&given.state, SAMPLES, text.as_bytes()) {
+        Ok((text, phases)) => match (closing.publish)(&held, SAMPLES, text.as_bytes()) {
             Ok(()) => (phases, Some(sha256_of(text.as_bytes()))),
             Err(error) => {
-                closing.discard(SAMPLES);
+                if !state::replaced(&error) {
+                    closing.discard(SAMPLES);
+                }
                 closing.why.push(format!("{SAMPLES}: {:?}", error.kind()));
                 (phases, None)
             }
@@ -1401,17 +1503,33 @@ pub(crate) fn command(
     i32::from(closing.written["exit"] != 0)
 }
 
+/// The merge checks descriptor 1 first because Rust's standard output reports writes rejected with `EBADF` as successful.
+pub(crate) fn writable(descriptor: libc::c_int) -> Result<(), String> {
+    // SAFETY: `F_GETFL` reads the status flags of `descriptor` and takes no memory.
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+    match flags {
+        -1 => Err(format!(
+            "standard output is unread: {}",
+            io::Error::last_os_error()
+        )),
+        flags if matches!(flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR) => Ok(()),
+        _ => Err("standard output is not open for writing".to_owned()),
+    }
+}
+
 /// The merge of one run's units; it ends the process with the command's status, since libtest's own failure status is 101.
 #[test]
 #[ignore = "needs a cell's run: the state directories of its measure units and the KESTRIKE_CELL_* variables of the merge's usage text"]
 fn merge() {
-    if let Err(why) = super::tools::limits_as_errors() {
+    let ready = writable(libc::STDOUT_FILENO).and_then(|()| super::tools::limits_as_errors());
+    if let Err(why) = ready {
         std::process::exit(usage(&why));
     }
     std::process::exit(command(
         &|name| std::env::var_os(name),
         &mut io::stdout().lock(),
         Effects {
+            built: &built,
             placed: &identity,
             lock: &mut OwnerLock::acquire,
             publish: &mut state::publish,

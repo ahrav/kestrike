@@ -1471,6 +1471,134 @@ fn a_volume_attach_refused_behind_a_started_driver_stops_that_driver() {
 }
 
 #[test]
+fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leaves_that_file() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    state::publish(dir, "record", b"one\n").unwrap();
+    let staging = dir.join("record.tmp");
+    let (planted, at) = (
+        std::rc::Rc::new(std::cell::Cell::new(None)),
+        staging.clone(),
+    );
+    let seen = std::rc::Rc::clone(&planted);
+    let observe = Box::new(move |step| {
+        if step == RecordStep::Create && seen.get().is_none() {
+            std::fs::write(&at, b"another writer's file").unwrap();
+            seen.set(Some(std::fs::metadata(&at).unwrap().ino()));
+        }
+    });
+    let (published, reached) =
+        scripted(vec![], observe, || state::publish(dir, "record", b"two\n"));
+    let error = published.unwrap_err();
+    assert_eq!(
+        (error.kind(), state::foreign_staging(&error)),
+        (std::io::ErrorKind::AlreadyExists, true)
+    );
+    assert_eq!(
+        reached.last(),
+        Some(&(RecordStep::Create, None)),
+        "{reached:?}"
+    );
+    assert!(planted.get().is_some(), "the premise: the file was planted");
+    assert_eq!(
+        (
+            std::fs::read(&staging).ok(),
+            std::fs::symlink_metadata(&staging)
+                .ok()
+                .map(|meta| meta.ino())
+        ),
+        (Some(b"another writer's file".to_vec()), planted.get())
+    );
+    assert_eq!(
+        state::read(dir, "record").unwrap().as_deref(),
+        Some("one\n")
+    );
+}
+
+#[test]
+fn a_publish_whose_file_sync_fails_behind_a_replaced_staging_entry_leaves_that_entry() {
+    use std::os::unix::fs::MetadataExt;
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    for (at, kept) in [
+        (RecordStep::FileSync, "one\n"),
+        (RecordStep::DirectorySync, "two\n"),
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        state::publish(dir, "record", b"one\n").unwrap();
+        let staging = dir.join("record.tmp");
+        let (planted, name) = (
+            std::rc::Rc::new(std::cell::Cell::new(None)),
+            staging.clone(),
+        );
+        let seen = std::rc::Rc::clone(&planted);
+        let observe = Box::new(move |step| {
+            if step == at && seen.get().is_none() {
+                let _ = std::fs::remove_file(&name);
+                std::fs::write(&name, b"another writer's file").unwrap();
+                seen.set(Some(std::fs::metadata(&name).unwrap().ino()));
+            }
+        });
+        let failed = (at, Scripted::Errno(libc::EIO));
+        let (published, reached) = scripted(vec![failed], observe, || {
+            state::publish(dir, "record", b"two\n")
+        });
+        assert_eq!(
+            published.map_err(|error| error.raw_os_error()),
+            Err(Some(libc::EIO)),
+            "{at:?}"
+        );
+        assert_eq!(reached.last(), Some(&(failed.0, Some(failed.1))), "{at:?}");
+        assert!(planted.get().is_some(), "{at:?}: the file was planted");
+        assert_eq!(
+            (
+                std::fs::read(&staging).ok(),
+                std::fs::symlink_metadata(&staging)
+                    .ok()
+                    .map(|meta| meta.ino())
+            ),
+            (Some(b"another writer's file".to_vec()), planted.get()),
+            "{at:?}"
+        );
+        assert_eq!(
+            state::read(dir, "record").unwrap().as_deref(),
+            Some(kept),
+            "{at:?}"
+        );
+    }
+}
+
+#[test]
+fn a_retirement_refused_for_another_entry_at_the_owner_file_s_staging_name_publishes_no_more_while_it_stands()
+ {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let device = dir.join("device");
+    private(&device);
+    state::publish(dir, state::OWNER, b"an owner\n").unwrap();
+    let staging = dir.join(format!("{}.tmp", state::OWNER));
+    std::fs::create_dir(&staging).unwrap();
+    let mut marks = super::owner::Marks::new(dir, (&device, "vol0abc"));
+    let first = marks.retire();
+    std::fs::remove_dir(&staging).unwrap();
+    std::fs::write(&staging, b"another writer's file").unwrap();
+    let second = marks.retire();
+    let stood = std::fs::read(&staging).ok();
+    std::fs::remove_file(&staging).unwrap();
+    let third = marks.retire();
+    let exists = std::io::ErrorKind::AlreadyExists;
+    assert_eq!(
+        (first, second, third, marks.retired()),
+        (Err(exists), Err(exists), Ok(()), true)
+    );
+    assert_eq!(stood.as_deref(), Some(&b"another writer's file"[..]));
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+}
+
+#[test]
 fn a_failed_publish_leaves_no_staged_file() {
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -1486,6 +1614,86 @@ fn a_failed_publish_leaves_no_staged_file() {
         let held = state::read(dir, "record").unwrap();
         assert_eq!(held.as_deref(), Some("one\n"), "{step:?}");
     }
+}
+
+/// Another file takes the staging name as the publish's file sync is reached. The writer refuses ahead of its
+/// rename and leaves that file, and the publish leaves it too: the entry at the staging name keeps its inode and
+/// bytes, and the record keeps the bytes it held. `published` then writes no spare record, whose write would begin
+/// by unlinking the staging name; it removes the record, and the file at the staging name still stands.
+#[test]
+fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
+    use std::os::unix::fs::MetadataExt;
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let plant = |staging: std::path::PathBuf| {
+        let planted = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = std::rc::Rc::clone(&planted);
+        let observe = Box::new(move |step| {
+            if step == RecordStep::FileSync && seen.get().is_none() {
+                std::fs::remove_file(&staging).unwrap();
+                std::fs::write(&staging, b"another writer's file").unwrap();
+                seen.set(Some(std::fs::metadata(&staging).unwrap().ino()));
+            }
+        });
+        (planted, observe)
+    };
+    let left = |dir: &std::path::Path| {
+        let staging = dir.join("record.tmp");
+        (
+            std::fs::read(&staging).ok(),
+            std::fs::symlink_metadata(&staging)
+                .ok()
+                .map(|meta| meta.ino()),
+        )
+    };
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    state::publish(dir, "record", b"one\n").unwrap();
+    let (planted, observe) = plant(dir.join("record.tmp"));
+    let (published, reached) =
+        scripted(vec![], observe, || state::publish(dir, "record", b"two\n"));
+    let error = published.unwrap_err();
+    assert_eq!(
+        (
+            error.kind(),
+            state::foreign_staging(&error),
+            state::replaced(&error)
+        ),
+        (std::io::ErrorKind::InvalidData, true, false)
+    );
+    assert_eq!(
+        reached.last(),
+        Some(&(RecordStep::FileSync, None)),
+        "{reached:?}"
+    );
+    assert!(planted.get().is_some(), "the premise: the file was planted");
+    assert_eq!(
+        left(dir),
+        (Some(b"another writer's file".to_vec()), planted.get())
+    );
+    assert_eq!(
+        state::read(dir, "record").unwrap().as_deref(),
+        Some("one\n")
+    );
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    state::publish(dir, "record", b"one\n").unwrap();
+    let (planted, observe) = plant(dir.join("record.tmp"));
+    let mut notes = Vec::new();
+    let (published, _) = scripted(vec![], observe, || {
+        let lines = ("two\n", "spare\n");
+        super::commands::published(dir, "record", lines, &mut state::publish, &mut notes)
+    });
+    assert!(state::foreign_staging(&published.unwrap_err()));
+    assert_eq!(notes, [""; 0], "the record's removal succeeds");
+    assert!(planted.get().is_some(), "the premise: the file was planted");
+    assert_eq!(
+        left(dir),
+        (Some(b"another writer's file".to_vec()), planted.get())
+    );
+    assert_eq!(state::read(dir, "record").unwrap(), None);
 }
 
 #[test]
@@ -5552,7 +5760,10 @@ fn a_store_is_kept_aside_only_where_the_admission_admits_the_live_and_the_kept_e
     assert!(!store.exists());
     let mark = std::fs::read(kept.join("watermark")).unwrap();
     assert_eq!(mark, b"the live store");
-    assert_eq!(keep_marker(dir), Some(identity_of(&kept)));
+    let first = keep_marker(dir).unwrap();
+    let (moved, earlier) = first.split_at(identity_of(&kept).len());
+    assert_eq!(moved, identity_of(&kept));
+    assert!(earlier.ends_with('\n') && earlier != moved, "{first:?}");
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 2);
 }
 
@@ -5888,6 +6099,228 @@ fn a_recovery_cut_at_the_sync_behind_the_install_leaves_the_replaced_records_at_
     assert!(recovered.is_err());
     behind_install(&reached);
     assert_eq!(stores(dir), replaced);
+}
+
+/// A keep beside an earlier kept store, cut at any directory sync, leaves the live store's records at the live or the kept name. The recovery that follows leaves those records at the live name with no kept entry, no staged store and no marker. A keep that is tried again in place of the recovery leaves them at the kept name under the marker. Neither installs the earlier kept store.
+#[test]
+fn a_keep_cut_at_any_sync_beside_an_earlier_kept_store_never_lets_that_store_be_installed() {
+    let (earlier, live) = (
+        b"the earlier kept store".to_vec(),
+        b"the live store".to_vec(),
+    );
+    let mut cuts = 0;
+    for (passed, recovered) in (0..8).flat_map(|passed| [(passed, true), (passed, false)]) {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        kept_at(dir, &earlier);
+        store_at(&dir.join(crate::soak::STORE_DIR), &live);
+        let keep = || owner::keep_store(dir);
+        let (cut, reached) = store_cut_behind(dir, Some(passed), keep);
+        let failed = cut_step(&reached).is_some();
+        assert_eq!(cut.is_err(), failed, "{passed}");
+        cuts += usize::from(failed && recovered);
+        let view = stores(dir);
+        let held = [&view.live, &view.kept].contains(&&Some(live.clone()));
+        assert!(held, "{passed} {view:?}");
+        let ended = match recovered {
+            true => {
+                assert_eq!(owner::recover_store(dir), Ok(()), "{passed}");
+                Stores {
+                    live: Some(live.clone()),
+                    staged: None,
+                    kept: None,
+                    marker: false,
+                }
+            }
+            false => {
+                assert_eq!(owner::keep_store(dir), Ok(()), "{passed}");
+                Stores {
+                    live: None,
+                    staged: None,
+                    kept: Some(live.clone()),
+                    marker: true,
+                }
+            }
+        };
+        assert_eq!(stores(dir), ended, "{passed} {recovered}");
+        let entries = if recovered { 1 } else { 2 };
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), entries, "{passed}");
+    }
+    assert!(cuts >= 6, "{cuts} syncs of a keep were cut");
+}
+
+/// A removal beside a retirement marker that names the live store, with no store at the staging name, leaves that marker in place until the store has left the live name. At every record step of a removal cut at any directory sync, and behind the removal, the store reads condemned or stands at the live name no longer.
+#[test]
+fn a_removal_cut_at_any_sync_keeps_the_marker_that_names_the_live_store_while_it_stands() {
+    let sync = RecordStep::DirectorySync;
+    let mut cuts = 0;
+    for passed in 0..8 {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let store = dir.join(crate::soak::STORE_DIR);
+        store_at(&store, b"the condemned store");
+        retiring(dir, &store);
+        assert_eq!(owner::condemned(dir), Ok(true));
+        let mut script = vec![(sync, Scripted::Pass); passed];
+        script.push((sync, Scripted::Errno(libc::EIO)));
+        let views = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (seen, root, live) = (views.clone(), dir.to_path_buf(), store.clone());
+        let marked = move || !live.exists() || owner::condemned(&root) == Ok(true);
+        let observed = marked.clone();
+        let observe = move |_| seen.borrow_mut().push(observed());
+        let remove = || owner::remove_store(dir);
+        let (removed, reached) = scripted(script, Box::new(observe), remove);
+        let failed = |(_, outcome): &(RecordStep, Option<Scripted>)| {
+            matches!(outcome, Some(Scripted::Errno(_)))
+        };
+        let cut = reached.iter().any(failed);
+        assert_eq!(removed.is_err(), cut, "{passed}");
+        cuts += usize::from(cut);
+        let views = views.take();
+        assert_eq!(views.len(), reached.len());
+        for (held, step) in views.iter().zip(&reached) {
+            assert!(held, "{passed}: unmarked at {step:?} of {reached:?}");
+        }
+        assert!(marked(), "{passed}: unmarked behind the removal");
+        assert_eq!(owner::remove_store(dir), Ok(()), "{passed}");
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0, "{passed}");
+    }
+    assert!(cuts >= 4, "{cuts} syncs of a removal were cut");
+}
+
+/// A recovery that finds the keep marker with no entry at the kept name removes the keep marker and leaves a retirement marker that names the live store, so that store still reads condemned.
+#[test]
+fn a_recovery_with_no_kept_entry_leaves_the_retirement_marker_that_names_the_live_store() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let store = dir.join(crate::soak::STORE_DIR);
+    store_at(&store, b"the condemned store");
+    state::publish(dir, owner::KEEPING, identity_of(&store).as_bytes()).unwrap();
+    retiring(dir, &store);
+    assert_eq!(owner::recover_store(dir), Ok(()));
+    assert_eq!(keep_marker(dir), None);
+    assert_eq!(owner::condemned(dir), Ok(true));
+    assert_eq!(
+        state::read(dir, RETIRING).unwrap(),
+        Some(identity_of(&store))
+    );
+}
+
+/// While a retirement marker names the live store, the removal of a kept store and a keep are refused with every entry of the state directory as it stood, so the one retirement marker keeps naming the live store.
+#[test]
+fn a_kept_store_is_not_retired_and_no_store_is_kept_while_the_marker_names_the_live_store() {
+    type Taken = fn(&std::path::Path) -> Result<(), Cut>;
+    let takers: [(&str, Taken); 2] = [
+        ("a removal of the kept store", owner::remove_kept_store),
+        ("a keep", owner::keep_store),
+    ];
+    for (taker, take) in takers {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let store = dir.join(crate::soak::STORE_DIR);
+        kept_at(dir, b"the kept store");
+        store_at(&store, b"the condemned store");
+        retiring(dir, &store);
+        let before = standing(dir);
+        let cut = take(dir).unwrap_err();
+        let named = "the retirement marker names the soak-store";
+        assert!(cut.what.starts_with(named), "{taker}: {cut:?}");
+        assert_eq!(standing(dir), before, "{taker}");
+        assert_eq!(owner::condemned(dir), Ok(true), "{taker}");
+    }
+}
+
+/// A settlement that is cut at a directory sync has published its retirement marker for the kept store, or has ended. The recovery that follows ends that retirement: the kept store is removed and is never installed, the records of a store drawn since the keep stand at the live name, and no marker and no other entry stays, with a live store present and with none.
+#[test]
+fn a_settlement_cut_at_any_sync_is_ended_by_the_next_recovery_which_never_installs_the_kept_store()
+{
+    let (kept, drawn) = (
+        b"the kept store".to_vec(),
+        b"the store drawn since".to_vec(),
+    );
+    let (mut cuts, mut recut) = (0, 0);
+    for (passed, present) in (0..8).flat_map(|passed| [(passed, true), (passed, false)]) {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        kept_at(dir, &kept);
+        if present {
+            store_at(&dir.join(crate::soak::STORE_DIR), &drawn);
+        }
+        let settle = || owner::settle_store(dir, true);
+        let (cut, reached) = store_cut_behind(dir, Some(passed), settle);
+        let failed = cut_step(&reached).is_some();
+        assert_eq!(cut.is_err(), failed, "{passed} {present}");
+        cuts += usize::from(failed);
+        let at = format!("{passed} {present} {:?}", stores(dir));
+        if passed == 0 && present {
+            // The marker names the kept store, so a removal of the live store, which would publish the one
+            // marker for the live store, is refused with every entry as it stood.
+            let before = standing(dir);
+            let refused = owner::remove_store(dir).unwrap_err();
+            let named = "the retirement marker names the kept soak-store";
+            assert!(refused.what.starts_with(named), "{refused:?}");
+            assert_eq!(standing(dir), before, "{at}");
+        }
+        // The recovery is cut at each of its own directory syncs in turn, by the cut's index over the rows, and
+        // a recovery behind it ends the retirement; at no step of either does the kept store stand at the live
+        // name.
+        let recover = || owner::recover_store(dir);
+        let (recovered, steps) = store_cut_behind(dir, Some(passed % 4), recover);
+        recut += usize::from(cut_step(&steps).is_some());
+        for (_, _, view) in &steps {
+            assert_ne!(view.live.as_ref(), Some(&kept), "{at}: {view:?}");
+        }
+        if recovered.is_err() {
+            assert_eq!(
+                owner::recover_store(dir),
+                Ok(()),
+                "{at}: behind a cut recovery"
+            );
+        }
+        let ended = Stores {
+            live: present.then(|| drawn.clone()),
+            staged: None,
+            kept: None,
+            marker: false,
+        };
+        assert_eq!(stores(dir), ended, "{at}");
+        assert_eq!(state::read(dir, RETIRING).unwrap(), None, "{at}");
+        let entries = std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(entries, usize::from(present), "{at}");
+    }
+    assert!(cuts >= 10, "{cuts} syncs of a settlement were cut");
+    assert!(recut >= 6, "{recut} syncs of a recovery were cut");
+}
+
+/// A recovery that finds a superseded kept store beside a retirement marker that names the live store leaves every entry as it stands and returns `Ok`, so a tenure begins and its zeroing ends the live store's removal. The recovery behind that removal retires the superseded store and removes the keep marker.
+#[test]
+fn a_recovery_beside_a_condemned_live_store_leaves_a_superseded_kept_store_to_the_recovery_behind_the_removal()
+ {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+    kept_at(dir, b"the earlier kept store");
+    store_at(&store, b"the condemned store");
+    let keeping = format!("{}{}", identity_of(&store), identity_of(&kept));
+    state::publish(dir, owner::KEEPING, keeping.as_bytes()).unwrap();
+    retiring(dir, &store);
+    let before = standing(dir);
+    assert_eq!(owner::recover_store(dir), Ok(()));
+    assert_eq!(standing(dir), before, "every entry stands");
+    assert_eq!(owner::condemned(dir), Ok(true));
+    assert_eq!(owner::recover_store(dir), Ok(()), "a second recovery");
+    assert_eq!(standing(dir), before, "every entry stands");
+
+    assert_eq!(owner::remove_store(dir), Ok(()), "the marked removal");
+    assert_eq!(owner::recover_store(dir), Ok(()));
+    let ended = Stores {
+        live: None,
+        staged: None,
+        kept: None,
+        marker: false,
+    };
+    assert_eq!(stores(dir), ended);
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }
 
 /// The usage text states the helper pool's wait as the tenures of this harness hold it: the 60 seconds bound one receive of a terminal, and one poll of the owner makes as many receives as the adoption bound of a cold and of a warm plan.
@@ -8605,10 +9038,10 @@ fn a_clean_stop_in_a_worker_process_reports_the_nonce_it_draws() {
 
 #[test]
 fn clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero() {
-    use crate::exact_child::{ExactChild, Outcome, credited};
+    use crate::exact_child::{Outcome, credited};
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let drawn = ["first", "second"].map(|name| {
-        let child = ExactChild::spawn(DRAW_WORKER, &[]).unwrap();
+        let child = crate::exact_child::ExactChild::spawn(DRAW_WORKER, &[]).unwrap();
         let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let (ended, told) = child.finish_observed(limit);
         assert!(credited(DRAW_WORKER, &ended), "{name}: {ended:?}: {told:?}");
@@ -9303,6 +9736,14 @@ fn a_clean_stop_cut_in_its_unit_loop_or_at_its_capture_check_leaves_no_authoriza
         assert_eq!(state::read_bounded(&device, &name, limit).unwrap(), None);
         assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "{row}");
     }
+}
+
+#[allow(
+    dead_code,
+    reason = "the cases of `reach.rs` alone call it, and the start form compiles that file empty"
+)]
+fn quiet() -> std::sync::MutexGuard<'static, u32> {
+    super::binding::spawn_quiet()
 }
 
 mod reach;

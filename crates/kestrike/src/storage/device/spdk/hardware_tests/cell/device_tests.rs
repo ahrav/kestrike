@@ -269,9 +269,14 @@ impl<'m> Walk<'m> {
     }
 }
 
+/// `found` returns `Ok` where `path` names an entry, counting a symlink at the final component as that entry, and the kind of the lookup's error otherwise.
+fn found(path: &Path) -> Result<(), std::io::ErrorKind> {
+    let entry = std::fs::symlink_metadata(path).map(drop);
+    entry.map_err(|error| error.kind())
+}
+
 fn absent(path: &Path) -> bool {
-    let found = std::fs::symlink_metadata(path).map(drop);
-    found.map_err(|error| error.kind()) == Err(std::io::ErrorKind::NotFound)
+    found(path) == Err(std::io::ErrorKind::NotFound)
 }
 
 /// `unlinked` requires `dropped` to remove `root` with zero opens or listings of the symlink target. Reading `kept` afterward verifies that the watch detects access.
@@ -302,29 +307,77 @@ fn a_dropped_scratch_removes_its_tree_and_its_own_name_and_neither_opens_nor_lis
     unlinked(&root, || drop(bound));
 }
 
-/// On drop, including during unwinding, `Substituted` attempts to rename `root` back to `with`. If `root` is then absent, it attempts to rename `aside` back to `root`. It ignores both errors.
+/// `moves` counts the completed setup moves that `restored` has yet to undo. Where a destination holds an entry, `state::aside` refuses the move and keeps both entries.
 pub(super) struct Substituted<'p> {
     root: &'p Path,
     aside: &'p Path,
     with: &'p Path,
+    moves: u8,
 }
 
 impl<'p> Substituted<'p> {
     pub(super) fn new(root: &'p Path, aside: &'p Path, with: &'p Path) -> Self {
-        std::fs::rename(root, aside).unwrap();
-        let substituted = Self { root, aside, with };
-        std::fs::rename(with, root).unwrap();
+        state::aside(root, aside).unwrap();
+        let mut substituted = Self {
+            root,
+            aside,
+            with,
+            moves: 1,
+        };
+        state::aside(with, root).unwrap();
+        substituted.moves = 2;
         substituted
+    }
+
+    /// `restored` undoes the setup moves in reverse order: `root` back to `with`, then `aside` back to `root`. On an error, the moves it undid stay undone and the next call retries the failed move.
+    pub(super) fn restored(&mut self) -> std::io::Result<()> {
+        if self.moves == 2 {
+            state::aside(self.root, self.with)?;
+            self.moves = 1;
+        }
+        if self.moves == 1 {
+            state::aside(self.aside, self.root)?;
+            self.moves = 0;
+        }
+        Ok(())
     }
 }
 
+/// Drop, including during unwinding, calls `restored` and ignores its error.
 impl Drop for Substituted<'_> {
     fn drop(&mut self) {
-        let _ = std::fs::rename(self.root, self.with);
-        if absent(self.root) {
-            let _ = std::fs::rename(self.aside, self.root);
-        }
+        let _ = self.restored();
     }
+}
+
+#[test]
+fn a_substitution_whose_vacated_name_holds_a_new_directory_refuses_its_restore_and_keeps_each_directory()
+ {
+    let aside = BuildScratch::new();
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let other = BuildScratch::made(aside.path(), "cell-store");
+    let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+    let mut substituted = Substituted::new(&root, &moved, other.path());
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(other.path())
+        .unwrap();
+    let taken = BuildScratch::directory(other.path()).unwrap();
+    let refused = substituted.restored().map_err(|error| error.kind());
+    let exists = Err(std::io::ErrorKind::AlreadyExists);
+    assert_eq!(refused, exists, "the restore onto the taken name");
+    let stands = [
+        (other.path(), &taken, "the directory at the vacated name"),
+        (&root, &other.root, "the substitute at the fixture's name"),
+        (&moved, &scratch.root, "the held directory, aside"),
+    ];
+    for (path, held, what) in stands {
+        state::installed(path, held).unwrap_or_else(|why| panic!("{what}: {why}"));
+    }
+    std::fs::remove_dir(other.path()).unwrap();
+    substituted.restored().unwrap();
+    state::installed(&root, &scratch.root).expect("the held directory, back at its name");
+    state::installed(other.path(), &other.root).expect("the substitute, back at its own name");
 }
 
 #[test]
@@ -361,6 +414,72 @@ fn a_build_scratch_whose_name_holds_another_directory_empties_the_directory_it_h
         drop(substituted);
         assert_eq!(named().ok(), own, "the held directory, back at its name");
         std::fs::remove_dir(&root).unwrap();
+    }
+}
+
+#[derive(Debug)]
+enum Changed {
+    Filled,
+    Substituted,
+    Gone,
+}
+
+/// The mount check for `below` triggers each mutation after the walk lists `root` and before cleanup checks the entry at `root`.
+#[test]
+fn a_build_scratch_whose_name_changes_while_its_walk_stands_in_a_child_directory_leaves_the_name_and_reports_it()
+ {
+    let failed = |errno: i32| std::io::Error::from_raw_os_error(errno).to_string();
+    for change in [Changed::Filled, Changed::Substituted, Changed::Gone] {
+        let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+        let scratch = BuildScratch::made(aside.path(), "cell-store");
+        let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+        let held = scratch.anchored();
+        let below = held.join("below");
+        std::fs::create_dir(&below).unwrap();
+        put(&below.join("made"), b"made").unwrap();
+        let inode = std::fs::metadata(&below).unwrap().ino();
+        let substituted = std::cell::RefCell::new(None);
+        let changing = |dir: &std::fs::File| {
+            let mounted = super::owner::mount_root(dir)?;
+            if !mounted && dir.metadata()?.ino() == inode {
+                let substitute = || Substituted::new(&root, &moved, other.path());
+                match change {
+                    Changed::Filled => put(&held.join("late"), b"made")?,
+                    Changed::Substituted => *substituted.borrow_mut() = Some(substitute()),
+                    Changed::Gone => state::aside(&root, &moved)?,
+                }
+            }
+            Ok(mounted)
+        };
+        let left = scratch.walked(Walk::new(scratch.device, &changing));
+        let (own, substitute) = ((scratch.device, scratch.inode), (other.device, other.inode));
+        let stays = "the name holds another entry, which stays".to_owned();
+        let (why, at_name, entries): (_, _, &[&str]) = match change {
+            Changed::Filled => (failed(libc::ENOTEMPTY), Ok(own), &["late"]),
+            Changed::Substituted => (stays, Ok(substitute), &[]),
+            Changed::Gone => (failed(libc::ENOENT), Err(std::io::ErrorKind::NotFound), &[]),
+        };
+        assert_eq!(left, [format!("{}: {why}", root.display())], "{change:?}");
+        let named = |path: &Path| {
+            let named = std::fs::symlink_metadata(path).map(|meta| (meta.dev(), meta.ino()));
+            named.map_err(|error| error.kind())
+        };
+        assert_eq!(named(&root), at_name, "the name, {change:?}");
+        assert_eq!(listed(&held), entries, "the held directory, {change:?}");
+        if let Some(mut substituted) = substituted.into_inner() {
+            substituted.restored().unwrap();
+        }
+        if matches!(change, Changed::Gone) {
+            state::aside(&moved, &root).unwrap();
+        }
+        let home = "the held directory, back at its name";
+        state::installed(&root, &scratch.root)
+            .unwrap_or_else(|why| panic!("{home}, {change:?}: {why}"));
+        let back = "the substitute, back at its own name";
+        state::installed(other.path(), &other.root)
+            .unwrap_or_else(|why| panic!("{back}, {change:?}: {why}"));
+        drop(scratch);
+        assert!(absent(&root), "the fixture's name behind the drop");
     }
 }
 
@@ -405,7 +524,26 @@ fn written_on_each_side_of_a_split_descriptor_table() {
         let _quiet = super::binding::spawn_quiet();
         // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
         let alone = unsafe { libc::unshare(libc::CLONE_FILES) } == 0;
-        alone.then(|| written("split"))
+        alone.then(|| {
+            let in_leader = |slot: &std::ffi::OsStr| found(&Path::new("/proc/self/fd").join(slot));
+            let slot = |held: &std::fs::File| held.as_raw_fd().to_string();
+            let seen = "premise: the leader's table lists a descriptor opened ahead of the split";
+            assert_eq!(in_leader(slot(&scratch.root).as_ref()), Ok(()), "{seen}");
+            let local = BuildScratch::new();
+            let apart = Err(std::io::ErrorKind::NotFound);
+            let own = "a root opened in the thread, listed in the leader's table";
+            assert_eq!(in_leader(slot(&local.root).as_ref()), apart, "{own}");
+            let child = local.anchored().join("state");
+            std::fs::create_dir(&child).unwrap();
+            let put = |dir: &Path| {
+                let own = "a state descriptor opened in the thread, listed in the leader's table";
+                assert_eq!(in_leader(dir.file_name().unwrap()), apart, "{own}");
+                put(&dir.join("local"), b"made")
+            };
+            local.with_state(put).unwrap().unwrap();
+            assert_eq!(listed(&child), ["local"], "the thread's own state child");
+            written("split")
+        })
     };
     let Some(split) = std::thread::scope(|scope| scope.spawn(unshared).join().unwrap()) else {
         return eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
@@ -511,40 +649,52 @@ fn a_build_scratch_holds_an_empty_private_directory_of_its_user_opened_with_no_l
         path
     };
     let (empty, holding) = (made("empty", 0o700), made("holding", 0o700));
-    let (open, group) = (made("open", 0o750), made("group", 0o2700));
-    let inherits = std::fs::metadata(&group).unwrap().mode() & 0o7000 == 0o2000;
-    if !inherits {
-        eprintln!("not run: the set-group-ID row; this host clears the bit of a new directory");
-    }
+    let masked = (0..6).map(|bit| 0o700 | 1 << bit);
+    let masked = masked.chain([0o750, 0o500, 0o600, 0o677]);
+    let masked: Vec<_> = (masked.map(|mode| (made(&format!("{mode:o}"), mode), mode))).collect();
+    let above = [
+        ("sticky", 0o1000),
+        ("set-group-ID", 0o2000),
+        ("set-user-ID", 0o4000),
+    ];
+    let above = above.map(|(name, bit)| {
+        let path = made(name, 0o700 | bit);
+        let kept = std::fs::metadata(&path).unwrap().mode() & 0o7000 == bit;
+        if !kept {
+            eprintln!("not run: the {name} row; this host clears the bit of a new directory");
+        }
+        kept.then_some(path)
+    });
     put(&holding.join("entry"), b"kept").unwrap();
     let link = aside.path().join("link");
     std::os::unix::fs::symlink(&empty, &link).unwrap();
-    let rows = [
+    let mut rows = vec![
         (&link, euid(), "Not a directory".to_owned()),
         (
             &empty,
             euid().wrapping_add(1),
             format!("owned by uid {}", euid()),
         ),
-        (&open, euid(), "mode 750".to_owned()),
         (&holding, euid(), "holds \"entry\"".to_owned()),
     ];
+    rows.extend(
+        masked
+            .iter()
+            .map(|(path, mode)| (path, euid(), format!("mode {mode:o}"))),
+    );
     for (path, owner, why) in rows {
         let refused = BuildScratch::held(path.clone(), real, owner).err();
         let refused = refused.unwrap_or_default();
         let named = refused.strip_prefix(&format!("{}: ", path.display()));
         assert!(
             named.is_some_and(|named| named.contains(&why)),
-            "{refused:?}"
+            "{why}: {refused:?}"
         );
     }
     let kept = holding.join("entry").is_file() && empty.is_dir();
-    assert!(
-        kept && open.is_dir() && link.is_symlink(),
-        "the refused entries"
-    );
-    let admitted = [Some(&empty), inherits.then_some(&group)];
-    for admitted in admitted.into_iter().flatten() {
+    let kept = kept && masked.iter().all(|(path, _)| path.is_dir());
+    assert!(kept && link.is_symlink(), "the refused entries");
+    for admitted in std::iter::once(&empty).chain(above.iter().flatten()) {
         let held = BuildScratch::held(admitted.clone(), real, euid()).map(drop);
         assert_eq!(held, Ok(()), "{admitted:?}");
         assert!(absent(admitted), "the admitted directory behind its drop");
@@ -1191,12 +1341,12 @@ fn leftovers(dir: &Path) -> Vec<String> {
     left
 }
 
-/// `stored` writes the sample mappings and an owner file into `scratch`, draws three sessions from its soak store and returns the lock with those sessions.
+/// `stored` uses `scratch.path()` for the owner lock, the draw and the soak store. It writes the mappings and the owner file through `scratch.anchored()`.
 fn stored(scratch: &BuildScratch) -> (OwnerLock, Vec<u64>) {
     stored_at(scratch.path(), &scratch.anchored())
 }
 
-/// `dir` names the fixture directory; `held` is the fixture's anchored path to that directory.
+/// `stored_at` acquires the owner lock at `dir`, uses the soak store there, and writes mappings through `held`. The draw reads mappings through `dir`. If the paths resolve to different directories, `dir` must contain a mappings record when the draw runs. `stored_at` publishes the owner file through `held` after the draw succeeds.
 fn stored_at(dir: &Path, held: &Path) -> (OwnerLock, Vec<u64>) {
     Record::sample().write(held);
     let mut lock = OwnerLock::acquire(dir).unwrap();
@@ -1204,6 +1354,34 @@ fn stored_at(dir: &Path, held: &Path) -> (OwnerLock, Vec<u64>) {
     assert!(earlier[0] > 0 && earlier.windows(2).all(|pair| pair[0] < pair[1]));
     state::publish(held, state::OWNER, b"an earlier owner file\n").unwrap();
     (lock, earlier)
+}
+
+/// `stored` locks the directory at the fixture's name and reads the mappings file beside that lock, so the substitute holds a mappings record before the call.
+#[test]
+fn a_stored_fixture_whose_name_holds_another_directory_writes_its_records_into_the_directory_it_holds()
+ {
+    let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+    let mappings = super::binding::mappings_path(Path::new(""));
+    let held = scratch.anchored();
+    Record::sample().write(&other.anchored());
+    let planted = std::fs::File::open(other.anchored().join(&mappings)).unwrap();
+    let mut substituted = Substituted::new(&root, &moved, other.path());
+    let (lock, _) = stored(&scratch);
+    drop(lock);
+    let by_name = ["bind.lock", "mappings", "soak-store"];
+    assert_eq!(listed(&root), by_name, "the substitute behind `stored`");
+    state::installed(&root.join(&mappings), &planted).expect("the substitute's mappings file");
+    let mut written = vec![state::OWNER.into(), mappings.into_os_string()];
+    written.sort();
+    assert_eq!(listed(&held), written, "the held directory behind `stored`");
+    let owner = state::read(&held, state::OWNER).unwrap();
+    let text = Some("an earlier owner file\n");
+    assert_eq!(owner.as_deref(), text, "the owner record of `stored`");
+    substituted.restored().unwrap();
+    state::installed(&root, &scratch.root).expect("the held directory, back at its name");
+    state::installed(other.path(), &other.root).expect("the substitute, back at its own name");
 }
 
 /// A run draws twice, each time with no store standing, the metadata prefix and the owner file gone and no driver attached: directly behind a zeroing that ran to its end. Each draw starts the sessions of a fresh store, the load's and the restart's opens take sessions of the first draw, the refill's open takes one of the second, and the store that stands behind the run gives the session that follows the second draw's.
@@ -2836,6 +3014,7 @@ fn rig_under<'a, 'l>(
         pair,
         records: None,
         failed: None,
+        closed: 0,
         serial: String::new(),
         run: super::sim::RUN.to_owned(),
         cycle: super::sim::CYCLE,
