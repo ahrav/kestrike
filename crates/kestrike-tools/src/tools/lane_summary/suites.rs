@@ -283,8 +283,14 @@ fn finished(summary: &Summary<'_>, result: &Value) -> Result<bool, Stop> {
     }
     let zero = Value::Integer(Integer::from(0u64));
     let runs = get(result, "runs")?.unwrap_or(&zero);
-    let seeds = Number::of(get(result, "seeds")?.unwrap_or(&zero), "the seeds")?;
-    let past = seeds.plus(&Number::Whole(Integer::from(1u64)))?.value();
+    let seeds = get(result, "seeds")?.unwrap_or(&zero);
+    let one = Integer::from(1u64);
+    // When `seeds` is 4,300 nines, `seeds + 1` exceeds the reader's digit limit. The bound
+    // `runs <= seeds` includes every whole `runs` value the reader accepts.
+    let past = match Number::of(seeds, "the seeds")? {
+        Number::Whole(whole) => Value::Integer(Integer::sum([&whole, &one]).unwrap_or(whole)),
+        real => real.plus(&Number::Whole(one))?.value(),
+    };
     if at_most(runs, &past)? || !holds(result, "campaign")? {
         return Ok(false);
     }
