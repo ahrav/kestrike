@@ -185,7 +185,7 @@ impl Index {
                 {
                     return match binding {
                         Binding::Rule(bound) => Value::Binding(Arc::clone(bound)),
-                        Binding::Callable(_) => Value::Unknown("a closure is not a rule"),
+                        Binding::Callable(..) => Value::Unknown("a callable is not a rule"),
                     };
                 }
                 if name.len() > 1

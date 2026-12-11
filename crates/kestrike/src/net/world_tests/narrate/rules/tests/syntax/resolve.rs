@@ -281,7 +281,7 @@ impl<'a> Solver<'a> {
                         } else {
                             usize::MAX
                         };
-                        matches.push((rank, value));
+                        matches.push(((rank, rank == 0 && other != file), value));
                     }
                 }
                 Event::Opaque {
@@ -293,8 +293,9 @@ impl<'a> Solver<'a> {
             }
         }
         matches.sort_unstable_by_key(|(rank, _)| *rank);
-        let selected_here = matches.first().is_some_and(|(rank, _)| *rank == 0)
-            && matches.get(1).is_none_or(|(rank, _)| *rank != 0);
+        let here = (0, false);
+        let selected_here = matches.first().is_some_and(|(rank, _)| *rank == here)
+            && matches.get(1).is_none_or(|(rank, _)| *rank != here);
         if !selected_here && !hidden.is_empty() {
             for (other, at, macro_name) in hidden {
                 self.error(
