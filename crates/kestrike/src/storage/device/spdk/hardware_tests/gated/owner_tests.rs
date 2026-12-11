@@ -257,6 +257,10 @@ fn record(setup: &Setup, name: &str) -> serde_json::Value {
     serde_json::from_str(text.strip_suffix('\n').unwrap()).unwrap()
 }
 
+fn no_store(setup: &Setup) -> bool {
+    absent(&setup.state.join(crate::soak::STORE_DIR))
+}
+
 fn absent(path: &std::path::Path) -> bool {
     match std::fs::symlink_metadata(path) {
         Ok(_) => false,
@@ -444,7 +448,7 @@ fn a_stop_ahead_of_the_first_publish_refuses_the_open_and_stops_the_driver_once(
 fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, drivers) = rig(&arena);
-    let before = store_records(setup);
+    let (before, unmade) = (store_records(setup), no_store(setup));
     let ordinal = run.ordinal;
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), setup, run);
     assert_eq!(
@@ -452,6 +456,9 @@ fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
         (Opened::Refused, code, &Stopped::Clean)
     );
     assert_eq!(store_records(setup), before, "the store's records");
+    if unmade && AHEAD_OF_THE_STORE.contains(&code) {
+        assert!(no_store(setup), "{code}: the store's directory");
+    }
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
     let open = record(setup, &format!("cell-open.{ordinal}"));
     assert_eq!(
@@ -526,6 +533,14 @@ fn a_shard_record_of_another_host_is_refused_waits_and_a_fixture_draw_follows_a_
     };
     seeded_for(&setup, elsewhere, true);
     refused_with_no_driver(&setup, Run::of(1), "Recovery::Waits");
+    let run = Run {
+        shape: Shape {
+            concurrency: 1 << 20,
+            ..shape()
+        },
+        ..Run::of(2)
+    };
+    refused_with_no_driver(&setup, run, "Recovery::Waits");
 
     let mut setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -556,11 +571,13 @@ fn refused_with_pair(setup: &Setup, run: Run<'_>, pinned: Option<Pair>) {
         pinned,
         ..Doubled::new()
     };
+    let before = store_records(setup);
     let tenured = tenured_by(&mut rig, &mut doubled, setup, run);
     assert_eq!(
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
         (Opened::Refused, "pair", &Stopped::Clean)
     );
+    assert_eq!(store_records(setup), before, "the store's records");
     assert_eq!((drivers.get(), rig.stops), (0, 0));
     let local = crate::failover::restart::LocalSource::local(&setup.lock).unwrap();
     assert_eq!(local.pair(), own());
@@ -1053,7 +1070,7 @@ fn limits_below_the_deadline_floor_are_refused_bounds_ahead_of_every_store_write
             (Opened::Refused, "bounds"),
             "{report} {preempt}"
         );
-        assert!(store_records(&setup).is_empty());
+        assert!(no_store(&setup));
     }
     assert_eq!((drivers.get(), rig.stops), (0, 0));
 }
@@ -1247,8 +1264,9 @@ fn a_serving_end_other_than_a_requested_stop_is_named_beside_an_accepted_open() 
         (tenured.open, &tenured.stopped),
         (Opened::Cold, &Stopped::Clean)
     );
-    assert!(
-        (tenured.ended.as_deref()).is_some_and(|ended| ended.starts_with("Exit::Rerun")),
+    assert_eq!(
+        tenured.ended.as_deref(),
+        Some("Exit::Rerun(Unwound)"),
         "{tenured:?}"
     );
 
@@ -1323,7 +1341,8 @@ fn a_publish_the_store_names_at_the_end_of_a_refused_open_is_recorded_in_the_sta
         publish: &publish,
         ..Run::of(1)
     };
-    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    let mut doubled = Doubled::new();
+    let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
     assert_eq!(
         (tenured.open, tenured.code.as_str()),
         (Opened::Refused, "Exit::Fault")
@@ -1338,6 +1357,11 @@ fn a_publish_the_store_names_at_the_end_of_a_refused_open_is_recorded_in_the_sta
     );
     assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
     assert!(named.session > 0);
+
+    let next = tenure_of(&mut rig, &mut doubled, &setup, 2);
+    assert_ne!(next.open, Opened::Refused, "{next:?}");
+    assert_eq!(record(&setup, "cell-gated.2")["checkpoint_named"], true);
+    assert_eq!(rig.stops, 2);
 }
 
 #[test]
@@ -1610,7 +1634,7 @@ fn limits_the_rig_s_arena_or_table_cannot_carry_are_refused_bounds_ahead_of_ever
             (tenured.reason.as_deref()).is_some_and(|why| why.contains(names)),
             "{names}: {tenured:?}"
         );
-        assert!(store_records(&setup).is_empty(), "{names}");
+        assert!(no_store(&setup), "{names}");
         assert!(absent(&setup.state.join("cell-gated.1")), "{names}");
         assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
         let (mut rig, _) = self::rig(&arena);
@@ -1661,6 +1685,8 @@ struct Shifting {
     doubled: Doubled,
     later: ReservationLimits,
     reads: Cell<u32>,
+    later_pair: Option<Pair>,
+    issues: Cell<u32>,
 }
 
 impl<'a> Inside<'a, Sim<'a>> for Shifting {
@@ -1674,7 +1700,10 @@ impl<'a> Inside<'a, Sim<'a>> for Shifting {
     }
 
     fn issued(&self, rig: &Sim<'a>, caller: Pair) -> Pair {
-        self.doubled.issued(rig, caller)
+        match (self.issues.replace(self.issues.get() + 1), self.later_pair) {
+            (1.., Some(later)) => later,
+            _ => self.doubled.issued(rig, caller),
+        }
     }
 
     fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -1703,6 +1732,8 @@ fn the_limits_the_preflight_checked_are_the_limits_the_tenure_runs_under() {
         doubled: Doubled::new(),
         later: ReservationLimits::new(8, 3, 1_000_000, 1_000_000).unwrap(),
         reads: Cell::new(0),
+        later_pair: None,
+        issues: Cell::new(0),
     };
     let tenured = tenured_by(&mut rig, &mut shifting, &setup, Run::of(1));
     assert_eq!(
@@ -1734,7 +1765,7 @@ fn a_preempt_timeout_past_the_window_is_refused_bounds_ahead_of_every_store_writ
             (tenured.reason.as_deref()).is_some_and(|why| why.contains("preempt timeout")),
             "{tenured:?}"
         );
-        assert!(store_records(&setup).is_empty());
+        assert!(no_store(&setup));
         assert!(absent(&setup.state.join("cell-gated.1")));
         assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
     }
@@ -1766,7 +1797,7 @@ fn a_clock_that_fails_ahead_of_recovery_ends_clock_with_no_bump_and_no_driver() 
         "{tenured:?}"
     );
     assert!(stop.load(Ordering::Acquire));
-    assert!(store_records(&setup).is_empty());
+    assert!(no_store(&setup));
     assert!(absent(&setup.state.join("cell-gated.1")));
     assert_eq!(record(&setup, "cell-open.1")["reason_code"], "clock");
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
@@ -1842,6 +1873,27 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
         serde_json::json!({"cause": "time-ceiling", "turn_us": null})
     );
     assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
+
+    let setup = owner_setup();
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let shard = setup.state.join(crate::soak::STORE_DIR).join("shard-1");
+    rig.watch = Some(Box::new(move |control| {
+        if control.is_none() {
+            std::fs::write(&shard, b"no record").unwrap();
+        }
+    }));
+    let ticks = stepped(observed);
+    let run = Run {
+        ticks_ns: &ticks,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
+    assert!(
+        (tenured.ended.as_deref()).is_some_and(|ended| ended.contains("first publish read")),
+        "{tenured:?}"
+    );
+    assert!(record(&setup, "cell-gated.1")["first_publish"].is_null());
 }
 
 #[test]
@@ -2003,6 +2055,47 @@ fn an_accepted_open_that_no_write_replaced_and_no_removal_took_reads_unresolved(
     assert_eq!(opens.load(Ordering::Acquire), 3);
     assert!(!notified.load(Ordering::Acquire));
     assert_eq!(rig.stops, 1);
+    assert!(
+        (tenured.ended.as_deref())
+            .is_some_and(|ended| ended.ends_with("its removal PermissionDenied")),
+        "{tenured:?}"
+    );
+}
+
+#[test]
+fn an_accepted_open_the_writer_s_cleanup_left_is_removed_behind_the_refused_line_s_failure() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let opens = AtomicU32::new(0);
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        if !name.starts_with("cell-open.") {
+            return state::publish(dir, name, bytes);
+        }
+        if opens.fetch_add(1, Ordering::AcqRel) == 0 {
+            let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+            let unlink = (RecordStep::Unlink, Scripted::Errno(libc::EACCES));
+            script(vec![sync, unlink], Box::new(|_| {}));
+            return state::publish(dir, name, bytes);
+        }
+        Err(io::Error::other("ahead of the rename"))
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.record),
+        (Opened::Refused, Recorded::Removed),
+        "{tenured:?}"
+    );
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains("cleanup: PermissionDenied")),
+        "the writer's cleanup left the accepted line: {tenured:?}"
+    );
+    assert!(absent(&setup.state.join("cell-open.1")));
+    assert_eq!(opens.load(Ordering::Acquire), 3);
 }
 
 #[test]
@@ -2232,4 +2325,60 @@ fn a_failed_reading_is_latched_so_a_clock_that_reads_again_gives_no_measured_tim
     assert_eq!(reads.get(), 2, "the source is read no further");
     assert!(turns.failed() && stop.load(Ordering::Acquire));
     assert_eq!(turns.now(), 5_000 + 3 * (patience + 1));
+}
+
+#[test]
+fn a_driver_that_issues_as_another_pair_at_the_connect_is_refused_pair_with_no_driver() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let mut shifting = Shifting {
+        doubled: Doubled::new(),
+        later: Doubled::new().limits,
+        reads: Cell::new(0),
+        later_pair: Some(gate_fixture::foreign()),
+        issues: Cell::new(0),
+    };
+    let tenured = tenured_by(&mut rig, &mut shifting, &setup, Run::of(1));
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "pair", &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert!(
+        shifting.issues.get() >= 2,
+        "the connect read the pair again"
+    );
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+    let start = record(&setup, "cell-gated.1");
+    assert_eq!(start["seeded"].as_array().map(Vec::len), Some(3), "{start}");
+}
+
+#[test]
+fn a_marker_or_a_stored_page_that_cannot_be_read_refuses_with_its_code_and_no_driver() {
+    let setup = owner_setup();
+    let marker = setup.state.join("soak-store.retiring");
+    std::fs::create_dir(&marker).unwrap();
+    let tenured = refused_with_no_driver(&setup, Run::of(1), "store");
+    assert!(tenured.reason.is_some(), "{tenured:?}");
+    std::fs::remove_dir(&marker).unwrap();
+
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    assert_eq!(
+        tenure_of(&mut rig, &mut Doubled::new(), &setup, 2).open,
+        Opened::Cold
+    );
+    let store = setup.state.join(crate::soak::STORE_DIR);
+    let page = (store_records(&setup).into_keys())
+        .find(|name| name.starts_with("page-"))
+        .expect("the coverage page's file");
+    std::fs::write(store.join(&page), b"no page").unwrap();
+    let before = store_records(&setup);
+    let (mut rig, drivers) = self::rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 3);
+    assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
+    assert!(tenured.code.starts_with("StoreError::"), "{tenured:?}");
+    assert_eq!(store_records(&setup), before);
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
 }
