@@ -970,11 +970,7 @@ where
     );
     let stop = |disk| {
         let capped = inside.borrow_mut().unwrap(disk);
-        let stopped = rig.borrow_mut().stop_driver(capped);
-        stopped.map_err(|cut| match inside.borrow().unproven(&**rig.borrow()) {
-            true => Cut::unproven(cut.what),
-            false => cut,
-        })
+        rig.borrow_mut().stop_driver(capped)
     };
     let tenure = match recovered {
         Recovery::Tenure(tenure) => tenure,
@@ -1189,7 +1185,7 @@ where
                         }
                     }
                     Write::Running => {
-                        if let Some(done) = write.polled(&reported, false) {
+                        if let Some(done) = polled(&reported) {
                             let faulted = done.as_ref().err().cloned();
                             write = Write::Done(done);
                             if let Some(why) = faulted {
@@ -1223,7 +1219,8 @@ where
         });
         let client = duties.ok().map(Duties::end);
         if let Write::Running = write {
-            write = Write::Done(write.polled(&reported, true).unwrap_or(Ok(())));
+            let lost = |_| Err("open record writer".to_owned());
+            write = Write::Done(reported.recv().unwrap_or_else(lost));
         }
         let named_at_end = match write {
             Write::Done(Ok(())) => Ok(false),
@@ -1252,9 +1249,9 @@ where
             ..Ending::behind(code, released)
         }));
     }
-    let detail = |exit: &Exit| match exit_reason(exit) {
-        Some(reason) => format!("{}: {reason}", exit_code(exit)),
-        None => exit_code(exit),
+    let detail = |exit: &Exit| match exit {
+        Exit::Fault(reason) => format!("Exit::Fault: {reason}"),
+        exit => format!("Exit::{exit:?}"),
     };
     let ended = match (&exit, turns.failed()) {
         (Exit::Stopped, true) => Some("clock".to_owned()),
@@ -1280,23 +1277,11 @@ enum Write {
     Done(Result<(), String>),
 }
 
-impl Write {
-    fn polled(
-        &self,
-        reported: &mpsc::Receiver<Result<(), String>>,
-        wait: bool,
-    ) -> Option<Result<(), String>> {
-        let received = match wait {
-            true => reported
-                .recv()
-                .map_err(|_| mpsc::TryRecvError::Disconnected),
-            false => reported.try_recv(),
-        };
-        match received {
-            Ok(written) => Some(written),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(Err("open record writer".to_owned())),
-        }
+fn polled(reported: &mpsc::Receiver<Result<(), String>>) -> Option<Result<(), String>> {
+    match reported.try_recv() {
+        Ok(written) => Some(written),
+        Err(mpsc::TryRecvError::Empty) => None,
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err("open record writer".to_owned())),
     }
 }
 
