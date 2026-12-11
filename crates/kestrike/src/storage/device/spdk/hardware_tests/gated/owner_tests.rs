@@ -951,6 +951,13 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         refused.is_err_and(|why| why.contains("i-0fedcba9876543210")),
         "another instance in the locked mappings"
     );
+
+    std::fs::remove_file(&mappings).unwrap();
+    let refused = direct().binds(&rig, &local);
+    assert!(
+        refused.is_err_and(|why| why.starts_with("mappings ")),
+        "no mappings behind the lock"
+    );
 }
 
 #[test]
@@ -1089,6 +1096,18 @@ fn limits_below_the_deadline_floor_are_refused_bounds_ahead_of_every_store_write
         assert!(no_store(&setup));
     }
     assert_eq!((drivers.get(), rig.stops), (0, 0));
+
+    let setup = owner_setup();
+    let mut doubled = Doubled {
+        limits: ReservationLimits::new(8, 2, floor, floor).unwrap(),
+        ..Doubled::new()
+    };
+    let tenured = tenured_by(&mut rig, &mut doubled, &setup, Run::of(1));
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Cold, "opened fresh"),
+        "both timeouts at the floor: {tenured:?}"
+    );
 }
 
 #[test]
