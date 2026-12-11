@@ -1143,20 +1143,41 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
-        let saved = self.owner;
+        let first = self.file.found.len();
+        self.inspect_meta(&attr.meta, attr.span());
         if let Some(owner) = self
             .attribute_owners
             .remove(&attr.span().byte_range().start)
         {
-            self.owner = owner;
+            for (site, event) in &mut self.file.found[first..] {
+                if matches!(event, Event::Opaque { .. }) {
+                    site.owner = owner;
+                }
+            }
         }
-        self.inspect_meta(&attr.meta, attr.span());
-        self.owner = saved;
     }
 
     fn visit_pat(&mut self, pat: &'ast Pat) {
         if self.active(pat_attrs(pat)) {
             visit::visit_pat(self, pat);
+        }
+    }
+
+    fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
+        if self.active(&field.attrs) {
+            visit::visit_field_pat(self, field);
+        }
+    }
+
+    fn visit_field(&mut self, field: &'ast syn::Field) {
+        if self.active(&field.attrs) {
+            visit::visit_field(self, field);
+        }
+    }
+
+    fn visit_variant(&mut self, variant: &'ast syn::Variant) {
+        if self.active(&variant.attrs) {
+            visit::visit_variant(self, variant);
         }
     }
 

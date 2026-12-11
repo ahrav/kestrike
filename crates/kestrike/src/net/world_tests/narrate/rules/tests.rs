@@ -1513,6 +1513,91 @@ fn pruning_uses_identifiers_and_literal_values_without_prefixes() {
 }
 
 #[test]
+fn a_pruned_item_takes_its_attribute_words_with_it() {
+    let cold = r#"fn cold() { Failure::Violation(0, "not raised"); }"#;
+    let scan = |text: &str| ast_fixture(&[("fixture.rs", text)], true).scan();
+    for marked in [
+        "#[doc = stringify!(cold)] fn unused() {}",
+        "#[opaque(cold)] fn unused() {}",
+        "#[opaque(\"cold\")] fn unused() {}",
+        "#[cfg_attr(true, opaque(cold))] fn unused() {}",
+        "#[cfg_attr(option, cfg_attr(true, opaque(cold)))] fn unused() {}",
+        "#[opaque(cold)] const UNUSED: u32 = 0;",
+        "#[opaque(cold)] static UNUSED: u8 = 0;",
+        "#[opaque(cold)] fn first() {} #[opaque(first)] fn second() {}",
+    ] {
+        let report = scan(&format!("{cold}\n{marked}"));
+        assert!(report.failures.is_empty(), "{marked}: {report:?}");
+        assert!(report.rules.is_empty(), "{marked}: {report:?}");
+    }
+    for marked in [
+        "#[opaque(cold)] fn used() {} pub fn run() { used(); }",
+        "#[opaque(cold)] pub fn visible() {}",
+        "#[opaque(cold)] impl Holder {}",
+    ] {
+        assert_ast_rules(scan(&format!("{cold}\n{marked}")), &["not raised"]);
+    }
+    let report = ast_fixture(
+        &[
+            (
+                "sink.rs",
+                "pub fn raise() { Failure::Violation(0, RULE_TEXT); }",
+            ),
+            ("remote.rs", "pub const RULE_TEXT: &str = \"remote\";"),
+            (
+                "marked.rs",
+                &format!(
+                    "{cold}\n#[opaque(cold, const RULE_TEXT: &str = \"hidden\";)] fn unused() {{}}"
+                ),
+            ),
+        ],
+        true,
+    )
+    .scan();
+    assert_ast_refusals(
+        &report,
+        &["marked.rs:2:1: opaque attribute opaque can declare rule constant RULE_TEXT"],
+    );
+}
+
+#[test]
+fn disabled_fields_and_variants_do_not_retain_a_private_item() {
+    let cold = r#"fn cold() { Failure::Violation(0, "not raised"); }"#;
+    let scan = |text: &str| ast_fixture(&[("fixture.rs", text)], true).scan();
+    let holders = [
+        "pub struct Row { #[GATE] cold: u8 }",
+        "pub struct Row { #[GATE] field: [u8; cold()] }",
+        "pub struct Row(#[GATE] [u8; cold()]);",
+        "pub struct Row { #[GATE] #[note(\"cold\")] field: u8 }",
+        "pub union Raw { #[GATE] cold: u8, other: u8 }",
+        "pub enum Kind { #[GATE] Named { cold: u8 }, Other }",
+        "pub enum Kind { #[GATE] Sized = cold() as isize, Other }",
+        "pub enum Kind { Named { #[GATE] field: [u8; cold()] } }",
+        "pub fn run(row: Row) { let Row { #[GATE] field: cold, .. } = row; }",
+        "pub fn run(row: Row) { match row { Row { #[GATE] field: \"cold\", .. } => (), } }",
+    ];
+    for holder in holders {
+        for gate in ["cfg(any())", "cfg(false)", "cfg_attr(true, cfg(any()))"] {
+            let text = format!("{cold}\n{}", holder.replace("GATE", gate));
+            let report = scan(&text);
+            assert!(report.failures.is_empty(), "{text}: {report:?}");
+            assert!(report.rules.is_empty(), "{text}: {report:?}");
+        }
+        for gate in ["cfg(all())", "cfg(option)", "allow(unused)"] {
+            let text = format!("{cold}\n{}", holder.replace("GATE", gate));
+            assert_ast_rules(scan(&text), &["not raised"]);
+        }
+        let text = format!("{cold}\n{}", holder.replace("GATE", "cfg()"));
+        let report = scan(&text);
+        assert!(report.rules.is_empty(), "{text}: {report:?}");
+        assert!(
+            matches!(&report.failures[..], [failure] if failure.starts_with("fixture.rs:2:") && failure.ends_with("cfg takes one predicate")),
+            "{text}: {report:?}"
+        );
+    }
+}
+
+#[test]
 fn history_names_exempt_unrenamed_imports_and_declared_endings() {
     let constants = [("SAVED".into(), "actual rule".into())];
     for (source, writes) in [
