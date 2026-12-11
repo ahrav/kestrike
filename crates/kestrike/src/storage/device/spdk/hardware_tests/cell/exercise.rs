@@ -29,7 +29,10 @@ whose session is below the ledger's last row's gets no refill, and a check with 
 replace then exits 1.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
-limit for the unit's end.
+limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
+starts once the driver has stopped, whatever that timeout leaves. An owner that fails ahead of its serve
+hands the device back by the same release. A release the owner left undone is the stop case's,
+storage::device::spdk::hardware_tests::cell::commands::stop.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
@@ -63,6 +66,16 @@ Required variables:
                              the bound still clears its custody mark and hands the device back.
                              stop accepts control characters in the state path for recovery; other commands refuse them.
                              Commands other than stop refuse Unicode noncharacters in the state path.
+                             start opens the state directory once and, from its lifecycle lock on, reads
+                             and writes its records in that directory, whatever the path names later.
+                             It hands its owner two more variables: KESTRIKE_CELL_LAUNCH, 32 hexadecimal
+                             digits drawn for this start, and KESTRIKE_CELL_STATE_ID, the device and
+                             inode of that directory. The owner refuses its entry unless the directory
+                             at its state path has that identity, reads and writes its records in the
+                             directory it opened there, and states the identifier as the member launch
+                             of its open record and its ready record. start's wait refuses a ready or
+                             an open record of another launch or of none; fill, check and stop read the
+                             records of any launch.
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
@@ -188,7 +201,13 @@ while a custody mark of this boot stands, and while any mark stands where the bo
 owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
-writes the mark again each second, and ending it there is a killed owner. A record that stop reads and
+writes the mark again each second, and ending it there is a killed owner. The owner installs the mark by a
+link of a file it wrote with no name and holds that file open. A file that another writer puts at
+cell-unstopped stays: an owner that finds one at its install refuses its tenure, a proven stop removes the mark only where
+the name still holds the file the owner installed, and the write behind an unproven stop takes a file that
+holds this boot's id as the mark and fails on any other. One file is excepted: a stale mark, the well-formed
+id of another boot, is removed ahead of an owner's install and ahead of the write behind an unproven stop,
+whoever wrote it. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
 names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
@@ -575,6 +594,9 @@ pub(crate) fn open_record(base: &Base, ordinal: u64, record: &OpenRecord) -> Str
     value["run"] = base.run.clone().into();
     value["cycle"] = base.cycle.into();
     value["ordinal"] = ordinal.into();
+    if let Some(launch) = &base.launch {
+        value["launch"] = launch.id.clone().into();
+    }
     format!("{value}\n")
 }
 
@@ -675,6 +697,12 @@ pub(crate) fn opening(
     let Some(value) = held(dir, "open", ordinal, base)? else {
         return Ok(None);
     };
+    if let Some(launch) = &base.launch
+        && value.get("launch").and_then(Value::as_str) != Some(&launch.id)
+    {
+        let name = record_name("open", ordinal);
+        return Err(format!("{name} is no open record of this launch"));
+    }
     let line = format!("{value}\n");
     let opening = Opening::parse(&line)
         .ok_or_else(|| format!("{}'s fields do not parse", record_name("open", ordinal)))?;

@@ -14,19 +14,43 @@
 //!   `Reconciler::create_replacement` and the zone loop's replace step
 //!   through `Reconciler::create_attempt`, repeat the receipt's token from
 //!   their read of the receipt, with no listing of the token's volume.
+//!   When `holds` refuses an issued receipt's layout, the reconciler calls
+//!   `settle`, which lists the token's volumes.
 //! - IDEMPOTENT-PROVISIONING: `create` sends the receipt token unchanged as
 //!   `ClientToken` and as the value of the `TOKEN_TAG` tag. The other
 //!   parameters derive from the layout, the adapter's `VolumeSpec` and its
-//!   zone name, fixed at construction, so every repeat of one attempt, from
-//!   this adapter or from a rebuilt one of the same zone name and spec,
-//!   sends the same body. A raised attempt carries another token and so
-//!   another body.
+//!   zone name, fixed at construction, so every request `create` sends for
+//!   one attempt, from this adapter or from a rebuilt one of the same zone
+//!   name and spec, carries the same body. `create` sends a request only
+//!   for a layout `holds` admits. A raised attempt carries another token
+//!   and so another body.
 //! - A repeat finds the token's first volume only while EC2 retains the
 //!   token, for a duration EC2 leaves unstated. After EC2 drops the token, a
 //!   repeat can make a second volume, and `create` returns it as `Ok`,
 //!   because the second volume's reply meets the same conditions as the
 //!   first's. Every volume a token made carries the token in `TOKEN_TAG`,
 //!   so an operator finds them by filtering on that tag.
+//! - SETTLE-AFTER-REFUSAL: `settle` is the read `loss::Provider` gives an
+//!   issued token whose layout `holds` refuses, as after a rebuild with
+//!   another replacement layout. It sends one `DescribeVolumes` request,
+//!   filtered to the volumes of the account's region whose `TOKEN_TAG` tag
+//!   holds the token, for a token of ASCII letters, digits and hyphens,
+//!   each of which an EC2 filter value matches literally. A 200 reply that
+//!   parses as one `DescribeVolumesResponse` with a `volumeSet` and an
+//!   absent or empty `nextToken` is a complete listing. An empty listing
+//!   gives `Ok(None)`. One listed volume gives its ID when it is in the
+//!   adapter's zone, is `io2` of the spec's size and IOPS, encrypted and
+//!   Multi-Attach enabled, and carries exactly one `TOKEN_TAG` tag, equal
+//!   to the token, and exactly one `LAYOUT_TAG` tag, equal to the
+//!   layout's, and holds an empty or absent `snapshotId` and
+//!   `sourceVolumeId`. `settle` requires both `key` and `value` for each
+//!   `tagSet` item. When `kms_key` is a key ARN, `keyed` requires `listed`
+//!   to equal that ARN. `settle`
+//!   accepts the volume in every state. Multiple listed volumes, or a single volume that fails
+//!   the comparison, give `SettleError::Ambiguous`. Every other reply, a
+//!   call fault and a token outside that form give `SettleError::Unread`.
+//!   A tag shows what a volume carries; the provider's audit record shows
+//!   which principal created it.
 //! - `create` returns a volume only from a 200 reply in the adapter's zone
 //!   whose `volumeId` `VolumeId` accepts, in any volume state. It returns
 //!   `CreateError::Unknown` for every other reply, including throttling,
@@ -39,24 +63,26 @@
 //! - Graceful detach: every `DetachVolume` carries exactly two parameters,
 //!   the volume ID and the instance ID.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kestrike::failover::attachments::InstanceId;
-use kestrike::failover::loss::{CreateError, Provider};
-use kestrike::failover::records::{Layout, VolumeId, delta_blocks};
+use kestrike::failover::loss::{CreateError, Provider, SettleError};
+use kestrike::failover::records::{Layout, LayoutRefusal, VolumeId};
 use kestrike::failover::zone_loop::config::ZoneBounds;
 use kestrike::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, DetachReply, Witness,
 };
-use kestrike::storage::{IO_UNIT, VolumeGeometry};
+use kestrike::storage::IO_UNIT;
 
 use crate::client::Client;
 use crate::clock::{Clock, SystemClock};
 use crate::ec2::pages::serves;
 use crate::ec2::query;
+use crate::ec2::xml::Element;
 use crate::wire::{Reply, Wire};
 
 const CREATE_VOLUME: &str = "CreateVolume";
+const DESCRIBE_VOLUMES: &str = "DescribeVolumes";
 const ATTACH_VOLUME: &str = "AttachVolume";
 const DETACH_VOLUME: &str = "DetachVolume";
 
@@ -91,27 +117,74 @@ pub struct VolumeSpec {
     /// The provisioned IOPS, 100 to 256,000 and at most 1,000 per GiB of
     /// `size_gib` for `io2`.
     pub iops: u32,
-    /// A KMS key ID, alias or ARN of 1 to 2,048 ASCII characters.
+    /// A KMS key ID, an alias name `alias/<name>`, or a key or alias ARN
+    /// `arn:<partition>:kms:<region>:<account>:<key|alias>/<name>`, of 1 to
+    /// 2,048 ASCII characters.
     pub kms_key: Option<String>,
+}
+
+/// `kms_arn` returns `(kind, name)` for a `key` of the form
+/// `arn:<partition>:kms:<region>:<account>:<kind>/<name>`. `kms_arn`
+/// requires nonempty `partition`, `region`, `account`, and `name` fields;
+/// `kind` may be empty.
+fn kms_arn(key: &str) -> Option<(&str, &str)> {
+    let mut parts = key.strip_prefix("arn:")?.split(':');
+    let mut field = || parts.next();
+    let (partition, service, region, account) = (field()?, field()?, field()?, field()?);
+    let (kind, name) = field()?.split_once('/')?;
+    let present = [partition, region, account, name]
+        .iter()
+        .all(|part| !part.is_empty());
+    (field().is_none() && service == "kms" && present).then_some((kind, name))
 }
 
 impl VolumeSpec {
     fn valid(&self) -> bool {
         let key = self.kms_key.as_deref();
+        let formed = |key: &str| {
+            let arn = kms_arn(key).is_some_and(|(kind, _)| kind == "key" || kind == "alias");
+            (1..=2048).contains(&key.len()) && key.is_ascii() && (arn || !key.starts_with("arn:"))
+        };
         (4..=65_536).contains(&self.size_gib)
             && (100..=256_000).contains(&self.iops)
             && u64::from(self.iops) <= 1000 * u64::from(self.size_gib)
-            && key.is_none_or(|key| (1..=2048).contains(&key.len()) && key.is_ascii())
+            && key.is_none_or(formed)
     }
 
+    /// Whether a volume of this spec holds `layout`:
+    /// `Layout::check_created_on` admits it for the spec's units, so the
+    /// layout meets the rule the zone configuration holds its replacement
+    /// layout to and leaves the volume two payload units or more, the
+    /// fewest a validated volume holds.
     fn holds(&self, layout: &Layout) -> bool {
+        self.check(layout).is_ok()
+    }
+
+    fn check(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
         let units = (u64::from(self.size_gib) << 30) / IO_UNIT as u64;
-        VolumeGeometry::recorded(layout, units).is_ok() && delta_blocks(layout) > 0
+        layout.check_created_on(units)
+    }
+
+    /// `keyed` tests whether the listed volume's `kmsKeyId` satisfies the
+    /// spec's key constraint: the same ARN for a key ARN, and for a key ID
+    /// a key ARN of that ID. `keyed` accepts every `listed` value when
+    /// `kms_key` is `None`, an alias name, or an alias ARN.
+    fn keyed(&self, listed: Option<&str>) -> bool {
+        let Some(key) = self.kms_key.as_deref() else {
+            return true;
+        };
+        match kms_arn(key) {
+            Some(("key", _)) => listed == Some(key),
+            Some(_) => true,
+            None if key.starts_with("alias/") => true,
+            None => listed.and_then(kms_arn) == Some(("key", key)),
+        }
     }
 }
 
-/// The reconciler's create, attach and detach requests for one zone. Only
-/// `create` uses the zone name. `attach` and `detach` send the volume and
+/// The reconciler's create, attach and detach requests for one zone, and
+/// the read that settles an issued create token. `create` and `settle`
+/// use the zone name. `attach` and `detach` send the volume and
 /// instance IDs their caller passes as given; the reconciler's steps
 /// establish the pair's zone, account and admission before they call.
 pub struct VolumeActions<W, C = SystemClock> {
@@ -155,6 +228,48 @@ impl<W: Wire, C: Clock> VolumeActions<W, C> {
         })
     }
 
+    /// The ID of `listed`, one volume of a `DescribeVolumes` reply, when it
+    /// matches the volume a create of `token` and `layout` makes under this
+    /// adapter's zone and spec (SETTLE-AFTER-REFUSAL).
+    fn made(&self, listed: &Element, token: &str, layout: Layout) -> Option<VolumeId> {
+        let tags = listed.items("tagSet")?;
+        let pairs = |tag: &Element| tag.text_of("key").is_some() && tag.text_of("value").is_some();
+        tags.iter().all(pairs).then_some(())?;
+        let mut keys = BTreeSet::new();
+        let distinct = tags.iter().all(|tag| keys.insert(tag.text_of("key")));
+        distinct.then_some(())?;
+        let tag = |key: &str| {
+            let found = tags.iter().find(|tag| tag.text_of("key") == Some(key))?;
+            found.text_of("value")
+        };
+        let (iops, size) = (self.spec.iops.to_string(), self.spec.size_gib.to_string());
+        let fields = [
+            ("availabilityZone", self.zone.as_str()),
+            ("volumeType", "io2"),
+            ("size", size.as_str()),
+            ("iops", iops.as_str()),
+            ("encrypted", "true"),
+            ("multiAttachEnabled", "true"),
+        ];
+        let shaped = fields
+            .iter()
+            .all(|(name, value)| listed.text_of(name) == Some(value));
+        let tagged =
+            tag(TOKEN_TAG) == Some(token) && tag(LAYOUT_TAG) == Some(layout_tag(layout).as_str());
+        let unsourced = ["snapshotId", "sourceVolumeId"].iter().all(|name| {
+            let mut named = listed.children.iter().filter(|child| child.name == *name);
+            match (named.next(), named.next()) {
+                (None, _) => true,
+                (Some(origin), None) => origin.leaf_text() == Some(""),
+                (Some(_), Some(_)) => false,
+            }
+        });
+        let keyed = self.spec.keyed(listed.text_of("kmsKeyId"));
+        let made = shaped && tagged && unsourced && keyed;
+        let id = listed.text_of("volumeId").filter(|_| made)?;
+        VolumeId::new(id)
+    }
+
     fn detach_pair(&mut self, volume: VolumeId, instance: InstanceId) -> DetachReply {
         let params = [
             ("InstanceId", instance.as_str()),
@@ -182,22 +297,14 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
     /// Sends at most one `CreateVolume` for `token` and `layout`. `create`
     /// returns `CreateError::Unknown` before any request when `token` lies
     /// outside the `ClientToken` form of 1 to 64 ASCII characters, or when
-    /// `holds` refuses `layout`: `Layout::check_floor` refuses it, its
-    /// prefix fills or exceeds a volume of the adapter's `VolumeSpec`, or
-    /// its checkpoint slots leave zero delta blocks, the layout
-    /// `ConfigRefusal::DeltaRegion` refuses.
+    /// `holds` refuses `layout`: `Layout::check_created` refuses it, or its
+    /// prefix leaves a volume of the adapter's `VolumeSpec` fewer than two
+    /// payload units.
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
-        let sendable = (1..=64).contains(&token.len()) && token.is_ascii();
-        if !sendable || !self.spec.holds(&layout) {
+        if !sendable(token) || !self.spec.holds(&layout) {
             return Err(CreateError::Unknown);
         }
-        let Layout {
-            units,
-            slots,
-            slot_units,
-            entries,
-        } = layout;
-        let tag = format!("{units}/{slots}/{slot_units}/{entries}");
+        let tag = layout_tag(layout);
         let (iops, size) = (self.spec.iops.to_string(), self.spec.size_gib.to_string());
         let mut params = vec![
             ("AvailabilityZone", self.zone.as_str()),
@@ -227,6 +334,57 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
         });
         volume.ok_or(CreateError::Unknown)
     }
+
+    fn admits(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
+        self.spec.check(layout)
+    }
+
+    /// Sends at most one `DescribeVolumes` request, for the volumes that
+    /// carry `token` in `TOKEN_TAG` (SETTLE-AFTER-REFUSAL).
+    fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        if !sendable(token) || !token.bytes().all(literal) {
+            return Err(SettleError::Unread);
+        }
+        let filter = format!("tag:{TOKEN_TAG}");
+        let params = [
+            ("Filter.1.Name", filter.as_str()),
+            ("Filter.1.Value.1", token),
+        ];
+        let reply = send(&mut self.client, DESCRIBE_VOLUMES, &params);
+        let document = reply.and_then(|reply| query::document(&reply, DESCRIBE_VOLUMES));
+        let listed = document.as_ref().and_then(|document| {
+            let last = matches!(query::next_token(document), Ok(None));
+            document.items("volumeSet").filter(|_| last)
+        });
+        match listed.ok_or(SettleError::Unread)? {
+            [] => Ok(None),
+            [volume] => {
+                let made = self.made(volume, token, layout);
+                made.ok_or(SettleError::Ambiguous).map(Some)
+            }
+            _ => Err(SettleError::Ambiguous),
+        }
+    }
+}
+
+fn sendable(token: &str) -> bool {
+    (1..=64).contains(&token.len()) && token.is_ascii()
+}
+
+/// Whether an EC2 filter value matches `byte` literally. `*` and `?` are
+/// the filter's wildcards and `\` is its escape character.
+fn literal(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'-'
+}
+
+fn layout_tag(layout: Layout) -> String {
+    let Layout {
+        units,
+        slots,
+        slot_units,
+        entries,
+    } = layout;
+    format!("{units}/{slots}/{slot_units}/{entries}")
 }
 
 impl<W: Wire, C: Clock> Attacher for VolumeActions<W, C> {
