@@ -168,3 +168,60 @@ fn arguments_of_another_form_read_the_usage_line_behind_exit_2_and_write_no_entr
         .collect();
     assert_eq!(names, ["kind"]);
 }
+
+#[test]
+fn a_refusal_that_names_a_kind_whose_name_ends_at_a_line_end_is_one_line() {
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.0.join("kind\n")).unwrap();
+    assert_eq!(
+        ran(&scratch.0, "022", &["check", "kind\n"]),
+        refused("kind\\n.seed is no regular file")
+    );
+    let digest = hexdigest(b"x");
+    assert_eq!(
+        ran(
+            &scratch.0,
+            "022",
+            &["seed", "kind\n", COMMIT, &digest, &digest]
+        ),
+        passed(),
+        "the tool takes the name with its line end"
+    );
+    assert!(scratch.0.join("kind\n.seed").is_file());
+    assert_eq!(
+        ran(
+            &scratch.0,
+            "022",
+            &["seed", "kind\n", COMMIT, &digest, &digest]
+        ),
+        refused("kind\\n.seed stands, the receipt of an earlier seeding")
+    );
+}
+
+#[test]
+fn a_seeding_under_a_file_size_limit_of_no_byte_ends_with_exit_1_and_one_line() {
+    let scratch = Scratch::new();
+    let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top)
+        .arg("kind-receipt")
+        .args(["seed", "kind", COMMIT, &lock, &listing])
+        .current_dir(&scratch.0);
+    crate::pre_push_checks::file_size::started(&mut command, libc::SIG_DFL, Some(0));
+    let output = command.output().expect("the tool starts");
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).as_ref(),
+            String::from_utf8_lossy(&output.stderr).as_ref()
+        ),
+        (Some(1), "", "kind-receipt: kind.seed: FileTooLarge\n"),
+        "the tool started with SIGXFSZ at its default action"
+    );
+    assert!(
+        fs::symlink_metadata(scratch.0.join("kind.seed")).is_err(),
+        "the refused seeding links no receipt"
+    );
+}
