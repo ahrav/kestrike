@@ -68,13 +68,6 @@ if [[ -e "$scratch" || -L "$scratch" || -e "$state" || -L "$state" ]]; then
   exit 2
 fi
 commit=$(git -C "$checkout" rev-parse HEAD)
-# `timeout` ends a launcher that waits on a build or on the build's lock. The
-# script propagates `timeout`'s status: 124 on expiry, or 137 if the launcher
-# requires SIGKILL after the 60-second grace period.
-measured() {
-  timeout --foreground --kill-after=60 "$tool_seconds" \
-    bash "$checkout/scripts/tool.sh" reach-measure "$@"
-}
 
 reach=(cargo run --locked --release --manifest-path "$checkout/verification/reach/tool/Cargo.toml" --)
 sites=$("${reach[@]}" sites "$family")
@@ -90,7 +83,8 @@ fi
 # timer for `campaign-executable` starts after the `campaign-supervisor`
 # build finishes.
 messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
-campaign=$(measured campaign-executable <<< "$messages")
+campaign=$(timeout --kill-after=60 "$tool_seconds" \
+  bash "$checkout/scripts/tool.sh" reach-measure campaign-executable <<< "$messages")
 
 mkdir -p "$(dirname "$state")" "$(dirname "$scratch")"
 mkdir -m 0700 "$state"
@@ -179,10 +173,13 @@ status=0
 wait "$pool" || status=$?
 if ((status != 0)); then exit "$status"; fi
 pool=
-trap - EXIT HUP INT TERM
 
-measured batches "$scratch" "$profiles" "$recovery" "$restarts" \
+# The `HUP`, `INT` and `TERM` traps of the batch pool stay set over this
+# start, so one of those signals exits the script once the start has ended.
+timeout --kill-after=60 "$tool_seconds" \
+  bash "$checkout/scripts/tool.sh" reach-measure batches "$scratch" "$profiles" "$recovery" "$restarts" \
   "$(IFS=,; echo "${long[*]}")" "$commit" "$flags" "$last" "$width" "$archive/build"
+trap - EXIT HUP INT TERM
 cat "$scratch/violations.txt" >&2
 
 "$tools/llvm-profdata" merge -sparse -f "$scratch/merge.list" -o "$scratch/merged.profdata"

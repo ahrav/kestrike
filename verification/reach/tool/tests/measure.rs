@@ -683,7 +683,7 @@ fn the_scratch_directory_is_owner_only_and_the_listing_names_the_recovery_profil
 #[test]
 fn a_launcher_that_does_not_return_ends_the_script_at_its_bound() {
     let host = Host::new("launcher-bound");
-    let stalled = "#!/bin/sh\nexec sleep 120\n";
+    let stalled = "#!/bin/sh\nbuilt=$(sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 120' 2> /dev/null)\n";
     std::fs::write(host.root.join("repo/scripts/tool.sh"), stalled).expect("a launcher");
     host.git(&[
         "commit",
@@ -695,13 +695,19 @@ fn a_launcher_that_does_not_return_ends_the_script_at_its_bound() {
     let began = std::time::Instant::now();
     let output = host
         .measure("count", None)
-        .env("TOOL_SECONDS", "1")
+        .env("TOOL_SECONDS", "3")
         .output()
         .expect("the script runs");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(124), "{stderr}");
     assert!(began.elapsed().as_secs() < 60, "{:?}", began.elapsed());
     assert!(!host.root.join("state").exists());
+    let held = host.held();
+    assert_eq!(held.len(), 1, "the launcher's children: {held:?}");
+    assert!(
+        until(10, || !running(&held[0])),
+        "the launcher's child outlives the script"
+    );
     let refused = host
         .measure("count", None)
         .env("TOOL_SECONDS", "0")
@@ -713,4 +719,54 @@ fn a_launcher_that_does_not_return_ends_the_script_at_its_bound() {
         stderr.contains("TOOL_SECONDS must be a positive integer"),
         "{stderr}"
     );
+}
+
+#[test]
+fn a_signal_during_the_start_of_the_batches_ends_the_script_behind_that_start() {
+    for (name, signal, code) in [("TERM", libc::SIGTERM, 143), ("INT", libc::SIGINT, 130)] {
+        let mut host = Host::new(&format!("start-{name}"));
+        let launcher = host.root.join("repo/scripts/tool.sh");
+        let forward = std::fs::read_to_string(&launcher).expect("the launcher");
+        let forward = forward
+            .strip_prefix("#!/bin/sh\n")
+            .expect("a shell launcher");
+        let stalled = format!(
+            "#!/bin/sh\nif [ \"$2\" = batches ]; then\n  built=$(sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 5' 2> /dev/null)\nfi\n{forward}"
+        );
+        std::fs::write(&launcher, stalled).expect("a launcher");
+        host.git(&[
+            "commit",
+            "--quiet",
+            "--all",
+            "--message",
+            "a launcher that stalls at the batches",
+        ]);
+        let script = host
+            .measure("count", None)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the script starts");
+        let pid = script.id();
+        host.script = Some(script);
+        assert!(
+            until(120, || host.held().len() == 1),
+            "{name}: no start of the batches"
+        );
+        let held = host.held();
+        assert!(running(&held[0]), "{name}: the start's child has ended");
+        assert!(send_to_child(signal, std::process::id(), pid), "{name}");
+        let status = host
+            .script
+            .take()
+            .expect("the script")
+            .wait()
+            .expect("the script ends");
+        assert_eq!(status.code(), Some(code), "{name}");
+        assert!(
+            !running(&held[0]),
+            "{name}: the start's child outlives the script"
+        );
+        assert!(!host.root.join("scratch/export.json").exists(), "{name}");
+    }
 }

@@ -2009,10 +2009,12 @@ twelve admission rows of the workflow's earlier self-test among them.
 ### The reach measurement's steps
 
 `verification/reach/measure.sh` starts the tool `reach-measure` through the launcher of the checkout it
-measures. Each start runs under `timeout --foreground --kill-after=60` with the bound `TOOL_SECONDS`, a
+measures. Each start runs under `timeout --kill-after=60` with the bound `TOOL_SECONDS`, a
 positive integer, 1800 by default, which holds the launcher's build of the tools and its wait on the
-build's lock: a start past the bound ends the script with exit 124, or 137 where the launcher needed
-SIGKILL. `reach-measure campaign-executable` reads Cargo's JSON messages on standard input, one a
+build's lock: at the bound `timeout` signals the process group it leads, which holds the launcher and
+its build, and the script ends with exit 124, or 137 where the launcher needed SIGKILL. The script's
+`HUP`, `INT` and `TERM` traps stay set over the `batches` start, where such a signal ends the script
+once the start has ended. `reach-measure campaign-executable` reads Cargo's JSON messages on standard input, one a
 line, and prints the one executable a `compiler-artifact` message names for the target `campaign`; it
 exits 1 where a line is no JSON object or the messages name none or several. `reach-measure batches`
 judges the run's batches. It first holds the archive's build record `BUILD` to the commit `COMMIT`, a
