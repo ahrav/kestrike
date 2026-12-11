@@ -447,6 +447,50 @@ fn a_tick_beside_a_standing_move_reads_no_reason_of_the_move() {
 }
 
 #[test]
+fn a_retry_waits_busy_while_its_host_or_its_transfer_s_target_stands_under_a_move() {
+    let mut world = ownerless();
+    let mut gate = gate_with(2, 2);
+    let wave = Release {
+        colors: vec![B, A],
+        ..release(1, NEW)
+    };
+    let started = tick(&mut gate, &mut world, vec![start(B, wave)]);
+    assert_eq!(admitted_pairs(&started), [(3, 3)]);
+    world.entry(3).exit = exit(started.admitted[0].id, resumed());
+    let listed = [(host(3), first(3))];
+    assert_eq!(gate.rebuild([], listed, world.now_us), Ok(()));
+    world.later(1);
+    let resumed_in_place = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(resumed_in_place.reason, Some(Reason::Resumed));
+    world.later(100);
+    let waiting = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(waiting.admitted, []);
+    assert_eq!(waiting.reason, Some(Reason::Busy));
+    world.later(1);
+    let retried = tick(&mut gate, &mut world, vec![host_moved(3)]);
+    assert_eq!(admitted_pairs(&retried), [(3, 3)]);
+
+    let mut world = ownerless();
+    let mut gate = gate_with(2, 2);
+    let command = handoff(&world, 5, 7);
+    let handed = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&handed), [(1, 5)]);
+    world.entry(5).exit = exit(handed.admitted[0].id, resumed());
+    let listed = [(host(4), first(4))];
+    assert_eq!(gate.rebuild([], listed, world.now_us), Ok(()));
+    world.later(1);
+    let resumed_in_place = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(resumed_in_place.reason, Some(Reason::Resumed));
+    world.later(100);
+    let waiting = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(waiting.admitted, []);
+    assert_eq!(waiting.reason, Some(Reason::Busy));
+    world.later(1);
+    let retried = tick(&mut gate, &mut world, vec![host_moved(4)]);
+    assert_eq!(admitted_pairs(&retried), [(1, 5)]);
+}
+
+#[test]
 fn a_host_move_waits_out_the_rebuild_the_zone_holds_a_standing_halt_input_and_a_latched_halt() {
     type Spoil = fn(&mut World);
     let cases: [(&str, Spoil, Reason); 6] = [
@@ -893,9 +937,13 @@ fn a_rebuild_refuses_conflicting_moves_and_restores_each_listed_move_once() {
         gate.rebuild([], other, now_us),
         Err(RebuildError::Move(host(4)))
     );
-    assert_eq!(moves(&gate), [(4, Some(1_000))]);
-    let unrebuilt = tick(&mut gate, &mut world, vec![host_move(3)]);
-    assert_eq!(unrebuilt.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    assert_eq!(moves(&gate), [(4, None)]);
+    world.later(1);
+    let unrebuilt = tick(&mut gate, &mut world, vec![host_move(3), host_move(4)]);
+    let rebuilding = Decision::Refused(Reason::Rebuilding);
+    assert_eq!(unrebuilt.decisions, [rebuilding, Decision::Accepted]);
+    assert_eq!(moves(&gate), [(4, None)]);
+    let now_us = world.now_us;
     let listed = [(host(4), a), (host(3), b), (host(3), b)];
     assert_eq!(gate.rebuild([], [(host(4), a)], now_us), Ok(()));
     assert_eq!(moves(&gate), [(4, Some(1_000))]);
@@ -975,6 +1023,70 @@ fn a_gate_at_its_bound_of_moved_hosts_refuses_a_further_host_and_passes_a_host_w
         ]
     );
     assert_eq!(gate.host_moves().count(), MAX_HOSTS - 1);
+    let both = filled().chain([(host(4), next)]);
+    assert_eq!(gate.rebuild([], both, world.now_us), Ok(()));
+    assert_eq!(gate.host_moves().count(), MAX_HOSTS);
+    world.later(1);
+    let still = tick(&mut gate, &mut world, vec![host_move(3)]);
+    assert_eq!(still.decisions, [Decision::Refused(Reason::Receipts)]);
+    let mut gate = gate_with(2, 2);
+    world.later(1);
+    let ended = tick(&mut gate, &mut world, vec![host_move(4), host_moved(4)]);
+    assert_eq!(ended.decisions, [Decision::Accepted; 2]);
+    let short = (2..MAX_HOSTS).map(far).chain([(host(4), next)]);
+    assert_eq!(gate.rebuild([], short, world.now_us), Ok(()));
+    assert_eq!(gate.host_moves().count(), MAX_HOSTS - 1);
+    world.later(1);
+    let room = tick(&mut gate, &mut world, vec![host_move(3)]);
+    assert_eq!(room.decisions, [Decision::Refused(Reason::HostCap)]);
+}
+
+/// Identities order as their bytes do, the first byte most significant: behind an ended move under a high last
+/// byte, an identity with a higher first byte is a later move and one with a lower last byte is refused. A host
+/// whose ended identity is the greatest one reads `Receipts` for every later `HostMove`.
+#[test]
+fn move_identities_order_by_their_bytes_and_the_greatest_one_ends_its_host_s_moves() {
+    let mut world = ownerless();
+    let mut gate = gate();
+    let last_byte = |value: u8| {
+        let mut bytes = [0; 16];
+        bytes[15] = value;
+        MoveId::new(bytes)
+    };
+    let mut bytes = [0; 16];
+    bytes[0] = 1;
+    let high = MoveId::new(bytes);
+    let unknown = Decision::Refused(Reason::Unknown);
+    let low = last_byte(9);
+    let commands = vec![host_move_as(4, low), host_moved_as(4, low)];
+    let ended = tick(&mut gate, &mut world, commands);
+    assert_eq!(ended.decisions, [Decision::Accepted; 2]);
+    world.later(1);
+    let commands = vec![
+        host_move_as(4, last_byte(8)),
+        host_move_as(4, high),
+        host_moved_as(4, high),
+        host_move_as(4, last_byte(200)),
+    ];
+    let ordered = tick(&mut gate, &mut world, commands);
+    assert_eq!(
+        ordered.decisions,
+        [unknown, Decision::Accepted, Decision::Accepted, unknown]
+    );
+    world.later(1);
+    let commands = vec![
+        host_move_as(4, MoveId::MAX),
+        host_moved_as(4, MoveId::MAX),
+        host_move_as(4, MoveId::MAX),
+        host_move_as(4, high),
+    ];
+    let spent = tick(&mut gate, &mut world, commands);
+    let receipts = Decision::Refused(Reason::Receipts);
+    assert_eq!(
+        spent.decisions,
+        [Decision::Accepted, Decision::Accepted, receipts, receipts]
+    );
+    assert_eq!(moves(&gate), []);
 }
 
 #[test]

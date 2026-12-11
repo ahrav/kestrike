@@ -1529,6 +1529,15 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
         let free = surveyed_with(&mut cell, exit(status));
         assert!(designated(&free), "{status:?}: {:?}", free.plan.steps);
     }
+    let moved = vec![(record.owner, MoveId::new([7; 16]))];
+    let restored = cell.zone.rebuild_deploy(vec![row], moved, cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
+    let beside_the_move = surveyed_with(&mut cell, None);
+    assert!(
+        !designated(&beside_the_move),
+        "{:?}",
+        beside_the_move.plan.steps
+    );
 }
 
 #[test]
@@ -1657,8 +1666,26 @@ fn a_survey_gives_no_new_role_before_the_rebuild_and_a_rebuild_supersedes_the_su
     let world = &mut cell.fixture.world;
     let stale = cell.zone.actuate(&gate, &planned, cell.now_us, world);
     assert_eq!(stale.err(), Some(Discard::Superseded));
-    let beside = reserved(&cell.survey());
-    assert!(beside.is_some_and(|other| other != chosen), "{beside:?}");
+    let beside = cell.survey();
+    let other = reserved(&beside);
+    assert!(other.is_some_and(|other| other != chosen), "{other:?}");
+    let twice = vec![
+        (chosen, MoveId::new([7; 16])),
+        (chosen, MoveId::new([8; 16])),
+    ];
+    let refused = cell.zone.rebuild_deploy(Vec::new(), twice, cell.now_us);
+    let conflict = crate::failover::rollout::RebuildError::Move(chosen);
+    assert_eq!(refused, Some(Err(conflict)));
+    let world = &mut cell.fixture.world;
+    let behind = cell.zone.actuate(&gate, &beside, cell.now_us, world);
+    assert_eq!(behind.err(), Some(Discard::Superseded));
+    let unrebuilt = cell.survey();
+    assert_eq!(reserved(&unrebuilt), None);
+    let moves = vec![(chosen, MoveId::new([7; 16]))];
+    let again = cell.zone.rebuild_deploy(Vec::new(), moves, cell.now_us);
+    assert_eq!(again, Some(Ok(())));
+    let rebuilt = reserved(&cell.survey());
+    assert!(rebuilt.is_some_and(|other| other != chosen), "{rebuilt:?}");
 }
 
 /// A zone of six hosts and two shards with a deploy phase open at a cap of two hosts and two transfers. Shard 1 of

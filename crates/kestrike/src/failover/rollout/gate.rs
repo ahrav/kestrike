@@ -134,6 +134,8 @@ impl Action {
 pub struct MoveId([u8; 16]);
 
 impl MoveId {
+    pub const MAX: Self = Self([u8::MAX; 16]);
+
     pub const fn new(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
@@ -1171,7 +1173,7 @@ impl Gate {
         (self.moves.iter()).map(|(&host, held)| Moving {
             host,
             id: held.id,
-            read_us: held.read_us,
+            read_us: held.read_us.filter(|_| self.rebuilt),
         })
     }
 
@@ -1247,7 +1249,7 @@ impl Gate {
                 held.read_us = None;
             }
         }
-        let whole = observation.inputs.store && observation.inputs.inventory;
+        let whole = self.rebuilt && observation.inputs.store && observation.inputs.inventory;
         for (&host, held) in &mut self.moves {
             if observation.host(host).is_none() {
                 held.read_us = None;
@@ -1590,6 +1592,9 @@ impl Gate {
             Some(held) if held.id == id => return Decision::Accepted,
             Some(_) => return Decision::Refused(Reason::HostMove),
             None => {}
+        }
+        if self.ended.get(&host) == Some(&MoveId::MAX) {
+            return Decision::Refused(Reason::Receipts);
         }
         if self.ended.get(&host).is_some_and(|last| id <= *last) {
             return Decision::Refused(Reason::Unknown);
