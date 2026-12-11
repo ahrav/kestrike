@@ -152,7 +152,8 @@
 //!   as `Zone::assess` gives them.
 //! - MOVE-EXCLUDED: only hosts outside a move qualify for new standby, fresh-host or replacement roles. `Zone::choose`
 //!   applies this to a host that a census entry fixes as well, and every host counts as moving while
-//!   `ZoneLoop::moving` reads `Moves::Unknown` (SERVED in `zone_loop::deploy`).
+//!   `ZoneLoop::moving` reads `Moves::Unknown` (SERVED in `zone_loop::deploy`). The capacity end follows the
+//!   same rule: `Zone::crowded` ends no attach on a full volume for a current entry host under a move.
 //! - REPLACE: one `Replace` per shard that reads `Replacing` or `ReplacementHeld` with no held receipt, in shard
 //!   order after the releases. Each unheld receipt of a later generation at an issued or created attempt holds one
 //!   of `replacements_inflight_max` units, also when a release puts the count above the limit; an open receipt over
@@ -1493,7 +1494,9 @@ impl<'a> Zone<'a> {
     /// copy of the records with that attach ended and, for a standby need under a live owner, its pair dropped.
     ///
     /// The end serves a new attach alone: it is planned only when the current entry host, or with no current entry
-    /// the host `choose` picks, takes a new attach (`Attach::Open`) on the copy. A host whose live attach holds no
+    /// the host `choose` picks, takes a new attach (`Attach::Open`) on the copy. A current entry host under a move
+    /// (MOVE-EXCLUDED) takes no step of its enrollment, so the plan ends no attach for it and picks no other host
+    /// in its place; the end follows on a tick that reads the host outside a move. A host whose live attach holds no
     /// enrolled pair and reads `Closed::PairCap` never reads `Open` there, so it gets no end of another host's attach
     /// and its shard stays `Closed` with that bound: ending an enrolled attach frees no pair place until the owner
     /// drops that attach's pair. The exits are the owner's drop of an ended entry's pair and a higher pair cap, each
@@ -1548,7 +1551,8 @@ impl<'a> Zone<'a> {
             ),
             Some(slot) => {
                 let view = self.hosts.get(&slot.host);
-                Attach::of(&freed.active, slot.host, self.bounds.bounds()) == Attach::Open
+                !self.moving.holds(slot.host)
+                    && Attach::of(&freed.active, slot.host, self.bounds.bounds()) == Attach::Open
                     && view.is_some_and(|view| self.opens(view, listing))
             }
             None => matches!(
