@@ -143,6 +143,13 @@ pub(crate) fn worker(dir: &Path) -> ExitCode {
         "{seen}args={}\n",
         serde_json::to_string(&args).expect("argv JSON")
     );
+    let seen = format!(
+        "{seen}exe={}\nprogram={}\n",
+        fs::read_link("/proc/self/exe")
+            .expect("the executable link reads")
+            .display(),
+        std::env::args().next().unwrap_or_default(),
+    );
     let parent = status
         .lines()
         .find_map(|line| line.strip_prefix("PPid:"))

@@ -1,0 +1,415 @@
+//! These tests exercise the catalog's record checks with small inventory, workflow, and crate
+//! fixtures.
+
+use std::fs;
+
+use super::catalog::{Catalog, workflow_jobs};
+use super::quint_cases_tests::{case, listing};
+use crate::json::{self, Integer, Text, Value};
+use crate::paths::tests::Scratch;
+
+const WORKFLOW: &str = "\
+name: checks
+jobs:
+  rust-gate:
+    needs: [workspace, asan]
+    timeout-minutes: 5
+  workspace:
+    timeout-minutes: 40
+    steps:
+      - name: Suite
+        run: timeout --kill-after=30s 20m cargo test
+      - name: Credit
+        if: always()
+        run: bash scripts/tool.sh verify-receipts credit --job workspace --evidence evidence
+      - name: Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+  asan:
+    timeout-minutes: 15
+    steps:
+      - run: timeout --kill-after=5s 10m true
+  workspace:
+    needs: rust-gate
+";
+
+#[test]
+fn a_job_reads_its_needs_timeout_budget_upload_and_credit_from_its_lines() {
+    let jobs = workflow_jobs(WORKFLOW).unwrap();
+    let names: Vec<_> = jobs
+        .iter()
+        .map(|(name, _)| name.to_str().unwrap())
+        .collect();
+    assert_eq!(names, ["rust-gate", "workspace", "asan"]);
+    let (_, gate) = &jobs[0];
+    assert_eq!(gate.needs, [Text::from("workspace"), Text::from("asan")]);
+    let (_, workspace) = &jobs[1];
+    assert_eq!(workspace.needs, [Text::from("rust-gate")]);
+    assert_eq!(workspace.timeout, Some(Integer::from(40u64)));
+    assert_eq!(workspace.budget, Integer::from(20u64));
+    assert!(workspace.upload && workspace.credit);
+    let (_, asan) = &jobs[2];
+    assert_eq!(asan.budget, Integer::from(10u64));
+    assert!(!asan.upload && !asan.credit);
+}
+
+#[test]
+fn a_credit_step_needs_the_tool_s_name_and_if_always() {
+    let unconditional = WORKFLOW.replace(
+        "        if: always()\n        run: bash",
+        "        run: bash",
+    );
+    assert!(!workflow_jobs(&unconditional).unwrap()[1].1.credit);
+    let script = WORKFLOW.replace(
+        "tool.sh verify-receipts credit",
+        "verify-receipts.py credit",
+    );
+    assert!(!workflow_jobs(&script).unwrap()[1].1.credit);
+}
+
+#[test]
+fn a_workflow_without_its_jobs_line_is_a_value_error() {
+    let fault = workflow_jobs("name: checks\n  workspace:\n").unwrap_err();
+    assert_eq!(fault.to_string(), "ValueError: 'jobs:' is not in list");
+}
+
+const INVENTORY: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
+  "ordinary": {"k": {"required": {"lib": {"catalog": true, "tests": ["m::t", "m::u"]}},
+                      "ignored": {"lib": ["m::skip"]}}}}"#;
+
+const SOURCE: &str =
+    "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n\n    fn u() {}\n}\n";
+
+fn judged(catalog: &str) -> Vec<(String, String, String)> {
+    judged_under(INVENTORY, SOURCE, catalog)
+}
+
+/// `judged_under` is the refusals of `catalog` under `inventory` in a checkout whose crate `k`
+/// holds `library` as its root: each one's code, its record and its reason, a reason outside
+/// UTF-8 as its `repr`.
+fn judged_under(inventory: &str, library: &str, catalog: &str) -> Vec<(String, String, String)> {
+    let top = Scratch::new("catalog-refusals");
+    let source = top.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("lib.rs"), library).unwrap();
+    fs::write(
+        top.0.join("crates/k/Cargo.toml"),
+        "[package]\nname = \"k\"\n",
+    )
+    .unwrap();
+    let inventory = json::parse(inventory).unwrap();
+    let jobs = workflow_jobs(WORKFLOW).unwrap();
+    let quint = listing(&top, "[]");
+    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let refusals = judge
+        .refusals(&json::parse(catalog).unwrap(), &jobs)
+        .unwrap();
+    refusals
+        .into_iter()
+        .map(|refusal| {
+            let record = match refusal.record {
+                Value::String(text) => text.to_str().unwrap().to_owned(),
+                other => json::line(&other),
+            };
+            let reason = match refusal.reason.to_str() {
+                Some(reason) => reason.to_owned(),
+                None => refusal.reason.repr(),
+            };
+            (refusal.code.to_owned(), record, reason)
+        })
+        .collect()
+}
+
+fn record(id: &str, job: &str, tests: &str, controls: &str, reference: &str) -> String {
+    format!(
+        r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "{job}",
+            "tests": {tests}, "controls": {controls}, "reference": "{reference}"}}"#
+    )
+}
+
+#[test]
+fn each_record_check_refuses_under_its_own_code_in_record_order() {
+    let records = [
+        record(
+            "a",
+            "workspace",
+            r#"["m::t"]"#,
+            r#"[{"test": "m::t", "violation": "assert!(true)"}]"#,
+            "r",
+        ),
+        record("a", "workspace", r#"["m::t"]"#, "[]", "r"),
+        record(
+            "b",
+            "nojob",
+            r#"["m::u"]"#,
+            r#"[{"test": "m::t", "violation": "never"}, {"test": "m::t", "violation": " "}]"#,
+            " ",
+        ),
+        "5".to_owned(),
+        record("c", "workspace", r#"["m::skip", "x::y"]"#, "[]", "r"),
+    ];
+    let catalog = format!(
+        r#"{{"baseline": "b0", "records": [{}]}}"#,
+        records.join(", ")
+    );
+    let refused = judged(&catalog);
+    let rows: Vec<(&str, &str, &str)> = refused
+        .iter()
+        .map(|(code, record, reason)| (code.as_str(), record.as_str(), reason.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                "baseline-mismatch",
+                "null",
+                "catalog baseline 'b0', inventory b1"
+            ),
+            ("duplicate-record", "a", "id repeats an earlier record"),
+            ("missing-job", "b", "job 'nojob' is not a workflow job"),
+            (
+                "nonexistent-test",
+                "b",
+                "m::u is no #[test] fn under its module path in the k sources"
+            ),
+            (
+                "missing-violation",
+                "b",
+                "'never' is absent from the attributes and body of m::t"
+            ),
+            (
+                "missing-violation",
+                "b",
+                "control m::t names no violation text"
+            ),
+            (
+                "missing-reference",
+                "b",
+                "the record names no independent reference"
+            ),
+            (
+                "malformed-record",
+                "3",
+                "needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']"
+            ),
+            ("ignored-required-test", "c", "m::skip is a declared ignore"),
+            (
+                "nonexistent-test",
+                "c",
+                "x::y is not in the inventory for job workspace"
+            ),
+            (
+                "gate-structure",
+                "asan",
+                "job asan needs timeout-minutes at least 20"
+            ),
+            (
+                "gate-structure",
+                "asan",
+                "job asan lacks an evidence upload with if: always() and if-no-files-found: error"
+            ),
+            (
+                "gate-structure",
+                "asan",
+                "job asan lacks a verify-receipts credit step under if: always()"
+            ),
+            (
+                "missing-job",
+                "qemu",
+                "the enveloped domain qemu has no workflow job"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_credited_job_that_no_record_names_is_an_uncovered_lane() {
+    let catalog = format!(
+        r#"{{"baseline": "b1", "records": [{}]}}"#,
+        record(
+            "a",
+            "other",
+            "[]",
+            r#"[{"test": "m::t", "violation": "x"}]"#,
+            "r"
+        )
+    );
+    let refused = judged(&catalog);
+    let uncovered: Vec<_> = refused
+        .iter()
+        .filter(|(code, ..)| code == "uncovered-lane")
+        .collect();
+    assert_eq!(
+        uncovered,
+        [&(
+            "uncovered-lane".to_owned(),
+            "workspace".to_owned(),
+            "no record names the credited lane workspace; its credit step would credit nothing"
+                .to_owned()
+        )]
+    );
+}
+
+#[test]
+fn a_violation_that_holds_a_lone_surrogate_is_absent_from_every_control() {
+    let control = r#"[{"test": "m::t", "violation": "\ud800x"}]"#;
+    let catalog = format!(
+        r#"{{"baseline": "b1", "records": [{}]}}"#,
+        record("a", "workspace", r#"["m::t"]"#, control, "r")
+    );
+    let refused = judged(&catalog);
+    let missing: Vec<_> = refused
+        .iter()
+        .filter(|(code, ..)| code == "missing-violation")
+        .map(|(_, record, reason)| (record.as_str(), reason.as_str()))
+        .collect();
+    assert_eq!(
+        missing,
+        [(
+            "a",
+            "'\\ud800x' is absent from the attributes and body of m::t"
+        )]
+    );
+}
+
+/// A control's test id that holds a lone surrogate names no item, whatever its other parts name:
+/// its violation is absent, where the text of the crate's one item `t` holds it, and it is no
+/// `#[test]` function of the crate, where `t` is one. The control arm names `t` itself and is
+/// refused under neither code.
+#[test]
+fn a_control_s_test_id_that_holds_a_lone_surrogate_names_no_item() {
+    let inventory = INVENTORY.replace(r#""m::u"]"#, r#""m::u", "t", "\ud800", "m::\ud800"]"#);
+    let refused = |wanted: &str, tests: &str| {
+        let controls: Vec<String> = tests
+            .split(' ')
+            .map(|test| format!(r#"{{"test": "{test}", "violation": "assert"}}"#))
+            .collect();
+        let catalog = format!(
+            r#"{{"baseline": "b1", "records": [{}]}}"#,
+            record(
+                "a",
+                "workspace",
+                r#"["t"]"#,
+                &format!("[{}]", controls.join(", ")),
+                "r"
+            )
+        );
+        judged_under(
+            &inventory,
+            "#[test]\nfn t() {\n    assert!(true)\n}\n",
+            &catalog,
+        )
+        .into_iter()
+        .filter(|(code, ..)| code == wanted)
+        .map(|(_, _, reason)| reason)
+        .collect::<Vec<_>>()
+    };
+    for code in ["missing-violation", "nonexistent-test"] {
+        assert_eq!(refused(code, "t"), Vec::<String>::new(), "{code}");
+    }
+    let ids = [r"\ud800", r"m::\ud800"];
+    let missing = refused("missing-violation", &ids.join(" "));
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    for (reason, test) in missing.iter().zip(ids) {
+        let head = "'assert' is absent from the attributes and body of ";
+        assert!(reason.contains(head) && reason.contains(test), "{reason}");
+    }
+    let undeclared = refused("nonexistent-test", &ids.join(" "));
+    assert_eq!(undeclared.len(), 2, "{undeclared:?}");
+    for (reason, test) in undeclared.iter().zip(ids) {
+        let tail = " is no #[test] fn under its module path in the k sources";
+        assert!(reason.contains(tail) && reason.contains(test), "{reason}");
+    }
+}
+
+/// The listing holds a case named by the empty text. A Quint control's test id that holds a lone
+/// surrogate names no case, so its text is empty, where the empty name reads that case's
+/// outcome.
+#[test]
+fn a_quint_control_s_test_id_that_holds_a_lone_surrogate_names_no_listed_case() {
+    let top = Scratch::new("catalog-quint-surrogate");
+    let cases = format!("[{}]", case("", "suffix", r#""invariant": "Safety""#));
+    let quint = listing(&top, &cases);
+    let inventory = json::parse(INVENTORY).unwrap();
+    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let any = Text::from("*");
+    let mut outcome = |test: Text| judge.control_text(&test, "quint", &any).unwrap();
+    assert_eq!(outcome(Text::from("")), "ok Safety");
+    let lone = Text::from_code_points([0xd800]).unwrap();
+    assert_eq!(outcome(lone.clone()), "");
+    // A crate's name is no part of a runner case's lookup.
+    assert_eq!(
+        judge.control_text(&Text::from(""), "quint", &lone).unwrap(),
+        "ok Safety"
+    );
+}
+
+/// A Quint record's control states the outcome of its case: the word the case expects and the
+/// property it checks. A control that states another property, or the word alone, is refused as
+/// `missing-violation`, and one that states the case's whole outcome is admitted.
+#[test]
+fn a_quint_control_that_states_another_outcome_than_its_case_s_is_refused() {
+    let name = "suffix-mutant-skip-holes";
+    let refused = |violation: &str| -> Vec<String> {
+        let top = Scratch::new("catalog-quint-outcome");
+        let declared = top.0.join("verification/quint");
+        fs::create_dir_all(&declared).unwrap();
+        let expected = format!(r#"{{"tests": ["{name}"], "blocked": {{}}}}"#);
+        fs::write(declared.join("expected.json"), expected).unwrap();
+        let outcome = r#""expected": "violation", "invariant": "NoConflict""#;
+        let quint = listing(&top, &format!("[{}]", case(name, "suffix", outcome)));
+        let inventory = json::parse(INVENTORY).unwrap();
+        let jobs = workflow_jobs(WORKFLOW).unwrap();
+        let control = format!(r#"[{{"test": "{name}", "violation": "{violation}"}}]"#);
+        let tests = format!(r#"["{name}"]"#);
+        let catalog = format!(
+            r#"{{"baseline": "b1", "records": [{}]}}"#,
+            record("q", "quint", &tests, &control, "r")
+        );
+        let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+        let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs);
+        refusals
+            .unwrap()
+            .into_iter()
+            .filter(|refusal| refusal.code == "missing-violation")
+            .map(|refusal| refusal.reason.to_string())
+            .collect()
+    };
+    for stated in ["violation Safety", "violation"] {
+        assert_eq!(
+            refused(stated),
+            [format!("'{stated}' differs from the outcome of {name}")]
+        );
+    }
+    assert_eq!(refused("violation NoConflict"), Vec::<String>::new());
+}
+
+/// A Quint control's test id that holds a lone surrogate is looked up behind the listing of the
+/// runner's cases, so a listing that cannot be read is the listing's crash for such an id as it
+/// is for any other.
+#[test]
+fn a_listing_that_fails_is_a_crash_for_a_test_id_that_holds_a_lone_surrogate() {
+    let top = Scratch::new("catalog-quint-unlisted");
+    let quint = listing(&top, "no listing");
+    let inventory = json::parse(INVENTORY).unwrap();
+    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let any = Text::from("*");
+    let lone = Text::from_code_points([0xd800]).unwrap();
+    for test in [Text::from("suffix-safety"), lone] {
+        let fault = judge.control_text(&test, "quint", &any).unwrap_err();
+        assert_eq!(fault.class(), "Crash", "{fault}");
+    }
+}
+
+#[test]
+fn a_records_object_yields_a_malformed_record_for_each_key() {
+    let refused = judged(r#"{"baseline": "b1", "records": {"x": 1, "y": 2}}"#);
+    let malformed: Vec<_> = refused
+        .iter()
+        .filter(|(code, ..)| code == "malformed-record")
+        .map(|(_, record, _)| record.as_str())
+        .collect();
+    assert_eq!(malformed, ["0", "1"]);
+}

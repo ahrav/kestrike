@@ -30,14 +30,16 @@ mod supervise;
 use std::fmt;
 
 pub use self::attempt::attempt;
+#[cfg(test)]
+pub(crate) use self::attempt::summaries;
 pub use self::build::build;
 pub use self::command::{Process, TOOL, reproduce, run};
 pub use self::finish::{STREAM_FAILED, finish};
 pub use self::metadata::{Package, metadata};
 pub use self::run::{Host, LIBRARY_TEST_UNITS, Reproduction, Request, Run, probe, release_units};
 pub use self::select::select;
-pub(crate) use self::supervise::start_leader;
 pub use self::supervise::{Supervised, supervise};
+pub(crate) use self::supervise::{start_leader, start_with_files};
 pub use crate::red_green::runner::{
     BUILD_FAILURE, CRASH, INTERRUPTED, REJECTED, REPRODUCED, WATCHDOG,
 };

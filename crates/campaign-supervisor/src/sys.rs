@@ -226,6 +226,52 @@ pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     result(unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) })
 }
 
+/// `file` as a descriptor above standard error: `file` itself when its
+/// number is one, and otherwise a close-on-exec duplicate of it numbered 3
+/// or above, with `file` closed. A child's setup of its standard streams
+/// writes descriptors 0 to 2 alone, so a descriptor this call returns
+/// keeps its file in a child that inherits it.
+pub(crate) fn above_stdio(file: File) -> io::Result<File> {
+    if file.as_raw_fd() > libc::STDERR_FILENO {
+        return Ok(file);
+    }
+    // SAFETY: F_DUPFD_CLOEXEC takes integers and touches no memory, and
+    // `file` owns its descriptor throughout the call.
+    let moved = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+    if moved < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call returned `moved`, a new open descriptor that
+    // nothing else owns.
+    Ok(unsafe { File::from_raw_fd(moved) })
+}
+
+/// Sets up `command` so the process it starts holds `file`'s descriptor at
+/// the number this process holds it at: the child clears the
+/// descriptor's close-on-exec flag before its `exec`. This process's own
+/// descriptor keeps the flag, so a child of another command closes its
+/// copy at its `exec`. `command` keeps `file` open while it lives.
+/// If the process that called `pass` calls `command.exec()`, the hook
+/// returns `EINVAL` before clearing `FD_CLOEXEC`.
+pub(crate) fn pass(command: &mut Command, file: std::sync::Arc<File>) {
+    let caller = std::process::id();
+    // SAFETY: the hook runs in the forked child before exec, where only
+    // async-signal-safe calls are sound. It calls `fcntl` with F_SETFD,
+    // which takes integers and touches no memory, and the `io::Error` it
+    // returns stores its error number inline. The closure owns a
+    // reference to `file`, so the descriptor is open in this process when
+    // the child is forked and in the child when the hook runs.
+    // `getpid` is async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::getpid().cast_unsigned() == caller {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            }
+            result(libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0))
+        });
+    }
+}
+
 /// Renames `from` in `from_dir` to `to` in `to_dir`. With `noreplace`, an
 /// existing `to` fails the rename with `EEXIST` and stays as it was.
 pub(crate) fn rename(
@@ -1109,7 +1155,7 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use kept_threads::child::{self, ExactChild, Outcome};
+    use kept_threads::child::{self, ExactChild, Launch, Outcome};
 
     use crate::store::fixture::processes;
 
@@ -1287,6 +1333,93 @@ mod tests {
         assert_eq!(failed.raw_os_error(), Some(libc::EPERM));
     }
 
+    /// `pass` preserves the moved descriptor's number in the selected child.
+    /// The isolated child runs this case alone, so its next open takes each
+    /// closed stream's number.
+    #[test]
+    fn a_descriptor_at_a_standard_stream_s_number_moves_above_them_and_passes_to_a_child() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        const ID: &str = "sys::tests::\
+            a_descriptor_at_a_standard_stream_s_number_moves_above_them_and_passes_to_a_child";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        let file = |file: &std::fs::File| {
+            let status = file.metadata().unwrap();
+            format!("{}:{}", status.dev(), status.ino())
+        };
+        for stream in [libc::STDERR_FILENO, libc::STDIN_FILENO] {
+            // SAFETY: The isolated test child has finished using `stream`
+            // for standard I/O.
+            assert_eq!(unsafe { libc::close(stream) }, 0);
+            let low = std::fs::File::open("/bin/true").unwrap();
+            let premise = "premise: the open took the stream's number";
+            assert_eq!(low.as_raw_fd(), stream, "{premise}");
+            let opened = file(&low);
+            let moved = super::above_stdio(low).unwrap();
+            assert!(moved.as_raw_fd() > libc::STDERR_FILENO, "stream {stream}");
+            assert_eq!(file(&moved), opened, "the moved descriptor's file");
+            // SAFETY: F_GETFD takes integers and touches no memory.
+            let low = unsafe { libc::fcntl(stream, libc::F_GETFD) };
+            assert_eq!(low, -1, "stream {stream}: the low number stays open");
+            let kept = super::above_stdio(moved).unwrap();
+            let (number, moved) = (kept.as_raw_fd(), std::sync::Arc::new(kept));
+            let held = || {
+                let mut command = Command::new("stat");
+                command
+                    .args(["-L", "-c", "%d:%i"])
+                    .arg(format!("/proc/self/fd/{number}"))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                command
+            };
+            let mut passed = held();
+            super::pass(&mut passed, std::sync::Arc::clone(&moved));
+            let passed = passed.output().unwrap();
+            assert!(passed.status.success(), "stream {stream}: {passed:?}");
+            let inherited = String::from_utf8(passed.stdout).unwrap();
+            assert_eq!(inherited.trim_end(), opened, "stream {stream}");
+            let unpassed = held().output().unwrap();
+            let unpassed = String::from_utf8(unpassed.stdout).unwrap();
+            assert_ne!(unpassed.trim_end(), opened, "stream {stream}: unpassed");
+            // SAFETY: F_GETFD takes integers and touches no memory.
+            let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+            assert_eq!(flags, libc::FD_CLOEXEC, "this process's flag");
+        }
+    }
+
+    /// An `exec` in place of the process that called `pass` fails with
+    /// `EINVAL` from the hook, ahead of the program's lookup, and leaves
+    /// that process's descriptor close-on-exec.
+    #[test]
+    fn a_passed_descriptor_refuses_an_exec_in_place_and_keeps_its_flag() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        const ID: &str =
+            "sys::tests::a_passed_descriptor_refuses_an_exec_in_place_and_keeps_its_flag";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        let file = std::sync::Arc::new(std::fs::File::open("/bin/true").unwrap());
+        let number = file.as_raw_fd();
+        // SAFETY: F_GETFD takes integers and touches no memory.
+        let flags = || unsafe { libc::fcntl(number, libc::F_GETFD) };
+        assert_eq!(flags(), libc::FD_CLOEXEC, "premise: the open sets the flag");
+        let mut command = Command::new("/absent/program");
+        super::pass(&mut command, std::sync::Arc::clone(&file));
+        let refused = command.exec();
+        assert_eq!(refused.raw_os_error(), Some(libc::EINVAL), "{refused}");
+        assert_eq!(flags(), libc::FD_CLOEXEC, "this process's flag");
+        let mut spawned = Command::new(format!("/proc/self/fd/{number}"));
+        super::pass(&mut spawned, file);
+        let ran = spawned.status().unwrap();
+        assert!(ran.success(), "a spawn of a passed command: {ran}");
+    }
+
     #[test]
     fn a_gate_whose_exec_fails_reads_the_error() {
         const ID: &str = "sys::tests::a_gate_whose_exec_fails_reads_the_error";
@@ -1310,7 +1443,7 @@ mod tests {
         if !child::is_child(ID) {
             let lowered = ["-c", "ulimit -f 1 && exec \"$0\" \"$@\""];
             let outcome =
-                ExactChild::spawn_under_through(Command::spawn, "/bin/sh", &lowered, ID, &[])
+                ExactChild::spawn_under_through(Launch::spawn, "/bin/sh", &lowered, ID, &[])
                     .unwrap()
                     .finish(Instant::now() + CHILD_DEADLINE);
             assert!(child::credited(ID, &outcome), "{outcome:?}");

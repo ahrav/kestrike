@@ -7,8 +7,6 @@ use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use sha1::Sha1;
-
 use super::run::{
     CI_RUN, HOST_CLOCK_SLACK_MINUTES, HOST_RUN, Run, RunKind, SHARD_DEADLINE_MINUTES, SHARD_INPUTS,
     SHARDS, check_start, host_run_name, minted, named_run, producer_path, run_record, shard_name,
@@ -17,7 +15,6 @@ use super::run::{
 use crate::genmc::refusal::{Code, Refusal};
 use crate::json::{self, Object, Value};
 use crate::python;
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 const FUNCTIONS: [&str; 8] = [
@@ -349,18 +346,13 @@ fn a_second_past_the_calendar_names_no_host_run() {
     assert_eq!(host_run_name(first_of_10000, [0; 4]), None);
 }
 
-/// Each `*_recorded.json` file names the script's blob in `recorded.blobs`, and `run_recorded.json`
-/// holds the bytes the cases replay. When
-/// `scripts/judge-quint.py` exists, the test fails if its blob ID differs from a recorded ID.
+/// Pin each replay to the Python source that produced its expected values.
 #[test]
 fn every_recorded_document_names_the_blob_of_the_script() {
+    const BLOB: &str = "e3587bee08aafa337d0784ca114dd9bfb4770ab1";
+    const BEFORE_WRITER: &str = "a8146c45a0b67fafc84893ae8436b2342a7c36ad";
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let script = match fs::read(manifest.join("../../scripts/judge-quint.py")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => panic!("scripts/judge-quint.py: {error}"),
-    };
-    let blob = blob_id::<Sha1>(&script);
+    let blob = BLOB;
     let directory = manifest.join("src/judge_quint");
     let mut names: Vec<OsString> = fs::read_dir(&directory)
         .expect("the module's directory lists")
@@ -385,10 +377,31 @@ fn every_recorded_document_names_the_blob_of_the_script() {
         let Ok(Value::Object(document)) = json::parse_unique(&content) else {
             panic!("{name:?} is no JSON object");
         };
-        let blobs = object(get(object(get(&document, "recorded")), "blobs"));
+        let recorded = object(get(&document, "recorded"));
+        if name.as_os_str() == "view_recorded.json" {
+            assert_eq!(content, include_str!("view_recorded.json"));
+            let fields = [
+                ("command", "python3 -I -B $VIEW $RUNNER"),
+                ("commit", "89124748728a9a149164b043544583082d89f2f3"),
+                ("python", "3.9.25"),
+                ("runner", "8747df080ea10438b2836b802fe1524cc37038d0"),
+                ("view_commit", "867c8bccc34964364258aaed343d2fd87c462c80"),
+            ];
+            assert_eq!(recorded.len(), fields.len());
+            for (field, expected) in fields {
+                assert_eq!(string(get(recorded, field)), expected, "{field}");
+            }
+            continue;
+        }
+        let blobs = object(get(recorded, "blobs"));
+        let wanted = if name.as_os_str() == "derive_recorded.json" {
+            BEFORE_WRITER
+        } else {
+            blob
+        };
         assert_eq!(
             string(get(blobs, "scripts/judge-quint.py")),
-            blob,
+            wanted,
             "{name:?}"
         );
     }

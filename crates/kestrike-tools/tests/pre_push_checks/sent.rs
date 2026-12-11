@@ -13,17 +13,17 @@ use std::path::Path;
 
 use kestrike_tools::hook::{Check, Failure, Plan, SENT_LIMIT};
 
-use super::chaos_checks::contract;
+use super::chaos_checks::{CONTRACT_CHECK, contract, contract_command};
 use super::file_size::{ROOM, appending, behind, started};
 use super::lines::{fixture, line, planned};
 use super::push::{
-    BINARY, Fixture, Run, STUB, VERUS_PACKAGE, ZERO, executable, finished, signal_tool,
-    spawn_with_input, which,
+    BINARY, Fixture, Run, VERUS_PACKAGE, ZERO, executable, finished, signal_tool, spawn_with_input,
+    which,
 };
 use super::repository::{child, id};
 
-const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
-const EVERY: [&str; 1] = ["verify-receipts.py admit"];
+/// The check a file under `chaos/` selects at a tip above the base of [`Fixture::checking`].
+const SELECTION: [&str; 2] = [CONTRACT_CHECK; 2];
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -124,11 +124,11 @@ fn swept(run: &Run) -> Vec<String> {
 
 #[test]
 fn a_pushed_tip_that_holds_a_bench_target_fails_the_push_and_the_checks_still_run() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let manifest = "[package]\nname = \"demo\"\n\n[[bench]]\nname = \"paths\"\npath = \"src/bench.rs\"\nharness = false\n";
     let head = fx.commit(&[
         ("crates/demo/Cargo.toml", manifest),
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        ("chaos/notes.md", "n\n"),
     ]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -157,10 +157,11 @@ fn a_pushed_tip_that_holds_a_bench_target_fails_the_push_and_the_checks_still_ru
     let checked = run
         .stderr
         .find(&format!(
-            "pre-push: {}: python3 scripts/verify-receipts.py admit",
-            &head[..12]
+            "pre-push: {}: {}",
+            &head[..12],
+            contract_command()
         ))
-        .expect("the admission is announced");
+        .expect("the contract check is announced");
     assert!(scanned < refused && refused < checked, "{}", run.stderr);
 }
 
@@ -197,7 +198,7 @@ fn a_tip_without_a_comparison_base_is_scanned_for_research_artifacts() {
         run.stderr
     );
     assert!(run.stderr.contains(&failed(&head)), "{}", run.stderr);
-    assert_eq!(fx.ran(), EVERY);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
@@ -557,7 +558,7 @@ fn a_tip_with_a_parent_that_no_bound_reaches_is_refused_before_any_scan() {
         "{}",
         control.stderr
     );
-    assert_eq!(fx.ran(), EVERY);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert!(control.reconciled(&head), "{}", control.stderr);
 }
 
@@ -811,13 +812,10 @@ fn a_tip_the_artifact_scan_cannot_judge_fails_the_push() {
 
 #[test]
 fn a_failed_scan_leaves_the_later_scans_and_the_checks_to_run() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let older = fx.commit(&[("a.folded", "\n")]);
     fx.git(&["rm", "-q", "--", "a.folded"]);
-    let head = fx.commit(&[
-        ("perf.data", "\n"),
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
-    ]);
+    let head = fx.commit(&[("perf.data", "\n"), ("chaos/notes.md", "n\n")]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(
@@ -849,25 +847,24 @@ fn a_failed_scan_leaves_the_later_scans_and_the_checks_to_run() {
     assert_eq!(fx.ran(), SELECTION);
 }
 
-/// The two announcements fill `errors` to the soft file size limit, so the scan's write of its refusal
+/// The scan announcements fill `errors` to the soft file size limit, so the scan's write of its refusal
 /// of `perf.data` fails and the scan returns 120. The `git` wrapper copies `errors` to `errors.kept`, then
 /// empties `errors`, at `git diff-tree`, which the guard runs after the scans.
 #[test]
 fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_run() {
     let mut fx = Fixture::new();
-    let base = fx.base.clone();
+    let base = fx.commit(&[("scripts/tool.sh", super::chaos_checks::TOOL)]);
     let head = fx.commit(&[
         ("perf.data", "\n"),
-        ("chaos/receipts/run/row.json", "{}"),
-        ("chaos/tools/validate_contract.py", STUB),
-        ("chaos/tests/test_judges.py", STUB),
+        ("chaos/tests/runs/run/run.json", "{}"),
+        ("scripts/tool.sh", super::chaos_checks::TOOL),
     ]);
     let errors = fx.temp.join("errors");
     fx.set("STUB_ERRORS", &errors);
     fx.wrap_git_around(
         r#"for word; do if [ "$word" = diff-tree ]; then cp "$STUB_ERRORS" "$STUB_ERRORS.kept"; : > "$STUB_ERRORS"; fi; done"#,
     );
-    let rows = [Check::Contract, Check::Judges].map(|check| check.row().argv);
+    let rows = [Check::Contract].map(|check| check.row().argv);
     let checks: Vec<String> = rows
         .iter()
         .map(|argv| {
@@ -877,10 +874,11 @@ fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_r
                 .expect("the script has a name");
             [&[script], &argv[3..]].concat().join(" ")
         })
+        .flat_map(|line| [line.clone(), line])
         .collect();
     let announcements: String = rows
         .iter()
-        .map(|argv| format!("pre-push: {}: {}\n", &head[..12], argv.join(" ")))
+        .map(|argv| super::chaos_checks::paired_lines(&head, &base, argv))
         .collect();
     let opened = format!(
         "pre-push: {}: tool.sh scan-weakened-tests --base {}\n{}\n",
@@ -896,7 +894,7 @@ fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_r
     let kept = fx.temp.join("errors.kept");
     assert_eq!(behind(&kept, room - opened.len()), opened);
     assert_eq!(
-        behind(&errors, 0),
+        super::file_size::unplaced(&behind(&errors, 0)),
         format!("{announcements}pre-push: {}\n", failed(&head))
     );
     assert_eq!(run.code, Some(1));

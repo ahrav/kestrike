@@ -2,11 +2,9 @@
 
 use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings};
 use crate::json::Integer;
-use crate::{classes, fixtures, paths, python, text::newlines};
+use crate::{classes, fixtures, paths, python};
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -27,7 +25,7 @@ fn witnesses_keep_order_and_duplicates_and_require_a_word_suffix() {
     );
 }
 
-fn declaration(family: &str, name: String) -> CaseFields {
+pub(super) fn declaration(family: &str, name: String) -> CaseFields {
     CaseFields {
         family: family.into(),
         ..CaseFields::new(name)
@@ -76,16 +74,34 @@ pub fn directed(
 }
 
 /// Each mutation requires one non-overlapping match in the text produced by earlier mutations.
-pub fn mutate(case: &Case, mut text: String) -> Result<String, Refusal> {
+pub fn mutate(case: &Case, text: String) -> Result<String, Refusal> {
     let f = case.fields();
-    for (old, new) in &f.mutations {
-        if text.matches(old).count() != 1 {
-            return Err(Refusal(format!(
-                "{}: mutation target is not unique",
-                f.name
-            )));
+    mutated(&f.name, text, &f.mutations)
+}
+
+pub(super) fn mutated<'m>(
+    case: &str,
+    text: String,
+    mutations: impl IntoIterator<Item = &'m (String, String)>,
+) -> Result<String, Refusal> {
+    replaced(text, mutations).map_err(|_| Refusal(format!("{case}: mutation target is not unique")))
+}
+
+/// Applies `mutations` in order, each to the text the earlier ones leave.
+///
+/// # Errors
+///
+/// The count of non-overlapping matches of the first target that does not occur exactly once.
+pub(super) fn replaced<'m>(
+    mut text: String,
+    mutations: impl IntoIterator<Item = &'m (String, String)>,
+) -> Result<String, usize> {
+    for (old, new) in mutations {
+        let count = text.matches(old.as_str()).count();
+        if count != 1 {
+            return Err(count);
         }
-        text = text.replace(old, new);
+        text = text.replace(old.as_str(), new);
     }
     Ok(text)
 }
@@ -261,12 +277,7 @@ pub(super) fn instance_as(
     let file = format!("{family}.qnt");
     let joined = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
     let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&joined)));
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut model = File::open(&path).map_err(failed)?;
-    let mut text = String::new();
-    let read = model.read_to_string(&mut text);
-    fixtures::close(model).map_err(failed)?;
-    let text = mutate(case, read.map(|_| newlines(text)).map_err(failed)?)?;
+    let text = mutate(case, super::dispatch::read_model(&path)?)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = f.extra.clone() + &frame(Some(&recipe));
@@ -287,13 +298,10 @@ pub(super) fn setting<'c>(case: &'c Case, name: &str, default: &'c str) -> &'c s
 /// replaces the value at its constant's place, and settings that name no constant follow in the
 /// case's order.
 pub(super) fn bindings(constants: &[(&str, &str)], case: &Case) -> String {
-    let mut merged = Settings::default();
-    for &(name, value) in constants {
-        merged.insert(name.into(), value.into());
-    }
-    for (name, value) in case.fields().settings.entries() {
-        merged.insert(name.clone(), value.clone());
-    }
+    binding_text(&Settings::overlaid(constants, &case.fields().settings))
+}
+
+pub(super) fn binding_text(merged: &Settings) -> String {
     let pairs: Vec<String> = merged
         .entries()
         .iter()

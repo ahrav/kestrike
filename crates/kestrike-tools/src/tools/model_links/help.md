@@ -70,20 +70,30 @@ a looping link; a registry that cannot
 be read or does not match this shape; a registry that does not enroll `tla/Lifecycle.tla` for action
 rows; a model or an anchor's file that cannot be read, or not as UTF-8; a Rust file with a block
 comment that never closes; and a model the runner refuses to parse or a case with an unknown outcome.
-Model and anchor paths must resolve inside the tree root, and a path whose resolution stops
-at a looping link counts as outside it. The tool reads
-the registry, a trusted input, at its fixed path under the root through any link. The tool's compiled
-runner parses the models and supplies the cases, and the tool's compiled readers of Rust source,
+A parse refusal names the model. An unknown outcome names the model and case.
+A detected link cycle counts as outside the tree. A model lookup that exhausts its link budget
+reports an unreadable model unless the check identifies a cycle. Model opens require `openat2`
+(Linux 5.6 or later). When the initial confined lookup meets an absolute alias, the tool walks
+one component at a time. The walk assumes a stable directory route. Absolute targets start at
+the held root and parent steps stay below it or return to it. All hops share a 40-link limit.
+The walk rechecks directory identities from the root before the data open. A trailing `/` or a
+final `/.` requires a directory. Coverage uses the enrolled filename.
+The registry and models supply bytes from regular file descriptors opened in nonblocking mode.
+The registry is a trusted input at its fixed path under the root, with links followed. The tool's compiled
+runner parses the models and supplies the cases. The check reads outcomes only for cases whose
+`target` names the model being checked. Its compiled readers of Rust source,
 `code_text` and `masked_literals` of `crates/kestrike-tools/src/rust_text.rs`, give the two texts of
 each cited Rust file. `--root` selects the registry, the models and the cited files. Coverage agrees
 with the parser and completing cases compiled into the binary, and the rules a cited Rust file is
 read by are those of the binary as well. The pre-push hook uses the pushing checkout's binary to
-check the pushed tip's tree. The tool starts no other program.
-The check's result depends on no network, evidence directory or clock. A cited file under another
-process's write lease is opened again until the lease breaks, with no bound of the tool's own.
+check the pushed tip's tree. The built check runs in its own process and reads the registry,
+models and cited files from the selected tree. The registry open and each model open give
+write-lease retries a one-second budget. An anchor open retries a write lease until the lease
+breaks or the check stops.
 
 A pass prints one line on standard output and exits 0. Each refusal and each line that ends the
-check goes to standard error behind `model-links: `. A write to either stream that fails ends the
+check goes to standard error as one line behind `model-links: `, with a carriage return or a line
+feed inside it written as `\r` or `\n`. A write to either stream that fails ends the
 tool with exit 120, the usage, the help and a refusal of the arguments included. At SIGINT, SIGTERM
 or SIGHUP the tool stops the check before its next model step, before its next read of a cited Rust
 file or at its next look at a leased file, prints no further line and

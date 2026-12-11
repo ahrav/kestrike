@@ -4950,6 +4950,7 @@ pub struct Shutdown<'s, P: Platform, D, T> {
     pub cache: Cache<'s, P>,
     pub registration: Registration<'s, P>,
     pub proof: Quiesced,
+    /// `Volume::release_driver` returns this driver.
     /// `Quiesced::AllReturned` proves that every command in the table has returned.
     /// The driver may still run after `Quiesced::AllReturned`. Before detaching the driver, the caller must prove the driver has stopped and undo the native [`ArenaRegistration`](crate::native::ArenaRegistration) through which the driver reached the arena.
     pub disk: D,

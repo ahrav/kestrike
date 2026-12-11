@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::bind::DeviceLock;
+use crate::bind::tool_tests::errno_action;
 use crate::exact_child::{self, ExactChild, Outcome, credited, entered};
 
 const CONTROL: &str = "exact_child_tests::a_control_child";
@@ -384,12 +385,6 @@ const BY_PROCESS_ID: [libc::c_long; 6] = [
     libc::SYS_pidfd_open,
 ];
 
-/// The seccomp verdict uses the low 16 bits of `errno.unsigned_abs()` as its
-/// error number.
-fn failing(errno: libc::c_int) -> u32 {
-    libc::SECCOMP_RET_ERRNO | (errno.unsigned_abs() & libc::SECCOMP_RET_DATA)
-}
-
 /// `answered` installs a seccomp filter on the calling thread. The filter
 /// returns `verdict` for each system call in `calls` and allows every other
 /// system call.
@@ -419,7 +414,7 @@ fn answered(calls: &[libc::c_long], verdict: u32) {
 fn failed_spawn() -> (std::io::ErrorKind, String, u64) {
     let (spawned, signals) = attempts(|| ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]));
     let Some(error) = spawned.expect("a spawn returns").err() else {
-        panic!("a spawn whose open or first wait fails returns a supervisor");
+        panic!("a spawn whose creation or wait fails returns a supervisor");
     };
     (error.kind(), error.to_string(), signals)
 }
@@ -437,28 +432,29 @@ fn zombie(pid: u32) -> bool {
 fn signals_under_filters() {
     // The worker thread isolates the spawn-failure filters from the signal
     // legs.
-    let (first_wait, open) = std::thread::spawn(|| {
-        answered(&[libc::SYS_wait4], failing(libc::ECHILD));
-        let first_wait = failed_spawn();
-        answered(&[libc::SYS_pidfd_open], failing(libc::ESRCH));
-        (first_wait, failed_spawn())
+    let (wait, creation) = std::thread::spawn(|| {
+        answered(&[libc::SYS_waitid], errno_action(libc::ECHILD));
+        let wait = failed_spawn();
+        answered(&[libc::SYS_clone3], errno_action(libc::EAGAIN));
+        (wait, failed_spawn())
     })
     .join()
     .expect("both spawns fail");
     let echild = std::io::Error::from_raw_os_error(libc::ECHILD);
+    let eagain = std::io::Error::from_raw_os_error(libc::EAGAIN);
     let esrch = std::io::Error::from_raw_os_error(libc::ESRCH);
     let eperm = std::io::Error::from_raw_os_error(libc::EPERM);
     assert!(
-        first_wait.0 == echild.kind()
-            && first_wait.1.starts_with("make the first wait for child ")
-            && first_wait.1.ends_with(&format!(": {echild}")),
-        "{first_wait:?}"
+        wait.0 == echild.kind()
+            && wait.1.starts_with("the creation of child ")
+            && wait.1.ends_with(&format!(
+                ", through which no wait finds the child: {echild}"
+            )),
+        "{wait:?}"
     );
-    assert!(
-        open.0 == esrch.kind()
-            && open.1.starts_with("open a process descriptor for child ")
-            && open.1.ends_with(&format!(": {esrch}")),
-        "{open:?}"
+    assert_eq!(
+        (creation.0, creation.1.as_str()),
+        (eagain.kind(), eagain.to_string().as_str())
     );
 
     let until = Instant::now() + DEADLINE;
@@ -466,7 +462,7 @@ fn signals_under_filters() {
     let [eperm_drop, eperm_kill, esrch_drop, esrch_kill] = [(); 4].map(|()| control("fill"));
     let running = [killed.id(), stalled.id(), dropped.id()];
     let refused = [eperm_drop.id(), eperm_kill.id()];
-    let kept = [esrch_drop.id(), esrch_kill.id()];
+    let exited = [esrch_drop.id(), esrch_kill.id()];
 
     answered(&BY_PROCESS_ID, libc::SECCOMP_RET_KILL_PROCESS);
     let (killed, kill) = attempts(|| killed.kill());
@@ -492,7 +488,7 @@ fn signals_under_filters() {
         "a signal through the descriptor ends each running child, and its wait reaps it"
     );
 
-    answered(&[libc::SYS_pidfd_send_signal], failing(libc::EPERM));
+    answered(&[libc::SYS_pidfd_send_signal], errno_action(libc::EPERM));
     let (_, eperm_dropped) = attempts(|| drop(eperm_drop));
     let (eperm_killed, eperm_kills) = attempts(|| eperm_kill.kill());
     let eperm_killed = eperm_killed.expect_err("a kill refused with EPERM fails");
@@ -506,27 +502,27 @@ fn signals_under_filters() {
         "a wait follows a signal refused with EPERM"
     );
 
-    answered(&[libc::SYS_pidfd_send_signal], failing(libc::ESRCH));
+    answered(&[libc::SYS_pidfd_send_signal], errno_action(libc::ESRCH));
     assert!(
-        within(until, || kept.iter().all(|pid| zombie(*pid))),
-        "premise: children {kept:?} end by {DEADLINE:?}"
+        within(until, || exited.iter().all(|pid| zombie(*pid))),
+        "premise: children {exited:?} end by {DEADLINE:?}"
     );
     let (_, esrch_dropped) = attempts(|| drop(esrch_drop));
     let (esrch_killed, esrch_kills) = attempts(|| esrch_kill.kill());
     let esrch_killed = esrch_killed.expect_err("a kill refused with ESRCH fails");
     assert_eq!(
         panic_text(&*esrch_killed),
-        format!("kill child {}: {esrch}", kept[1])
+        format!("kill child {}: {esrch}", exited[1])
     );
     assert_eq!(
-        kept.map(zombie),
+        exited.map(reaped),
         [true; 2],
-        "an ended child stays unwaited behind a signal refused with ESRCH"
+        "a wait follows a signal refused with ESRCH"
     );
 
     exact_child::report(&format!(
-        "signals behind a spawn failed at its first wait and at its open {} {}",
-        first_wait.2, open.2
+        "signals behind a spawn failed at its wait and at its creation {} {}",
+        wait.2, creation.2
     ));
     exact_child::report(&format!(
         "signals of a kill, a deadline and a drop through the descriptor {kill} {deadline} {drop_running}"
@@ -583,7 +579,7 @@ fn each_kill_counts_one_signal_and_a_returned_status_ends_them() {
         *reports,
         [
             entered(CONTROL),
-            "signals behind a spawn failed at its first wait and at its open 0 0".into(),
+            "signals behind a spawn failed at its wait and at its creation 0 0".into(),
             "signals of a kill, a deadline and a drop through the descriptor 1 1 1".into(),
             "signals of a drop and a kill refused with EPERM 1 2".into(),
             "signals of a drop and a kill refused with ESRCH 1 1".into(),

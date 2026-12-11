@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 
 use super::{FactsError, Kernel, device_identities, host_facts, read, word};
 use crate::cpuinfo::cpu_model;
-use crate::hardware_host::registry::tests::recording;
+use crate::hardware_host::registry::recording;
 use crate::hardware_host::within::{fifo, partner, released};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -225,7 +225,7 @@ fn placed(value: &Value, tree: &Tree) -> Value {
     swapped(value, &Text::from("{root}"), &tree.spelled())
 }
 
-/// `kernel` converts each recorded `memlock` limit of `-1` to `RLIM_INFINITY`.
+/// The recorded `memlock` value `-1` encodes the all-ones 64-bit limit.
 fn kernel(row: &Value) -> Kernel {
     let words = items(field(row, "uname"));
     let processor = match field(row, "processor") {
@@ -882,9 +882,57 @@ fn a_tree_changes_nothing_behind_a_link_entry() {
 }
 
 #[test]
+fn the_receipt_preserves_a_wide_finite_memlock_limit_beside_infinity() {
+    let tree = Scratch::new("host-wide-memlock");
+    let kernel = Kernel::new(
+        ["Linux", "stand-in", "6.12.0", "#1 SMP", "i686"].map(Text::from),
+        Text::from("i686"),
+        4096,
+        [8 * 1024 * 1024 * 1024 + 4096, u64::MAX],
+    );
+    let facts = host_facts(
+        &tree.0.join("proc"),
+        &tree.0.join("sys"),
+        &kernel,
+        &Value::Null,
+    )
+    .expect("the stand-in facts are read");
+    let expected = json::parse("[8589938688,-1]").expect("the receipt's memlock array");
+    assert_eq!(facts.get("memlock"), Some(&expected));
+}
+
+#[test]
 fn the_words_of_uname_alone_are_the_words_the_kernel_read_joins() {
+    const ROLE: &str = "KESTRIKE_HARDWARE_KNOWN_MEMLOCK";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "the_words_of_uname_alone_are_the_words_the_kernel_read_joins",
+            ROLE,
+        );
+        return;
+    }
+    let mut limits = libc::rlimit64 {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: The getter and setter use the live `rlimit64` object for this process's limits.
+    unsafe {
+        assert_eq!(libc::getrlimit64(libc::RLIMIT_MEMLOCK, &raw mut limits), 0);
+        limits.rlim_max = limits.rlim_max.min(8192);
+        limits.rlim_cur = limits.rlim_max.min(4096);
+        assert_eq!(
+            libc::setrlimit64(libc::RLIMIT_MEMLOCK, &raw const limits),
+            0
+        );
+    }
     let words = Kernel::words().expect("uname answers");
     let kernel = Kernel::read().expect("the kernel's values read");
+    assert_eq!(
+        kernel.memlock,
+        [limits.rlim_cur, limits.rlim_max].map(u64::cast_signed)
+    );
     assert_eq!(Text::join(" ", &words), kernel.uname());
     assert_eq!(&words[4], kernel.machine());
     assert_eq!(&words[5], kernel.processor());

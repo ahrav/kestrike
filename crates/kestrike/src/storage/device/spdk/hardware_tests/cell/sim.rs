@@ -23,14 +23,18 @@ pub(crate) const RUN: &str = "simulated";
 pub(crate) const CYCLE: u64 = 1;
 
 pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
+pub(crate) type Admission = Box<dyn Fn(&std::path::Path) -> Result<(), Refused>>;
 
 pub(crate) struct Sim<'a> {
+    /// A `Sim` built over a copied medium checks the owner file against the authorization in a device directory of its own.
     pub(crate) media: Media,
     arena: &'a BufferArena<TestPlatform>,
     control: Option<SimControl>,
     pub(crate) bytes: u64,
     /// The command table's depth at each attach.
     pub(crate) depth: u16,
+    /// The queue depth each driver grants where set; else the larger of the fixture's and `depth`.
+    pub(crate) grant: Option<u32>,
     pub(crate) cap: Option<u64>,
     pub(crate) attempts: u32,
     pub(crate) generation: u64,
@@ -54,6 +58,9 @@ pub(crate) struct Sim<'a> {
     pub(crate) stop_refused_at: Option<u32>,
     /// `device` calls `watch` with the control of each driver it hands out, ahead of any command; `stop_driver` and `close` call it with `None` ahead of dropping a driver.
     pub(crate) watch: Option<Watch>,
+    _devices: super::owner_tests::Scratch,
+    pub(crate) device_path: std::path::PathBuf,
+    pub(crate) admission: Option<Admission>,
     pub(crate) reach: Option<SingleReach<'a>>,
 }
 
@@ -63,6 +70,8 @@ pub(crate) struct SingleReach<'a> {
     pub(crate) reach: super::binding::Reach,
     pub(crate) records: Option<super::binding::Records>,
     pub(crate) failed: Option<String>,
+    /// The consecutive due reads that found the record window closed, which `binding::read_step` counts.
+    pub(crate) closed: u32,
     pub(crate) turn: Option<Turn<'a>>,
 }
 
@@ -72,12 +81,14 @@ pub(crate) type Turn<'a> = Box<
 
 impl<'a> Sim<'a> {
     pub(crate) fn new(arena: &'a BufferArena<TestPlatform>, bytes: u64) -> Self {
+        let devices = super::owner_tests::Scratch::new();
         Self {
             media: media(bytes + IO_UNIT as u64),
             arena,
             control: None,
             bytes,
             depth: TABLE_DEPTH,
+            grant: None,
             cap: None,
             attempts: 1,
             generation: 3,
@@ -97,6 +108,9 @@ impl<'a> Sim<'a> {
             stop_refuses: false,
             stop_refused_at: None,
             watch: None,
+            device_path: devices.path().join("device"),
+            admission: None,
+            _devices: devices,
             reach: None,
         }
     }
@@ -128,7 +142,7 @@ impl<'a> Sim<'a> {
         let config = SimConfig {
             capacity,
             max_transfer: transfer,
-            queue_depth: base.queue_depth.max(u32::from(self.depth)),
+            queue_depth: (self.grant).unwrap_or(base.queue_depth.max(u32::from(self.depth))),
             ..base
         };
         let facts = match self.facts {
@@ -174,7 +188,7 @@ impl<'a> Rig<'a> for Sim<'a> {
         if let Some(reach) = &mut self.reach
             && reach.failed.is_none()
             && let Some(records) = &mut reach.records
-            && let Err(failure) = super::binding::read_step(volume, records)
+            && let Err(failure) = super::binding::read_step(volume, records, &mut reach.closed)
         {
             reach.failed = Some(format!("{failure:?}"));
             let _ = volume.close();
@@ -239,6 +253,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
         if let Some(reach) = &mut self.reach {
             let drawn = (reach.draw)();
             reach.records = drawn.records;
+            reach.closed = 0;
             return Ok(drawn.authority);
         }
         if let Some(drawn) = &mut self.drawn {
@@ -286,6 +301,13 @@ impl<'a> CellRig<'a> for Sim<'a> {
             let stopped = self.stop_driver(disk);
             Refused::new(variant(&error)).behind(stopped)
         })
+    }
+
+    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
+        if let Some(admitted) = &self.admission {
+            admitted(&self.device_path)?;
+        }
+        Ok(&self.device_path)
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {

@@ -5,8 +5,6 @@ use std::collections::HashSet;
 use crate::json::{self, Value};
 use crate::text::Text;
 
-use super::table::LINKS_SCRIPTS;
-
 /// The texts of a set of the values a document names; a number, a Boolean or `null` in the set equals no
 /// path, so the set keeps none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -18,6 +16,37 @@ impl Members {
     /// `holds` holds when `path` is a member.
     pub fn holds(&self, path: &str) -> bool {
         self.texts.contains(&Text::from(path))
+    }
+
+    pub(super) fn paths(&self) -> Option<Vec<&str>> {
+        let mut paths = self
+            .texts
+            .iter()
+            .map(Text::to_str)
+            .collect::<Option<Vec<_>>>()?;
+        if paths.iter().any(|path| {
+            !path
+                .split('/')
+                .all(|part| crate::paths::single(std::ffi::OsStr::new(part)))
+        }) {
+            return None;
+        }
+        paths.sort_unstable();
+        Some(paths)
+    }
+
+    pub(super) fn add_checkout_attributes(&mut self) {
+        let attributes: Vec<_> = self
+            .texts
+            .iter()
+            .filter_map(Text::to_str)
+            .flat_map(|path| {
+                path.match_indices('/')
+                    .map(move |(at, _)| Text::from(format!("{}/.gitattributes", &path[..at])))
+            })
+            .collect();
+        self.texts.extend(attributes);
+        self.texts.insert(Text::from(".gitattributes"));
     }
 
     /// `insert` adds `value` and returns `None` for an array or an object, which no set holds.
@@ -84,8 +113,6 @@ pub(super) fn verus_sources(bytes: &[u8]) -> Option<Members> {
 pub(super) fn link_inputs(bytes: &[u8]) -> Option<Members> {
     let paths = crate::links::input_paths(bytes).ok()?;
     Some(Members {
-        texts: paths
-            .chain(LINKS_SCRIPTS.into_iter().map(Text::from))
-            .collect(),
+        texts: paths.collect(),
     })
 }

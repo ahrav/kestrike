@@ -31,7 +31,7 @@ use crate::hit_gate::write_receipt;
 use crate::json::{self, Object, Value};
 use crate::ownership::{PathError, is_dir};
 use crate::paths::{join, pure_os, resolve_spelled_text, root};
-use crate::process::{Interrupt, captured, refuse_ignored_sigchld, spawned};
+use crate::process::{Interrupt, Overlong, captured, refuse_ignored_sigchld, spawned};
 use crate::python::{equal, iterated, repr, returncode, same, str_of, truthy};
 use crate::text::{Text, text};
 
@@ -597,7 +597,7 @@ fn patches(directory: &Path) -> Result<Value, Error> {
 /// exit.
 fn ran(program: &OsStr, arg: &OsStr, environ: &Environ) -> Result<Result<String, String>, Error> {
     refuse_ignored_sigchld().map_err(tool_failure)?;
-    let started = spawned(program, environ, &mut |command| {
+    let started = spawned(program, environ, Overlong::Refused, &mut |command| {
         command
             .arg(arg)
             .stdin(Stdio::inherit())
@@ -655,7 +655,8 @@ fn recorded_digest(
 }
 
 /// `digest_of` follows symlinks and returns the hex SHA-256 digest of the regular file it reads through
-/// one open descriptor, or `None` for a path that names no regular file.
+/// one open descriptor, or `None` for a path that names no regular file. `block` holds at least one
+/// byte, since a read into an empty block returns 0 and reads as the file's end.
 ///
 /// # Errors
 ///
@@ -687,6 +688,10 @@ fn text_at<'a>(members: &'a Object, key: &str) -> Option<&'a Text> {
 }
 
 fn streamed(mut file: File, block: &mut [u8]) -> Result<String, Error> {
+    assert!(
+        !block.is_empty(),
+        "a digest reads into a block of at least one byte"
+    );
     let mut digest = Sha256::new();
     loop {
         match file.read(block) {

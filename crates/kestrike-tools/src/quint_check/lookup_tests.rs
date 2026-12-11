@@ -1,4 +1,6 @@
-//! The tests compare lookup cases with the rows recorded from the script.
+//! The tests compare lookup cases with the rows recorded from the script. The document holds the blob
+//! of `quint/lookup_check.py`, `e7d15c36c3131c84e9e0fdc5b52437eb8a14b14c`, which the tests compare
+//! with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::*;

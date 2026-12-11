@@ -583,6 +583,24 @@ command: the `sweep` process's variables except every `LD_*` variable and
 `LD_LIBRARY_PATH`. `sweep` adds three glibc allocator settings,
 `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` and `MALLOC_TOP_PAD_`.
 
+`sweep`, `fuzz` and the `sim` commands start the worker through the
+descriptor the archive's verification read the executable's digest through.
+The process such a command starts, directly or behind its gate, is the file
+that verification read, even when another file has taken the worker's name
+since. A worker's command line therefore begins with `/proc/self/fd/<n>` and
+`ps` shows `<n>` as its process name. The worker inherits that descriptor,
+read-only, and so do the processes it starts. `/proc/<pid>/exe` opens the
+running file, and its text names the archive's `worker` while that file
+stands at its name.
+
+Three starts go by path. The kernel maps the program interpreter from the
+path the worker requests, the interpreter maps each library by name from the
+archive's library directory, and a process the worker starts of itself, a
+fuzz merge's inner process and a fresh replay among them, starts at the path
+the worker reads as its own. A file that takes one of those names during a
+use can run in its place. The check after the use refuses such a file while
+it stands, and one put back whose identity differs.
+
 ### Histories in a sweep
 
 A scripted history is a profile of class `history`: a script that drives
@@ -814,10 +832,12 @@ its reason names the workload step, the fault or the setting the counter
 requires, which the profile's shape turns off. A required counter becomes
 excused only with the repository owner's approval; the table's unit test
 pins the excused pairs, so such a change also changes that test. The
-chaos reach judges hold Python copies of the table's rows and excused pairs
-and of the coverage counters in `chaos/judges/reach/shared.py`, and
-`chaos/tests/test_reach.py` compares them with this table and with
-`src/protocol/summary.rs`; run it after a change to either file.
+chaos reach judges hold copies of the table's rows and excused pairs and of
+the coverage counters in
+`crates/kestrike-tools/src/chaos_judges/reach/shared.rs`, whose unit cases
+compare them with this table and with `src/protocol/summary.rs`; run
+`cargo test -p kestrike-tools --lib -- chaos_judges::` after a change to
+either file.
 The gate also applies with count overrides; the measurement describes the
 default counts. A pass with `coverage: unavailable` increments `covered`
 and leaves the event counters unchanged. If `covered` is positive and the entire

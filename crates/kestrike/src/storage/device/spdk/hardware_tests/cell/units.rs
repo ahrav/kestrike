@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
 use super::exercise::{ending, entered, last_start, opening, ordinals, record_name, started};
-use super::inputs::Base;
+use super::inputs::{Base, Launch, Reader};
 use super::measure::{clock_us, inside};
 use super::owner::{FORM, Opened};
 use super::rules::Opening;
@@ -97,7 +97,15 @@ pub(crate) trait Runner: Units {
     /// `deadline` returns an absolute time in microseconds on the caller's clock for the open-record wait.
     fn deadline(&self) -> Result<u64, String>;
 
-    fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String>;
+    /// `shows` returns whether the unit's environment is the one a start of `state`, `ordinal` and `launch`
+    /// submitted, as [`own_unit`] reads it.
+    fn shows(
+        &mut self,
+        unit: &str,
+        state: &Path,
+        ordinal: u64,
+        launch: Option<&Launch>,
+    ) -> Result<bool, String>;
 }
 
 pub(crate) fn prefix(base: &Base) -> String {
@@ -113,21 +121,33 @@ pub(crate) fn ready_name(ordinal: u64) -> String {
 }
 
 pub(crate) fn ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
-    format!("{}\n", ready_value(base, ordinal, workload_sha256))
+    let launch = base.launch.as_ref().map(|launch| launch.id.as_str());
+    format!("{}\n", ready_value(base, ordinal, workload_sha256, launch))
 }
 
 pub(crate) fn pending_ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
-    super::exercise::pending(ready_value(base, ordinal, workload_sha256))
+    let launch = base.launch.as_ref().map(|launch| launch.id.as_str());
+    super::exercise::pending(ready_value(base, ordinal, workload_sha256, launch))
 }
 
-fn ready_value(base: &Base, ordinal: u64, workload_sha256: &str) -> serde_json::Value {
-    serde_json::json!({
+/// The ready record's value. It holds the member `launch` where the writer belongs to a launch.
+fn ready_value(
+    base: &Base,
+    ordinal: u64,
+    workload_sha256: &str,
+    launch: Option<&str>,
+) -> serde_json::Value {
+    let mut value = serde_json::json!({
         "form": FORM,
         "run": base.run,
         "cycle": base.cycle,
         "ordinal": ordinal,
         "workload_sha256": workload_sha256,
-    })
+    });
+    if let Some(launch) = launch {
+        value["launch"] = launch.into();
+    }
+    value
 }
 
 /// `ready_digest` returns the workload digest of the confirmed ready record for `ordinal`, and `Ok(None)` where the
@@ -139,6 +159,18 @@ pub(crate) fn ready_digest(
 ) -> Result<Option<String>, String> {
     let read = ready_state(dir, ordinal, base)?;
     Ok(read.and_then(|(digest, confirmed)| confirmed.then_some(digest)))
+}
+
+pub(crate) fn loaded_another(ordinal: u64) -> String {
+    let name = Reader::name("WORKLOAD");
+    format!("{name}: the owner of start {ordinal} loaded another workload")
+}
+
+/// `digest_formed` reports whether `text` spells a SHA-256 as the cell's records and launch data do: 64 lowercase
+/// hexadecimal digits.
+pub(crate) fn digest_formed(text: &str) -> bool {
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    text.len() == 64 && text.bytes().all(hex)
 }
 
 pub(crate) fn ready_state(
@@ -154,17 +186,35 @@ pub(crate) fn ready_state(
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|_| format!("{name} is no record"))?;
     let digest = value["workload_sha256"].as_str().unwrap_or("");
-    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    let formed = digest.len() == 64 && digest.bytes().all(hex);
-    if formed && ready_record(base, ordinal, digest) == text {
-        return Ok(Some((digest.to_owned(), true)));
+    let formed = digest_formed(digest);
+    // A record's launch is the well-formed identifier it states, or none where it has no such member.
+    let launch = match value.get("launch") {
+        None => Some(None),
+        Some(stated) => (stated.as_str()).filter(|id| Launch::formed(id)).map(Some),
+    };
+    let stated = launch.filter(|_| formed).map(|launch| {
+        let ready = ready_value(base, ordinal, digest, launch);
+        (
+            format!("{ready}\n"),
+            super::exercise::pending(ready),
+            launch,
+        )
+    });
+    let (confirmed, launch) = match stated {
+        Some((line, _, launch)) if line == text => (true, launch),
+        Some((_, pending, launch)) if pending == text => (false, launch),
+        _ => {
+            return Err(format!(
+                "{name} is no ready record of this run, cycle and ordinal"
+            ));
+        }
+    };
+    match &base.launch {
+        Some(own) if launch != Some(own.id.as_str()) => {
+            Err(format!("{name} is no ready record of this launch"))
+        }
+        _ => Ok(Some((digest.to_owned(), confirmed))),
     }
-    if formed && pending_ready_record(base, ordinal, digest) == text {
-        return Ok(Some((digest.to_owned(), false)));
-    }
-    Err(format!(
-        "{name} is no ready record of this run, cycle and ordinal"
-    ))
 }
 
 fn cycle_unit<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
@@ -277,17 +327,34 @@ pub(crate) fn show_words(unit: &str) -> Vec<String> {
 }
 
 /// `own_unit` requires exactly one `KESTRIKE_CELL_STATE=` entry and one `KESTRIKE_CELL_ORDINAL=` entry. Their
-/// values must match the UTF-8 path `state` and the decimal string for `ordinal`, respectively.
-pub(crate) fn own_unit(environment: &str, state: &Path, ordinal: u64) -> bool {
+/// values must match the UTF-8 path `state` and the decimal string for `ordinal`, respectively. For a start with a
+/// launch it also requires exactly one entry of each of the launch's two variables, [`Launch::passed`], with the
+/// launch's values, so a unit that another launch submitted under the same path and ordinal is no unit of this
+/// start. For a start with no launch it requires that the environment holds neither variable.
+pub(crate) fn own_unit(
+    environment: &str,
+    state: &Path,
+    ordinal: u64,
+    launch: Option<&Launch>,
+) -> bool {
     let Some(entries) = entries(environment) else {
         return false;
     };
-    let one = |name: &str, value: &str| {
-        let mut held = entries.iter().filter_map(|entry| entry.strip_prefix(name));
-        held.next() == Some(value) && held.next().is_none()
+    let held = |name: &str| -> Vec<&str> {
+        let values = entries.iter().filter_map(|entry| entry.strip_prefix(name));
+        values.collect()
     };
+    let one = |name: &str, value: &str| held(name) == [value];
     let stated = (state.to_str()).is_some_and(|state| one("KESTRIKE_CELL_STATE=", state));
-    stated && one("KESTRIKE_CELL_ORDINAL=", &ordinal.to_string())
+    let launched = match launch {
+        Some(launch) => {
+            (launch.passed().iter()).all(|(name, value)| one(&format!("{name}="), value))
+        }
+        None => ["LAUNCH", "STATE_ID"]
+            .iter()
+            .all(|name| held(&format!("{}=", Reader::name(name))).is_empty()),
+    };
+    stated && one("KESTRIKE_CELL_ORDINAL=", &ordinal.to_string()) && launched
 }
 
 fn entries(environment: &str) -> Option<Vec<String>> {
@@ -332,14 +399,14 @@ pub(crate) fn run_words(
     env: &[(String, String)],
     executable: &str,
 ) -> Vec<String> {
-    cased_words(unit, limit_s, env, executable, OWNER_CASE)
+    cased_words(unit, limit_s, (env, &[]), executable, OWNER_CASE)
 }
 
 /// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
 pub(crate) fn cased_words(
     unit: &str,
     limit_s: u64,
-    env: &[(String, String)],
+    (env, unset): (&[(String, String)], &[String]),
     executable: &str,
     case: &str,
 ) -> Vec<String> {
@@ -354,6 +421,8 @@ pub(crate) fn cased_words(
         env.iter()
             .map(|(name, value)| format!("--setenv={name}={value}")),
     );
+    let unset = unset.iter();
+    words.extend(unset.map(|name| format!("--property=UnsetEnvironment={name}")));
     words.push(executable.to_owned());
     let lane = [
         "--exact",
@@ -665,9 +734,15 @@ impl Runner for Systemd {
         ))
     }
 
-    fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String> {
+    fn shows(
+        &mut self,
+        unit: &str,
+        state: &Path,
+        ordinal: u64,
+        launch: Option<&Launch>,
+    ) -> Result<bool, String> {
         match self.ran("systemctl", &show_words(unit), (true, u64::MAX))? {
-            (status, text) if status.success() => Ok(own_unit(&text, state, ordinal)),
+            (status, text) if status.success() => Ok(own_unit(&text, state, ordinal, launch)),
             (status, _) => Err(format!("systemctl show {unit}: {status}")),
         }
     }
@@ -700,20 +775,25 @@ impl Units for Systemd {
 /// stand inside the limit" where a reading is at or past `limit_us` or the clock cannot be read.
 pub(crate) fn awaited(
     at: (&Path, &Base, u64),
+    workload_sha256: &str,
     units: &mut dyn Units,
     clock: Clock<'_>,
 ) -> Result<Option<(Opening, String)>, String> {
-    awaited_by(at, units, clock, &mut std::thread::sleep)
+    awaited_by(at, workload_sha256, units, clock, &mut std::thread::sleep)
 }
 
 pub(crate) fn awaited_by(
     (dir, base, ordinal): (&Path, &Base, u64),
+    workload_sha256: &str,
     units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
     pause: &mut dyn FnMut(Duration),
 ) -> Result<Option<(Opening, String)>, String> {
     let unit = unit_name(base, ordinal);
-    let ready = || ready_digest(dir, ordinal, base).map(|digest| digest.is_some());
+    let ready = || match ready_digest(dir, ordinal, base)? {
+        Some(loaded) if loaded != workload_sha256 => Err(loaded_another(ordinal)),
+        loaded => Ok(loaded.is_some()),
+    };
     let late = || "the open record did not stand inside the limit".to_owned();
     loop {
         let found = if ready()? {
@@ -722,9 +802,10 @@ pub(crate) fn awaited_by(
             None
         } else {
             let ended = opening(dir, ordinal, base)?;
+            let confirmed = ready()?;
             if let Some((open, _)) = &ended
                 && open.open != Opened::Refused
-                && !ready()?
+                && !confirmed
             {
                 return Err(format!(
                     "the owner of start {ordinal} ended and left no ready record behind its open"

@@ -4,6 +4,19 @@
 pub struct Settings(Vec<(String, String)>);
 
 impl Settings {
+    /// `defaults` in their order, each value replaced at its place by the entry of `overrides`
+    /// with its name; the entries of `overrides` that name no default follow in their own order.
+    pub(super) fn overlaid(defaults: &[(&str, &str)], overrides: &Self) -> Self {
+        let mut merged = Self::default();
+        for &(name, value) in defaults {
+            merged.insert(name.into(), value.into());
+        }
+        for (name, value) in overrides.entries() {
+            merged.insert(name.clone(), value.clone());
+        }
+        merged
+    }
+
     pub fn insert(&mut self, name: String, value: String) -> usize {
         if let Some(at) = self.0.iter().position(|(key, _)| *key == name) {
             self.0[at].1 = value;

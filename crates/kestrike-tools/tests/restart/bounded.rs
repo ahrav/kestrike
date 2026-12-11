@@ -12,13 +12,23 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use super::sigchld::waitable;
+use super::waitable;
 
 /// The longest pause between two looks at the child.
 const PAUSE: Duration = Duration::from_millis(10);
 
 /// The longest wait for the end of a child whose group got `SIGKILL`.
 const REAP: Duration = Duration::from_secs(10);
+
+/// The most bytes of both streams together that one run keeps.
+pub(super) const KEPT: usize = 256 << 20;
+
+/// Each raw `syscall` call passes six `Word` operands after the syscall number.
+pub(super) type Word = libc::c_long;
+
+/// `ZERO` fills a flags word with no flag set, an absent `siginfo_t` pointer, and each operand
+/// that the kernel's call ignores.
+pub(super) const ZERO: Word = 0;
 
 /// `bounded` starts `command` as a process-group leader and returns its output. The child must
 /// exit and close both streams within `limit` of the monotonic clock reading taken before the
@@ -34,7 +44,8 @@ const REAP: Duration = Duration::from_secs(10);
 /// `bounded` panics before it starts the child where [`waitable`] fails: the kernel would reap the
 /// child, and the group's number could pass to other processes before the kill. It panics before
 /// the start where the clock cannot represent the deadline, and where the child cannot start. It
-/// panics where a stream cannot be read, where a wait for the child fails, and past the limit.
+/// panics when a stream read fails, waiting for the child fails, the run exceeds its time limit, or
+/// the bytes read from both streams exceed [`KEPT`].
 /// It panics where the child's process descriptor cannot be opened, a full descriptor table
 /// (`EMFILE`, `ENFILE`) included, and where a look through it fails with an error other than
 /// `ECHILD`: it then stops the child and its group by the child's id. Each of these panics says
@@ -72,7 +83,29 @@ pub(super) fn bounded_with(
     let Some(deadline) = now().checked_add(limit) else {
         panic!("{shown} is not started: the clock cannot represent a deadline {limit:?} ahead");
     };
-    let (mut held, mut streams) = Held::start(&mut command, open);
+    let (held, streams) = Held::start(&mut command, open);
+    finish(held, streams, &shown, limit, deadline, now)
+}
+
+/// `bounded_started` collects the process-group leader's piped stdout and stderr under one deadline.
+/// The caller transfers its sole wait right while the child remains unreaped.
+pub(crate) fn bounded_started(child: Child, limit: Duration) -> Output {
+    let shown = format!("child {}", child.id());
+    let deadline = Instant::now()
+        .checked_add(limit)
+        .expect("capture deadline fits");
+    let (held, streams) = Held::of(child, &watch);
+    finish(held, streams, &shown, limit, deadline, &Instant::now)
+}
+
+fn finish(
+    mut held: Held,
+    mut streams: Streams,
+    shown: &str,
+    limit: Duration,
+    deadline: Instant,
+    now: &dyn Fn() -> Instant,
+) -> Output {
     let mut unread = streams.nonblocking().err();
     let unwatched = |held: &Held| {
         let gave = held.watch.as_ref().err();
@@ -84,6 +117,9 @@ pub(super) fn bounded_with(
         }
         if let Some(error) = unread.take().or_else(|| streams.read(PAUSE).err()) {
             break format!("was not read to its end: {error}");
+        }
+        if streams.stdout.len().saturating_add(streams.stderr.len()) > KEPT {
+            break format!("wrote more than {KEPT} bytes");
         }
         let ended = streams.ended() && held.ended();
         if let Some(reason) = unwatched(&held) {
@@ -110,14 +146,45 @@ pub(super) fn bounded_with(
     panic!("{shown} {reason}; {}", Cleanup { killed, reaped });
 }
 
+#[test]
+fn an_already_started_child_drains_more_than_one_pipe_buffer_on_each_stream() {
+    waitable().unwrap();
+    let child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "head -c 262144 /dev/zero && head -c 262144 /dev/zero >&2",
+        ])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = bounded_started(child, Duration::from_secs(5));
+    assert!(output.status.success());
+    assert_eq!(output.stdout, vec![0u8; 262144]);
+    assert_eq!(output.stderr, vec![0u8; 262144]);
+}
+
 /// `watch` opens a pidfd for the process `id` by its number. The kernel sets close-on-exec on
 /// it. [`waitable`] has held that SIGCHLD keeps the child's status, and while the calling thread
 /// is the child's one waiter the child stands unreaped at this open and the id names it. A second
 /// waiter on another thread that reaps the child between `spawn` and this open is not excluded:
 /// the id can then name another process.
 pub(super) fn watch(id: libc::pid_t) -> io::Result<OwnedFd> {
-    // SAFETY: `pidfd_open` takes a process id and a flags word and touches no memory.
-    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+    // SAFETY: `pidfd_open` takes both operands, the process id and the flags word, by value.
+    // The kernel reads the first two of the six operands.
+    let opened = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_open,
+            Word::from(id),
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+        )
+    };
     match i32::try_from(opened) {
         // SAFETY: the call returned a descriptor that this value alone owns.
         Ok(descriptor) if descriptor >= 0 => Ok(unsafe { OwnedFd::from_raw_fd(descriptor) }),
@@ -176,13 +243,17 @@ impl Held {
         open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>,
     ) -> (Self, Streams) {
         at_parent_death(command);
-        let mut child = command
+        let child = command
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("the binary starts");
+        Self::of(child, open)
+    }
+
+    fn of(mut child: Child, open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>) -> (Self, Streams) {
         let streams = Streams {
             out: child.stdout.take(),
             err: child.stderr.take(),
@@ -307,13 +378,21 @@ impl Held {
             }
         };
         let through = |watch: &OwnedFd| {
-            let (call, none) = (
-                libc::SYS_pidfd_send_signal,
-                std::ptr::null::<libc::siginfo_t>(),
-            );
-            // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number, a null
-            // `siginfo_t` pointer and the flags word by value.
-            match unsafe { libc::syscall(call, watch.as_raw_fd(), libc::SIGKILL, none, 0) } {
+            // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number and the
+            // flags word by value, and reads a zero `siginfo_t` pointer as absent. The kernel
+            // reads the first four of the six operands.
+            let sent = unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    Word::from(watch.as_raw_fd()),
+                    Word::from(libc::SIGKILL),
+                    ZERO,
+                    ZERO,
+                    ZERO,
+                    ZERO,
+                )
+            };
+            match sent {
                 0 => Ok(()),
                 _ => Err(io::Error::last_os_error()),
             }
@@ -386,11 +465,17 @@ const ROUNDS: usize = 64;
 /// `nonblocking` adds `O_NONBLOCK` to the status flags of `stream`'s open file description.
 pub(crate) fn nonblocking(stream: &impl AsRawFd) -> io::Result<()> {
     let descriptor = stream.as_raw_fd();
-    // SAFETY: `F_GETFL` requires only the descriptor; `F_SETFL` also takes integer flags. Each
-    // call touches no memory of this process.
+    // SAFETY: Both `fcntl` calls pass their operands by value. `F_GETFL` ignores the third
+    // operand. When `F_GETFL` succeeds, `F_SETFL` receives the returned flags with `O_NONBLOCK`
+    // set.
     let set = unsafe {
-        let flags = libc::fcntl(descriptor, libc::F_GETFL);
-        flags != -1 && libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK) != -1
+        let flags = libc::fcntl(descriptor, libc::F_GETFL, 0 as libc::c_ulong);
+        flags != -1
+            && libc::fcntl(
+                descriptor,
+                libc::F_SETFL,
+                (flags | libc::O_NONBLOCK) as libc::c_ulong,
+            ) != -1
     };
     if set {
         Ok(())

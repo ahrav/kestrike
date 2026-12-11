@@ -10,6 +10,7 @@
   ],
   "restores": "`Volume::release_driver` quiesces the command table in place of the volume's close, so a release leaves the volume's admission open and the storage's readiness as it stood; the patch restores no fixed defect and removes that condition for the score.",
   "proof": "storage::device::spdk::reach_tests::a_released_single_reach_volume_admits_no_read_and_its_detach_frees_the_device_lock_for_the_next_execution",
+  "target": "storage_unit",
   "expected": [],
   "miss_cause": {
     "cause": "workload",

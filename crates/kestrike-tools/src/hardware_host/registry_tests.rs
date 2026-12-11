@@ -14,14 +14,19 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::*;
 use crate::hardware_lane::recorded::{COMMIT, INTERPRETER, SCRIPTS};
-use crate::json;
+use crate::hardware_lane::{self, registry_rows, rows_through};
+use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
+use crate::selector::load_registry;
+use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse_unique(include_str!("registry_recorded.json")).expect("the document is JSON")
 });
+
+/// The class of the registry rows the check compares with the profiles.
+const CLASS: &str = "hardware-privileged";
 
 /// The files the recorder of a document of this directory loads from the commit its head names.
 pub(in crate::hardware_host) const LOADED: [&str; 3] = [
@@ -446,6 +451,21 @@ const READER: [(&str, &str, &str); 3] = [
         "expected a key at byte 1",
     ),
 ];
+
+/// A readiness receipt names the hardware lane by the build's digest of `src/hardware_lane/`. The
+/// file that holds the registry check and its rule is one of that digest's files, so a change of the
+/// rule changes the digest the receipt records.
+#[test]
+fn the_hardware_lane_s_digest_covers_the_registry_rule() {
+    let rule = "src/hardware_lane/registry.rs";
+    let files = crate::judges::files("hardware_lane").expect("the build names the judge");
+    assert!(files.contains(&rule), "{files:?}");
+    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(rule))
+        .expect("the rule's file reads");
+    for item in ["\npub fn registry_rows(", "\npub(crate) fn rows_through("] {
+        assert_eq!(text.matches(item).count(), 1, "{item}");
+    }
+}
 
 #[test]
 fn the_check_calls_each_loader_once_with_the_resolved_paths() {
