@@ -592,6 +592,14 @@ impl<'ast> Visit<'ast> for Index {
             name: name(&item.ident),
             path,
         };
+        if self.macro_names.is_empty() {
+            self.file.modules.push(modules::Declaration {
+                inline: self.inline.clone(),
+                external: part.clone(),
+                is_inline: item.content.is_some(),
+                place: item.ident.span().into(),
+            });
+        }
         if let Some((_, items)) = &item.content {
             self.inline.push(part);
             let enclosing_block = self.block.take();
@@ -604,12 +612,6 @@ impl<'ast> Visit<'ast> for Index {
             self.block = enclosing_block;
             self.impl_owner = enclosing_impl;
             self.inline.pop();
-        } else {
-            self.file.modules.push(modules::Declaration {
-                inline: self.inline.clone(),
-                external: part,
-                place: item.ident.span().into(),
-            });
         }
     }
 

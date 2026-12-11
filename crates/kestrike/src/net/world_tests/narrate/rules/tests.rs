@@ -231,6 +231,25 @@ fn same_module_labels_in_different_files_do_not_waive_the_opaque_header() {
 }
 
 #[test]
+fn equal_module_labels_do_not_break_a_nonlocal_constant_tie() {
+    let report = ast_fixture(
+        &[
+            ("lib.rs", "fn raise() { Failure::Violation(0, RULE_TEXT); }"),
+            ("main.rs", "const RULE_TEXT: &str = \"other root\";"),
+            ("x.rs", "const RULE_TEXT: &str = \"other file\";"),
+        ],
+        false,
+    )
+    .scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert!(
+        report.failures[0].ends_with("ambiguous rule constant RULE_TEXT"),
+        "{report:?}"
+    );
+}
+
+#[test]
 fn item_macro_arguments_and_block_macros_can_obstruct_a_constant() {
     let definition =
         r#"macro_rules! declare { ($name:ident) => { const $name: &str = "hidden"; }; }"#;
