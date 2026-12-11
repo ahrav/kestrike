@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 35 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave an earlier send of the rollback installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -414,8 +414,7 @@ generations only rise across it.
   `Command::HostMove` for the host under that identity ahead of the move. It moves the host only on an
   `Accepted` decision and while `Gate::host_moves` lists the move under that identity with a time no older than
   the gate's last tick, whose time is above the time of the tick before it, and sends `Command::HostMoved` under the same identity once the move has ended. Where
-  the `HostMove` is refused, the host is not moved. Where the list shows the move with no time, the move has
-  lapsed and stands: the host is not moved, and the controller ends the move with its `HostMoved`; where the
+  the `HostMove` is refused, the host is not moved. Where the list of a rebuilt gate shows the move with no time, the move has lapsed and stands: the host is not moved, and the controller ends the move with its `HostMoved`; where the gate reads `rebuilding`, as behind a refused rebuild, its list shows every move with no time and the move stands unlapsed: the controller waits for a rebuild that succeeds and neither moves the host nor ends the move; where the
   move lapses after the host's restart began, record the host and escalate to `{escalation_owner}`. Where the controller cannot establish whether the host's restart began, as behind a lost reply or for a move that a successor's rebuild restored, it sends no `HostMoved`: record the host and escalate to `{escalation_owner}`. The gate
   refuses a first `HostMove` `inventory` on a view that holds no verified inventory of the zone's shard records,
   and the zone loop's view holds none, so the acceptance of a move through the loop is `TBD - BLOCKS EXECUTION`

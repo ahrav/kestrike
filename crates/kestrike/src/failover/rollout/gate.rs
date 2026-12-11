@@ -924,11 +924,8 @@ struct Move {
 pub struct Moving {
     pub host: Host,
     pub id: MoveId,
-    /// The time of the last tick that read the zone's store whole ([`Inputs::store`]), with every shard record of
-    /// the zone in its view ([`Inputs::inventory`]), and every shard record naming another host owner. `None` once
-    /// the move has lapsed: a tick read a shard record naming the host owner or a view that does not list the host,
-    /// or a rebuild restored a move or an unreleased row ([`Gate::rebuild`]).
-    /// A lapsed move stays lapsed, whatever later ticks read, and stands until its `HostMoved` as every move does.
+    /// A tick sets a move's `read_us` to the tick time when `read_us` is `Some` and every shard record in
+    /// [`Inputs::inventory`] names an owner other than the move's host.
     pub read_us: Option<u64>,
 }
 
@@ -1238,8 +1235,7 @@ impl Gate {
     }
 
     /// Lapses the move of each host that the view reads as a shard's owner or does not list, and leaves the move
-    /// standing. A tick whose store reads are whole and whose view lists every shard record of the zone
-    /// ([`Inputs::inventory`]) stamps each move that has not lapsed.
+    /// standing.
     fn read_moves(&mut self, observation: &Observation<'_>) {
         if self.moves.is_empty() {
             return;
