@@ -2563,13 +2563,13 @@ fn stop() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
+#[ignore = "needs a cell: root, a disposable EBS volume, local NVMe disk or st1 volume that start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn fill() {
     run(fill_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
+#[ignore = "needs a cell: root, a disposable EBS volume, local NVMe disk or st1 volume that start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn check() {
     run(check_command);
 }
