@@ -347,8 +347,8 @@ mod tests {
         for path in [&odd, &plain, &scratch.0.join("notes.txt")] {
             fs::write(path, "").expect("the file is written");
         }
-        let mut found = entries(&scratch.0, &|name| name.as_bytes().ends_with(b".rs"))
-            .expect("the tree lists");
+        let mut found =
+            entries(&scratch.0, &|name| name.as_bytes().ends_with(b".rs")).expect("the tree lists");
         found.sort();
         assert_eq!(found, [odd.clone(), plain.clone()]);
         let named = entries(&scratch.0, &|name| name == OsStr::new("plain.rs"));
