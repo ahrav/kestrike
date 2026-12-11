@@ -673,7 +673,7 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
 }
 
 #[test]
-fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts() {
+fn a_ref_line_reads_the_ledger_with_the_freeze_once() {
     if let Some(row) = child() {
         let plan = planned(&[line(&row.get("HEAD"), &row.get("REMOTE"))]);
         let planned: Vec<Check> = checks(&plan)
@@ -691,13 +691,16 @@ fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts(
         );
         return;
     }
-    for (name, edited, based, reads) in [
-        ("unrelated", "crates/plain.rs", true, 0),
-        ("chaos", "chaos/READINESS.md", true, 1),
-        ("unbased", "crates/plain.rs", false, 1),
+    for (name, edited, based, both) in [
+        ("unrelated", "crates/plain.rs", true, false),
+        ("chaos", "chaos/READINESS.md", true, true),
+        ("unbased", "crates/plain.rs", false, true),
     ] {
         let (repository, _) = fixture(&format!("ledger-reads-{name}"));
-        let base = repository.commit(&[("chaos/ledger.json", "{}\n")]);
+        let base = repository.commit(&[
+            ("chaos/ledger.json", "{}\n"),
+            ("chaos/project.yaml", super::chaos_checks::PROJECT),
+        ]);
         let head = repository.commit(&[(edited, "edited\n")]);
         if !based {
             repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
@@ -708,12 +711,12 @@ fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts(
             &repository.top,
             &id(
                 module_path!(),
-                "a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts",
+                "a_ref_line_reads_the_ledger_with_the_freeze_once",
             ),
             &[
                 ("HEAD", &head),
                 ("REMOTE", if based { &base } else { ZERO }),
-                ("BOTH", if reads == 0 { "no" } else { "yes" }),
+                ("BOTH", if both { "yes" } else { "no" }),
             ],
             &[("GIT_TRACE", trace.as_os_str())],
         );
@@ -731,7 +734,7 @@ fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts(
                 .iter()
                 .filter(|line| line.contains("chaos/ledger.json"))
                 .count(),
-            reads,
+            1,
             "{name}: {lookups:#?}"
         );
     }

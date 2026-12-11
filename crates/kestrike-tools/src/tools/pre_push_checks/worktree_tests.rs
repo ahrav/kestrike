@@ -624,6 +624,7 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
                     | Check::Suite
                     | Check::TlaCheck
                     | Check::Replay
+                    | Check::Judges
                     | Check::Reconcile
                     | Check::Links
                     | Check::LinksSelfTest
@@ -632,11 +633,15 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
             row.check
         );
     }
+    let line = unrunnable(Check::Judges, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the chaos judges' cases run on Linux alone, so this host runs none of them"
+    );
     let line = unrunnable(Check::Admit, false).expect("the row is skipped off Linux");
     assert_eq!(
         line,
-        "the admission runs on Linux alone, so this host does not run it; run bash scripts/tool.sh \
-         verify-receipts admit on a Linux host before the push"
+        "the admission runs on Linux alone, so this host does not run it; run the announced admission command at the same tip on Linux, keeping its base argument"
     );
     let line = unrunnable(Check::HostStop, false).expect("the row is skipped off Linux");
     assert!(line.contains("run on Linux alone"), "{line}");
@@ -3303,9 +3308,12 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
                 | Check::Suite
                 | Check::LinksSelfTest
                 | Check::TlaCheck
+                | Check::Judges
+                | Check::Contract
         );
+        let anywhere = row.check == Check::Contract;
         assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
-        assert!(!placed(row.check, false), "{:?}", row.check);
+        assert_eq!(placed(row.check, false), anywhere, "{:?}", row.check);
     }
 }
 

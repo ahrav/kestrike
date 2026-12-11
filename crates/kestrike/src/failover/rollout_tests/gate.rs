@@ -109,7 +109,7 @@ fn exclusion_failures() -> (Vec<&'static str>, Vec<(u64, u32)>) {
     let mut world = World::new();
     world.entry(3).exit = exit(operation(9), ExitStatus::Draining);
     let mut gate = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0).unwrap());
-    gate.rebuild([], 0).unwrap();
+    gate.rebuild([], [], 0).unwrap();
     let mut failures = Vec::new();
     let mut order = Vec::new();
     for round in 0..4 {
@@ -1057,7 +1057,7 @@ fn an_expired_authorization_holds_and_a_hold_past_its_bound_raises_the_alarm() {
 fn the_spacing_bound_delays_a_host_s_next_shard() {
     let mut world = solo();
     let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000).unwrap());
-    gate.rebuild([], 0).unwrap();
+    gate.rebuild([], [], 0).unwrap();
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     world.later(20);
     world.complete(&first.admitted[0]);
@@ -1302,7 +1302,7 @@ fn a_restarted_gate_admits_nothing_before_its_rebuild_and_counts_the_same_flight
         (State::Held, Some(Reason::Rebuilding))
     );
     assert_eq!(waiting.admitted, []);
-    restarted.rebuild(log.clone(), world.now_us).unwrap();
+    restarted.rebuild(log.clone(), [], world.now_us).unwrap();
     let observation = world.observation();
     assert_eq!(restarted.flight(&observation), first.flight(&observation));
     assert_eq!(restarted.unreleased().copied().collect::<Vec<_>>(), log);

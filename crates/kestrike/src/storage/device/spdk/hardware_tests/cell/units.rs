@@ -146,6 +146,13 @@ pub(crate) fn loaded_another(ordinal: u64) -> String {
     format!("{name}: the owner of start {ordinal} loaded another workload")
 }
 
+/// `digest_formed` reports whether `text` spells a SHA-256 as the cell's records and launch data do: 64 lowercase
+/// hexadecimal digits.
+pub(crate) fn digest_formed(text: &str) -> bool {
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    text.len() == 64 && text.bytes().all(hex)
+}
+
 pub(crate) fn ready_state(
     dir: &Path,
     ordinal: u64,
@@ -159,8 +166,7 @@ pub(crate) fn ready_state(
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|_| format!("{name} is no record"))?;
     let digest = value["workload_sha256"].as_str().unwrap_or("");
-    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    let formed = digest.len() == 64 && digest.bytes().all(hex);
+    let formed = digest_formed(digest);
     if formed && ready_record(base, ordinal, digest) == text {
         return Ok(Some((digest.to_owned(), true)));
     }
@@ -337,14 +343,14 @@ pub(crate) fn run_words(
     env: &[(String, String)],
     executable: &str,
 ) -> Vec<String> {
-    cased_words(unit, limit_s, env, executable, OWNER_CASE)
+    cased_words(unit, limit_s, (env, &[]), executable, OWNER_CASE)
 }
 
 /// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
 pub(crate) fn cased_words(
     unit: &str,
     limit_s: u64,
-    env: &[(String, String)],
+    (env, unset): (&[(String, String)], &[String]),
     executable: &str,
     case: &str,
 ) -> Vec<String> {
@@ -359,6 +365,8 @@ pub(crate) fn cased_words(
         env.iter()
             .map(|(name, value)| format!("--setenv={name}={value}")),
     );
+    let unset = unset.iter();
+    words.extend(unset.map(|name| format!("--property=UnsetEnvironment={name}")));
     words.push(executable.to_owned());
     let lane = [
         "--exact",

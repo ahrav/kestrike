@@ -82,6 +82,12 @@ if [ ! \"$1\" -ef \"$validator\" ]; then echo \"python3: '$1' runs no validator\
 echo rendered\n\
 exit \"${FAIL-0}\"\n";
 
+/// The `scripts/tool.sh` stand-in, which `bash` runs: for the tool `chaos-validate-contract` it prints
+/// `rendered` and exits with `${FAIL-0}`; for any other tool it exits 2.
+const TOOL: &str = "[ \"${1-}\" = chaos-validate-contract ] || exit 2\n\
+echo rendered\n\
+exit \"${FAIL-0}\"\n";
+
 /// `config` holds the `GIT_CONFIG_` entries from the stand-in's starting environment.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Call {
@@ -308,6 +314,8 @@ pub fn tree(claim: Claim) -> Scratch {
     let binaries = root.join("bin");
     directory(&binaries);
     executable(&binaries.join("python3"), PYTHON);
+    directory(&root.join("scripts"));
+    write(&root.join("scripts/tool.sh"), TOOL);
     let entry = root.join("chaos/READINESS.md");
     let (target, staged) = (root.join("target.md"), root.join("staged.md"));
     write(&target, "target\n");

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the earlier artifact's declared shard record read range, or a shard record's format cannot be read, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave an earlier send of the rollback installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -442,9 +442,24 @@ generations only rise across it.
   escalate to `{escalation_owner}`, as step 2's end states for a failed pre-send check. The deployment check fails where it finds an owner the wave restarted onto a build other than the earlier artifact, and it cannot be
   completed where the controller's evidence that the checked deployment holds until the move has ended
   cannot be shown. A report that is not fresh, a fresh report whose digest is absent or cannot be read, and a record that lacks a verified set for a reported digest keep the host in place and stop no wave by this step. That wait has a bound: where the report stays stale or without a readable digest, or the set unverified, past this step's timeout, counted from the check that first kept the host, or a verified set for its digest cannot arrive, record the move as withheld and the rollout as partial, with the host and the digest it last reported or that none could be read, and escalate to `{escalation_owner}`. From that record on the host is taken out of the hosts left for the controller to move outside the gate, which the end of the hold of step 2's action counts.
-  Last of all, read again that the host still owns no
-  shard, and hold that reading through the move as the deployment check is held: the controller's evidence
-  that the host gains no shard until the move has ended is `TBD - BLOCKS EXECUTION` (O-12).
+  Last of all, read again that the host still owns no shard, and hold that reading through the move as the
+  deployment check is held: the controller's evidence that the gate admits no transfer onto the host until the
+  move has ended is the gate's record of the move, `Gate::host_moves` ([RB-wave](RB-wave.md), What the code
+  does), which also holds the gate's last whole reading that the host owns no shard. That record is a reading
+  and no fence: the evidence that no other writer of ownership, a standby's takeover or a replacement's flip,
+  gives the host a shard between that reading and the end of its restart is `TBD - BLOCKS EXECUTION` (O-12). The
+  controller mints an identity for the move, records the move under it before any send, and sends
+  `Command::HostMove` for the host under that identity ahead of the move. It moves the host only on an
+  `Accepted` decision and while `Gate::host_moves` lists the move under that identity with a time no older than
+  the gate's last tick, whose time is above the time of the tick before it, and sends `Command::HostMoved` under the same identity once the move has ended. Where
+  the `HostMove` is refused, the host is not moved. Where the list of a rebuilt gate shows the move with no time, the move has lapsed and stands: the host is not moved, and the controller ends the move with its `HostMoved`; where the gate reads `rebuilding`, as behind a refused rebuild, its list shows every move with no time and the move stands unlapsed: the controller waits for a rebuild that succeeds and neither moves the host nor ends the move; where the
+  move lapses after the host's restart began, record the host and escalate to `{escalation_owner}`. Where the controller cannot establish whether the host's restart began, as behind a lost reply or for a move that a successor's rebuild restored, it sends no `HostMoved`: record the host and escalate to `{escalation_owner}`. The gate
+  refuses a first `HostMove` `inventory` on a view that holds no verified inventory of the zone's shard records,
+  and the zone loop's view holds none, so the acceptance of a move through the loop is `TBD - BLOCKS EXECUTION`
+  (O-12). While the move stands the gate counts its host in the flight, so the wave admits no restart that the
+  move's host would join in the flight until the move has ended: a restart of an owner whose record names that
+  host standby holds `standby-in-flight`, and a restart that would add a host to a flight that already holds
+  `{wave_hosts}` hosts waits `host-cap` ([RB-wave](RB-wave.md) step 4).
   A host that gained a shard is not moved outside the gate: it stays in place. Where the host's own color is
   the installed color and has not read `Done`, the host takes the gate's path: the shard is a candidate of
   the wave, which restarts the host once its checks pass. Where the host's color is recorded done, also

@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -93,18 +93,20 @@ pub(super) fn bounded(
     let cutoff = Instant::now().checked_add(deadline);
     let interrupted = || interrupt.recorded().is_some();
     let waited = match cutoff {
+        Some(_) if deadline.is_zero() => Ok(None),
         Some(cutoff) => match process::leader_left_by(child.id(), Some(cutoff), POLL, &interrupted)
         {
             Ok(Leader::Running) if !interrupted() => process::leader(child.id()),
             found => found,
-        },
+        }
+        .map(Some),
         None => Err(clock_range()),
     };
-    if matches!(waited, Ok(Leader::Exited)) && !interrupted() {
+    if matches!(waited, Ok(Some(Leader::Exited))) && !interrupted() {
         let status = child.wait().map_err(ProcessError::Wait)?;
         return Ok(Bounded::Exited(python::returncode(status)));
     }
-    if matches!(waited, Ok(Leader::Reaped)) {
+    if matches!(waited, Ok(Some(Leader::Reaped))) {
         return Err(ProcessError::ReapedElsewhere);
     }
     stop_session(&mut child, grace)?;
@@ -199,8 +201,13 @@ fn create_log(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// Reopen the same log inode with an offset independent of the case's writers.
+// Read the held log through an independent offset once its name identifies the same inode.
 fn read_case_log(log: &File, path: &Path) -> Result<Vec<u8>, String> {
+    let held = log.metadata().map_err(|error| at(path, error))?;
+    let named = path.symlink_metadata().map_err(|error| at(path, error))?;
+    if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+        return Err(at(path, "is not the log opened for this case"));
+    }
     let mut reader = File::open(format!("/proc/self/fd/{}", log.as_raw_fd()))
         .map_err(|error| at(path, error))?;
     let bytes = read_opened(&mut reader, Path::new(LOG_NAME), WORKING_LOG_LIMIT);
