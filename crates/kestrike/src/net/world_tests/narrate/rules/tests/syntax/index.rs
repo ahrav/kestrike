@@ -1659,7 +1659,7 @@ fn qualified_self_prefix(prefix: &[TokenTree]) -> bool {
     };
     let previous = &prefix[..open];
     if matches!(previous.last(), Some(TokenTree::Group(_)))
-        || matches!(previous.last(), Some(TokenTree::Ident(ident)) if ident != "return" && ident != "break" && ident != "yield")
+        || matches!(previous.last(), Some(TokenTree::Ident(ident)) if !matches!(ident.to_string().as_str(), "return" | "break" | "yield" | "match" | "if" | "while" | "in"))
         || matches!(previous, [.., TokenTree::Punct(a), TokenTree::Punct(b)] if path_sep(a, b))
     {
         return false;
