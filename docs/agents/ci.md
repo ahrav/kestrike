@@ -2644,6 +2644,27 @@ hook runs them for a push that changes the controller's Rust modules, its
 cases, its fixtures, the held fixture or a file they read, as
 [the pre-push checks](#pre-push-checks) list.
 
+### The cell start scan
+
+The cases under `crates/kestrike-tools/tests/cell_start_scan/` parse each Rust
+source under the measurement cell's test directory
+`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
+process start there that their read of the source's syntax credits neither to
+a live spawn guard of its function nor to the cache crate's spawner written by
+its whole path. The credit is a read of syntax. The spawner takes the spawn
+guard in its own body and waits on a guard its caller holds, so its caller
+holds none: the scan credits a call of the spawner where no spawn guard is
+live in the calling function or in a body around it, and fails on a call of
+the spawner's type under a live guard. The cases read
+`crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
+beside the cell's sources. They are cases of the `tools` test executable:
+`cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
+them, and the `workspace` job runs them with every case of the crate once its
+workflow is enabled. The pre-push hook has no row for them: before pushing a
+change under the cell's directory, under
+`crates/kestrike-tools/tests/cell_start_scan/` or to
+`crates/kestrike/src/exact_child.rs`, run that command on Linux.
+
 ## Lane admission
 
 Put expensive formal verification, model checking, fuzzing, and long-running
@@ -2690,10 +2711,13 @@ the committed census takes about 5 s.
 
 With `git config --local core.hooksPath .githooks`, `.githooks/pre-push` reads
 Git's ref lines from its standard input once and holds them in the shell,
-its only copy of them. It runs `bash scripts/tool.sh pre-push-checks REMOTE` and then
+its only copy of them. It runs `bash scripts/tool.sh no-python --pushed`, which
+holds the tree of each pushed tip to
+[the no-Python rule](tools.md#the-no-python-rule), then
+`bash scripts/tool.sh pre-push-checks REMOTE` and then
 the user-wide hook, each with those bytes on its standard input through a
-pipe. An exit status of the tool other than 0 ends the hook with that status
-before the user-wide hook starts, and the user-wide hook's exit status is the
+pipe. An exit status of either tool other than 0 ends the hook with that status
+before the next reader starts, and the user-wide hook's exit status is the
 hook's. A reader that exits before it has read the lines decides with its
 exit status as one that read them. A writer of the lines that fails
 otherwise, or that a signal ends, fails the push where its reader exits 0.

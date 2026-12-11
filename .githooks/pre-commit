@@ -1,3 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-exec "$(git rev-parse --show-toplevel)/scripts/forbid-comment-markers.sh" --staged
+top=$(git rev-parse --show-toplevel)
+"$top/scripts/forbid-comment-markers.sh" --staged
+exec bash "$top/scripts/tool.sh" no-python --staged
