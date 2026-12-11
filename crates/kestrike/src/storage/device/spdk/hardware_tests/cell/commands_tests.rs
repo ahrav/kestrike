@@ -2465,7 +2465,7 @@ fn the_owner_s_digest_check_on_low_cpus() {
             (euid(), (0, &host)),
             &ebs,
             |_| Counted(0),
-            |exercise, _, _, _, workload_sha256| {
+            |exercise, _, _, _, _, workload_sha256| {
                 assert_eq!(workload_sha256, digest(first), "start's snapshot");
                 let mut env: HashMap<String, String> =
                     unit_env(&var, 1, workload_sha256).into_iter().collect();
@@ -5364,7 +5364,9 @@ fn a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_d
         let digest = loaded_digest();
         let inputs = (&exercise, &manifest, digest.as_str());
         let caller = (euid(), &host);
-        let exit = super::commands::launched(&var, &binder, inputs, &mut units, clocks, caller);
+        let held = state_held(&exercise.base.state, euid()).unwrap();
+        let launched = super::commands::launched;
+        let exit = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
         super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
         return;
     }
@@ -8661,25 +8663,28 @@ fn start_locks_the_state_directory_it_opened() {
     let source = include_str!("commands.rs");
     let launched = &source[source.find("\npub(crate) fn launched(").unwrap()..];
     let launched = &launched[..launched.find("\n}\n").unwrap()];
-    let held = launched
-        .find("let held = match state_held(dir, owner) {")
+    for open in ["state_held(", "OpenOptions", "File::open("] {
+        assert!(!launched.contains(open), "{open}: {launched}");
+    }
+    let made = launched
+        .find("let launch = match launch_of(held) {")
         .unwrap();
     let locked = launched
-        .find("let cycle = match lifecycle(&within(&held)) {")
+        .find("let cycle = match lifecycle(&within(held)) {")
         .unwrap();
     let roomy = launched
         .find("let cycle = match idle_with_room(cycle, units, base) {")
         .unwrap();
     let admitted = launched.find("admitted_start(base, owner,").unwrap();
     assert!(
-        held < locked && locked < roomy && roomy < admitted,
+        made < locked && locked < roomy && roomy < admitted,
         "{launched}"
     );
     assert_eq!(launched.matches("lifecycle(").count(), 1, "{launched}");
     assert!(!launched.contains("settled("), "{launched}");
     let pinned = concat!(
         "    let launched = Base {\n",
-        "        state: pinned(&held),\n",
+        "        state: pinned(held),\n",
         "        launch: Some(launch),\n",
         "        ..base.clone()\n",
         "    };\n",
@@ -8688,13 +8693,17 @@ fn start_locks_the_state_directory_it_opened() {
     let rebound = launched
         .find(pinned)
         .expect("the base of the held directory");
-    assert!(held < rebound && rebound < locked, "{launched}");
-    let made = launched.find("let launch = match launch_of(&held) {");
-    assert!(made.is_some_and(|made| held < made && made < rebound));
-    let configured = "let (base, dir) = (&exercise.base, exercise.base.state.as_path());";
-    let stated = launched.find(configured).expect("the configured base");
-    assert!(stated < held, "{launched}");
-    assert_eq!(launched.matches("exercise.base").count(), 2, "{launched}");
+    assert!(made < rebound && rebound < locked, "{launched}");
+    let handed = "let base = &exercise.base;";
+    let stated = launched.find(handed).expect("the base start_by handed");
+    assert!(stated < made, "{launched}");
+    assert_eq!(launched.matches("exercise.base").count(), 1, "{launched}");
+    let start_by = &source[source.find("\npub(crate) fn start_by<").unwrap()..];
+    let start_by = &start_by[..start_by.find("\n}\n").unwrap()];
+    assert_eq!(start_by.matches("state_held(").count(), 1, "{start_by}");
+    let start_of = &source[source.find("\npub(crate) fn start_of(").unwrap()..];
+    let start_of = &start_of[..start_of.find("\n}\n").unwrap()];
+    assert!(!start_of.contains("state_held("), "{start_of}");
 }
 
 #[test]
@@ -9494,7 +9503,7 @@ fn the_pid_namespace_skip_stands_ahead_of_the_private_scratch_selection_at_every
             sites.push(name);
         }
     }
-    assert_eq!(sites.len(), 16, "{sites:?}");
+    assert_eq!(sites.len(), 17, "{sites:?}");
     for name in rows_ahead {
         assert!(sites.contains(&name), "{name}");
     }
@@ -9846,7 +9855,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         "Err(reason)=>returnusage(&reason),",
         "letmutunits=units(&exercise.base);",
         "idle(&mutunits,&exercise.base)",
-        "launch(&exercise,&manifest,&mutunits,&*binder,&workload_sha256)",
+        "launch(&exercise,&held,&manifest,&mutunits,&*binder,&workload_sha256,)",
     ];
     let places: Vec<usize> = ahead.iter().map(|text| made_at(text)).collect();
     assert!(
@@ -9874,7 +9883,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     assert!(launched.ends_with(report), "{launched}");
     let order = [
         "letSome(executable)=spelled(std::env::current_exe())else{",
-        "letheld=matchstate_held(dir,owner){",
+        "letlaunch=matchlaunch_of(held){",
         "lethanded=|serial:&str,whole:Option<&Recorded>|{window(&mutclock_us,base.limit_s).is_some_and(|limit|released(binder,serial,whole,(&mutclock_us,limit)))};",
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
         "letrelease=|made:Option<&Recorded>|{lethand=|whole:Option<&Recorded>|handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)};",
@@ -9896,7 +9905,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     assert_eq!(submitted.matches(waited).count(), 1, "{submitted}");
     assert_eq!(launched.matches("handed(").count(), 1, "{launched}");
     let started = body("\npub(crate) fn start_of(");
-    let handed = "|exercise,manifest,units,binder,workload_sha256|{launched(var,binder,(exercise,manifest,workload_sha256),units,(clocks,host_time),(0,&host),)}";
+    let handed = "|exercise,held,manifest,units,binder,workload_sha256|{launched(var,held,binder,(exercise,manifest,workload_sha256),units,(clocks,host_time),(0,&host),)}";
     assert_eq!(started.matches(handed).count(), 1, "{started}");
     assert_eq!(started.matches("workload_sha256").count(), 2, "{started}");
     assert_eq!(launched.matches("workload_sha256").count(), 2, "{launched}");
@@ -9924,7 +9933,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     assert_eq!(made.matches("worded(").count(), 1, "{made}");
     assert_eq!(made.matches("workload_sha256").count(), 4, "{made}");
     made_at("Ok((exercise,manifest,binder,workload_sha256,held))");
-    made_at("let(exercise,manifest,binder,workload_sha256,_held)=matchread{");
+    made_at("let(exercise,manifest,binder,workload_sha256,held)=matchread{");
     let bound = [
         (
             &launched,
@@ -11417,8 +11426,66 @@ fn prelaunch_bind_refusal_child(root: &Path) {
     let digest = loaded_digest();
     let inputs = (&exercise, &manifest, digest.as_str());
     let caller = (euid(), &host);
-    let exit = super::commands::launched(&var, &binder, inputs, &mut Marking(root), clocks, caller);
+    let held = state_held(&exercise.base.state, euid()).unwrap();
+    let launched = super::commands::launched;
+    let exit = launched(
+        &var,
+        &held,
+        &binder,
+        inputs,
+        &mut Marking(root),
+        clocks,
+        caller,
+    );
     super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
+}
+
+#[test]
+fn a_start_s_launch_opens_the_directory_start_holds_and_writes_its_start_record_there() {
+    use super::binding::{Binder, Host, INSTANCE};
+    use super::commands::{Owner, start_by};
+    let system = Host::system();
+    if system.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: start's guard needs the host's PID namespace");
+        return;
+    }
+    let (scratch, vars) = launchable_in(private_scratch());
+    let _quiet = super::binding::spawn_quiet();
+    let (root, state) = (scratch.path(), scratch.path().join("state"));
+    let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
+    let bdf = Record::sample().standing(Check::Current).unwrap().0;
+    planted(&host, "nvme1", bdf.bdf(), SERIAL, EBS);
+    on_driver(&host, bdf.bdf(), "nvme");
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let kind = |binder: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+        let state = binder.state_dir().to_owned();
+        Ok(Box::new(Binder::new(host.clone(), state)))
+    };
+    let unit = || -> Result<(), Unlaunched> { panic!("a start refused at its bind ran a unit") };
+    let mut handed = None;
+    let exit = start_by(
+        &var,
+        (euid(), (0, &system)),
+        &kind,
+        |_| Recording::new(&unit),
+        |exercise, held, manifest, units, binder, workload_sha256| {
+            handed = Some(exercise.base.state.clone());
+            let clocks = ((Some(1), None, None), true);
+            let inputs = (exercise, manifest, workload_sha256);
+            let launched = super::commands::launched;
+            launched(&var, held, binder, inputs, units, clocks, (euid(), &host))
+        },
+    );
+    let handed = handed.expect("start reaches its launch");
+    assert!(handed.starts_with("/proc/thread-self/fd"), "{handed:?}");
+    let recorded = state.join(record_name("start", 1)).is_file();
+    assert_eq!(
+        (exit, recorded),
+        (1, true),
+        "the launch's exit, and whether the held directory holds its start record"
+    );
+    assert!(!super::binding::mappings_path(&state).exists());
+    assert!(lifecycle(&state).is_ok(), "the lifecycle lock is free");
 }
 
 #[test]
@@ -11834,7 +11901,7 @@ fn start_spells_its_executable_as_the_path_s_utf_8_or_refuses_it() {
     let launched = &source[source.find("\npub(crate) fn launched(").unwrap()..];
     let launched = &launched[..launched.find("\n}\n").unwrap()];
     let at = |text: &str| launched.find(text).unwrap();
-    assert!(at("spelled(std::env::current_exe())") < at("state_held(dir, owner)"));
+    assert!(at("spelled(std::env::current_exe())") < at("launch_of(held)"));
 }
 
 /// `Told` calls `hook`, when present, after its binder's `Reads::held` returns, while the caller still holds the
@@ -12092,7 +12159,7 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
                 made.set(made.get() + 1);
                 Counted(0)
             },
-            |exercise, _, units, binder, workload_sha256| {
+            |exercise, _, _, units, binder, workload_sha256| {
                 launched.push((units.0, binder.case(), workload_sha256.to_owned()));
                 // The launch's base and the binder name one directory, spelled as the descriptor start holds.
                 let made = made_of.borrow().last().cloned();
@@ -12158,7 +12225,7 @@ fn a_kind_whose_owner_names_its_own_case_launches_its_unit_on_that_case() {
             (euid(), (0, &host)),
             &kind,
             |_| Counted(0),
-            |_, _, _, owner, workload_sha256| {
+            |_, _, _, _, owner, workload_sha256| {
                 let (base, binding) = admitted_on(&bound);
                 let launch = || Ok(());
                 let mut units = Recording::new(&launch);
@@ -12188,7 +12255,7 @@ fn start_of_forwards_its_kind_to_start_by_and_its_binder_to_the_launch() {
     let start_of = start_of.concat();
     let forwards = [
         "start_by(var,(0,(own_euid(),&host)),kind,",
-        "|exercise,manifest,units,binder,workload_sha256|{launched(var,binder,(exercise,manifest,workload_sha256),units,",
+        "|exercise,held,manifest,units,binder,workload_sha256|{launched(var,held,binder,(exercise,manifest,workload_sha256),units,",
     ];
     for forward in forwards {
         assert_eq!(start_of.matches(forward).count(), 1, "{start_of}");

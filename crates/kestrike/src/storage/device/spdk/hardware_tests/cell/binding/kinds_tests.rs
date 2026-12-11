@@ -827,7 +827,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
             "let binder = kind(binder(&exercise.base), Some(&word))?;",
             "Err(reason) => return usage(&reason),",
             "idle(&mut units, &exercise.base)",
-            "launch(&exercise, &manifest, &mut units, &*binder, &workload_sha256)",
+            "launch(\n        &exercise,\n        &held,\n        &manifest,\n        &mut units,\n        &*binder,\n        &workload_sha256,\n    )",
         ],
     );
     ordered(

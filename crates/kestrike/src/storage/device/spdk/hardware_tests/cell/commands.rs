@@ -1727,9 +1727,10 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
         (0, (own_euid(), &host)),
         kind,
         |base| Systemd::new(base.limit_s),
-        |exercise, manifest, units, binder, workload_sha256| {
+        |exercise, held, manifest, units, binder, workload_sha256| {
             launched(
                 var,
+                held,
                 binder,
                 (exercise, manifest, workload_sha256),
                 units,
@@ -1751,7 +1752,7 @@ pub(crate) fn start_as<U: Units>(
         caller,
         &ebs,
         units,
-        |exercise, manifest, units, _, _| launch(exercise, manifest, units),
+        |exercise, _, manifest, units, _, _| launch(exercise, manifest, units),
     )
 }
 
@@ -1762,13 +1763,14 @@ fn worded(exercise: &Exercise) -> Result<(String, String), String> {
     Ok((word, sha256_of(&snapshot)))
 }
 
+/// `start_by` passes `launch` the state directory it opened; the exercise's state path names that directory.
 /// `start_by` passes `launch` the SHA-256 of the workload snapshot whose kind word selected the binder.
 pub(crate) fn start_by<U: Units>(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
     kind: Kind<'_>,
     units: impl FnOnce(&Base) -> U,
-    launch: impl FnOnce(&Exercise, &Manifest, &mut U, &dyn Owner, &str) -> i32,
+    launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
     let read = Exercise::read(var).and_then(|mut exercise| {
         ruled(&exercise.base, owner, caller)?;
@@ -1789,7 +1791,7 @@ pub(crate) fn start_by<U: Units>(
         let binder = kind(binder(&exercise.base), Some(&word))?;
         Ok((exercise, manifest, binder, workload_sha256, held))
     });
-    let (exercise, manifest, binder, workload_sha256, _held) = match read {
+    let (exercise, manifest, binder, workload_sha256, held) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -1797,7 +1799,14 @@ pub(crate) fn start_by<U: Units>(
     if let Err(exit) = idle(&mut units, &exercise.base) {
         return exit;
     }
-    launch(&exercise, &manifest, &mut units, &*binder, &workload_sha256)
+    launch(
+        &exercise,
+        &held,
+        &manifest,
+        &mut units,
+        &*binder,
+        &workload_sha256,
+    )
 }
 
 type Clocks = (Option<u64>, Option<u64>, Option<u64>);
@@ -1821,8 +1830,11 @@ pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<Strin
     path.ok()?.into_os_string().into_string().ok()
 }
 
+/// `held` is the state directory the caller opened through [`state_held`]. `launched` takes the lifecycle lock in
+/// that directory and writes the start's records there.
 pub(crate) fn launched(
     var: Var<'_>,
+    held: &std::fs::File,
     binder: &dyn Owner,
     (exercise, manifest, workload_sha256): (&Exercise, &Manifest, &str),
     units: &mut impl Runner,
@@ -1832,28 +1844,24 @@ pub(crate) fn launched(
     let Some(first) = first else {
         return usage("the clock");
     };
-    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let base = &exercise.base;
     let Some((_, boot)) = host.instance_and_boot() else {
         return usage("the host's boot id is unreadable");
     };
     let Some(executable) = spelled(std::env::current_exe()) else {
         return failed("the test executable's path is unreadable or not UTF-8");
     };
-    let held = match state_held(dir, owner) {
-        Ok(held) => held,
-        Err(reason) => return usage(&reason),
-    };
-    let launch = match launch_of(&held) {
+    let launch = match launch_of(held) {
         Ok(launch) => launch,
         Err(reason) => return failed(&reason),
     };
     let launched = Base {
-        state: pinned(&held),
+        state: pinned(held),
         launch: Some(launch),
         ..base.clone()
     };
     let (base, dir) = (&launched, launched.state.as_path());
-    let cycle = match lifecycle(&within(&held)) {
+    let cycle = match lifecycle(&within(held)) {
         Ok(cycle) => cycle,
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
             return usage("another start or a stop of this state directory runs");
