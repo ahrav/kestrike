@@ -49,7 +49,7 @@
  },
  "placed": true,
  "tool_room": {
-  "base_kib": 24296,
+  "base_kib": 24156,
   "headroom_kib": 256
  },
  "programs": [

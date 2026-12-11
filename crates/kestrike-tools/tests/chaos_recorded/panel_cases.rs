@@ -1,8 +1,9 @@
 //! The case files under `panel_cases/judge-<n>/` record runs of the frozen judge
 //! `chaos/judges/core/validity.py` under `prlimit --as` on the tree of the stored run
 //! `cluster-stale-read`, each listed with its SHA-256 in that directory's `SHA256SUMS`. The replay
-//! starts the built tool on the same tree, with the case's `LC_ALL` and limit, and compares its
-//! streams, exit status and receipt with the case's recorded result.
+//! starts the built tool on the same tree, with the case's `LC_ALL` and the case's limit moved
+//! for the built image as the limits of `judges_limit_command_recorded.json` are, and compares
+//! its streams, exit status and receipt with the case's recorded result.
 //!
 //! A judge-1 case holds its limit under `address_space.kib`, its environment under `env` and its
 //! result under `result`; a judge-2 case holds them under `address_space_KiB`, `environment` and

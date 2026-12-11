@@ -1,18 +1,21 @@
 //! For each eligible row of `judges_limit_command_recorded.json`, the replay starts the built
 //! judge tool
-//! as `<binary> <tree> <tool> <arguments>` from the tree's top under the address space limit the
-//! row's `start` names in kibibytes, and compares standard output, standard error, the exit
-//! status and the receipt with what the frozen script gave under the same limit.
+//! as `<binary> <tree> <tool> <arguments>` from the tree's top under an address space limit, and
+//! compares standard output, standard error, the exit status and the receipt with what the
+//! frozen script gave under the limit the row's `start` names in kibibytes.
 //!
 //! The tool's image holds address space the script never held, and its size follows the build's
 //! profile and the tools the binary carries. The file's `tool_room` names two sizes in kibibytes.
-//! Its `base_kib` is the size the rows' limits are counted from: the mapped size of the image the
-//! rows were checked against, from the start of its first `LOAD` segment to the end of its last.
-//! The replay starts the tool under a row's limit plus the built image's mapped size less
-//! `base_kib` ([`Room::limit`]), so each start has the room above its image that it had on that
-//! image, and on an image of that size the limit is the row's own. Its `headroom_kib` is room the
-//! starts nearest the image's size have to spare: the headroom case in `stage_forms.rs` starts
-//! them with that much less and requires the same results.
+//! Its `base_kib` is the size the rows' limits are counted from. The replay starts the tool
+//! under a row's limit plus the built image's mapped size less `base_kib` ([`Room::limit`]). The
+//! mapped size is what the image keeps mapped behind `execve`: the pages of its `LOAD` segments
+//! at the host's page size, a page two segments share counted once ([`kept`]). With `base_kib`
+//! at the mapped size of the image the rows were checked against, each start has the room above
+//! its image that it had on that image, and on an image of that size the limit is the row's own.
+//! Its `headroom_kib` is room the starts nearest the image's size have to spare: the headroom
+//! case in `stage_forms.rs` starts them with that much less and requires the classes they have
+//! under their limits. Both sizes were measured on Linux AArch64 with pages of 4 KiB; the room a
+//! start needs above its image follows the host's loader, C library and page size.
 //!
 //! The script's interpreter sets its character-type locale at its start, and the C library maps
 //! the host's locale archive for a locale it finds there. A row whose `start` names
@@ -33,8 +36,9 @@
 //! The last row of `judges_hasher_rows.json` records the script under a limit that refuses the
 //! listing of the judge's directory. In the directory of the judges' sources, each `sources`
 //! round creates one 255-byte name the build skips and two 240-byte names the build hashes.
-//! The replay starts the tool on that tree under the row's limit and compares its streams,
-//! exit status and receipt with the row's.
+//! The replay starts the tool on that tree under the row's limit, moved as the limits of
+//! `judges_limit_command_recorded.json` are, and compares its streams, exit status and receipt
+//! with the row's.
 //!
 //! A row whose `start` names `stdout` or `stderr` starts the tool with that stream `broken`, the
 //! writing end of a pipe with no reader, `full`, the device `/dev/full`, or `closed`, a
@@ -68,6 +72,9 @@ use super::support::{
 use crate::scratch_support::executable_on;
 
 const NAME: &str = "judges_limit_command_recorded.json";
+
+/// The recorded file's text, which the case on its `tool_room` alters.
+const TEXT: &str = include_str!("judges_limit_command_recorded.json");
 
 /// The rows the frozen script gave with files planted beside the judge.
 const HASHER: &str = include_str!("judges_hasher_rows.json");
@@ -218,9 +225,30 @@ pub(super) struct Image {
     /// The sum of `p_memsz` across the disjoint segments in bytes, a lower bound on the address
     /// space the image needs at its start.
     pub(super) segments: u64,
-    /// The kibibytes from the first segment's start to the last segment's end, rounded up: the
-    /// range the kernel maps for the image.
+    /// The kibibytes the image keeps mapped behind `execve`, as [`kept`] counts them at the
+    /// host's page size.
     pub(super) mapped_kib: u64,
+}
+
+/// `kept` gives the bytes of the pages of `page` bytes that the segments of `loads` cover, each
+/// segment a start and a length in ascending order, a page two segments share counted once and
+/// the pages between two segments left out. It gives `None` for a `page` of zero and where a
+/// sum leaves the range of `u64`.
+fn kept(loads: &[(u64, u64)], page: u64) -> Option<u64> {
+    let (mut covered, mut bytes) = (0u64, 0u64);
+    for &(start, length) in loads {
+        let first = start.checked_div(page)?.checked_mul(page)?;
+        let end = start
+            .checked_add(length)?
+            .div_ceil(page)
+            .checked_mul(page)?;
+        let first = first.max(covered);
+        if end > first {
+            bytes = bytes.checked_add(end - first)?;
+            covered = end;
+        }
+    }
+    Some(bytes)
 }
 
 /// `image` reads the segments of the built tool image once for the test process.
@@ -228,8 +256,9 @@ pub(super) struct Image {
 /// # Panics
 ///
 /// `image` panics where `readelf` does not start or fails, where a `LOAD` line holds no
-/// hexadecimal address or size, where a segment starts below the end of the one before it, and
-/// where the listing holds no segment with a size above zero.
+/// hexadecimal address or size, where a segment starts below the end of the one before it,
+/// where the listing holds no segment with a size above zero, and where the host names no page
+/// size above zero.
 pub(super) fn image() -> &'static Image {
     static IMAGE: OnceLock<Image> = OnceLock::new();
     IMAGE.get_or_init(|| {
@@ -240,7 +269,7 @@ pub(super) fn image() -> &'static Image {
             .expect("read the image headers");
         assert!(result.status.success(), "{result:?}");
         let listing = String::from_utf8(result.stdout).expect("readelf writes text");
-        let (mut first, mut end, mut segments) = (None, 0u64, 0u64);
+        let (mut loads, mut end, mut segments) = (Vec::new(), 0u64, 0u64);
         for line in listing.lines() {
             let words: Vec<_> = line.split_ascii_whitespace().collect();
             if words.first() != Some(&"LOAD") {
@@ -253,12 +282,15 @@ pub(super) fn image() -> &'static Image {
             };
             let (start, length) = (hex(2), hex(5));
             assert!(start >= end, "{line:?} starts below the segment before it");
-            first.get_or_insert(start);
+            loads.push((start, length));
             end = start.checked_add(length).expect("a segment's end");
             segments = segments.checked_add(length).expect("the segments' sum");
         }
         assert!(segments > 0, "the image holds a LOAD segment");
-        let mapped = end - first.expect("the image holds a LOAD segment");
+        // SAFETY: `sysconf` takes one integer and reads no memory of the caller.
+        let page =
+            u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size");
+        let mapped = kept(&loads, page).expect("the pages of the image's segments");
         Image {
             segments,
             mapped_kib: mapped.div_ceil(1024),
@@ -276,43 +308,56 @@ pub(super) enum AddressSpace {
     Unlimited,
 }
 
+/// `moved` gives the kibibytes of a limited start: `recorded`, plus `mapped`, less `base`,
+/// less `less`. It gives `None` where the sum leaves the range of `u64` and where the limit in
+/// bytes does.
+fn moved(recorded: u64, mapped: u64, base: u64, less: u64) -> Option<u64> {
+    let limit = recorded.checked_add(mapped)?.checked_sub(base)?;
+    let limit = limit.checked_sub(less)?;
+    limit.checked_mul(1024).map(|_| limit)
+}
+
 /// The two sizes of the file's `tool_room`, in kibibytes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Room {
-    /// The mapped size of the image the rows' limits are counted from.
+    /// The size the rows' limits are counted from.
     pub(super) base: u64,
     /// The room the starts nearest the image's size keep to spare.
     pub(super) headroom: u64,
 }
 
 impl Room {
-    /// `of` reads the file's `tool_room`.
+    /// `read` reads the file's `tool_room`.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// `of` panics where `tool_room` is no object of exactly `base_kib` and `headroom_kib`, in
-    /// that order, each a whole number above zero.
-    pub(super) fn of(document: &Document) -> Self {
+    /// `read` names the fault where `tool_room` is no object, where it holds another count of
+    /// members than two or other names than `base_kib` and `headroom_kib` in that order, and
+    /// where either is no whole number above zero.
+    fn read(document: &Document) -> Result<Self, String> {
         let held = document.member("tool_room").and_then(object);
-        let held = held.expect("the file holds its tool_room as an object");
+        let held = held.ok_or("the file holds its tool_room as an object")?;
         let keys: Vec<&str> = held.iter().filter_map(|(key, _)| key.to_str()).collect();
-        assert_eq!(
-            keys,
-            ["base_kib", "headroom_kib"],
-            "the members of tool_room"
-        );
-        let size = |key: &str| match held.get(key) {
-            Some(Value::Integer(size)) => size.to_string().parse::<u64>().ok(),
-            _ => None,
-        };
-        let size = |key: &str| {
-            let read = size(key).filter(|size| *size > 0);
-            read.unwrap_or_else(|| panic!("tool_room holds {key} as a whole number above zero"))
-        };
-        Self {
-            base: size("base_kib"),
-            headroom: size("headroom_kib"),
+        if held.iter().count() != 2 || keys != ["base_kib", "headroom_kib"] {
+            return Err(format!("the members of tool_room are {keys:?} and others"));
         }
+        let size = |key: &str| {
+            let read = match held.get(key) {
+                Some(Value::Integer(size)) => size.to_string().parse::<u64>().ok(),
+                _ => None,
+            };
+            let read = read.filter(|size| *size > 0);
+            read.ok_or_else(|| format!("tool_room holds {key} as no whole number above zero"))
+        };
+        Ok(Self {
+            base: size("base_kib")?,
+            headroom: size("headroom_kib")?,
+        })
+    }
+
+    /// `of` reads the file's `tool_room` and panics with the fault [`Room::read`] names.
+    pub(super) fn of(document: &Document) -> Self {
+        Self::read(document).unwrap_or_else(|fault| panic!("{fault}"))
     }
 
     /// `limit` gives the kibibytes a start of `row` runs under: the row's limit, plus the built
@@ -321,7 +366,7 @@ impl Room {
     ///
     /// # Panics
     ///
-    /// `limit` panics for a row that names no limit and where the sum leaves the range of `u64`.
+    /// `limit` panics for a row that names no limit and where [`moved`] gives none.
     pub(super) fn limit(self, row: &Object, address_space: AddressSpace) -> Option<u64> {
         let less = match address_space {
             AddressSpace::Recorded => 0,
@@ -329,10 +374,8 @@ impl Room {
             AddressSpace::Unlimited => return None,
         };
         let recorded = whole(row, "address_space").expect("a row names its address space limit");
-        let moved = recorded.checked_add(image().mapped_kib);
-        let moved = moved.and_then(|moved| moved.checked_sub(self.base));
-        let moved = moved.and_then(|moved| moved.checked_sub(less));
-        Some(moved.unwrap_or_else(|| {
+        let limit = moved(recorded, image().mapped_kib, self.base, less);
+        Some(limit.unwrap_or_else(|| {
             let (id, mapped) = (text_of(row, "id"), image().mapped_kib);
             panic!(
                 "{id}: {recorded} KiB plus the image's {mapped} KiB, less the base of {} KiB and \
@@ -345,8 +388,8 @@ impl Room {
 
 /// `started` runs the built binary for `row` from the tree's top under the limit `room` gives
 /// for `address_space`, which a shell sets ahead of the binary, with the null device as standard
-/// input and
-/// each output stream as the row's `start` names it: a file beside the tree, a `broken` or a
+/// input and each output stream as the row's `start` names it: a file beside the tree, a
+/// `broken` or a
 /// `full` stream, or a `closed` one, which the shell closes ahead of the binary. `started`
 /// kills a tool that runs past [`LIMIT`], waits for it and panics. `started` records signal
 /// termination as 128 plus the signal number.
@@ -713,4 +756,81 @@ fn a_recorded_traceback_loses_its_frame_lines_and_keeps_every_other_line() {
     assert_eq!(unframed(recorded), kept);
     let line = "ks-row: cannot report the verdict: MemoryError\n";
     assert_eq!(unframed(line), line);
+}
+
+/// Two layouts that keep the same pages give the same size whatever lies between their
+/// segments, and a segment that grows inside its last page keeps the size where one byte past
+/// the page adds a page.
+#[test]
+fn the_mapped_size_counts_each_kept_page_once_and_no_page_between_segments() {
+    assert_eq!(kept(&[(0, 0x1800), (0x10000, 0x800)], 0x1000), Some(0x3000));
+    assert_eq!(kept(&[(0, 0x1800), (0x40000, 0x800)], 0x1000), Some(0x3000));
+    assert_eq!(kept(&[(0, 0x1800), (0x1900, 0x800)], 0x1000), Some(0x3000));
+    assert_eq!(kept(&[(0x1538, 0x0ac8)], 0x1000), Some(0x1000));
+    assert_eq!(kept(&[(0x1538, 0x0ac9)], 0x1000), Some(0x2000));
+    assert_eq!(
+        kept(&[(0, 0x1800), (0x10000, 0x800)], 0x10000),
+        Some(0x20000)
+    );
+    assert_eq!(kept(&[(0, 0)], 0x1000), Some(0));
+    assert_eq!(kept(&[(0, 1)], 0), None);
+    assert_eq!(kept(&[(u64::MAX, 1)], 0x1000), None);
+}
+
+/// A start's limit is the row's on an image of the base size, follows a larger and a smaller
+/// image by their difference, loses what the headroom case takes off, and is none below zero
+/// and past the bytes a limit can name.
+#[test]
+fn a_limit_moves_by_the_image_s_size_less_the_base() {
+    assert_eq!(moved(25_000, 24_156, 24_156, 0), Some(25_000));
+    assert_eq!(moved(25_000, 24_588, 24_156, 0), Some(25_432));
+    assert_eq!(moved(32_000, 20_000, 24_156, 256), Some(27_588));
+    assert_eq!(moved(21_500, 43_112, 24_156, 0), Some(40_456));
+    assert_eq!(moved(21_500, 100, 24_156, 0), None);
+    assert_eq!(moved(25_000, 24_156, 24_156, 25_001), None);
+    assert_eq!(moved((1 << 54) - 1, 7, 7, 0), Some((1 << 54) - 1));
+    assert_eq!(moved(1 << 54, 7, 7, 0), None);
+    assert_eq!(moved(u64::MAX, 1, 0, 0), None);
+}
+
+/// The file's `tool_room` reads as its two sizes, and a third member, the two members in the
+/// other order, a size of zero, a negative size and a list are each refused by name.
+#[test]
+fn a_tool_room_of_other_members_or_sizes_is_refused() {
+    let (held, rows) = document(NAME);
+    let room = Room::read(&held).expect("the committed tool_room reads");
+    assert_eq!((room.base, room.headroom), (24_156, 256));
+    let committed = "\"tool_room\": {\n  \"base_kib\": 24156,\n  \"headroom_kib\": 256\n }";
+    assert_eq!(TEXT.matches(committed).count(), 1);
+    for (altered, fault) in [
+        (
+            "\"tool_room\": {\"base_kib\": 24156, \"headroom_kib\": 256, \"\\ud800\": 1}",
+            "the members of tool_room",
+        ),
+        (
+            "\"tool_room\": {\"base_kib\": 24156, \"headroom_kib\": 256, \"spare\": 1}",
+            "the members of tool_room",
+        ),
+        (
+            "\"tool_room\": {\"headroom_kib\": 256, \"base_kib\": 24156}",
+            "the members of tool_room",
+        ),
+        (
+            "\"tool_room\": {\"base_kib\": 0, \"headroom_kib\": 256}",
+            "base_kib as no whole number",
+        ),
+        (
+            "\"tool_room\": {\"base_kib\": 24156, \"headroom_kib\": -1}",
+            "headroom_kib as no whole number",
+        ),
+        ("\"tool_room\": [24156, 256]", "as an object"),
+    ] {
+        let text = TEXT.replace(committed, altered);
+        let read = Document::read(NAME, &text, rows).expect("the altered file reads");
+        let refused = Room::read(&read);
+        assert!(
+            refused.as_ref().is_err_and(|said| said.contains(fault)),
+            "{altered}: {refused:?}"
+        );
+    }
 }

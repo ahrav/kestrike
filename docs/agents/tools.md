@@ -756,23 +756,37 @@ cargo test -p kestrike-tools --test tools -- --ignored --nocapture --exact \
 
 The strict replays compare each start only with its own recording and fail on a mismatch.
 
-Every limited start runs under its row's limit moved by the size of the built image: the row's
-limit, plus the image's mapped size, less `base_kib` of the recorded file's `tool_room`. The mapped
-size is the kibibytes from the start of the image's first `LOAD` segment to the end of its last,
-rounded up, and `base_kib` is that size for the image the rows were checked against. A binary that
-gains a tool, or a build under another profile, therefore keeps the room above its image that each
-row had, and on an image of the base size each limit is the row's own. The witness case prints both
-sizes as its first line under `--nocapture`.
+Each limited start of the judges' replays runs under a limit moved by the size of the built image.
+The rule covers the rows of
+`crates/kestrike-tools/tests/chaos_recorded/judges_limit_command_recorded.json`, the planted-sources
+row of `judges_hasher_rows.json` and the 23 panel cases. The validator's limited starts
+(`contract_child.rs`) and the stream limits run under their limits as recorded. The moved limit is
+the row's limit, plus the image's mapped size, less `base_kib` of that file's `tool_room`. The
+mapped size is what the image keeps mapped behind `execve`: the pages of its `LOAD` segments at the
+host's page size, a page two segments share counted once and the pages between segments left out.
+`base_kib` is the size the limits are counted from. It stands at 24,156 KiB, the mapped size of the
+image the rows were checked against: Linux AArch64, pages of 4 KiB, Rust 1.99.0, the `workspace`
+lane's profile values. A binary that gains a tool, or a build under another profile, keeps the room
+above its image that each row had on that image; an image of another size is no reason to change
+`base_kib`. The witness case
+`chaos_recorded::panel_cases::stage_forms::each_eligible_limit_start_has_its_recorded_result_or_a_witness`
+prints both sizes as its first line under `--nocapture`.
 
 `tool_room` also names `headroom_kib`. The case
-`the_starts_nearest_the_image_s_size_keep_their_results_with_the_headroom_less` starts the three
-starts nearest the image's size with that much less and requires the class each has under its
-limit. When it fails, the tool's start needs more address space above its image than the rows leave:
-a new shared library, a deeper stack or a larger allocation ahead of the decision. That is growth of
-the binary and no defect of a judge. Find what the start gained. Where the gain stays, lower
-`base_kib` by it in whole kibibytes, which gives every start that room, run
-`cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::` and state both sizes in
-the change.
+`the_starts_nearest_the_image_s_size_keep_their_results_with_the_headroom_less` classifies the three
+starts nearest the image's size under their limits and again with that much less, and requires the
+same class. A start with no class under its own limit is reported apart, and the witness case
+reports it too. When a start loses its class only with the headroom less, the tool's start needs
+more address space above its image than the rows leave to spare. The failure alone does not name the
+cause: it can be a new shared library, a deeper stack, a larger allocation ahead of the decision, a
+judge's own among them, or a host whose loader, C library or page size differs from the measured
+one. The sizes are unmeasured on other targets. Find what the start gained before changing a size.
+Where the gain stays, a lower `base_kib` gives every start that room, the loader starts among them:
+the start recorded at 21,500 KiB must stay under the image's segment sum and those at 25,000 KiB
+short of mapping a shared library. Run
+`cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::`, which shows both, and
+record the change of `base_kib`, its size and its reason in `docs/DECISIONS.md`: from then on
+`base_kib` differs from the measured size by what was granted.
 
 ## The Kani judge
 
