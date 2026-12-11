@@ -1854,11 +1854,13 @@ Each word gives the bytes and the exit code of its inline program on the same in
 `tools::json_field::tests::each_recorded_read_gives_the_program_s_output_and_exit_code` and
 `tools::lane_read::tests::each_recorded_read_gives_the_program_s_output_and_exit_code` replay the rows of
 `recorded.json` beside each tool, which hold what the program at the recorded commit printed under Python
-3.9.25 in the locale `en_US.UTF-8`. Four differences stand beside [What a port keeps](#what-a-port-keeps).
-A value that holds a lone surrogate is refused with exit 1 in every locale, where the interpreter under
-the locales `C`, `POSIX` and `C.UTF-8` wrote a surrogate U+DC80 to U+DCFF as its byte. The tools read a
-file as UTF-8 whatever the locale, where `json-field`'s programs read it in the locale's encoding. An
-integer of more than 4,300 digits is refused, where Python 3.9 read it. A command line of another form
-exits 2 with the usage, where the programs had none. A start through the launcher costs its rustup and
-Cargo calls: 0.25 s against the interpreter's 0.01 s on an aarch64 host of 32 CPUs, the median of three
-warm calls each.
+3.9.25 in the locale `en_US.UTF-8`. Three differences stand beside [What a port keeps](#what-a-port-keeps).
+A value that holds a lone surrogate is refused with exit 1 in every locale, where the interpreter under the
+locales `C`, `POSIX` and `C.UTF-8` wrote a surrogate U+DC80 to U+DCFF as its byte. The tools read a file as
+UTF-8 whatever the locale, where the programs read it in the locale's encoding; the words `build-record`
+and `check-record` alone read it as UTF-8 with replacement, as their programs did. A command line of another
+form exits 2 with the usage, where the programs had none. A start through the launcher costs its rustup and
+Cargo calls: 0.25 s against the interpreter's 0.01 s on an aarch64 host of 32 CPUs, the median of three warm
+calls each. The first start in a checkout that holds no build of the tools pays that build, 59 s on an
+aarch64 host of 16 CPUs as the median of three builds. The lanes `preflight`, `fuzz` and `fuzz-smoke`
+started no tool before these reads, so each pays the build in such a checkout.
