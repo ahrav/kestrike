@@ -1272,9 +1272,9 @@ fn tenure(
         started: Vec::new(),
     };
     let storages = Storages::default();
+    let waiting = Deferred::begin();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     reported(&mut rig.started);
-    let waiting = Deferred::begin();
     let noted = announced(base, ordinal, &record, workload_sha256);
     let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
         serve(

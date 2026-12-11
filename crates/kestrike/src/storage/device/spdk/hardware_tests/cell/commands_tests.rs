@@ -12528,7 +12528,9 @@ fn start_refuses_a_noncharacter_in_each_value_it_passes_to_its_unit() {
 /// An owner whose pending ready record fails to publish queues that refusal's diagnostic, stops its driver and
 /// reaches its hand-back, and writes the queue behind it. The parent reads the stop's and the hand-back's marks
 /// while a full pipe blocks the diagnostics. The rows: a proven stop hands the device back; a teardown
-/// diagnostic of the rig waits in the same queue; an unproven stop writes its custody mark and keeps the record.
+/// diagnostic of the rig waits in the same queue; an unproven stop writes its custody mark and keeps the record;
+/// an open whose refused attach leaves its driver's stop unproven notes that stop's line into the same queue, and
+/// the custody mark stands while the pipe is full.
 #[test]
 fn a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_stalled_diagnostic()
 {
@@ -12564,22 +12566,42 @@ fn a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_
         let mut rig = super::sim::Sim::new(&arena, shape.bytes);
         super::owner::zero(&mut rig, &owner, &shape, &mut || Ok(())).unwrap();
         let storages = super::owner::Storages::default();
-        let (record, tenure) = super::owner_tests::opened(&mut rig, &owner, &storages);
-        let sync = RecordStep::DirectorySync;
-        let outcomes = match row.as_str() {
-            "announced" => Vec::new(),
-            _ => vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))],
-        };
+        if row == "unopened" {
+            rig.grant = Some(4);
+            rig.stop_refuses = true;
+            rig.watch = Some(Box::new(|control| {
+                if control.is_none() {
+                    super::device::noted("unregister", &"retained");
+                }
+            }));
+        }
         super::owner_tests::put(&root.join("held"), b"").unwrap();
         let waiting = Deferred::begin();
+        let attach = &mut || Ok(());
+        let (record, tenure) = super::owner::open(&mut rig, &owner, &shape, &storages, attach);
+        let unstopped = record.stop.as_deref() == Some("stop-driver");
+        assert_eq!(
+            (tenure.is_none(), unstopped, rig.stops),
+            (
+                row == "unopened",
+                row == "unopened",
+                1 + u32::from(unstopped)
+            ),
+            "{row}: {record:?}"
+        );
+        let sync = RecordStep::DirectorySync;
+        let outcomes = match row.as_str() {
+            "announced" | "unopened" => Vec::new(),
+            _ => vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))],
+        };
         let announce = || announced(&base, 1, &record, &loaded_digest());
         let (noted, _) = super::owner_tests::scripted(outcomes, Box::new(|_| ()), announce);
         match row.as_str() {
-            "announced" => assert_eq!(noted, Ok(()), "the ready record is confirmed"),
+            "announced" | "unopened" => assert_eq!(noted, Ok(()), "the ready record is confirmed"),
             _ => assert_eq!(noted, Err(None), "the pending ready record is refused"),
         }
         let attached = rig.attached();
-        let served = tended(&mut rig, Some(tenure), noted.is_ok(), |rig, tenure| {
+        let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
             super::device::noted("read-step", &"failed");
             let _ = super::owner::stop(rig, tenure);
             false
@@ -12590,7 +12612,7 @@ fn a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_
             super::device::noted("arena", &"stayed held");
         }
         let stop = match row.as_str() {
-            "unproven" | "unmarked" => Unproven(UNPROVEN.to_owned()),
+            "unproven" | "unmarked" | "unopened" => Unproven(UNPROVEN.to_owned()),
             _ => Clean,
         };
         let unwritten = match row.as_str() {
@@ -12642,15 +12664,24 @@ fn a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_
             "true true false",
             "measure: read-step: \"failed\"\n".to_owned(),
         ),
+        (
+            "unopened",
+            "false false true",
+            format!("measure: unregister: \"retained\"\ncell: {UNPROVEN}\n"),
+        ),
     ];
     for (row, marks, said) in rows {
+        let stops = match row {
+            "unopened" => "false false false",
+            _ => "true false false",
+        };
         let scratch = Scratch::new();
         let root = scratch.path();
         super::owner_tests::put(&root.join("row"), row.as_bytes()).unwrap();
         let (text, ended) = stalled(case, (ROOT, root), || {
             let read = |name: &str| state::read(root, name).map(Option::unwrap_or_default);
             match (read("stopped")?.as_str(), read("parted")?) {
-                ("true false false", parted) if parted == marks => Ok(()),
+                (stopped, parted) if stopped == stops && parted == marks => Ok(()),
                 read => Err(std::io::Error::other(format!(
                     "{row}: the stop's and the hand-back's marks read {read:?}"
                 ))),
@@ -12671,6 +12702,8 @@ fn a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_
     let tenure = body("\nfn tenure(");
     let order = [
         "let waiting = Deferred::begin();",
+        "open(&mut rig, dir, shape, &storages",
+        "reported(&mut rig.started);",
         "announced(base, ordinal, &record, workload_sha256)",
         "tended(&mut rig, tenure, noted.is_ok(), ",
         "hand.parted(boot, &binding, stopped, lock)",
