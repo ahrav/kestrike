@@ -3300,6 +3300,7 @@ fn a_snapshot_takes_a_child_directory_s_mode_and_children_from_one_opening() {
     ] {
         std::fs::create_dir(&made).unwrap();
         std::fs::write(made.join(name), name).unwrap();
+        std::fs::set_permissions(made.join(name), Permissions::from_mode(0o644)).unwrap();
         std::fs::set_permissions(&made, Permissions::from_mode(mode)).unwrap();
     }
     let below = dir.join("below");
