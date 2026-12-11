@@ -2166,7 +2166,9 @@ fn an_open_answered_with_a_held_number_is_refused_and_that_number_closed() {
             } else {
                 listened(call)
             };
-            let forger = answering(listener, call, 1, move |_| Ok(Some(value(i64::from(held)))));
+            let forger = answering(id, listener, call, 1, move |_| {
+                Ok(Some(value(i64::from(held))))
+            });
             let refused = check_proc().expect_err("a pipe passes as an entry of `/proc`");
             let left = closed(held);
             forger.join().unwrap().unwrap();
@@ -2217,7 +2219,7 @@ fn an_open_answered_with_a_number_that_names_no_descriptor_adopts_nothing() {
             libc::SECCOMP_RET_ALLOW,
         );
         let listener = listened(libc::SYS_openat2);
-        let forger = answering(listener, libc::SYS_openat2, 1, move |_| {
+        let forger = answering(id, listener, libc::SYS_openat2, 1, move |_| {
             Ok(Some(value(i64::from(dead))))
         });
         let refused = check_proc().expect_err("a number with no descriptor passes as a record");
