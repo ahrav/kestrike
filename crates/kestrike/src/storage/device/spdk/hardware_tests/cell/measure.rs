@@ -709,6 +709,8 @@ pub(crate) fn bind(
         Binding::RemoveThenBind | Binding::Bind => {}
     }
     cleared(device.step, &lock).map_err(|why| (why, stood_under(&lock, binder)))?;
+    binding::state_held(Some(&lock), &inputs.state)
+        .map_err(|why| (why, stood_under(&lock, binder)))?;
     drop(lock);
     if !inside(clock(), limit_us) {
         return Err((
@@ -840,10 +842,16 @@ pub(crate) fn mark_written(
     mut boot: impl FnMut() -> Option<String>,
     mut pause: impl FnMut(),
 ) {
-    let mut printed = false;
+    let (mut printed, mut foreign) = (false, false);
     loop {
         let written = match boot() {
-            Some(boot) => mark(state, &boot).map_err(|error| format!("{:?}", error.kind())),
+            Some(_) if foreign && state::staged(state, UNSTOPPED) => {
+                Err("another entry stands at the mark's staging name".to_owned())
+            }
+            Some(boot) => mark(state, &boot).map_err(|error| {
+                foreign = state::foreign_staging(&error);
+                format!("{:?}", error.kind())
+            }),
             None => Err("the host's boot id is unreadable".to_owned()),
         };
         let Err(failed) = written else {
@@ -1269,7 +1277,8 @@ pub(crate) fn sealed_by(
     ended.record["verdict"] = serde_json::Value::Null;
     ended.record["unsynced"] = format!("{:?}", error.kind()).into();
     let amended = format!("{}\n", ended.record);
-    if publish(amended.as_bytes()).is_err() {
+    let foreign = state::foreign_staging(&error) || state::replaced(&error);
+    if foreign || publish(amended.as_bytes()).is_err() {
         retire();
     }
     ended
@@ -1288,6 +1297,14 @@ pub(crate) fn sealed(inputs: &Inputs, ended: Ended, locked: bool) -> Ended {
         false => Err(io::Error::new(io::ErrorKind::WouldBlock, "the owner lock")),
     };
     sealed_by(ended, publish, retire)
+}
+
+pub(crate) fn sealing_inputs(inputs: &Inputs, lock: Option<&OwnerLock>) -> Inputs {
+    let state = lock.map_or_else(|| inputs.state.clone(), binding::held_state);
+    Inputs {
+        state,
+        ..inputs.clone()
+    }
 }
 
 pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut impl Write) -> i32 {
@@ -1315,9 +1332,12 @@ pub(crate) fn published(
 ) -> (Option<OwnerLock>, Option<String>) {
     let lock = held.or_else(|| OwnerLock::acquire(state).ok());
     let name = super::record::SAMPLES;
-    let written = (lock.as_ref()).map(|_| state::publish(state, name, text.as_bytes()));
-    if matches!(written, Some(Err(_))) {
-        let _ = state::remove(state, name);
+    let held = lock.as_ref().map(binding::held_state);
+    let written = (held.as_ref()).map(|held| state::publish(held, name, text.as_bytes()));
+    if let (Some(held), Some(Err(error))) = (&held, &written)
+        && !state::replaced(error)
+    {
+        let _ = state::remove(held, name);
     }
     let digest = matches!(written, Some(Ok(()))).then(|| sha256_of(text.as_bytes()));
     (lock, digest)
@@ -1831,7 +1851,7 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
         teardown,
         unstopped,
         unproven,
-    } = match begun(&inputs.state, &device, left)
+    } = match begun(&binding::held_state(&lock), &device, left)
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
             let tools = runnable(&tools, device.step)?;
@@ -1895,7 +1915,9 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
         let judge = || {
             let tools = tools.as_ref().map_err(Clone::clone)?;
             let judging = (&inputs, tools);
+            binding::state_held(sealing.as_ref(), &inputs.state)?;
             let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;
+            binding::state_held(sealing.as_ref(), &inputs.state)?;
             tools.unchanged((&mut now, limit_us)).map(|()| lines)
         };
         guarded(kept, judge, &mut after, limit_us)
@@ -1908,10 +1930,11 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
         provenance,
     );
     let locked = sealing.is_some();
-    let exit = finished(&inputs, ended, locked, &mut std::io::stdout().lock());
+    let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
+    let exit = finished(&sealed_in, ended, locked, &mut std::io::stdout().lock());
     if unproven {
         let boot = || Some(device.boot.clone());
-        mark_written(&inputs.state, boot, || std::thread::sleep(MARK_PAUSE));
+        mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
     }
     parted(sealing, unstopped);
     drop(tools);

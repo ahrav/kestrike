@@ -917,7 +917,8 @@ impl Hand<'_> {
             let boot = || host.instance_and_boot().map(|(_, boot)| boot);
             mark_written(dir, boot, || std::thread::sleep(MARK_PAUSE));
         };
-        yielded(&self.base.state, custody, stopped, lock, freed, hold)
+        let held = super::binding::held_state(&lock);
+        yielded(&held, custody, stopped, lock, freed, hold)
     }
 }
 
@@ -1079,7 +1080,7 @@ thread_local! {
 
 /// `lodged` returns `true` where `dir/name` holds the synced file it wrote. An entry that stands at `dir/name` when
 /// `lodged` links its file there stays in place, and `lodged` returns `false`.
-fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
+pub(crate) fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
     use std::os::unix::fs::OpenOptionsExt;
     let target = dir.join(name);
     let mut file = std::fs::OpenOptions::new()
@@ -1112,6 +1113,7 @@ fn confirmed(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Held::Confirmed;
     };
+    let over = over.filter(|_| !state::foreign_staging(&error));
     let read = held(dir, name, (pending, line));
     let cleared = match (&read, over) {
         (Held::Other, Some(text)) => {
@@ -1147,9 +1149,10 @@ pub(crate) fn published(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Ok(());
     };
-    if publish(dir, name, spare.as_bytes()).is_err()
-        && let Err(kept) = state::remove(dir, name)
-    {
+    // The spare's publish would begin by unlinking the staging name, so it is left out behind a publish that left
+    // another file there.
+    let spared = !state::foreign_staging(&error) && publish(dir, name, spare.as_bytes()).is_ok();
+    if !spared && let Err(kept) = state::remove(dir, name) {
         told(format_args!("{name}'s cleanup: {:?}", kept.kind()));
     }
     Err(error)

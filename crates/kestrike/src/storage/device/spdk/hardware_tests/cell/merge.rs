@@ -849,6 +849,12 @@ fn passes(limit: u64) -> String {
     format!("the merged file would pass {limit} bytes")
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static UNIT_LOCKED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 pub(crate) fn read_units(given: &Given, limit: u64) -> Result<(Vec<OwnerLock>, Vec<Unit>), String> {
     if given.units.is_empty() {
         return Err(NO_UNIT.to_owned());
@@ -868,8 +874,13 @@ pub(crate) fn read_units(given: &Given, limit: u64) -> Result<(Vec<OwnerLock>, V
         let lock = OwnerLock::acquire(dir);
         let lock =
             lock.map_err(|error| named(k, dir)(format!("the owner lock: {:?}", error.kind())))?;
+        let held = super::binding::held_state(&lock);
         locks.push(lock);
-        let head = head(dir, given.bound_ppm).map_err(named(k, dir))?;
+        #[cfg(test)]
+        if let Some(behind) = UNIT_LOCKED.take() {
+            behind();
+        }
+        let head = head(&held, given.bound_ppm).map_err(named(k, dir))?;
         if head.len > limit {
             let over = format!(
                 "{SAMPLES} holds {} bytes, above a samples file's limit of {limit}",
@@ -877,18 +888,25 @@ pub(crate) fn read_units(given: &Given, limit: u64) -> Result<(Vec<OwnerLock>, V
             );
             return Err(named(k, dir)(over));
         }
-        heads.push(head);
+        heads.push((held, head));
     }
     let lines = WORDS.len() as u64 * PHASE_LINES_MAX;
     let rows = |head: &Head| {
         head.len
             .saturating_sub(head.figures.header.len() as u64 + 1 + lines)
     };
-    if heads.iter().map(rows).fold(0, u64::saturating_add) > limit {
+    let read = heads.iter().map(|(_, head)| rows(head));
+    if read.fold(0, u64::saturating_add) > limit {
         return Err(passes(limit));
     }
     let units = (given.units.iter().zip(heads).enumerate())
-        .map(|(k, (dir, head))| unit(dir, head).map_err(named(k, dir)))
+        .map(|(k, (dir, (held, head)))| {
+            let read = unit(&held, head).map(|mut unit| {
+                unit.dir.clone_from(dir);
+                unit
+            });
+            read.map_err(named(k, dir))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((locks, units))
 }
@@ -1227,17 +1245,19 @@ pub(crate) struct Effects<'e> {
 
 struct Closing<'c, 'e> {
     given: &'c Given,
+    state: &'c Path,
     publish: &'c mut Publish<'e>,
     remove: &'c mut Remove<'e>,
     written: Value,
     why: Vec<String>,
     left: Vec<String>,
     unstated: bool,
+    foreign: bool,
 }
 
 impl Closing<'_, '_> {
     fn discard(&mut self, name: &str) -> bool {
-        match (self.remove)(&self.given.state, name) {
+        match (self.remove)(self.state, name) {
             Ok(()) => true,
             Err(error) => {
                 let kind = error.kind();
@@ -1283,12 +1303,18 @@ impl Closing<'_, '_> {
                 line = self.unitless();
             }
         }
-        (self.publish)(&self.given.state, RECORD, line.as_bytes())
+        if self.foreign {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        let put = (self.publish)(self.state, RECORD, line.as_bytes());
+        let foreign = |error: &io::Error| state::foreign_staging(error) || state::replaced(error);
+        self.foreign = put.as_ref().is_err_and(foreign);
+        put
     }
 
     fn stands(&self) -> bool {
         let line = format!("{}\n", self.written);
-        let read = read_text(&self.given.state, RECORD);
+        let read = read_text(self.state, RECORD);
         read.is_ok_and(|read| read.as_deref() == Some(line.as_bytes()))
     }
 
@@ -1343,7 +1369,8 @@ pub(crate) fn command(
             ));
         }
     };
-    if let Err(why) = unmarked(&given.state).and_then(|()| cleared(&given.state, remove)) {
+    let held = super::binding::held_state(&lock);
+    if let Err(why) = unmarked(&held).and_then(|()| cleared(&held, remove)) {
         return usage(&why);
     }
     let ruled = (given.units.iter().enumerate())
@@ -1359,18 +1386,22 @@ pub(crate) fn command(
     };
     let mut closing = Closing {
         given: &given,
+        state: &held,
         publish,
         remove,
         written: Value::Null,
         why: Vec::new(),
         left: Vec::new(),
         unstated: false,
+        foreign: false,
     };
     let (phases, samples_sha256) = match outcome {
-        Ok((text, phases)) => match (closing.publish)(&given.state, SAMPLES, text.as_bytes()) {
+        Ok((text, phases)) => match (closing.publish)(&held, SAMPLES, text.as_bytes()) {
             Ok(()) => (phases, Some(sha256_of(text.as_bytes()))),
             Err(error) => {
-                closing.discard(SAMPLES);
+                if !state::replaced(&error) {
+                    closing.discard(SAMPLES);
+                }
                 closing.why.push(format!("{SAMPLES}: {:?}", error.kind()));
                 (phases, None)
             }

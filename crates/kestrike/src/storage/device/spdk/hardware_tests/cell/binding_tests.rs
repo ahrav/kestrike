@@ -627,7 +627,7 @@ const INSTALL_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal.
-const REPLACEMENTS: [(&str, &str, &str); 44] = [
+const REPLACEMENTS: [(&str, &str, &str); 45] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -906,6 +906,81 @@ const REPLACEMENTS: [(&str, &str, &str); 44] = [
             "/// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. The start form's record holds no kind, so the read is `recorded_serial`.\n",
             "pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {\n",
             "    recorded_serial(state)\n",
+            "}\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "pub(crate) fn staging_refused(error: &io::Error) -> bool {\n",
+            "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Staging)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn install_refused(error: &io::Error) -> bool {\n",
+            "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn unstaged(_target: &Path) {}\n",
+            "\n",
+            "pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {\n",
+            "    lock.0.directory().anchored()\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn state_held(lock: Option<&OwnerLock>, state: &Path) -> Result<(), String> {\n",
+            "    let Some(lock) = lock else {\n",
+            "        return Ok(());\n",
+            "    };\n",
+            "    let named = fs::metadata(state).and_then(|named| lock.0.directory().is(&named));\n",
+            "    match named {\n",
+            "        Ok(true) => Ok(()),\n",
+            "        Ok(false) => {\n",
+            "            Err(\"the state directory's path names another directory than the locked one\".to_owned())\n",
+            "        }\n",
+            "        Err(error) => Err(format!(\"the state directory: {:?}\", error.kind())),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {\n",
+            "    Mappings::remove_in(&bind::HeldDirectory::open(dir)?, name.as_ref())\n",
+            "}\n",
+            "\n",
+            "fn record_discarded(lock: &OwnerLock) -> io::Result<()> {\n",
+            "    Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())\n",
+            "}\n",
+        ),
+        concat!(
+            "pub(crate) fn staging_refused(_error: &io::Error) -> bool {\n",
+            "    false\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn install_refused(_error: &io::Error) -> bool {\n",
+            "    false\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn unstaged(target: &Path) {\n",
+            "    let mut staged = target.to_owned().into_os_string();\n",
+            "    staged.push(\".tmp\");\n",
+            "    let _ = fs::remove_file(staged);\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {\n",
+            "    lock.0.state_dir().to_owned()\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn state_held(_lock: Option<&OwnerLock>, _state: &Path) -> Result<(), String> {\n",
+            "    Ok(())\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {\n",
+            "    let path = dir.join(name);\n",
+            "    match Mappings::discard(&path) {\n",
+            "        Err(error) if error.kind() == io::ErrorKind::NotFound => Mappings::sync_directory_of(&path),\n",
+            "        done => done,\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "fn record_discarded(lock: &OwnerLock) -> io::Result<()> {\n",
+            "    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))\n",
             "}\n",
         ),
     ),
@@ -6476,7 +6551,8 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
 
     std::fs::remove_file(&path).unwrap();
     let mut mkfifo = std::process::Command::new("mkfifo");
-    assert!(mkfifo.arg(&path).output().unwrap().status.success());
+    let made = mkfifo.arg(&path).output().unwrap();
+    assert!(made.status.success());
     refused_under(&state);
     assert_eq!(
         freed(|| release(SERIAL, None, &binder, || u64::MAX)),
@@ -7019,7 +7095,10 @@ fn a_refused_release_leaves_the_record_in_place_the_handoff_removed_and_the_owne
         "release: the handoff directory: PermissionDenied, and its removal: DirectoryNotEmpty";
     assert_eq!(released, Err(standing.to_owned()));
     assert_eq!(foreign.record(), before.0);
-    let left = names(&["kept", "mappings.tmp"]);
+    let left = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => names(&["kept", "mappings.tmp"]),
+        false => names(&["kept"]),
+    };
     assert_eq!(listing(&foreign.state.join(HANDOFF)), left);
     assert_eq!(foreign.overrides(), overrides(UNRESTORED, UNRESTORED));
 
@@ -7161,7 +7240,12 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
     let cleared = |source| between(source, "pub(crate) fn cleared(", "\n}\n");
     assert_eq!(cleared(built), cleared(start));
     assert!(cleared(built).contains("(step: Binding, lock: &OwnerLock)"));
-    assert!(cleared(built).contains("Mappings::discard(&bind::mappings_path(lock.0.state_dir()))"));
+    assert!(cleared(built).contains("record_discarded(lock)"));
+    let discard = |source| between(source, "fn record_discarded(", "\n}\n");
+    let held = "Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())";
+    let by_path = "Mappings::discard(&bind::mappings_path(lock.0.state_dir()))";
+    assert!(discard(start).contains(by_path));
+    assert!(built == start || discard(built).contains(held));
     let order = [
         "let lock = OwnerLock::acquire(&self.state_dir)",
         "self.release_under(lock, serial, whole)",
@@ -7196,7 +7280,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             1
         );
         let helpers = helpers(source);
-        let writers = ["Mappings::discard(", ".write(&bind::mappings_path("];
+        let writers = ["record_discarded(lock)", ".write(&bind::mappings_path("];
         for writer in writers {
             assert_eq!(helpers.matches(writer).count(), 1, "{writer}");
         }
@@ -7563,6 +7647,10 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
     let _quiet = spawn_quiet();
     let elsewhere = "release: override failed: the write names another address than the record's";
     let unfit = "release: override failed: the override does not fit the driver link of the recorded address";
+    let forged = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => unfit,
+        false => "release: Mappings(Format(\"original_driver\"))",
+    };
     let rows = [
         (
             "the directory removed",
@@ -7592,7 +7680,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         (
             "another original driver, which holds the function",
             Swap::Fields(&[("nvme.original_driver", "uio_pci_generic")]),
-            unfit,
+            forged,
             "uio_pci_generic",
         ),
         (
@@ -7601,7 +7689,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
                 ("nvme.original_driver", "uio_pci_generic"),
                 ("nvme.original_override", "nvme"),
             ]),
-            unfit,
+            forged,
             "uio_pci_generic",
         ),
     ];
@@ -7949,7 +8037,8 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     let (record, bdf) = (moved.record(), moved.recorded.bdf());
     let (guard, link, bind) = unbound_by_its_guard(&moved);
     let mut mkfifo = std::process::Command::new("mkfifo");
-    assert!(mkfifo.arg(&bind).output().unwrap().status.success());
+    let made = mkfifo.arg(&bind).output().unwrap();
+    assert!(made.status.success());
     let returned = AtomicBool::new(false);
     let (refused, taken) = std::thread::scope(|scope| {
         let kernel = scope.spawn(|| {
