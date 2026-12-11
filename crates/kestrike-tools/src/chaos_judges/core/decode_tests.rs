@@ -1,5 +1,5 @@
 use super::super::parse;
-use super::{COLON, COMMA, Fault, NAME, fault, members};
+use super::{COLON, COMMA, Fault, INLINE, NAME, fault, members};
 use crate::json::tests::{SHAPES, Shape, nested, on_small_stack};
 use crate::json::{MAX_DEPTH, Text};
 
@@ -441,16 +441,15 @@ fn a_text_nested_to_the_budget_is_scanned_on_a_small_stack() {
 
 #[test]
 fn arrays_to_the_budget_and_a_first_name_are_scanned_with_every_reservation_refused() {
-    let (shallow, deep) = (
-        nested(Shape::Arrays, 2, "1"),
-        nested(Shape::Arrays, MAX_DEPTH, "1"),
-    );
+    let arrays = [2, INLINE, INLINE + 1, MAX_DEPTH].map(|depth| nested(Shape::Arrays, depth, "1"));
     let scanned = crate::heap::limited(0, || {
         (
             [
                 fault("[]", 1),
-                fault(&shallow, MAX_DEPTH),
-                fault(&deep, MAX_DEPTH),
+                fault(&arrays[0], MAX_DEPTH),
+                fault(&arrays[1], MAX_DEPTH),
+                fault(&arrays[2], MAX_DEPTH),
+                fault(&arrays[3], MAX_DEPTH),
             ],
             fault("{}", 1),
             members("{}", 2),
@@ -458,7 +457,7 @@ fn arrays_to_the_budget_and_a_first_name_are_scanned_with_every_reservation_refu
         )
     });
     let expected = (
-        [None, None, None],
+        [None, None, None, None, None],
         Some(Fault::Deep),
         Ok(Some(Vec::new())),
         Some(Fault::Decode(NAME, 1)),
@@ -495,5 +494,44 @@ fn an_error_behind_a_closed_member_counts_the_containers_still_open() {
             assert_eq!(members(text, 3), Err(Fault::Deep), "{text}");
             assert_eq!(members(text, 4), Err(Fault::Decode(message, at)), "{text}");
         }
+    }
+}
+
+#[test]
+fn an_object_keeps_its_names_and_its_spans_where_the_open_containers_move() {
+    // Each text opens five or more containers past the inline entries, inside an object that then
+    // repeats a name or goes on to a second member; that object is the outermost container or
+    // the first one past the inline entries. With no limit those containers stand on the heap.
+    // Where each request above 400 bytes is refused the second reservation for them fails, and
+    // above 256 bytes the first, and from there every open container stands in the one frame.
+    let deep = nested(Shape::Arrays, INLINE + 5, "1");
+    let repeats = format!(r#"{{"a":{deep},"a":2}}"#);
+    let (outermost, past) = (repeats.clone(), nested(Shape::Arrays, INLINE, &repeats));
+    let continues = format!(r#"{{"a":{deep},"b":[1]}}"#);
+    let value = 5..5 + deep.len();
+    let spans = vec![
+        (1..4, value.clone()),
+        (value.end + 1..value.end + 4, value.end + 5..value.end + 8),
+    ];
+    for limit in [usize::MAX, 400, 256] {
+        let scanned = crate::heap::limited(limit, || {
+            (
+                fault(&outermost, MAX_DEPTH),
+                members(&outermost, MAX_DEPTH),
+                fault(&past, MAX_DEPTH),
+                members(&continues, MAX_DEPTH),
+            )
+        });
+        let repeated = || Fault::Repeated(Text::from("a"));
+        assert_eq!(
+            scanned,
+            (
+                Some(repeated()),
+                Err(repeated()),
+                Some(repeated()),
+                Ok(Some(spans.clone()))
+            ),
+            "each request above {limit} bytes refused"
+        );
     }
 }
