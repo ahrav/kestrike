@@ -539,7 +539,7 @@ fn start_command(var: Var<'_>) -> i32 {
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
     local.recorded()?;
-    let base = Reader(var).base()?;
+    let base = Reader(var).stop_base()?;
     if identity_serial(&base.state, &base).is_ok_and(|held| held != local.stated.serial) {
         return Err(
             "the state directory's device has another serial than the stated one".to_owned(),
@@ -558,7 +558,9 @@ volume (kind hdd): run its own ignored case in place of the case that text names
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::binding::kinds::<case> --nocapture
 with that text's variables and two of its own:
   KESTRIKE_CELL_VOLUME       the cache's name under nvme, the volume ID under hdd
-  KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd";
+  KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd
+fill and check have one case for every kind, the case that text names, and read neither of these two
+variables.";
 
 fn told(line: std::fmt::Arguments<'_>) {
     let mut err = io::stderr().lock();
