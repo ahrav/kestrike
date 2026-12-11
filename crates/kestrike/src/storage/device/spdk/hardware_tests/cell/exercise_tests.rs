@@ -1401,8 +1401,10 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         budget = super::exercise::SCAN_ENTRIES
     );
     assert!(words.contains(&unbounded), "{unbounded}");
-    let stable = "a regular file of 1 MiB at most. Keep the file unchanged from start's read through the owner's open.";
+    let stable = "a regular file of 1 MiB at most. Keep the file unchanged from start's read through the owner's open: an owner that reads a file of another digest than start read refuses ahead of its entry.";
     assert!(words.contains(stable), "{stable}");
+    let chosen = "KESTRIKE_CELL_WORKLOAD_SHA256 the SHA-256 of the workload file as start read it and chose the owner by, 64 lowercase hexadecimal digits. The owner exits 2 where the variable is unset, is not 64 lowercase hexadecimal digits or differs from the SHA-256 of the workload file the owner read. It refuses ahead of its entry, so it writes no record of the start, binds and attaches nothing, opens nothing and leaves the owner file as it stood; start's wait then ends on a unit with no open record or at its limit";
+    assert!(words.contains(chosen), "{chosen}");
     let digest = "The owner records the SHA-256 of the file it loaded in its ready record, which stays pending until the owner confirms it. start's wait fails on a confirmed record of another digest than the file start read, and fill and check refuse a file of another digest than the last start's owner recorded";
     assert!(words.contains(digest), "{digest}");
     let unspelled = "failed(\"the test executable's path is unreadable or not UTF-8\")";
@@ -1420,6 +1422,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     ] {
         assert!(USAGE.contains(&format!("KESTRIKE_CELL_{name} ")), "{name}");
     }
+    assert!(USAGE.contains("  KESTRIKE_CELL_WORKLOAD_SHA256\n"));
     for name in ["SEED", "KEYS", "EVENT", "PEER_OPEN", "PEER_LEDGER"] {
         assert!(USAGE.contains(&format!("KESTRIKE_CELL_{name}")), "{name}");
     }

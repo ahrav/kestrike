@@ -336,35 +336,9 @@ fn path_of(places: &Places, key: &str) -> PathBuf {
     Path::new(root).join(below)
 }
 
-/// `executable` creates the file at `path` with `bytes` and then sets `mode`. A writer child
-/// holds the file's one descriptor for writing and has exited when `executable` returns, so a
-/// child that another thread of the test process forks inherits no such descriptor and a later
-/// `execve` of the file avoids `ETXTBSY` from an inherited writer descriptor. `executable` calls
-/// `forked` after `write_all` returns and before `wait_with_output`.
 fn executable(path: &Path, bytes: &[u8], mode: u32, forked: &dyn Fn()) {
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", "set -C; cat > \"$1\"", "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the writer starts");
-    let sent = writer
-        .stdin
-        .take()
-        .expect("the writer's standard input is a pipe")
-        .write_all(bytes);
-    forked();
-    let output = writer.wait_with_output().expect("the writer is reaped");
-    assert!(
-        sent.is_ok() && output.status.success(),
-        "{} is not written: {sent:?}, {}: {}",
-        path.display(),
-        output.status,
-        shown(&output.stderr)
-    );
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    use crate::stand_in::{assert_written, install};
+    assert_written(path, install(path, bytes, mode, |_| forked()));
 }
 
 /// `placed` applies a row's changes: it removes each entry recorded as null, a directory's
@@ -391,6 +365,7 @@ fn placed(edits: &BTreeMap<String, Option<Entry>>, places: &Places, forked: &dyn
                 fs::remove_dir(&path).expect("the directory is replaced");
                 false
             }
+            Some(_) if matches!(entry, Entry::File { mode, .. } if mode & 0o111 != 0) => false,
             Some(_) => {
                 fs::remove_file(&path).expect("the entry is replaced");
                 false
