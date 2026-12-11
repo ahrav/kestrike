@@ -353,6 +353,12 @@ fn outcome_with_the_alias(exported: bool, alias: Alias) -> i32 {
     in_a_copy(|| checked_with_the_alias(&fixture, alias))
 }
 
+fn outcome_with_no_configfs_record(alias: Alias) -> i32 {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(STOCK);
+    in_a_copy(|| checked_with_the_alias(&fixture, alias))
+}
+
 #[test]
 fn an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read() {
     run_body(
@@ -366,9 +372,19 @@ fn an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read() {
                 (true, Alias::Gone),
                 (true, Alias::Rebound),
             ];
-            let outcomes = cases.map(|(exported, alias)| outcome_with_the_alias(exported, alias));
-            let expected = [IDLE, IN_USE, PIN_REFUSED, PIN_REFUSED, PIN_REFUSED];
-            let mut ran = outcomes;
+            let recorded = cases.map(|(exported, alias)| outcome_with_the_alias(exported, alias));
+            let unrecorded = [Alias::Kept, Alias::Gone].map(outcome_with_no_configfs_record);
+            let outcomes: Vec<i32> = recorded.into_iter().chain(unrecorded).collect();
+            let expected = [
+                IDLE,
+                IN_USE,
+                PIN_REFUSED,
+                PIN_REFUSED,
+                PIN_REFUSED,
+                IDLE,
+                PIN_REFUSED,
+            ];
+            let mut ran = outcomes.clone();
             for (row, expected) in ran.iter_mut().zip(expected) {
                 if *row == NO_MOUNT {
                     *row = expected;
@@ -381,7 +397,10 @@ fn an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read() {
                  its directory led to an empty directory, every alias gone, and the alias \
                  led to the held directory on another mount, whose planted ID differs and \
                  whose target listing a tmpfs covers; {IDLE} is the export passed over with \
-                 the chosen directories and mount IDs unchanged"
+                 the chosen directories and mount IDs unchanged. Then a table with no \
+                 configfs record, where the pin of the conventional directory's parent \
+                 records no mount ID: each alias kept (control), and every alias gone from \
+                 behind the pin on"
             );
             if outcomes.contains(&NO_MOUNT) {
                 not_run("this host refuses a mount in a user and mount namespace");

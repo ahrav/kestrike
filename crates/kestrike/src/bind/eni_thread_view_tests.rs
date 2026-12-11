@@ -9,10 +9,11 @@ use std::thread;
 use std::time::Duration;
 
 use super::binder::{BindError, Binder, mappings_path};
-use super::binder_tests::{bind_eni, new_binder, observed};
+use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder, observed};
 use super::eni::EniError;
 use super::fixture::{
-    Action, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER, mountinfo, watched,
+    Action, BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER, VOLUME,
+    mountinfo, watched,
 };
 use super::host::Host;
 use crate::exact_child;
@@ -550,6 +551,35 @@ fn a_release_on_a_thread_in_another_network_namespace_writes_nothing_and_keeps_t
     assert!(
         binder.kernel.runs.borrow().len() > before.1,
         "control: that release replays the network state"
+    );
+}
+
+#[test]
+fn a_release_of_a_record_with_no_eni_restores_on_a_thread_in_another_network_namespace() {
+    let released = |split: bool| {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let bound = bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+        assert!(bound.eni.is_none(), "premise: the record holds no ENI");
+        if split {
+            apart(&fixture.host.proc);
+        }
+        let ended = binder.release(&[]).map_err(|error| format!("{error:?}"));
+        let recorded = mappings_path(&fixture.state_dir()).exists();
+        (ended, observed(&fixture, BDF), recorded)
+    };
+    let shared = released(false);
+    assert_eq!(
+        shared,
+        (Ok(()), (Some("nvme".into()), None), false),
+        "control: the release on a thread in its leader's namespace restores the controller \
+         and removes the record"
+    );
+    assert_eq!(
+        released(true),
+        shared,
+        "the record holds no ENI, so the release replays no network state and restores on a \
+         thread in another network namespace as on a shared one"
     );
 }
 
