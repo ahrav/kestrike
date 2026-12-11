@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -13,8 +13,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::bounded::{
-    Cleanup, KEPT, Sent, Word, ZERO, bounded, bounded_by, bounded_with, nonblocking, raw,
-    read_once, watch,
+    Cleanup, KEPT, Sent, bounded, bounded_by, bounded_with, nonblocking, raw, read_once, watch,
 };
 use super::run::{Removed, Start};
 use super::token::started_again;
@@ -222,20 +221,8 @@ impl Watched {
 
     /// `kill` sends `SIGKILL` to the process the pidfd was opened for.
     fn kill(&self) {
-        // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number and the flags
-        // word by value, and reads a zero `siginfo_t` pointer as absent.
-        let sent = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                Word::from(self.0.as_raw_fd()),
-                Word::from(libc::SIGKILL),
-                ZERO,
-                ZERO,
-                ZERO,
-                ZERO,
-            )
-        };
-        assert_eq!(sent, 0, "pidfd_send_signal: {}", io::Error::last_os_error());
+        let sent = rustix::process::pidfd_send_signal(&self.0, rustix::process::Signal::KILL);
+        assert_eq!(sent, Ok(()), "pidfd_send_signal");
     }
 }
 
@@ -1274,15 +1261,15 @@ fn a_stream_is_read_without_waiting_and_kept_where_a_read_would_block() {
     if !alone(STREAM, STREAM_AT) {
         return;
     }
-    let flags = |end: &dyn AsRawFd| {
-        // SAFETY: `F_GETFL` requires only the descriptor and touches no memory.
-        unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL, 0 as libc::c_ulong) }
+    let waits = |end: BorrowedFd<'_>| {
+        let flags = rustix::fs::fcntl_getfl(end).expect("the flags read");
+        !flags.contains(rustix::fs::OFlags::NONBLOCK)
     };
     let (reader, mut writer) = io::pipe().expect("a pipe is made");
-    assert_eq!(flags(&reader) & libc::O_NONBLOCK, 0);
+    assert!(waits(reader.as_fd()));
     nonblocking(&reader).expect("the flag is set");
-    assert_ne!(flags(&reader) & libc::O_NONBLOCK, 0);
-    assert_eq!(flags(&writer) & libc::O_NONBLOCK, 0, "the other end");
+    assert!(!waits(reader.as_fd()));
+    assert!(waits(writer.as_fd()), "the other end");
     let (mut stream, mut bytes) = (Some(reader), Vec::new());
     let read = |stream: &mut Option<io::PipeReader>, bytes: &mut Vec<u8>| {
         read_once(stream, bytes, 2).map(|fits| assert!(fits, "a read of two bytes or fewer"))

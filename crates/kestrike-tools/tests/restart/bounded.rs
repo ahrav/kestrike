@@ -7,10 +7,14 @@
 
 use std::fmt;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
+
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::io::Errno;
+use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 
 use super::waitable;
 
@@ -23,13 +27,6 @@ const REAP: Duration = Duration::from_secs(10);
 /// [`bounded`], [`bounded_by`] and [`bounded_started`] keep at most `KEPT` bytes of stdout and
 /// stderr combined.
 pub(super) const KEPT: usize = 256 << 20;
-
-/// Each raw `syscall` call passes six `Word` operands after the syscall number.
-pub(super) type Word = libc::c_long;
-
-/// `ZERO` fills a flags word with no flag set, an absent `siginfo_t` pointer, and each operand
-/// that the kernel's call ignores.
-pub(super) const ZERO: Word = 0;
 
 /// `bounded` starts `command` as a process-group leader and returns its output. The child must
 /// exit and close both streams within `limit` of the monotonic clock reading taken before the
@@ -177,24 +174,8 @@ fn an_already_started_child_drains_more_than_one_pipe_buffer_on_each_stream() {
 /// waiter on another thread that reaps the child between `spawn` and this open is not excluded:
 /// the id can then name another process.
 pub(super) fn watch(id: libc::pid_t) -> io::Result<OwnedFd> {
-    // SAFETY: `pidfd_open` takes both operands, the process id and the flags word, by value.
-    // The kernel reads the first two of the six operands.
-    let opened = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_open,
-            Word::from(id),
-            ZERO,
-            ZERO,
-            ZERO,
-            ZERO,
-            ZERO,
-        )
-    };
-    match i32::try_from(opened) {
-        // SAFETY: the call returned a descriptor that this value alone owns.
-        Ok(descriptor) if descriptor >= 0 => Ok(unsafe { OwnedFd::from_raw_fd(descriptor) }),
-        _ => Err(io::Error::last_os_error()),
-    }
+    let child = Pid::from_raw(id.max(0)).ok_or(Errno::INVAL)?;
+    Ok(pidfd_open(child, PidfdFlags::empty())?)
 }
 
 /// `at_parent_death` makes the child that `command` starts get `SIGKILL` when the thread that
@@ -382,26 +363,7 @@ impl Held {
                 _ => Err(io::Error::last_os_error()),
             }
         };
-        let through = |watch: &OwnedFd| {
-            // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number and the
-            // flags word by value, and reads a zero `siginfo_t` pointer as absent. The kernel
-            // reads the first four of the six operands.
-            let sent = unsafe {
-                libc::syscall(
-                    libc::SYS_pidfd_send_signal,
-                    Word::from(watch.as_raw_fd()),
-                    Word::from(libc::SIGKILL),
-                    ZERO,
-                    ZERO,
-                    ZERO,
-                    ZERO,
-                )
-            };
-            match sent {
-                0 => Ok(()),
-                _ => Err(io::Error::last_os_error()),
-            }
-        };
+        let through = |watch: &OwnedFd| Ok(pidfd_send_signal(watch, Signal::KILL)?);
         Some(Sent {
             group: send(-id),
             child: self.watch.as_ref().map_or_else(|_| send(id), through),
@@ -468,25 +430,9 @@ struct Streams {
 const ROUNDS: usize = 64;
 
 /// `nonblocking` adds `O_NONBLOCK` to the status flags of `stream`'s open file description.
-pub(crate) fn nonblocking(stream: &impl AsRawFd) -> io::Result<()> {
-    let descriptor = stream.as_raw_fd();
-    // SAFETY: Both `fcntl` calls pass their operands by value. `F_GETFL` ignores the third
-    // operand. When `F_GETFL` succeeds, `F_SETFL` receives the returned flags with `O_NONBLOCK`
-    // set.
-    let set = unsafe {
-        let flags = libc::fcntl(descriptor, libc::F_GETFL, 0 as libc::c_ulong);
-        flags != -1
-            && libc::fcntl(
-                descriptor,
-                libc::F_SETFL,
-                (flags | libc::O_NONBLOCK) as libc::c_ulong,
-            ) != -1
-    };
-    if set {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+pub(crate) fn nonblocking(stream: &impl AsFd) -> io::Result<()> {
+    let flags = fcntl_getfl(stream)?;
+    Ok(fcntl_setfl(stream, flags | OFlags::NONBLOCK)?)
 }
 
 impl Streams {
