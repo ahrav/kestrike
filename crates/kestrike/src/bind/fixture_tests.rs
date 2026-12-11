@@ -300,8 +300,11 @@ fn kill_unreaped_child(case: &str, pid: libc::pid_t) -> bool {
         let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
         let ours = libc::waitid(libc::P_PIDFD, fd.unsigned_abs(), &mut info, flags) == 0;
         let running = ours && info.si_pid() == 0;
-        let null = std::ptr::null::<libc::siginfo_t>();
-        running && libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, null, 0) == 0
+        let (signal, none): (libc::c_long, libc::c_long) = (libc::SIGKILL.into(), 0);
+        let sent = [libc::c_long::from(fd), signal, none, none, none, none];
+        let [first, second, third, fourth, fifth, sixth] = sent;
+        let call = libc::SYS_pidfd_send_signal;
+        running && libc::syscall(call, first, second, third, fourth, fifth, sixth) == 0
     }
 }
 

@@ -347,13 +347,12 @@ impl Held {
             }
         };
         let through = |watch: &OwnedFd| {
-            let (call, none) = (
-                libc::SYS_pidfd_send_signal,
-                std::ptr::null::<libc::siginfo_t>(),
-            );
+            let (call, none): (libc::c_long, libc::c_long) = (libc::SYS_pidfd_send_signal, 0);
+            let descriptor = libc::c_long::from(watch.as_raw_fd());
+            let signal = libc::c_long::from(libc::SIGKILL);
             // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number, a null
             // `siginfo_t` pointer and the flags word by value.
-            match unsafe { libc::syscall(call, watch.as_raw_fd(), libc::SIGKILL, none, 0) } {
+            match unsafe { libc::syscall(call, descriptor, signal, none, none, none, none) } {
                 0 => Ok(()),
                 _ => Err(io::Error::last_os_error()),
             }
@@ -618,9 +617,11 @@ fn a_watch_owns_no_descriptor_zero_from_pidfd_open() {
         unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
     assert_eq!(unprivileged, 0, "{}", io::Error::last_os_error());
     let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+    let (read, none) = ((&raw const program) as usize as libc::c_long, flags);
     // SAFETY: `seccomp` reads `program` and the statements of `filter`, which both live through
     // the call.
-    let installed = unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, &raw const program) };
+    let installed =
+        unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, read, none, none, none) };
     assert_eq!(installed, 0, "{}", io::Error::last_os_error());
     let watched = watch(id);
     let after = zero().ok();
