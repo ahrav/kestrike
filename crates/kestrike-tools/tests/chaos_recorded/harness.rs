@@ -122,7 +122,7 @@ fn the_fence_probe_gives_each_recorded_row() {
 }
 
 /// Each edit in this probe row writes a stand-in.
-const WINDOW_ROW: &str = "identity-output-at-the-limit";
+const WINDOW_ROW: &str = "identity";
 const WINDOW: &str = "chaos_recorded::harness::a_stand_in_starts_beside_a_fork_during_its_write_and_is_busy_where_this_process_wrote_it";
 /// The environment variable named by `WINDOW_AT` identifies the window's start directory.
 const WINDOW_AT: &str = "KESTRIKE_TOOLS_CHAOS_PROBE_WINDOW";
