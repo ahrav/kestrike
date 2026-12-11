@@ -2449,28 +2449,23 @@ fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_requ
     }
 }
 
-/// A stop request makes `Hand::until` return `Some(0)` regardless of clock availability. `Hand::parted` then calls `release_under` with 0 ms remaining and skips the node read.
+/// A stop request makes `Hand::until` return `Some(0)` regardless of clock availability.
 #[test]
 fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
     use super::super::super::commands::{Hand, parting_end, taken};
     use super::super::super::exercise::{record_name, start_record};
     use super::super::super::state as files;
     let _quiet = spawn_quiet();
+    let span = parting_end(Some(100_000), 16);
     let rows = [
-        (true, true, Some(0), "0 ms", 0, false),
-        (true, false, Some(0), "0 ms", 0, false),
-        (
-            false,
-            true,
-            parting_end(Some(100_000), 16),
-            "6800 ms",
-            1,
-            true,
-        ),
-        (false, false, None, "0 ms", 0, false),
+        (true, true, Some(0), Some(0), None, 0, false),
+        (true, false, Some(0), Some(0), None, 0, false),
+        (false, true, span, span, Some("6700 ms"), 1, true),
+        (false, true, span, Some(200_000), None, 0, false),
+        (false, false, None, None, None, 0, false),
     ];
-    for (asked, readable, end, left, reads, clean) in rows {
-        let row = format!("asked {asked}, clock {readable}");
+    for (asked, readable, end, given, left, reads, clean) in rows {
+        let row = format!("asked {asked}, clock {readable}, parting until {given:?}");
         let handed = Handed::new();
         assert!(handed.local.parts_by_read());
         let state = &handed.cell.state;
@@ -2508,7 +2503,9 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
         let until = hand.until();
         assert_eq!(until, end, "{row}");
         assert_eq!(hand.unread(), asked.then_some(0), "{row}");
-        let parting = (handed.cell.lock(), until);
+        let before = handed.device();
+        assert!(before.0.is_some(), "{row}: a record stands");
+        let parting = (handed.cell.lock(), given);
         let parted = hand.parted(
             handed.boot.clone(),
             &handed.recorded,
@@ -2516,7 +2513,10 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
             parting,
         );
         let steps = told.steps.take();
-        assert_eq!(steps, [format!("release_under with {left} left")], "{row}");
+        let asked_for: Vec<String> = (left.iter())
+            .map(|left| format!("release_under with {left} left"))
+            .collect();
+        assert_eq!(steps, asked_for, "{row}");
         assert_eq!((read.get(), parted), (reads, clean), "{row}");
         assert!(
             now.get() < 1_000_000,
@@ -2524,11 +2524,15 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
             now.get() / 100_000
         );
         let back = handed.device();
-        assert_eq!(
-            (back.0, back.2.as_str()),
-            (None, "\n"),
-            "{row}: the release"
-        );
+        match left {
+            Some(_) => assert_eq!(
+                (back.0, back.2.as_str()),
+                (None, "\n"),
+                "{row}: the release"
+            ),
+            None => assert_eq!(back, before, "{row}: the record and the device stand"),
+        }
+        drop(handed.cell.lock());
     }
 }
 

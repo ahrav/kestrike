@@ -956,17 +956,23 @@ impl Hand<'_> {
         let freed = |lock: OwnerLock| {
             let left = || left_of((self.clock)(), until_us);
             let release = || (self.binder).release_under(lock, self.serial, Some(binding), &left);
-            let freed = match self.binder.parts_by_read() {
-                false => release().map(drop),
-                true => {
+            let ahead = |late: &str| match inside((self.clock)(), until_us) {
+                true => Ok(()),
+                false => Err(late.to_owned()),
+            };
+            let by_read = self.binder.parts_by_read();
+            let passed = "no device step: the parting's end has passed or is unread";
+            let freed = match by_read.then(|| ahead(passed)) {
+                None => release().map(drop),
+                Some(Err(passed)) => Err(passed),
+                Some(Ok(())) => {
                     let mut now = || (self.clock)();
                     let read =
                         |admitted: &Recorded| (self.read)(self.binder, self.serial, admitted);
                     let pause = || std::thread::sleep(NODE_POLL);
-                    let read = released_then(release, || until_us, read, &mut now, pause);
-                    let late = "the read of the block node returned at or past the parting's end";
-                    let ahead = || inside((self.clock)(), until_us).then_some(());
-                    read.and_then(|_| ahead().ok_or_else(|| late.to_owned()))
+                    let late = "the block node's read returned at or past the parting's end";
+                    released_then(release, || until_us, read, &mut now, pause)
+                        .and_then(|_| ahead(late))
                 }
             };
             freed.map_err(|error| format!("release: {error}"))
