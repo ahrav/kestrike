@@ -1,0 +1,342 @@
+# Stop: the judges' port changed every invariant and scenario row, and the fifteen runs of record were not made again
+
+Receipts of record on `main`, read at `820a59653b573fc1045f093382791a5f23c60e3d` on
+2026-12-11. Request: name the run and receipt pairs a session may retire, fifteen pairs
+with 34 receipts, and answer the three questions under "What the remake meets". Written
+by a helper session of #1613 after the commits it asks about: no stop note preceded them.
+
+## The finding
+
+**The rows changed on 10 December 2026 and no run was made again.** Four commits of the
+port of the chaos harness and judges from Python to the tools binary changed
+`chaos/ledger.json`, and two merges brought them to `main`:
+
+| Commit | Changed in `chaos/ledger.json` | Reached `main` in |
+| --- | --- | --- |
+| `42499a4a2cee` | `probe.identity` and `probe.command` of the five fence rows, from the Python probe and harness to `bash scripts/tool.sh chaos-reach-probe` and `bash scripts/tool.sh chaos-run-scenario` | `756562d4eed7`, the merge of #2389 |
+| `69a72acafebb` | `enforced_by` of the fence row `ks-run-keeps-earlier-runs` | the same |
+| `951725f4c226` | `judge` of each of the five invariant rows and each of the five scenario rows, from a path under `chaos/judges/` to the name of a tool | `16c8a4336cd7`, the merge of #2402 |
+| `19ccc6ce024a` | the merge of `951725f4c226` and `69a72acafebb`, which holds both changes | the same |
+
+The ask that started this note names `69a72acafebb` and `19ccc6ce024a`. Read on the
+tree, the change that makes the 34 run receipts stale is the `judge` field that
+`951725f4c226` changed and `19ccc6ce024a` carries: a receipt binds the digest of its row
+and of its scenario row without their statuses, and `judge` is a field of both. Without
+their statuses, the scenario rows and the invariant rows of `69a72acafebb` equal those of
+the import `bf2133988`, and those of `19ccc6ce024a` equal those of `main`. The fence rows
+changed at `42499a4a2cee` and `69a72acafebb`, which makes the five fence receipts stale.
+The same two merges removed the Python harness and judges from the tree.
+
+**What the checks print at `main`.** The contract check with the claim check exits 1 and
+prints 65 findings:
+
+| Code | Findings | On |
+| --- | --- | --- |
+| `stale-receipt` | 34 | each receipt of the fifteen runs |
+| `row-changed-after-run` | 15 | each run, for its scenario row |
+| `stale-probe` | 5 | each fence receipt |
+| `witness-missing` | 5 | each invariant row |
+| `control-missing` | 5 | each invariant row |
+| `status-without-receipts` | 1 | `ks-escape-2075`, status `broken` |
+
+The receipt replay, `bash scripts/tool.sh chaos-receipt-replay`, exits 1 and prints 34
+lines, one for each run receipt, each with "the scenario row differs from the row the run
+started with". "The replay's lines" below holds them as printed. The pre-push checks run
+the replay for a change under `chaos/` at a tip that holds the ledger and compare it with
+no base (`docs/agents/ci.md`, "Pre-push checks"), so the replay fails at every tip that
+holds these receipts. The validator renders no claim while a finding stands.
+
+**The fifteen runs and their 34 receipts.** Every run was made by the Python harness and
+judged by the Python judges, before the import of 26 November 2026:
+
+| Run id | Scenario | Mode, defect | Build | Receipts and outcomes |
+| --- | --- | --- | --- | --- |
+| `upload-live` | `ks-upload-no-fault` | live | `9277dc4c7c8f` | `ks-upload-no-fault` held; `ks-bound-record-passes-its-checks` held |
+| `upload-corrupted` | `ks-upload-no-fault` | control, `corrupted` | `9277dc4c7c8f` | `ks-upload-no-fault` held; `ks-bound-record-passes-its-checks` broken |
+| `cluster-live` | `ks-cluster-link-faults` | live | `9277dc4c7c8f` | `ks-cluster-link-faults` held; `ks-bound-record-passes-its-checks` held; `ks-get-not-older-than-collected` held |
+| `cluster-stale-read` | `ks-cluster-link-faults` | control, `cluster-stale-read` | `9277dc4c7c8f` | `ks-cluster-link-faults` held; `ks-bound-record-passes-its-checks` invalid; `ks-get-not-older-than-collected` broken |
+| `record-upload-1-1125b` | `ks-upload-no-fault` | live | `c948fcfa86a0` | `ks-upload-no-fault` held; `ks-bound-record-passes-its-checks` held |
+| `record-upload-2-1125b` | `ks-upload-no-fault` | live | `c948fcfa86a0` | `ks-upload-no-fault` held; `ks-bound-record-passes-its-checks` held |
+| `record-cluster-1-1125b` | `ks-cluster-link-faults` | live | `c948fcfa86a0` | `ks-cluster-link-faults` held; `ks-bound-record-passes-its-checks` held; `ks-get-not-older-than-collected` held |
+| `record-cluster-2-1125b` | `ks-cluster-link-faults` | live | `c948fcfa86a0` | `ks-cluster-link-faults` held; `ks-bound-record-passes-its-checks` held; `ks-get-not-older-than-collected` held |
+| `record-escape-live-1125b` | `ks-escape-2075` | live | `c948fcfa86a0` | `ks-escape-2075` held; `ks-no-fill-admitted-after-close` broken |
+| `record-escape-judged-open-1125b` | `ks-escape-2075` | control, `k9-placement-judged-open` | `c948fcfa86a0` | `ks-escape-2075` held; `ks-no-fill-admitted-after-close` broken |
+| `record-loop-1-1125b` | `ks-escape-2075` | live | `c948fcfa86a0` | `ks-escape-2075` held; `ks-no-fill-admitted-after-close` broken |
+| `reach-live-1125b` | `ks-reach-required-events` | live | `c948fcfa86a0` | `ks-reach-required-events` held; `ks-required-events-reached` held |
+| `reach-control-1125b` | `ks-reach-required-events` | control, `requires-invalidated-of-cluster-pressure` | `c948fcfa86a0` | `ks-reach-required-events` held; `ks-required-events-reached` broken |
+| `ordering-live-1125b` | `ks-ordering-figure` | live | `c948fcfa86a0` | `ks-ordering-figure` held; `ks-ordering-controls-caught` held |
+| `ordering-premise-unmet-1125b` | `ks-ordering-figure` | control, `cluster-order-1-premise-unmet` | `d490e18bd0e6` | `ks-ordering-figure` held; `ks-ordering-controls-caught` broken |
+
+Restoring the rows clears nothing. Each receipt names, under `command`, `judge` and
+`harness`, files of `chaos/judges/` and `chaos/harness/` that the tree no longer holds,
+and the replay judges with the tools binary: at `main` each of its 34 lines names
+`key.command` and `key.judge` among the fields that differ.
+
+**The order of the guide was not kept.** `docs/agents/chaos.md`, "When the receipts of
+record are made again", asks for a stop note before the commit that makes receipts
+stale, the answer of the owner or of the person a recorded owner delegation names, and
+then the change with runs under new run ids. The four commits and both merges landed
+with no stop note and no remake. The confirmations of 25 November 2026 accept a stop
+note written after its commit for the commits three earlier notes name, and for no
+later one, so this note asks for the same acceptance for the commits in the table above.
+
+## What the remake meets
+
+Three things stand between the answer and a tree the checks pass. Each is a question for
+the answer, with this note's recommendation.
+
+**1. The identity the contract declares.** `trusted_base` of `chaos/project.yaml` names
+one identity, a Unix user with one AWS role and the owner's GitHub login, that "runs the
+harness and the fence probes, writes the receipts and sets each status", and three fence
+rows attribute their refusals to that role. `chaos/loop/stops/2075-fix-record.md`, item
+1, records that runs made by a session of another workstream, on its own worker and
+under its own role, "count for nothing under the contract", and that note has no answer
+in the tree. The session that wrote this note is such a session: its worker is not the
+one the fence receipts name, its probes would record another role and the sessions'
+GitHub App in place of the owner's login, and it has run no probe. The probe of
+`ks-no-workflow-file-push` reads the OAuth scopes of the token `gh` holds, and what it
+prints for the credential of another worker is unknown until it runs; where it ends
+`probe-not-refused`, the guide starts no run. Question: which session makes
+the runs, and under which identity do they count? Recommendation: a session on the
+worker of the declared identity makes them, after its fence check. Where the answer
+gives the runs to another worker, it says that the runs of that worker's identity count
+for the record until the next freeze words the identity again (option 2 of
+`2075-fix-record.md`), and what the session does when a fence probe is not refused.
+
+**2. The fix of #298.** The history `k9-placement-across-close` expects a pass on `main`
+(`crates/kestrike/src/net/world_tests/histories/keyops.rs`), so a live run of
+`ks-escape-2075` on an archive of the head is expected to hold
+`ks-no-fill-admitted-after-close`, where the three retired runs hold the row's two broken
+live receipts. The committed status of `ks-escape-2075` is `broken`, and the validator
+then asks for a live run with a broken invariant receipt, of the latest build or of
+another one. Question: which of the two records does the tree carry? (a) The guide's
+order for a fix: one live run and the control on an archive of the worker without the
+fix, under the rows as they stand, then the live runs on the head's archive, so that the
+status stays `broken` with a usable broken run of another build and `fixed` can be
+recorded later as "Statuses" of the guide states. (b) The status goes to `open` and the
+tree holds the head's runs alone. Recommendation: (a), and (b) only where the session
+shows that the head's `campaign` binary and harness cannot sweep an archive without the
+fix. The two frozen sentences that `2075-fix-record.md` names stay as they are until the
+next freeze.
+
+**3. The five fence receipts.** Each is `stale-probe`: it records the Python probe's
+strings. The fence check of "Run a scenario" records each probe again, and the probe
+script removes the earlier receipt first. The probe strings and the launcher's files
+stand on `main`, the reviewed base. Question: may the session that makes the runs replace
+the five fence receipts in its fence check? Recommendation: yes, by the session that
+question 1 names, committed before its first run as the guide states.
+
+## Options
+
+1. **Retire the fifteen pairs and make each run again.** Fifteen runs under new run ids,
+   one for each retired run with its scenario, mode and defect, on one archive of the
+   branch's head after a merge of `main`, with the scratch builds that the controls of
+   `ks-required-events-reached` and `ks-ordering-controls-caught` state. About 15 sweeps
+   of 120 s and the builds. Undo: remove the new pairs and restore the fifteen from
+   `820a59653b57`, which brings back the 65 findings.
+2. **Retire the fifteen pairs and make ten runs.** One live run and one control for each
+   scenario, which is what `witness-missing` and `control-missing` ask for. The five
+   further live runs of the rehearsal's record (`record-upload-1-1125b`,
+   `record-upload-2-1125b`, `record-cluster-1-1125b`, `record-cluster-2-1125b` and
+   `record-loop-1-1125b`) get no replacement, so the upload, cluster and escape
+   scenarios keep one live run each where their rows' `runs_required` is 2. Undo: as
+   option 1.
+3. **Keep the pairs until the next freeze.** The tree stays as it is. The contract check
+   keeps its 65 findings and renders no claim, and the receipt replay fails at every tip,
+   so the pre-push checks refuse each push whose range changes a path under `chaos/`,
+   a merge of `main` included. Undo: nothing to undo.
+
+## Recommendation
+
+Option 1. Each verdict the retired pairs carried is then carried by a run of the rows,
+the harness and the judges that stand, and each scenario keeps the number of live runs
+its record had. The retired pairs stay readable at `820a59653b57`. The answer is the
+owner's, or that of the person a recorded owner delegation names for it: the
+validator's messages say to remove or retire a run only with the owner.
+
+## Answer
+
+The answer of the owner's delegate, the side session, of 11 December 2026 at 18:36 UTC,
+recorded outside the repository and relayed by the maintainers. The session that wrote
+this section read the relayed text and not the record. The repository holds no other
+record of the answer, and the owner did not write it.
+
+The answer lets the session retire each run and receipt pair that this note names as
+made stale by `69a72acafebb` and `19ccc6ce024a` and that the contract check prints as
+`stale-receipt` at this note's tip. It has six conditions:
+
+1. A pair that carries any other finding is outside this answer. The session names that
+   pair, and it gets a stop note of its own.
+2. This note, written after its commits, is accepted for those two commits, named by
+   their ids, and for no other commit, from a tip whose only findings are these.
+3. Each verdict carries over. The session lists each retired verdict with the verdict of
+   its replacement beside it. Where a replacement's verdict differs, or the remade run
+   is invalid or incomplete, the pair it would replace stays in the tree, with a finding
+   under `chaos/loop/findings/` and a stop note of its own.
+4. The runs are made once: under new run ids, on one archive built at the branch's head,
+   with the first valid run of each kept and every attempt entered in
+   `chaos/loop/log.md`. The retirement alone changes no scenario status.
+5. The evidence of each retired pair stays reachable at a commit this note names, and no
+   path under `frozen_paths` changes.
+6. No session that writes the branch pushes around the pre-push hook.
+
+The amendment of the owner's delegate, the side session, of 11 December 2026 at 20:02
+UTC, recorded outside the repository and relayed by the maintainers. It keeps condition
+6 for each session that writes the branch, and lets the driver of the campaign make the
+remake's one push past the hook, with the four receipts of `ks-escape-2075` kept in the
+tree under a stop of their own. The driver makes that push once five facts are shown at
+the tip against a freshly fetched `main`, each with the digest of its output:
+
+- (a) the hook refuses on the receipt replay row and the contract check row alone, and
+  each of the two outputs holds only lines that `main`'s same row prints, about the held
+  runs;
+- (b) the removed run and receipt directories equal the list this note names for
+  retirement;
+- (c) the commit holds the verdict table, with each retired verdict unchanged in its
+  replacement;
+- (d) no new run id exists on `main`, and `chaos/loop/log.md` lists every attempt;
+- (e) the range changes no ledger row, judge, harness or frozen path, and leaves
+  `chaos/READINESS.md` byte for byte as `main` has it, since the render exits 1 while
+  the held receipts' findings stand.
+
+The effect on the claim: `chaos/READINESS.md` keeps the counts and the build it has on
+`main`, which describe the retired runs, until the route of the held receipts renders
+it again.
+
+**The answer read against this note.** Four points stand between the answer's words and
+the tree at this note's first tip, `e7823834960b`. The session that makes the runs takes
+each open point to the maintainers before it retires a pair.
+
+- *The commits.* The answer names `69a72acafebb` and `19ccc6ce024a`. In the table of
+  "The finding", the `judge` change that makes the 34 receipts stale was written at
+  `951725f4c226` and reaches `main` in the merge `19ccc6ce024a`, and `69a72acafebb`
+  changed one fence row. So the fifteen pairs are the pairs this note names under
+  `19ccc6ce024a`. The acceptance of condition 2 names the ids of two of the table's four
+  commits, and `951725f4c226` and `42499a4a2cee` are outside it.
+- *The findings.* At the tip the contract check prints `stale-receipt` for each of the
+  34 receipts, so each of the fifteen pairs meets the answer's second test. It also
+  prints one `row-changed-after-run` for each of the fifteen runs, from the same row
+  change, and 16 findings that name a fence or a row: 5 `stale-probe`,
+  5 `witness-missing`, 5 `control-missing` and 1 `status-without-receipts`. Read by the
+  letter, condition 1 then puts every pair outside the answer, and the tip has findings
+  beside "these" of condition 2. Whether `row-changed-after-run` is another finding in
+  the sense of condition 1 is the delegate's to say.
+- *The runs of `ks-escape-2075`.* Conditions 3 and 4 settle question 2 of "What the
+  remake meets": one archive at the head, and the status stays `broken`. On that archive
+  a live run is expected to hold `ks-no-fill-admitted-after-close`, which
+  `record-escape-live-1125b` and `record-loop-1-1125b` broke. Those two pairs then stay
+  in the tree under condition 3, their four receipts stay stale, and the receipt replay
+  fails on them at the tip that holds the other replacements. The amendment of 20:02 UTC
+  answers this: the four receipts it keeps are read here as the two receipts of each of
+  those two runs, and the driver's one push carries the other replacements.
+- *Questions 1 and 3.* The answer says nothing of the identity under which the runs
+  count or of the five fence receipts. Both stay open.
+
+**What retires and what stays.** The maintainers took the first two points as this note
+reads them, relayed on 11 December 2026 at 23:07 UTC: the pairs of the answer are the
+fifteen this note names under `19ccc6ce024a`, and a `row-changed-after-run` from the
+same row change is no other finding in the sense of condition 1. Twelve pairs retire,
+each once both verdicts of its replacement carry, as condition 3 asks:
+
+`upload-live`, `upload-corrupted`, `cluster-live`, `cluster-stale-read`,
+`record-upload-1-1125b`, `record-upload-2-1125b`, `record-cluster-1-1125b`,
+`record-cluster-2-1125b`, `reach-live-1125b`, `reach-control-1125b`,
+`ordering-live-1125b` and `ordering-premise-unmet-1125b`.
+
+The held receipts are read from the contract check at `main`
+`c8cfc38b551a4b955f65ef34e5b320e29de1fdd6`, whose 65 lines equal those at this note's
+base byte for byte. It ties three runs and six receipts to `ks-escape-2075`:
+
+```text
+record-escape-judged-open-1125b: stale-receipt: ks-escape-2075: the row or its scenario changed since the judgement
+record-escape-judged-open-1125b: stale-receipt: ks-no-fill-admitted-after-close: the row or its scenario changed since the judgement
+record-escape-live-1125b: stale-receipt: ks-escape-2075: the row or its scenario changed since the judgement
+record-escape-live-1125b: stale-receipt: ks-no-fill-admitted-after-close: the row or its scenario changed since the judgement
+record-loop-1-1125b: stale-receipt: ks-escape-2075: the row or its scenario changed since the judgement
+record-loop-1-1125b: stale-receipt: ks-no-fill-admitted-after-close: the row or its scenario changed since the judgement
+```
+
+The validator's list holds whole, by the maintainers' word of 11 December 2026 at 23:13
+UTC. All three pairs stay in the tree under a stop of their own, whatever the verdicts
+of a remade run: the two live runs `record-escape-live-1125b` and
+`record-loop-1-1125b`, whose four receipts the amendment names, and the control
+`record-escape-judged-open-1125b`, one pair more than the amendment names. Any other
+pair whose remade verdict differs stays as well, by condition 3.
+
+## The plan behind the answer
+
+No run is made, no receipt is removed and no fence is probed until the answer stands.
+With it, the session the answer names does this, in this order:
+
+1. Merges `main` into the branch, so that a later merge changes no digest a receipt
+   records, and builds one archive from that clean head with
+   `CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive`, and the `campaign` binary from
+   the same commit.
+2. Makes its fence check as "Run a scenario" states: the contract check first, then the
+   probe of each of the five fences, and commits the new fence receipts before its first
+   run. A probe that is not refused stops the session, which keeps that receipt and asks.
+3. Removes the fifteen approved run directories and receipt directories, and makes the
+   runs again one at a time, each in its own delegated scope, after a `--dry-run` of its
+   run id. A new run id is the stem of the run it replaces and the month and day of its
+   sweep: `upload-live-1211` for `upload-live`, `record-upload-1-1211` for
+   `record-upload-1-1125b`, and so on for a sweep of 11 December. The live runs and the
+   controls that select a profile use the one archive. The control of
+   `ks-required-events-reached` sweeps under a `campaign` binary built with `--locked`
+   in a scratch copy of the same commit with the one change its row states, and the
+   control of `ks-ordering-controls-caught` sweeps a scratch archive of the same commit
+   with the one line its row states, each with the `Cargo.lock` of the live build. For
+   `ks-escape-2075` the order follows the answer to question 2.
+4. Reads each verdict from the receipts the launch wrote, and compares it with the
+   verdict of the run it replaces. A verdict that differs, other than the ones question
+   2 expects, stops the session with a note.
+5. In the one commit that adds the new runs and receipts and removes the retired ones,
+   renders the claim once into a new file that `mktemp` makes in `chaos/`, puts it over
+   `chaos/READINESS.md` with `chmod 644` and `mv -T`, and runs the contract check with
+   `--check-claim`, which must print nothing, the receipt replay, which must exit 0, and
+   `cargo test --locked --package kestrike-tools --lib -- chaos_`.
+6. Writes the session's dated note in `chaos/loop/log.md` with the commit, the digest of
+   each archive and binary, each new run id with the run it replaces and its verdicts,
+   and the commit at which the retired pairs stand, and adds the answer and the new run
+   ids to this note.
+
+## The replay's lines
+
+`bash scripts/tool.sh chaos-receipt-replay` at `820a59653b573fc1045f093382791a5f23c60e3d`,
+exit 1, standard output as printed:
+
+```text
+chaos-receipt-replay: chaos/receipts/cluster-live/ks-bound-record-passes-its-checks.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/cluster-live; the judge exits 2 with 'ks-bound-record-passes-its-checks: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/cluster-live/ks-cluster-link-faults.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/cluster-live; the judge exits 2 with 'ks-cluster-link-faults: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/cluster-live/ks-get-not-older-than-collected.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/cluster-live; the judge exits 2 with 'ks-get-not-older-than-collected: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/cluster-stale-read/ks-bound-record-passes-its-checks.json differs in key.command, key.detail, key.evidence, key.judge, key.rows from the receipt its judge writes on chaos/runs/cluster-stale-read; the judge exits 2 with 'ks-bound-record-passes-its-checks: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/cluster-stale-read; the judge exits 2 with 'ks-cluster-link-faults: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/cluster-stale-read/ks-get-not-older-than-collected.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/cluster-stale-read; the judge exits 2 with 'ks-get-not-older-than-collected: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/ordering-live-1125b/ks-ordering-controls-caught.json differs in key.command, key.detail, key.evidence, key.figure, key.figure_rounding, key.judge, key.outcome, key.rows, key.scope from the receipt its judge writes on chaos/runs/ordering-live-1125b; the judge exits 2 with 'ks-ordering-controls-caught: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/ordering-live-1125b/ks-ordering-figure.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/ordering-live-1125b; the judge exits 2 with 'ks-ordering-figure: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/ordering-premise-unmet-1125b/ks-ordering-controls-caught.json differs in key.command, key.detail, key.evidence, key.figure, key.figure_rounding, key.judge, key.outcome, key.rows, key.scope from the receipt its judge writes on chaos/runs/ordering-premise-unmet-1125b; the judge exits 2 with 'ks-ordering-controls-caught: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/ordering-premise-unmet-1125b/ks-ordering-figure.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/ordering-premise-unmet-1125b; the judge exits 2 with 'ks-ordering-figure: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/reach-control-1125b/ks-reach-required-events.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/reach-control-1125b; the judge exits 2 with 'ks-reach-required-events: invalid: the scenario row differs from the row the run started with; A reach count is evidence about the simulated environment only: it shows that a passing run of the named profile reached the event on this build at these counts, and it shows neither that a check judged the event nor that production reaches it.'
+chaos-receipt-replay: chaos/receipts/reach-control-1125b/ks-required-events-reached.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/reach-control-1125b; the judge exits 2 with 'ks-required-events-reached: invalid: the scenario row differs from the row the run started with; A reach count is evidence about the simulated environment only: it shows that a passing run of the named profile reached the event on this build at these counts, and it shows neither that a check judged the event nor that production reaches it.'
+chaos-receipt-replay: chaos/receipts/reach-live-1125b/ks-reach-required-events.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/reach-live-1125b; the judge exits 2 with 'ks-reach-required-events: invalid: the scenario row differs from the row the run started with; A reach count is evidence about the simulated environment only: it shows that a passing run of the named profile reached the event on this build at these counts, and it shows neither that a check judged the event nor that production reaches it.'
+chaos-receipt-replay: chaos/receipts/reach-live-1125b/ks-required-events-reached.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/reach-live-1125b; the judge exits 2 with 'ks-required-events-reached: invalid: the scenario row differs from the row the run started with; A reach count is evidence about the simulated environment only: it shows that a passing run of the named profile reached the event on this build at these counts, and it shows neither that a check judged the event nor that production reaches it.'
+chaos-receipt-replay: chaos/receipts/record-cluster-1-1125b/ks-bound-record-passes-its-checks.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-cluster-1-1125b; the judge exits 2 with 'ks-bound-record-passes-its-checks: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-cluster-1-1125b/ks-cluster-link-faults.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-cluster-1-1125b; the judge exits 2 with 'ks-cluster-link-faults: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-cluster-1-1125b/ks-get-not-older-than-collected.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-cluster-1-1125b; the judge exits 2 with 'ks-get-not-older-than-collected: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-cluster-2-1125b/ks-bound-record-passes-its-checks.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-cluster-2-1125b; the judge exits 2 with 'ks-bound-record-passes-its-checks: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-cluster-2-1125b/ks-cluster-link-faults.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-cluster-2-1125b; the judge exits 2 with 'ks-cluster-link-faults: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-cluster-2-1125b/ks-get-not-older-than-collected.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-cluster-2-1125b; the judge exits 2 with 'ks-get-not-older-than-collected: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-escape-judged-open-1125b/ks-escape-2075.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-escape-judged-open-1125b; the judge exits 2 with 'ks-escape-2075: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-escape-judged-open-1125b/ks-no-fill-admitted-after-close.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-escape-judged-open-1125b; the judge exits 2 with 'ks-no-fill-admitted-after-close: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-escape-live-1125b/ks-escape-2075.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-escape-live-1125b; the judge exits 2 with 'ks-escape-2075: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-escape-live-1125b/ks-no-fill-admitted-after-close.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-escape-live-1125b; the judge exits 2 with 'ks-no-fill-admitted-after-close: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-loop-1-1125b/ks-escape-2075.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-loop-1-1125b; the judge exits 2 with 'ks-escape-2075: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-loop-1-1125b/ks-no-fill-admitted-after-close.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-loop-1-1125b; the judge exits 2 with 'ks-no-fill-admitted-after-close: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-upload-1-1125b/ks-bound-record-passes-its-checks.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-upload-1-1125b; the judge exits 2 with 'ks-bound-record-passes-its-checks: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-upload-1-1125b/ks-upload-no-fault.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-upload-1-1125b; the judge exits 2 with 'ks-upload-no-fault: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-upload-2-1125b/ks-bound-record-passes-its-checks.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-upload-2-1125b; the judge exits 2 with 'ks-bound-record-passes-its-checks: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/record-upload-2-1125b/ks-upload-no-fault.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/record-upload-2-1125b; the judge exits 2 with 'ks-upload-no-fault: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/upload-corrupted/ks-bound-record-passes-its-checks.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/upload-corrupted; the judge exits 2 with 'ks-bound-record-passes-its-checks: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/upload-corrupted/ks-upload-no-fault.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/upload-corrupted; the judge exits 2 with 'ks-upload-no-fault: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/upload-live/ks-bound-record-passes-its-checks.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/upload-live; the judge exits 2 with 'ks-bound-record-passes-its-checks: invalid: the scenario row differs from the row the run started with'
+chaos-receipt-replay: chaos/receipts/upload-live/ks-upload-no-fault.json differs in key.command, key.detail, key.evidence, key.judge, key.outcome, key.rows from the receipt its judge writes on chaos/runs/upload-live; the judge exits 2 with 'ks-upload-no-fault: invalid: the scenario row differs from the row the run started with'
+```
