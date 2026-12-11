@@ -13,6 +13,7 @@
   ],
   "restores": "The follower's retain sets the visited bit with its right, so a joined acquisition refused `Closed` during its reservation earns a policy hit.",
   "proof": "storage::join_tests::a_joined_acquisition_refused_closed_during_its_reservation_earns_no_hit",
+  "target": "storage_unit",
   "expected": [
     "upload",
     "faulted",
