@@ -1552,6 +1552,7 @@ impl<'a> Zone<'a> {
             Some(slot) => {
                 let view = self.hosts.get(&slot.host);
                 !self.moving.holds(slot.host)
+                    && !self.holds_device(slot.host, records)
                     && Attach::of(&freed.active, slot.host, self.bounds.bounds()) == Attach::Open
                     && view.is_some_and(|view| self.opens(view, listing))
             }

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 20 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -31,7 +31,9 @@ reclaimable attach outside the owner and standby roles so that a chosen candidat
 `failover/zone_loop/plan.rs`). Where the shard's current census entry names a host under a move outside the
 deploy gate, or the loop reads every host as under a move ([RB-wave](RB-wave.md), What the code does), the plan
 withholds that end and gives the entry to no other host: the entry host takes no step of its enrollment until
-the move ends, so the shard stays `Closed` with its attaches as they stand. The plan also withholds that end
+the move ends, so the shard stays `Closed` with its attaches as they stand. The plan withholds that end as well
+where that entry host's last report holds the device-failure hold on the shard's active volume, since the
+enrollment gives a host under that hold no step. The plan also withholds that end
 while `holds.operator` or `holds.zone_host` reads true
 in `status.json`, since either hold withholds the new attach the end serves: [RB-zone-hold](RB-zone-hold.md) for
 the operator hold, and the `fresh-held-zone-host` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)

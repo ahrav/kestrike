@@ -1837,6 +1837,7 @@
             "failover::zone_loop::tests::survey::a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step",
             "failover::zone_loop::tests::survey::a_full_volume_ends_a_live_third_host_without_headroom_for_a_candidate_with_room",
             "failover::zone_loop::tests::survey::a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate",
+            "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_hold",
             "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_move",
             "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_host_the_named_standby_behind_an_owner_entry_keeps_out",
             "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_host_the_slotless_named_standby_keeps_out",

@@ -3868,6 +3868,27 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_move() {
 }
 
 #[test]
+fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_hold() {
+    let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+    bind(&mut volume, c_host().get());
+    let mut slotted = Scene::new(vec![records(1, OWNER, None, volume)]);
+    slotted.census = census_of(&[(slotted.shards[0].record, 12)]);
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
+    let open = slotted.plan();
+    assert_eq!(open.steps, [end]);
+    assert_eq!(state_of(&open, 1), shut);
+    let hold = owner_entry(1, |entry| entry.phase = Some(OwnerPhase::Held)).1;
+    slotted.reports.get_mut(&12).unwrap().entries.push(hold);
+    let held = slotted.plan();
+    assert_eq!(held.steps, []);
+    assert_eq!(state_of(&held, 1), shut);
+}
+
+#[test]
 fn a_full_volume_ends_a_live_third_host_without_headroom_for_a_candidate_with_room() {
     let mut volume = lineage(&[(host(12), c_pair()), (host(222), c_pair())]);
     bind(&mut volume, 12);
