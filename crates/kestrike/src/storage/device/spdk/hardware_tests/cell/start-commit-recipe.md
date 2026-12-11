@@ -959,7 +959,11 @@ whose recipe made it, with `git worktree remove --force` while its directory sta
 receipt it left are removed by hand. The three states are those of a process that ends. The seeding
 syncs neither the receipt nor the kind's files nor a directory, so behind a loss of power the receipt's
 name can be gone, the receipt can be empty or cut short, and a file of the kind can be cut short: the
-check is run again then, and a kind it refuses is removed and seeded again as in the first two states.
+check is run again then. A kind it refuses with its line of an entry that is no regular file or no
+directory, or of a receipt that is not the two files', is removed and seeded again as in the first two
+states. A line that ends in the kind of an error, as `<path>: PermissionDenied` does, reports an open
+or a read that failed and shows no mismatch: nothing of the kind is removed, and the check is run again
+once that open or read succeeds.
 
 ## Reading a pair
 
