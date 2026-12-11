@@ -81,7 +81,7 @@ impl Index {
     pub(super) fn mask(&mut self, pat: &Pat) {
         let function = self.function;
         self.bind_pattern(pat, |ident, _| {
-            Binding::Rule(Value::Unbound(name(ident), function))
+            Binding::rule(Value::Unbound(name(ident), function))
         });
     }
 
@@ -99,7 +99,7 @@ impl Index {
         }
         .visit_pat(pat);
         for (ident, value) in found {
-            self.bind(&ident, Binding::Rule(value));
+            self.bind(&ident, Binding::rule(value));
         }
     }
 
@@ -168,10 +168,7 @@ impl Index {
                 .map_or(Value::Unknown("tuple arm binds no rule"), |arg| {
                     self.value(arg, &indices[1..])
                 }),
-            expr if !indices.is_empty() => {
-                let _ = expr;
-                Value::Unknown("tuple pattern binds no rule")
-            }
+            _ if !indices.is_empty() => Value::Unknown("tuple pattern binds no rule"),
             Expr::Path(expr)
                 if expr.qself.is_none()
                     && expr
@@ -187,7 +184,7 @@ impl Index {
                     && let Some(binding) = self.lookup(name)
                 {
                     return match binding {
-                        Binding::Rule(value) => value.clone(),
+                        Binding::Rule(bound) => Value::Binding(Arc::clone(bound)),
                         Binding::Callable(_) => Value::Unknown("a closure is not a rule"),
                     };
                 }

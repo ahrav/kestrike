@@ -5,10 +5,11 @@ mod index;
 mod modules;
 mod resolve;
 
-pub(super) use resolve::Corpus;
+pub(super) use resolve::{Corpus, Report};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use proc_macro2::Span;
 
@@ -47,9 +48,15 @@ enum Value {
     Constant(Vec<String>),
     Parameter(usize, usize),
     Unbound(String, Option<usize>),
-    Branches(std::rc::Rc<[Self]>),
+    Branches(Arc<[Self]>),
+    Binding(Arc<Bound>),
     Diverges,
     Unknown(&'static str),
+}
+
+struct Bound {
+    value: Value,
+    changed: AtomicBool,
 }
 
 struct Function {
@@ -58,6 +65,7 @@ struct Function {
     visible: bool,
     method: bool,
     local: bool,
+    changed: bool,
     returns: Vec<(Site, Value)>,
 }
 

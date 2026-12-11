@@ -2,6 +2,7 @@
 
 use super::super::{FORWARDS, Forward};
 use super::*;
+use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Default, Debug)]
 pub(in super::super) struct Report {
@@ -250,6 +251,8 @@ impl<'a> Solver<'a> {
                 Value::Parameter(id, arg) => self.helper(file, site, *id, *arg),
                 Value::Unbound(name, function) => self.forward(file, site, *function, name),
                 Value::Branches(rules) => pending.extend(rules.iter()),
+                Value::Binding(bound) if !bound.changed.load(Relaxed) => pending.push(&bound.value),
+                Value::Binding(_) => self.error(file, site, "rule binding can be changed"),
                 Value::Diverges => {}
                 Value::Unknown(reason) => self.error(file, site, reason),
             }
@@ -358,6 +361,9 @@ impl<'a> Solver<'a> {
 
     fn helper(&mut self, file: usize, site: &Site, id: usize, arg: usize) {
         let function = &self.corpus.files[file].functions[id];
+        if function.changed {
+            return self.error(file, site, &format!("{} can be reassigned", function.name));
+        }
         if function.visible {
             return self.error(
                 file,

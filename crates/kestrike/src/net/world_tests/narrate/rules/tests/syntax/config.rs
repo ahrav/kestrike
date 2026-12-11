@@ -2,20 +2,34 @@
 
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
-use syn::{Attribute, Expr, Lit, Meta, Token};
+use syn::{Attribute, Expr, Lit, Meta, Token, parse::ParseStream};
 
 pub(super) fn key(path: &syn::Path, expected: &str) -> bool {
     path.get_ident()
         .is_some_and(|ident| ident.unraw() == expected)
 }
 
+fn predicate(input: ParseStream<'_>) -> syn::Result<Meta> {
+    if input.peek(syn::LitBool) {
+        let lit = input.parse::<syn::LitBool>()?;
+        let word = if lit.value { "true" } else { "false" };
+        Ok(Meta::Path(syn::Ident::new(word, lit.span()).into()))
+    } else {
+        input.parse()
+    }
+}
+
 fn args(meta: &Meta) -> syn::Result<Punctuated<Meta, Token![,]>> {
     meta.require_list()?
-        .parse_args_with(Punctuated::parse_terminated)
+        .parse_args_with(|input: ParseStream<'_>| {
+            Punctuated::parse_terminated_with(input, predicate)
+        })
 }
 
 fn truth(meta: &Meta) -> syn::Result<Option<bool>> {
     match meta {
+        Meta::Path(path) if path.is_ident("true") => Ok(Some(true)),
+        Meta::Path(path) if path.is_ident("false") => Ok(Some(false)),
         Meta::Path(_) => Ok(None),
         Meta::NameValue(value) if matches!(&value.value, Expr::Lit(lit) if matches!(lit.lit, Lit::Str(_))) => {
             Ok(None)
@@ -81,7 +95,7 @@ impl Attributes {
     fn apply(&mut self, meta: &Meta, applied: bool) -> syn::Result<()> {
         let path = meta.path();
         if key(path, "cfg") {
-            let value = truth(&meta.require_list()?.parse_args()?)?;
+            let value = truth(&meta.require_list()?.parse_args_with(predicate)?)?;
             self.active &= !applied || value != Some(false);
         } else if key(path, "test")
             || path.segments.len() == 4
