@@ -423,11 +423,13 @@ generations only rise across it.
   host standby holds `standby-in-flight`, and a restart that would add a host to a flight that already holds
   `{wave_hosts}` hosts waits `host-cap` ([RB-wave](RB-wave.md) step 4). A host that gained a shard is not moved
   outside the gate: it stays in place and takes the gate's path, a restart that the wave admits.
-  The order at the controller's start is that of [RB-wave](RB-wave.md) step 3: a controller that starts, and a
-  controller that finds the loop in a new process, first opens the deploy phase of the loop it serves and
+  The order at the controller's start is that of [RB-wave](RB-wave.md) step 3: a controller that finds the loop
+  it serves with no open phase, a loop in a new process or one never opened, first opens the deploy phase and
   rebuilds it from its action log and its standing moves (`ZoneLoop::open_deploy`, then
   `ZoneLoop::rebuild_deploy` until it succeeds), and only then sends a command or moves a host outside the
-  gate. A loop whose configuration names the controller gives no host a new role and flips no replacement
+  gate. A controller that restarts and finds the loop's phase still open does not open it again: an open
+  replaces the gate and its latched halt, which a rebuild does not restore; it keeps the live gate and
+  reconciles its own log with it. A loop whose configuration names the controller gives no host a new role and flips no replacement
   from its own start until that rebuild has succeeded, and a loop whose configuration names no controller
   refuses the open `Unserved`: the controller serves no such loop and moves no host of its zone outside the
   gate. The evidence that the loop's configuration names the controller is `TBD - BLOCKS EXECUTION`.

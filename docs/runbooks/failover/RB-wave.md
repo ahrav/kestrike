@@ -418,10 +418,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `standby-in-flight` (step 4), and a restart that would add a host to a flight that already holds
   `{wave_hosts}` hosts waits `host-cap`. A host that gained a shard is not moved outside the gate: it stays in
   place and takes the gate's path, a restart that the wave admits.
-  The order at the controller's start: a controller that starts, and a controller that finds the loop in a new
-  process, first opens the deploy phase of the loop it serves and rebuilds it from its action log and its
+  The order at the controller's start: a controller that finds the loop it serves with no open phase, a loop in
+  a new process or one never opened, first opens the deploy phase and rebuilds it from its action log and its
   standing moves (`ZoneLoop::open_deploy`, then `ZoneLoop::rebuild_deploy` until it succeeds), and only then
-  sends a command or moves a host outside the gate. The loop holds its side of that order by itself: a loop
+  sends a command or moves a host outside the gate. A controller that restarts and finds the loop's phase still
+  open does not open it again: an open replaces the gate, and the new gate holds no halt, wave or verification
+  of the earlier one, which a rebuild does not restore. It reads `gate.state` and `gate.reason`, keeps the live
+  gate and reconciles its own log with it, and a latched halt stays latched for step 5 and step 6. The loop holds its side of that order by itself: a loop
   whose configuration names the controller gives no host a new role and flips no replacement from its own
   start until that rebuild has succeeded (What the code does), so a host under a standing move gains no shard
   from a loop that has yet to take the move. A loop whose configuration names no controller refuses the open
