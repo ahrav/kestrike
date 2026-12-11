@@ -6,6 +6,7 @@
 //! [`tool::host`] and skip with its line where the pinned toolchain is missing.
 
 use std::fs::{self, File, FileTimes};
+use std::io::Write;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,7 +28,18 @@ const LISTING_MINUTE: u64 = 10;
 
 type Case<'a> = (&'a str, Vec<(&'a str, String)>, Vec<(String, bool)>);
 
-const BUILDS: [&str; 6] = [
+/// The three listings `same_features` asks of Cargo ahead of the build steps: the whole selection,
+/// then `build-library`'s and `build-tools-library`'s.
+const FEATURES: [&str; 3] = [
+    "tree --locked --workspace --prefix none --format {p} [{f}]",
+    "tree --locked --workspace --prefix none --format {p} [{f}] --exclude campaign-supervisor --exclude \
+     kept-threads --exclude kestrike-aws --exclude kestrike-tools --exclude sim-host --exclude source-anchors \
+     --exclude spdk-sys --exclude unit-test-attribute",
+    "tree --locked --workspace --prefix none --format {p} [{f}] --exclude campaign-supervisor --exclude \
+     kept-threads --exclude kestrike-aws --exclude sim-host --exclude spdk-sys --exclude unit-test-attribute",
+];
+
+const BUILDS: [&str; 7] = [
     "test --locked --workspace --no-run --test sim_worker",
     "test --locked --workspace --no-run --test net_unit",
     "test --locked --workspace --no-run --test failover_unit",
@@ -35,6 +47,8 @@ const BUILDS: [&str; 6] = [
     "test --locked --workspace --no-run --lib --exclude campaign-supervisor --exclude kept-threads \
      --exclude kestrike-aws --exclude kestrike-tools --exclude sim-host --exclude source-anchors \
      --exclude spdk-sys --exclude unit-test-attribute",
+    "test --locked --workspace --no-run --lib --exclude campaign-supervisor --exclude kept-threads \
+     --exclude kestrike-aws --exclude sim-host --exclude spdk-sys --exclude unit-test-attribute",
     "test --locked --workspace --no-run --message-format=json-render-diagnostics",
 ];
 
@@ -176,6 +190,371 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
     }
 }
 
+/// The stand-in Cargo of the feature comparison: a `tree` call prints the file `part` of
+/// `$FEATURES_STATE` where its words hold `--exclude` and the file `whole` elsewhere, and exits
+/// with the count in the file `exit`.
+const FEATURES_CARGO: &str = r#"#!/usr/bin/env bash
+[ "$2" = tree ] || { echo "unexpected cargo $*" >&2; exit 97; }
+case " $* " in
+  *" --exclude "*) cat "$FEATURES_STATE/part" ;;
+  *) cat "$FEATURES_STATE/whole" ;;
+esac
+exit "$(cat "$FEATURES_STATE/exit")"
+"#;
+
+/// `features_program` is the lane's `same_features` and the functions it calls, cut from the lane
+/// script and set up as the lane sets them up, then `lines`.
+fn features_program(lines: &str) -> String {
+    let cut = cut(
+        &lane_script(),
+        &[
+            "stop_group",
+            "on_signal",
+            "deadline",
+            "fail",
+            "summary",
+            "step",
+            "same_features",
+        ],
+    );
+    format!(
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nSTABLE_CARGO=(cargo \"+$STABLE\")\nCHILD= TIMER= STARTING=\n\
+         {cut}trap on_signal TERM INT\n{lines}"
+    )
+}
+
+/// `fresh` creates the file `path` with `text`. It panics where `path` exists or cannot be
+/// written.
+fn fresh(path: &Path, text: &str) {
+    File::create_new(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+/// The lane's sentence for a selection whose packages `differ` from those of `test --workspace`.
+fn other_features(step: &str, differ: &str) -> String {
+    format!(
+        "the selection of {step} gives these packages other features than `test --workspace`: {differ}; name the \
+         features in a member the step keeps, or change the members it excludes\n"
+    )
+}
+
+#[test]
+fn a_selection_that_gives_a_package_other_features_fails_the_lane_with_the_package() {
+    let program = features_program(
+        "same_features workspace\nsame_features build-library --exclude member\necho reached\n",
+    );
+    let lane = Lane::new();
+    executable(&lane.bin().join("cargo"), FEATURES_CARGO);
+    let whole = "a v1 [x]\nb v2 (/checkout/b) [y,z]\n\nb v2 (/checkout/b) [y,z] (*)\nc v3 (proc-macro) []\n";
+    let waiting = "    Blocking waiting for file lock on package cache\n";
+    let no_package = "the listing of build-library's selection holds no package; see build-library-features.txt in the evidence\n";
+    let rows: [(&str, &str, &str, &str, Option<String>); 7] = [
+        (
+            "the selection's packages are packages of the whole, a repeated one too",
+            whole,
+            "b v2 (/checkout/b) [y,z] (*)\n\na v1 [x]\na v1 [x]\nc v3 (proc-macro) []\n",
+            "0",
+            None,
+        ),
+        (
+            "a line of Cargo's own in the selection's listing alone",
+            whole,
+            &format!("{waiting}a v1 [x]\n"),
+            "0",
+            None,
+        ),
+        (
+            "two packages with other features, each named once",
+            whole,
+            "a v1 [x]\nb v2 (/checkout/b) [y]\nb v2 (/checkout/b) [y] (*)\nc v3 []\n",
+            "0",
+            Some(other_features(
+                "build-library",
+                "b v2 (/checkout/b) [y]; c v3 []",
+            )),
+        ),
+        (
+            "a listing with no line",
+            whole,
+            "",
+            "0",
+            Some(no_package.to_owned()),
+        ),
+        (
+            "a listing with no package's line",
+            whole,
+            &format!("\n{waiting}\n"),
+            "0",
+            Some(no_package.to_owned()),
+        ),
+        (
+            "a whole listing with no line",
+            "",
+            "a v1 [x]\n",
+            "0",
+            Some(other_features("build-library", "a v1 [x]")),
+        ),
+        (
+            "a listing Cargo fails",
+            whole,
+            "a v1 [x]\n",
+            "101",
+            Some(
+                "workspace-features failed; see workspace-features.txt in the evidence\n"
+                    .to_owned(),
+            ),
+        ),
+    ];
+    for (at, (case, whole, part, exit, refused)) in rows.into_iter().enumerate() {
+        let state = lane.path(&format!("state-{at}"));
+        made(&state);
+        fresh(&state.join("whole"), whole);
+        fresh(&state.join("part"), part);
+        fresh(&state.join("exit"), exit);
+        let evidence = lane.path(&format!("evidence-{at}"));
+        let mut command = bash(&lane, &program);
+        command
+            .current_dir(top())
+            .env("FEATURES_STATE", &state)
+            .env("EVIDENCE", &evidence)
+            .env(
+                "GITHUB_STEP_SUMMARY",
+                lane.path(&format!("summary-{at}.md")),
+            );
+        let ran = lane.run(command);
+        let shown = format!("{case}: {}{}", ran.stdout, ran.stderr);
+        let failure = evidence.join("failure.txt");
+        match refused {
+            None => {
+                assert_eq!(ran.code, Some(0), "{shown}");
+                assert!(ran.stdout.ends_with("\nreached\n"), "{shown}");
+                assert!(absent(&failure), "{shown}");
+                assert_eq!(
+                    lane.read(&format!("evidence-{at}/build-library-features.txt")),
+                    part,
+                    "{shown}"
+                );
+            }
+            Some(reason) => {
+                assert_eq!(ran.code, Some(1), "{shown}");
+                assert!(!ran.stdout.contains("reached"), "{shown}");
+                assert_eq!(lane.read_path(&failure), reason, "{shown}");
+            }
+        }
+    }
+}
+
+/// `pinned_cargo` is the `cargo` of the test process's `PATH` and the host target that
+/// `rustc -vV` names, where the pinned `stable` answers through that `PATH`. Elsewhere it prints
+/// the skip's line with `what` and returns `None`.
+fn pinned_cargo(stable: &str, what: &str) -> Option<(PathBuf, String)> {
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let cargo = std::env::split_paths(&path)
+        .map(|directory| directory.join("cargo"))
+        .find(|found| found.is_file() && executable_by_user(found));
+    let mut probe = Command::new("rustc");
+    probe
+        .arg("-vV")
+        .env("RUSTUP_TOOLCHAIN", stable)
+        .env("RUSTUP_AUTO_INSTALL", "0");
+    let probed = cargo
+        .as_ref()
+        .map(|_| bounded(probe, Duration::from_secs(60)));
+    let release = format!("\nrelease: {stable}\n");
+    match (cargo, probed) {
+        (Some(cargo), Some(probed))
+            if probed.status.success()
+                && String::from_utf8_lossy(&probed.stdout).contains(&release) =>
+        {
+            let text = String::from_utf8_lossy(&probed.stdout).into_owned();
+            Some((cargo, first(r"(?m)^host: (\S+)$", &text)[1].to_owned()))
+        }
+        _ => {
+            println!("skipped: no cargo and rustc {stable} on PATH; {what}");
+            None
+        }
+    }
+}
+
+fn pinned_stable() -> String {
+    let workflow = fs::read_to_string(top().join(".github/workflows/agent-checks.yml"))
+        .expect("the workflow reads");
+    first(r#"(?m)^  STABLE: "([^"\n]+)"$"#, &workflow)[1].to_owned()
+}
+
+/// `compared` runs `lines` behind the lane's `same_features` in `directory`. The `cargo` and the
+/// `rustc` of the lane's `PATH` start `cargo` and the `rustc` beside it, so the pinned stable's
+/// Cargo asks its own compiler for the host.
+fn compared(lane: &Lane, cargo: &Path, directory: &Path, name: &str, lines: &str) -> Run {
+    if absent(&lane.path("pinned")) {
+        fresh(&lane.path("pinned"), "");
+        for program in [cargo.to_owned(), cargo.with_file_name("rustc")] {
+            let stand_in = lane
+                .bin()
+                .join(program.file_name().expect("a program has a name"));
+            executable(
+                &stand_in,
+                &format!(
+                    "#!/usr/bin/env bash\nexec {} \"$@\"\n",
+                    shell_word(&program)
+                ),
+            );
+        }
+    }
+    let mut command = bash(lane, &features_program(lines));
+    command
+        .current_dir(directory)
+        .envs(tool::homes())
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .env("EVIDENCE", lane.path(name))
+        .env("GITHUB_STEP_SUMMARY", lane.path(&format!("{name}.md")));
+    lane.run(command)
+}
+
+/// `workspace_of` writes a workspace of three members and the package `shared` outside it under
+/// `root`. The members `kernel` and `tools` take `shared` as a dev-dependency, `tools` with its
+/// feature `process`, and `monitor` takes it with that feature where `aligned` holds.
+fn workspace_of(root: &Path, aligned: bool) {
+    made(root);
+    fresh(
+        &root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"kernel\", \"monitor\", \"tools\"]\nexclude = [\"shared\"]\nresolver = \"3\"\n",
+    );
+    let with =
+        "\n[dev-dependencies]\nshared = { path = \"../shared\", features = [\"process\"] }\n";
+    let rows = [
+        (
+            "kernel",
+            "\n[dev-dependencies]\nshared = { path = \"../shared\" }\n",
+            true,
+        ),
+        ("monitor", if aligned { with } else { "" }, aligned),
+        ("shared", "\n[features]\nprocess = []\n", false),
+        ("tools", with, true),
+    ];
+    let mut lock = "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\n\
+                    version = 4\n"
+        .to_owned();
+    for (name, tables, depends) in rows {
+        let package = root.join(name);
+        made(&package);
+        made(&package.join("src"));
+        fresh(&package.join("src/lib.rs"), "");
+        fresh(
+            &package.join("Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n{tables}"
+            ),
+        );
+        lock.push_str(&format!(
+            "\n[[package]]\nname = \"{name}\"\nversion = \"0.0.0\"\n"
+        ));
+        if depends {
+            lock.push_str("dependencies = [\n \"shared\",\n]\n");
+        }
+    }
+    fresh(&root.join("Cargo.lock"), &lock);
+}
+
+#[test]
+fn the_pinned_cargo_s_listings_fail_a_selection_whose_excluded_member_alone_enables_a_feature() {
+    let Some((cargo, _)) = pinned_cargo(
+        &pinned_stable(),
+        "the case lists a fixture workspace with the pinned stable's Cargo",
+    ) else {
+        return;
+    };
+    let lane = Lane::new();
+    let lines =
+        "same_features workspace\nsame_features build-library --exclude tools\necho reached\n";
+    let drifted = lane.path("drifted");
+    workspace_of(&drifted, false);
+    let ran = compared(&lane, &cargo, &drifted, "drifted-evidence", lines);
+    let shown = format!("{}{}", ran.stdout, ran.stderr);
+    assert_eq!(ran.code, Some(1), "{shown}");
+    let failure = lane.read("drifted-evidence/failure.txt");
+    let package = r"shared v0\.0\.0 \([^)\n]*/drifted/shared\) \[\]";
+    let differ = first(
+        &format!(r"other features than `test --workspace`: ({package}); name "),
+        &failure,
+    )[1]
+    .to_owned();
+    assert_eq!(failure, other_features("build-library", &differ), "{shown}");
+    first(
+        r"(?m)^shared v0\.0\.0 \([^)\n]*/drifted/shared\) \[process\]$",
+        &lane.read("drifted-evidence/workspace-features.txt"),
+    );
+    let aligned = lane.path("aligned");
+    workspace_of(&aligned, true);
+    let ran = compared(&lane, &cargo, &aligned, "aligned-evidence", lines);
+    let shown = format!("{}{}", ran.stdout, ran.stderr);
+    assert_eq!(ran.code, Some(0), "{shown}");
+    assert!(ran.stdout.ends_with("\nreached\n"), "{shown}");
+    let listed = lane.read("aligned-evidence/build-library-features.txt");
+    first(
+        r"(?m)^shared v0\.0\.0 \([^)\n]*/aligned/shared\) \[process\]$",
+        &listed,
+    );
+    assert!(
+        !listed.contains("tools v0.0.0"),
+        "the listing leaves the excluded member out: {listed}"
+    );
+}
+
+#[test]
+fn each_build_step_that_excludes_members_selects_packages_with_the_workspace_s_features() {
+    let Some((cargo, _)) = pinned_cargo(
+        &pinned_stable(),
+        "the case lists this checkout's selections with the pinned stable's Cargo",
+    ) else {
+        return;
+    };
+    let script = lane_script();
+    let lines = first(
+        r"(?s)\n(  library=\(.*?\n  same_features build-tools-library [^\n]*\n)",
+        body(&script, "workspace"),
+    )[1]
+    .to_owned();
+    assert_eq!(
+        lines.matches("\n  same_features ").count(),
+        3,
+        "the lane compares the whole selection with each of the two that exclude members: {lines}"
+    );
+    let lane = Lane::new();
+    let ran = compared(
+        &lane,
+        &cargo,
+        top(),
+        "checkout-evidence",
+        &format!("{lines}echo reached\n"),
+    );
+    let shown = format!("{}{}", ran.stdout, ran.stderr);
+    assert_eq!(ran.code, Some(0), "{shown}");
+    assert!(ran.stdout.ends_with("\nreached\n"), "{shown}");
+    let member = |listing: &str, name: &str| {
+        let text = lane.read(&format!("checkout-evidence/{listing}-features.txt"));
+        regex::Regex::new(&format!(r"(?m)^{name} v\d[^\n]* \[[^\]\n]*\]$"))
+            .expect("the pattern compiles")
+            .is_match(&text)
+    };
+    for (listing, tools) in [
+        ("workspace", true),
+        ("build-library", false),
+        ("build-tools-library", true),
+    ] {
+        assert!(
+            member(listing, "kestrike"),
+            "{listing} lists the kernel crate"
+        );
+        assert_eq!(
+            member(listing, "kestrike-tools"),
+            tools,
+            "{listing} and the tools crate"
+        );
+    }
+}
+
 fn listing_limits(script: &str) -> (String, u64) {
     let lane = body(script, "workspace");
     let lines = first(
@@ -233,6 +612,10 @@ fn messages(lane: &Lane) -> Vec<String> {
 /// and leaves a mark of the selection in `$state`, so a later call of the same selection skips the
 /// sleep.
 const LISTING_CARGO: &str = r#"printf '%s\n' "$*" >> "$state/calls"
+if [ "$2" = tree ]; then
+  echo "member v0.1.0 (/checkout/member) [default]"
+  exit 0
+fi
 selection=()
 for argument; do
   case $argument in --no-run | --) break ;; esac
@@ -284,6 +667,7 @@ fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
             "summary",
             "step",
             "compiler_bound",
+            "same_features",
         ],
     );
     let stripped: String = format!("{lines}{listed}")
@@ -346,8 +730,9 @@ fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
 }
 
 fn stable_calls(builds: &[&str], listings: &[&str]) -> Vec<String> {
-    builds
+    FEATURES
         .iter()
+        .chain(builds)
         .chain(listings)
         .map(|call| format!("+1.99.0 {call}"))
         .collect()
@@ -381,6 +766,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
         "build-failover",
         "build-storage",
         "build-library",
+        "build-tools-library",
         "build",
     ]
     .iter()
@@ -391,15 +777,23 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
         finished.to_owned(),
         finished.to_owned(),
         finished.to_owned(),
+        finished.to_owned(),
         format!("{printed}{finished}"),
     ];
     assert_eq!(later, expected);
+    for step in ["workspace", "build-library", "build-tools-library"] {
+        assert_eq!(
+            listed.evidence(&format!("{step}-features.txt")),
+            "member v0.1.0 (/checkout/member) [default]\n"
+        );
+    }
     for step in [
         "build-worker",
         "build-net",
         "build-failover",
         "build-storage",
         "build-library",
+        "build-tools-library",
         "build",
     ] {
         first(
@@ -409,7 +803,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
     }
     let record = record(lane);
     let summary = format!(
-        r"\A(- the largest process of the build(-worker|-net|-failover|-storage|-library)? step, cargo \(exit 0\) peaked at \d+ MiB resident, within its bound of \d+ MiB\n){{6}}- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, a copy that keeps the time of the build record {}\n\z",
+        r"\A(- the largest process of the build(-worker|-net|-failover|-storage|-library|-tools-library)? step, cargo \(exit 0\) peaked at \d+ MiB resident, within its bound of \d+ MiB\n){{7}}- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, a copy that keeps the time of the build record {}\n\z",
         regex::escape(&record.display().to_string())
     );
     first(&summary, &lane.read("summary.md"));
@@ -509,6 +903,16 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
         .collect();
     limits.push(("list".to_owned(), minutes * LISTING_MINUTE));
     limits.push(("ignored".to_owned(), minutes * LISTING_MINUTE));
+    // The listings of `same_features` keep their seconds: the cut lines scale minutes alone.
+    let listing: u64 = first(
+        r#"\n  step "\$name-features" deadline (\d+)s "#,
+        body(&lane_script(), "same_features"),
+    )[1]
+    .parse()
+    .expect("a count");
+    for name in ["workspace", "build-library", "build-tools-library"] {
+        limits.push((format!("{name}-features"), listing));
+    }
     let limit = |name: &str| {
         limits
             .iter()
@@ -533,11 +937,15 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
         .collect();
     let order = [
         "tool",
+        "workspace-features",
+        "build-library-features",
+        "build-tools-library-features",
         "build-worker",
         "build-net",
         "build-failover",
         "build-storage",
         "build-library",
+        "build-tools-library",
         "build",
         "list",
         "ignored",
@@ -556,8 +964,12 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
         })
         .collect();
     assert_eq!(named, expected, "{shown}");
+    let worker = took
+        .iter()
+        .find(|(name, _, _)| name == "build-worker")
+        .expect("the lines state the first build step");
     assert!(
-        took[1].1 >= 5,
+        worker.1 >= 5,
         "the first build step's figure holds the compile"
     );
     let whole: u64 = listed
@@ -821,33 +1233,11 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
             .env("CARGO_BUILD_BUILD_DIR", lane.path("build"))
             .env("BUILT", &built);
     };
-    let path = std::env::var_os("PATH").expect("the test process has a PATH");
-    let cargo = std::env::split_paths(&path)
-        .map(|directory| directory.join("cargo"))
-        .find(|found| found.is_file() && executable_by_user(found));
-    let mut probe = Command::new("rustc");
-    probe.arg("-vV");
-    environment(&mut probe);
-    let probed = cargo
-        .as_ref()
-        .map(|_| bounded(probe, Duration::from_secs(60)));
-    let release = format!("\nrelease: {stable}\n");
-    let host = match (&cargo, &probed) {
-        (Some(_), Some(probed))
-            if probed.status.success()
-                && String::from_utf8_lossy(&probed.stdout).contains(&release) =>
-        {
-            let text = String::from_utf8_lossy(&probed.stdout).into_owned();
-            first(r"(?m)^host: (\S+)$", &text)[1].to_owned()
-        }
-        _ => {
-            println!(
-                "skipped: no cargo and rustc {stable} on PATH; the cases below start the pinned stable's Cargo"
-            );
-            return;
-        }
+    let Some((cargo, host)) =
+        pinned_cargo(&stable, "the cases below start the pinned stable's Cargo")
+    else {
+        return;
     };
-    let cargo = cargo.expect("cargo stands on PATH");
     let value = first(
         r#"\n  RUN=\(env ("\$RUNNER=[^"\n]+") "#,
         body(&lane_script(), "workspace"),
