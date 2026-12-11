@@ -1108,6 +1108,27 @@ fn a_store_the_retirement_marker_names_is_refused_store_with_its_records_unchang
     );
     assert_eq!(std::fs::read(&watermark).unwrap(), b"no watermark");
     std::fs::write(&watermark, kept).unwrap();
+    let setup = owner_setup();
+    let empty = setup.state.join(crate::soak::STORE_DIR);
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&empty)
+        .unwrap();
+    let store = std::fs::metadata(&empty).unwrap();
+    let born = store
+        .created()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH);
+    let marker = format!("{} {}\n", store.ino(), born.unwrap().as_nanos());
+    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    let tenured = refused_with_no_driver(&setup, Run::of(1), "store");
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains("retirement marker")),
+        "{tenured:?}"
+    );
+    assert!(
+        absent(&empty.join("watermark")),
+        "the store's client was not opened"
+    );
 }
 
 #[test]
