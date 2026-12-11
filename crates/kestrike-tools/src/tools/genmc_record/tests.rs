@@ -39,3 +39,20 @@ fn another_count_of_operands_is_refused_with_the_usage() {
         assert_eq!(answer(&args, &host), Err(Stop::exit(2, USAGE)), "{count}");
     }
 }
+
+/// A command the record starts reads the end of input at once, as under the inline program,
+/// whose commands inherited its exhausted here-document: the tool's own standard input, an
+/// open pipe here, does not reach the command.
+#[test]
+fn a_started_command_reads_the_end_of_input() {
+    use crate::tools::json_field::replay_support::rerun_with_open_input;
+
+    let name = "tools::genmc_record::tests::a_started_command_reads_the_end_of_input";
+    if let Some(passed) = rerun_with_open_input(name) {
+        assert!(passed, "the command waited on the tool's standard input");
+        return;
+    }
+    let words = ["/bin/sh", "-c", "read -r line; echo $?"].map(OsStr::new);
+    let (code, stdout, _) = started(std::path::Path::new("."), &words).expect("the shell starts");
+    assert_eq!((code, stdout.as_slice()), (0, &b"1\n"[..]));
+}

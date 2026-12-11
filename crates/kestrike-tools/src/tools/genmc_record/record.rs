@@ -29,8 +29,8 @@ pub struct Host<'h> {
     pub start: &'h dyn Fn(&[&OsStr]) -> Ended,
 }
 
-/// `started` runs `words` in `top` with this process's environment and standard input and
-/// captures its standard output and its standard error.
+/// `started` runs `words` in `top` with this process's environment and the null device as its
+/// standard input, and captures its standard output and its standard error.
 ///
 /// # Errors
 ///
@@ -39,7 +39,7 @@ pub fn started(top: &Path, words: &[&OsStr]) -> Ended {
     let output = Command::new(words[0])
         .args(&words[1..])
         .current_dir(top)
-        .stdin(Stdio::inherit())
+        .stdin(Stdio::null())
         .output()?;
     Ok((returncode(output.status), output.stdout, output.stderr))
 }
