@@ -120,6 +120,19 @@ fn own() -> Pair {
     crate::failover::fresh::tests::own()
 }
 
+fn mismatched() -> [Pair; 3] {
+    let foreign = gate_fixture::foreign();
+    let keyed = Pair {
+        exhid: own().exhid,
+        key: foreign.key,
+    };
+    let hosted = Pair {
+        exhid: foreign.exhid,
+        key: own().key,
+    };
+    [foreign, keyed, hosted]
+}
+
 struct Flag(&'static LocalKey<Cell<bool>>, bool);
 
 impl Flag {
@@ -159,6 +172,7 @@ struct Run<'r> {
     shape: Shape,
     stop: Option<&'r AtomicBool>,
     local: Option<FreshRecords<'r>>,
+    stops_at_open: bool,
 }
 
 impl Run<'_> {
@@ -175,6 +189,7 @@ impl Run<'_> {
             shape: shape(),
             stop: None,
             local: None,
+            stops_at_open: true,
         }
     }
 }
@@ -189,7 +204,9 @@ where
     let (done, fired) = (AtomicBool::new(false), AtomicBool::new(false));
     let opened = || {
         (run.opened)(setup);
-        stop.store(true, Ordering::Release);
+        if run.stops_at_open {
+            stop.store(true, Ordering::Release);
+        }
     };
     let shape = run.shape.clone();
     let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
@@ -449,14 +466,7 @@ fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
     tenured
 }
 
-const AHEAD_OF_THE_STORE: [&str; 6] = [
-    "binding",
-    "local",
-    "pair",
-    "bounds",
-    "sizing-pattern",
-    "store",
-];
+const AHEAD_OF_THE_STORE: [&str; 4] = ["local", "pair", "sizing-pattern", "store"];
 
 #[test]
 fn a_store_with_no_volume_record_of_the_bound_volume_is_refused_absent_with_no_driver() {
@@ -529,18 +539,7 @@ fn a_shard_record_of_another_host_is_refused_waits_and_a_fixture_draw_follows_a_
 
 #[test]
 fn a_pair_other_than_the_local_record_s_or_the_driver_s_is_refused_ahead_of_the_driver() {
-    let foreign = gate_fixture::foreign();
-    let halves = [
-        foreign,
-        Pair {
-            exhid: own().exhid,
-            key: foreign.key,
-        },
-        Pair {
-            exhid: foreign.exhid,
-            key: own().key,
-        },
-    ];
+    let halves = mismatched();
     for pair in halves {
         let setup = owner_setup();
         let run = Run { pair, ..Run::of(1) };
@@ -770,19 +769,9 @@ fn the_driver_inside_the_cap_refuses_a_range_past_the_cap_and_comes_back_as_the_
 fn the_admission_takes_the_whole_pair_of_the_fencing_proof_and_refuses_any_other() {
     let refused = Err(Refused::new("pair"));
     let foreign = gate_fixture::foreign();
-    let halves = [
-        Pair {
-            exhid: own().exhid,
-            key: foreign.key,
-        },
-        Pair {
-            exhid: foreign.exhid,
-            key: own().key,
-        },
-    ];
     let pending = gate_fixture::pending_for(own());
     assert_eq!(admitted(&pending, own()), Ok(own()));
-    for other in [foreign, halves[0], halves[1]] {
+    for other in mismatched() {
         assert_eq!(admitted(&pending, other), refused, "{other:?}");
         assert_eq!(
             admitted(&gate_fixture::pending_for(other), own()),
@@ -938,18 +927,7 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
     let held = copied(&setup);
     let arena = shape().arena(TestPlatform::heap(4096));
     let env = crate::native::Environment::detached();
-    let foreign = gate_fixture::foreign();
-    let halves = [
-        foreign,
-        Pair {
-            exhid: own().exhid,
-            key: foreign.key,
-        },
-        Pair {
-            exhid: foreign.exhid,
-            key: own().key,
-        },
-    ];
+    let halves = mismatched();
     let on_device = |rig: &mut Spdk<'_, '_>, adapter: &mut Direct, ordinal| {
         let run = Run {
             local: Some(FreshRecords {
@@ -1000,22 +978,22 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
 #[test]
 fn a_pair_refusal_leaves_a_seeded_store_unbumped_and_the_caller_s_corrected_pair_then_opens_fresh()
 {
-    let setup = owner_setup();
-    seeded_for(&setup, |_| {}, true);
-    let run = Run {
-        pair: gate_fixture::foreign(),
-        ..Run::of(1)
-    };
-    refused_with_no_driver(&setup, run, "pair");
-    assert_eq!(shard_record(&setup).attempts, 0);
     let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, drivers) = rig(&arena);
-    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 2);
-    assert_eq!(
-        (tenured.open, tenured.code.as_str()),
-        (Opened::Cold, "opened fresh")
-    );
-    assert_eq!((drivers.get(), rig.stops), (1, 1));
+    for pair in mismatched() {
+        let setup = owner_setup();
+        seeded_for(&setup, |_| {}, true);
+        let run = Run { pair, ..Run::of(1) };
+        refused_with_no_driver(&setup, run, "pair");
+        assert_eq!(shard_record(&setup).attempts, 0, "{pair:?}");
+        let (mut rig, drivers) = rig(&arena);
+        let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 2);
+        assert_eq!(
+            (tenured.open, tenured.code.as_str()),
+            (Opened::Cold, "opened fresh"),
+            "{pair:?}"
+        );
+        assert_eq!((drivers.get(), rig.stops), (1, 1));
+    }
 
     let setup = owner_setup();
     let local = setup.state.join(crate::bind::AUTHORITY_NAME);
@@ -1102,6 +1080,17 @@ fn a_store_the_retirement_marker_names_is_refused_store_with_its_records_unchang
         (tenured.reason.as_deref()).is_some_and(|why| why.contains("retirement marker")),
         "{tenured:?}"
     );
+
+    let watermark = setup.state.join(crate::soak::STORE_DIR).join("watermark");
+    let kept = std::fs::read(&watermark).unwrap();
+    std::fs::write(&watermark, b"no watermark").unwrap();
+    let tenured = refused_with_no_driver(&setup, Run::of(3), "store");
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains("retirement marker")),
+        "the marker is read ahead of the store's client: {tenured:?}"
+    );
+    assert_eq!(std::fs::read(&watermark).unwrap(), b"no watermark");
+    std::fs::write(&watermark, kept).unwrap();
 }
 
 #[test]
@@ -1233,7 +1222,14 @@ fn a_clock_that_fails_ends_the_tenure_with_the_clock_s_code_within_the_watchdog(
         (Opened::Refused, "clock"),
         "{tenured:?}"
     );
-    assert_eq!(rig.stops + rig.contained, 1, "{tenured:?}");
+    match (rig.stops, rig.contained) {
+        (1, 0) => assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}"),
+        (0, 1) => assert!(
+            matches!(tenured.stopped, Stopped::Unproven(_)),
+            "{tenured:?}"
+        ),
+        other => panic!("one stop or one containment, not {other:?}: {tenured:?}"),
+    }
 }
 
 #[test]
@@ -1258,9 +1254,12 @@ fn a_serving_end_other_than_a_requested_stop_is_named_beside_an_accepted_open() 
 
     let failing = Cell::new(false);
     let ticks = || (!failing.get()).then(boot_ticks).flatten();
+    let stop = AtomicBool::new(false);
     let run = Run {
         opened: &|_| failing.set(true),
         ticks_ns: &ticks,
+        stop: Some(&stop),
+        stops_at_open: false,
         ..Run::of(2)
     };
     let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
@@ -1268,6 +1267,10 @@ fn a_serving_end_other_than_a_requested_stop_is_named_beside_an_accepted_open() 
         (tenured.open, tenured.ended.as_deref()),
         (Opened::Warm, Some("clock")),
         "{tenured:?}"
+    );
+    assert!(
+        stop.load(Ordering::Acquire),
+        "the failed reading raised the stop"
     );
 }
 
@@ -1415,9 +1418,17 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
     let order = std::sync::Mutex::new(Vec::new());
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
+    let stood = AtomicBool::new(false);
     let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
         let named = names_a_publish(name, bytes);
         order.lock().unwrap().push((name.to_owned(), named));
+        if name == "cell-open.1" {
+            let start = state::read(dir, "cell-gated.1").unwrap().unwrap();
+            stood.store(
+                names_a_publish("cell-gated.1", start.as_bytes()),
+                Ordering::Release,
+            );
+        }
         state::publish(dir, name, bytes)
     };
     let run = Run {
@@ -1426,6 +1437,10 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
     };
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
     assert_eq!(tenured.open, Opened::Cold);
+    assert!(
+        stood.load(Ordering::Acquire),
+        "the stored start record names the Publish as the open record's write begins"
+    );
     let order = order.into_inner().unwrap();
     let at = |wanted: &str, named: bool| {
         (order.iter()).position(|(name, publish)| name == wanted && *publish == named)
@@ -1776,6 +1791,12 @@ fn a_clock_that_fails_ahead_of_recovery_ends_clock_with_no_bump_and_no_driver() 
     assert_eq!(reads.get(), 2, "the recovery-entry reading is the second");
     assert_eq!(shard_record(&setup).attempts, 0);
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+    let next = tenure_of(&mut rig, &mut Doubled::new(), &setup, 2);
+    assert_eq!(
+        (next.open, next.code.as_str()),
+        (Opened::Cold, "opened fresh"),
+        "{next:?}"
+    );
 }
 
 #[test]
