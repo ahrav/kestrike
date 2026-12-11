@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
-use crate::failover::loss::{CreateError, Provider};
+use crate::failover::loss::{CreateError, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::records::{
     EventKind, Host, Layout, LayoutRefusal, Namespace, Record, VolumeId, VolumeRecord,
@@ -306,6 +306,18 @@ impl World {
         }
     }
 
+    /// `list_created` preserves the condition of an existing listing; `Available` and `Ok` are the defaults for
+    /// a new listing.
+    fn list_created(&mut self, volume: VolumeId) {
+        if self.volumes.iter().all(|listed| listed.volume != volume) {
+            let available = VolumeCondition {
+                state: crate::failover::zone_loop::evidence::ListedVolumeState::Available,
+                status: crate::failover::zone_loop::evidence::VolumeStatus::Ok,
+            };
+            self.volume(volume, available);
+        }
+    }
+
     /// Records a break when no committed version of a replacement receipt in `store` shows `token` issued
     /// (CREATE-AFTER-ISSUE).
     pub(crate) fn check_issued(&mut self, token: &str) {
@@ -359,20 +371,25 @@ impl Provider for World {
         let made = (self.provider.created.iter())
             .find(|(made, _)| made == token)
             .map(|&(_, volume)| volume);
-        if let Some(volume) = made
-            && self.volumes.iter().all(|listed| listed.volume != volume)
-        {
-            let available = VolumeCondition {
-                state: crate::failover::zone_loop::evidence::ListedVolumeState::Available,
-                status: crate::failover::zone_loop::evidence::VolumeStatus::Ok,
-            };
-            self.volume(volume, available);
+        if let Some(volume) = made {
+            self.list_created(volume);
         }
         created
     }
 
     fn admits(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
         self.provider.admits(layout)
+    }
+
+    /// With a configured `store`, `settle` checks for a committed `Issued` receipt matching `token` before
+    /// querying `provider`. The zone's listing gains the volume the read returns.
+    fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        self.check_issued(token);
+        let settled = self.provider.settle(token, layout);
+        if let Ok(Some(volume)) = settled {
+            self.list_created(volume);
+        }
+        settled
     }
 }
 
@@ -422,6 +439,12 @@ impl Attacher for World {
 /// outcome `Failed`. For the next `unsent` creates with undecided tokens, `Provisioner` returns `Unknown` before
 /// deciding the outcome. Of the creates that reach an outcome, the next `lose` return `Unknown`. `calls` counts the
 /// creates, and `layouts` records the token and layout of every create, including those that return `Unknown`.
+///
+/// When `volume_units` is `Some(units)`, `Layout::check_created_on(units)` determines which layouts the provider
+/// admits. `create` returns `Unknown` on admission refusal, after it counts the call in `calls` and logs it in
+/// `layouts`. `settles` logs the token and layout of each settling read. The next `unread` settling reads return `Unread`. While `refuses` holds an error, each later settling read returns it. After a readable query, `settle` returns the
+/// sole volume in `created` matching the token, `None` for zero matches, or `Ambiguous` for two or more
+/// matches. `reads` counts the settling reads.
 #[derive(Default)]
 pub(crate) struct Provisioner {
     pub(crate) created: Vec<(String, VolumeId)>,
@@ -431,6 +454,10 @@ pub(crate) struct Provisioner {
     pub(crate) lose: usize,
     pub(crate) calls: usize,
     pub(crate) volume_units: Option<u64>,
+    pub(crate) unread: usize,
+    pub(crate) refuses: Option<SettleError>,
+    pub(crate) reads: usize,
+    pub(crate) settles: Vec<(String, Layout)>,
 }
 
 impl Provider for Provisioner {
@@ -441,6 +468,9 @@ impl Provider for Provisioner {
             "token {token} met another layout"
         );
         self.layouts.push((token.to_owned(), layout));
+        if self.admits(&layout).is_err() {
+            return Err(CreateError::Unknown);
+        }
         let kept = self.created.iter().find(|(t, _)| t == token);
         if self.unsent > 0 && kept.is_none() && !self.failed.iter().any(|t| t == token) {
             self.unsent -= 1;
@@ -463,6 +493,24 @@ impl Provider for Provisioner {
             return Err(CreateError::Unknown);
         }
         outcome
+    }
+
+    fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        self.reads += 1;
+        self.settles.push((token.to_owned(), layout));
+        if self.unread > 0 {
+            self.unread -= 1;
+            return Err(SettleError::Unread);
+        }
+        if let Some(error) = self.refuses {
+            return Err(error);
+        }
+        let mut held = self.created.iter().filter(|(made, _)| made == token);
+        match (held.next(), held.next()) {
+            (None, _) => Ok(None),
+            (Some(&(_, volume)), None) => Ok(Some(volume)),
+            (Some(_), Some(_)) => Err(SettleError::Ambiguous),
+        }
     }
 
     fn admits(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
