@@ -1188,19 +1188,23 @@ fn a_successor_loop_of_a_served_zone_stops_the_run_by_name_at_its_start() {
         let first = fleet.reconcilers[0].zone_loop.as_ref();
         let opened = first.is_some_and(|zone_loop| zone_loop.gate().is_some());
         fleet.drop_loop(0);
+        fleet.reconcilers[0].incarnation += 1;
+        let later = (0, fleet.reconcilers[0].incarnation);
         fleet.round += 1;
         let started = catch_unwind(AssertUnwindSafe(|| {
             fleet.survey_turn(0);
         }));
+        let ticked = fleet.recon.ticked.contains(&later);
         let stopped = started.err().map(|panic| {
             let text = panic.downcast::<String>().expect("a formatted panic");
             *text
         });
-        (opened, stopped)
+        (opened, stopped, ticked)
     };
     let named = "a later loop of served zone 1: the fleet's controller keeps no action log to rebuild it from";
     for config in [Config::wave(1), Config::planned_handoff(1)] {
-        assert_eq!(successor(&config), (true, Some(named.to_string())));
+        let stopped = (true, Some(named.to_string()), false);
+        assert_eq!(successor(&config), stopped);
     }
-    assert_eq!(successor(&Config::settle(1)), (false, None));
+    assert_eq!(successor(&Config::settle(1)), (false, None, true));
 }
