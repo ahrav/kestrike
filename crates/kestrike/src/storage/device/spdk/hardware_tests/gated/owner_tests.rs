@@ -2280,6 +2280,9 @@ fn a_publisher_that_panics_at_any_record_write_returns_a_refused_tenure() {
         let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
         assert_eq!(tenured.open, Opened::Refused, "{which}: {tenured:?}");
         assert!(reached.load(Ordering::Acquire) > 0, "{which} was written");
+        if which == "each start record" {
+            assert_eq!(tenured.reason.as_deref(), Some("start record Other"));
+        }
         let expected = match which {
             "each first Publish" => ("Exit::Fault", Recorded::Written, true, 1),
             "each open record" => ("Exit::Fault", Recorded::Removed, false, 1),
@@ -3057,4 +3060,72 @@ fn a_held_reservation_buffer_is_refused_bounds_by_the_arena_s_free_count() {
     assert!(no_store(&setup));
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
     drop(held);
+}
+
+#[test]
+fn a_writer_that_panics_outside_its_publisher_ends_the_tenure_refused_with_one_stop() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let opens = AtomicU32::new(0);
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        if !name.starts_with("cell-open.") {
+            return state::publish(dir, name, bytes);
+        }
+        if opens.fetch_add(1, Ordering::AcqRel) == 1 {
+            let short = (RecordStep::Unlink, Scripted::Short(0));
+            script(vec![short], Box::new(|_| {}));
+        }
+        match String::from_utf8_lossy(bytes).contains("\"reason_code\":\"Exit::Fault\"") {
+            true => state::publish(dir, name, bytes),
+            false => Err(io::Error::other("ahead of the rename")),
+        }
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), tenured.record),
+        (Opened::Refused, "Exit::Fault", Recorded::Written),
+        "{tenured:?}"
+    );
+    assert_eq!(tenured.reason.as_deref(), Some("open record Other"));
+    assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
+    assert_eq!(rig.stops, 1);
+}
+
+#[test]
+fn a_report_that_fills_its_buffer_and_a_page_cap_at_the_item_limit_are_admitted() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let setup = owner_setup();
+    let (mut rig, _) = rig(&arena);
+    let full = ReservationLimits::new(62, 2, 1_000_000, 1_000_000).unwrap();
+    assert_eq!(full.report_bytes(), IO_UNIT as u32);
+    let mut doubled = Doubled {
+        limits: full,
+        ..Doubled::new()
+    };
+    let tenured = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Cold, "opened fresh"),
+        "{tenured:?}"
+    );
+
+    let setup = owner_setup();
+    let limit = u32::try_from(crate::storage::store::ITEM_LIMIT).unwrap();
+    seeded_for(
+        &setup,
+        |record| record.page_cap = limit.try_into().unwrap(),
+        true,
+    );
+    let (mut rig, _) = self::rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Cold, "opened fresh"),
+        "{tenured:?}"
+    );
 }
