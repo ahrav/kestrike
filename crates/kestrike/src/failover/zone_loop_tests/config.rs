@@ -50,6 +50,28 @@ fn refusal(change: impl FnOnce(&mut ZoneConfig)) -> ConfigRefusal {
     config.validate().unwrap_err()
 }
 
+/// LAYOUT-CREATED: a replacement layout the configuration admits is one a validated volume can hold, so its prefix
+/// stops at `PREFIX_UNIT_MAX` units and the successor step of a single-reach shard admits it.
+#[test]
+fn a_replacement_layout_past_the_widest_prefix_a_validated_volume_holds_is_refused() {
+    use crate::storage::PREFIX_UNIT_MAX;
+    let validated = |units: u64| {
+        let mut config = config_of(8);
+        config.replacement.units = units;
+        assert_eq!(config.replacement.check_floor(), Ok(()), "{units}");
+        config.validate().map(|_| ())
+    };
+    assert_eq!(validated(PREFIX_UNIT_MAX), Ok(()));
+    for units in [PREFIX_UNIT_MAX + 1, PREFIX_UNIT_MAX + 2, u64::MAX] {
+        let max = PREFIX_UNIT_MAX;
+        assert_eq!(
+            validated(units),
+            Err(ConfigRefusal::Layout(LayoutRefusal::TooWide { units, max })),
+            "{units}: the configuration admitted a replacement prefix no validated volume holds"
+        );
+    }
+}
+
 #[test]
 fn the_default_configuration_validates() {
     let bounds = bounds();
@@ -276,14 +298,14 @@ fn each_invalid_relation_refuses_naming_it() {
     );
     assert_eq!(
         refusal(|c| c.replacement.units = 18),
-        ConfigRefusal::DeltaRegion
+        ConfigRefusal::Layout(LayoutRefusal::NoDeltaBlock { units: 18 })
     );
     assert_eq!(
         refusal(|c| {
             c.replacement.slots = 4;
             c.replacement.units = 21;
         }),
-        ConfigRefusal::DeltaRegion
+        ConfigRefusal::Layout(LayoutRefusal::NoDeltaBlock { units: 21 })
     );
     assert_eq!(
         refusal(|c| c.tick_us = c.report_period_us + 1),
@@ -451,7 +473,7 @@ fn each_relation_validates_at_its_inside_edge() {
 #[test]
 fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
     type Change = fn(&mut ZoneConfig);
-    let cases: [(Change, ConfigRefusal); 26] = [
+    let cases: [(Change, ConfigRefusal); 27] = [
         (
             |c| {
                 c.name.clear();
@@ -513,7 +535,17 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
                 c.replacement.units = 18;
                 c.fresh_periods = 1;
             },
-            ConfigRefusal::DeltaRegion,
+            ConfigRefusal::Layout(LayoutRefusal::NoDeltaBlock { units: 18 }),
+        ),
+        (
+            |c| {
+                c.replacement.units = crate::storage::PREFIX_UNIT_MAX + 1;
+                c.fresh_periods = 1;
+            },
+            ConfigRefusal::Layout(LayoutRefusal::TooWide {
+                units: crate::storage::PREFIX_UNIT_MAX + 1,
+                max: crate::storage::PREFIX_UNIT_MAX,
+            }),
         ),
         (
             |c| {

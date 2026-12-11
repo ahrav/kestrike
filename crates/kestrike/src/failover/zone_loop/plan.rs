@@ -188,11 +188,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::InstanceId;
-use crate::failover::loss::{self, Decision, Health, Phase, Receipt};
+use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable};
 use crate::failover::records::{
-    EventKind, Host, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord, VolumeId,
-    VolumeRecord,
+    EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
+    VolumeId, VolumeRecord,
 };
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecoveryCheck,
@@ -210,6 +210,7 @@ use crate::failover::zone_loop::evidence::{HostEvidence, VolumeJudgement, loss_r
 use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
 };
+use crate::failover::zone_loop::replace::Unissued;
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
 };
@@ -360,6 +361,7 @@ pub struct Context<'a> {
     pub units: &'a [(Shard, Host, Target)],
     /// The shards an unreleased transfer of the deploy phase holds at its admitted tenure.
     pub withheld: &'a BTreeSet<Shard>,
+    pub unissued: &'a Unissued,
     /// The hosts under a move outside the deploy gate (MOVE-EXCLUDED).
     pub moving: &'a Moves,
 }
@@ -693,6 +695,7 @@ struct Zone<'a> {
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeSet<Shard>,
+    unissued: &'a Unissued,
     moving: &'a Moves,
     /// END-BINDS: an `End` of each stuck entry `Zone::ends` has left out so far because its end has no instance
     /// to bind, in the order it met them: by rising shard number and by attach in entry order, since `plan`
@@ -756,6 +759,7 @@ impl<'a> Zone<'a> {
             overdue: context.overdue,
             units: context.units,
             withheld: context.withheld,
+            unissued: context.unissued,
             moving: context.moving,
             refused: Vec::new(),
         }
@@ -1645,6 +1649,11 @@ impl<'a> Zone<'a> {
                 {
                     true
                 }
+                (ShardState::Replacing { .. }, Some(receipt))
+                    if unissuable(receipt, self.unissued.get(&shard.shard)).is_some() =>
+                {
+                    true
+                }
                 (ShardState::Replacing { .. }, _) if inflight < max => {
                     inflight += 1;
                     true
@@ -2000,6 +2009,20 @@ struct Admission {
 enum Bar {
     Hold,
     Window,
+}
+
+/// If `Layout::check_created` refuses an open `receipt`'s layout, the zone loop raises an alarm even when the tick's
+/// budgets are exhausted.
+pub(super) fn unissuable(
+    receipt: &Receipt,
+    kept: Option<&(Request, u32, LayoutRefusal)>,
+) -> Option<LayoutRefusal> {
+    if receipt.phase != Phase::Open {
+        return None;
+    }
+    let kept = kept.filter(|kept| (kept.0, kept.1) == (receipt.request, receipt.attempt));
+    let refused = receipt.layout.check_created().err();
+    refused.or(kept.map(|kept| kept.2))
 }
 
 fn reserves(step: &Step) -> bool {
@@ -2435,6 +2458,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             overdue: &overdue,
             units: &memory.units,
             withheld: &withheld,
+            unissued: &self.unissued,
             moving: &moving,
         };
         let mut plan = plan(&observation, &context);

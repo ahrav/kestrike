@@ -1,5 +1,5 @@
 diff --git a/crates/kestrike/src/storage/volume/warm_cycle_tests.rs b/crates/kestrike/src/storage/volume/warm_cycle_tests.rs
-index 862c95be..fc35709e 100644
+index 862c95be..09797e5e 100644
 --- a/crates/kestrike/src/storage/volume/warm_cycle_tests.rs
 +++ b/crates/kestrike/src/storage/volume/warm_cycle_tests.rs
 @@ -135,6 +135,10 @@ pub(crate) trait Rig<'a> {
@@ -13,7 +13,7 @@ index 862c95be..fc35709e 100644
      /// The package's fault, which ends tenure one's incarnation after its checkpoint `captured` is written; its index
      /// ends with its storage. A rig whose fault ends the process does not return.
      fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured);
-@@ -467,6 +471,65 @@ pub(crate) fn after<'a, R: Rig<'a>>(
+@@ -467,6 +471,76 @@ pub(crate) fn after<'a, R: Rig<'a>>(
      retained
  }
  
@@ -74,6 +74,17 @@ index 862c95be..fc35709e 100644
 +    drop(out);
 +    rig.close(volume);
 +    (lane, installed, left, publishing)
++}
++
++/// The bytes an attach charges for the arrays that the storage's read operations alone size: the read records, the
++/// ready set and the waiting set. Every attach of a storage with `read_ops` read operations charges at least this
++/// sum, so a harness outside the volume module bounds an attach's charge from below by that count alone.
++pub(crate) fn read_arrays(read_ops: u32) -> usize {
++    use super::super::read::ReadRecord;
++    use super::super::ready::{SlotSet, WaitingSet};
++    crate::records::Records::<ReadRecord<'_>>::metadata_bytes(read_ops)
++        .saturating_add(SlotSet::metadata_bytes(read_ops))
++        .saturating_add(WaitingSet::metadata_bytes(read_ops))
 +}
 +
  /// The pool's residuals against the cycle's account, with `installed` the entries the warm load installed, and its
