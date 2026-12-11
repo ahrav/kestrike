@@ -261,9 +261,10 @@ impl Boundary<'_> {
         self.last_seq.is_none_or(|last| line.seq > last)
     }
 
-    /// Each line's `seq` equals its index in an admitted ledger.
-    fn held(&self, former: &Ledger) -> bool {
-        (self.last_seq).is_none_or(|last| last < former.lines.len() as u64)
+    /// Each line's `seq` equals its index in an admitted ledger. With `former` of `None`, `held` accepts a `last_seq` of `None` alone.
+    fn held(&self, former: Option<&Ledger>) -> bool {
+        let lines = former.map_or(0, |former| former.lines.len() as u64);
+        self.last_seq.is_none_or(|last| last < lines)
     }
 
     fn produced(&self) -> bool {
@@ -590,20 +591,18 @@ impl Case<'_> {
                 pair.former, pair.successor
             ));
         }
-        let unheld = self.boundary.is_some_and(|boundary| {
-            let former = match boundary.here {
-                true => Some(self.ledger),
-                false => self.peer.map(|peer| peer.ledger),
-            };
-            match former {
-                Some(former) => !boundary.held(former),
-                None => boundary.last_seq.is_some(),
-            }
+        let former = self.boundary.map(|boundary| match boundary.here {
+            true => Some(self.ledger),
+            false => self.peer.map(|peer| peer.ledger),
         });
-        if unheld {
-            return Err(
-                "the takeover boundary marks a line the former's ledger does not hold".to_owned(),
-            );
+        let unheld =
+            (self.boundary.zip(former)).filter(|(boundary, former)| !boundary.held(*former));
+        if let Some((_, former)) = unheld {
+            return Err(match former {
+                Some(_) => "the takeover boundary marks a line the former's ledger does not hold",
+                None => "the takeover boundary marks a line, and the case holds no former's ledger",
+            }
+            .to_owned());
         }
         if self.boundary.is_some_and(|boundary| !boundary.produced()) {
             return Err("the takeover boundary holds a reply no operation produces".to_owned());
