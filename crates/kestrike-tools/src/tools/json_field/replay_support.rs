@@ -14,10 +14,10 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::document::Stop;
+use crate::fixtures::tests::script;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 
@@ -136,12 +136,15 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
                 let path = scratch.0.join(path.to_str().expect("a recorded path"));
                 fs::create_dir_all(path.parent().expect("a file stands in a directory"))
                     .expect("the file's directory is made");
-                fs::write(&path, bytes(name, content)).expect("the row's file is written");
                 let stand_in = path.parent().is_some_and(|bin| bin.ends_with("bin"))
                     && path.extension().is_none();
-                if stand_in {
-                    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-                        .expect("the stand-in is made executable");
+                // A stand-in is written by a child process, so no thread of this process holds
+                // it open for writing while another forks: `execve` refuses such a file.
+                match content {
+                    Value::String(text) if stand_in => {
+                        script(&path, text.to_str().expect("a recorded stand-in"));
+                    }
+                    _ => fs::write(&path, bytes(name, content)).expect("the row's file is written"),
                 }
             }
         }
