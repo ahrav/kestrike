@@ -17,6 +17,8 @@ mod token;
 #[cfg(target_os = "linux")]
 #[path = "../../tests/restart/traced.rs"]
 mod traced;
+#[cfg(all(target_os = "linux", not(miri)))]
+mod watcher;
 
 use std::path::Path;
 use std::process::Command;
@@ -30,6 +32,8 @@ use token::expect_child;
 pub(crate) use token::started_again;
 #[cfg(target_os = "linux")]
 pub(crate) use traced::{trace_me, try_trace_me};
+#[cfg(all(target_os = "linux", not(miri)))]
+pub(crate) use watcher::exempt;
 
 use crate::paths::tests::Scratch;
 #[cfg(target_os = "linux")]
