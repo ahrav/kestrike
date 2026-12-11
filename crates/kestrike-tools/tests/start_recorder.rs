@@ -554,6 +554,7 @@ fn the_walk_passes_over_a_hidden_link_and_refuses_each_other_entry_that_is_no_re
     .expect("written");
     symlink("recorder.rs", src.join("tools/recorder.rs~")).expect("the backup link is made");
     symlink("absent", src.join(".#recorder.rs")).expect("the lock link is made");
+    symlink("absent", src.join(".lock")).expect("the hidden link is made");
     let found = sources(&scratch).expect("the tree reads");
     let paths: Vec<&str> = found.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(
