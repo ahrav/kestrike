@@ -232,6 +232,37 @@ each open point to the maintainers before it retires a pair.
 - *Questions 1 and 3.* The answer says nothing of the identity under which the runs
   count or of the five fence receipts. Both stay open.
 
+**What retires and what stays.** The maintainers took the first two points as this note
+reads them, relayed on 11 December 2026 at 23:07 UTC: the pairs of the answer are the
+fifteen this note names under `19ccc6ce024a`, and a `row-changed-after-run` from the
+same row change is no other finding in the sense of condition 1. Thirteen pairs retire,
+each once both verdicts of its replacement carry, as condition 3 asks:
+
+`upload-live`, `upload-corrupted`, `cluster-live`, `cluster-stale-read`,
+`record-upload-1-1125b`, `record-upload-2-1125b`, `record-cluster-1-1125b`,
+`record-cluster-2-1125b`, `record-escape-judged-open-1125b`, `reach-live-1125b`,
+`reach-control-1125b`, `ordering-live-1125b` and `ordering-premise-unmet-1125b`.
+
+The held receipts are read from the contract check at `main`
+`c8cfc38b551a4b955f65ef34e5b320e29de1fdd6`, whose 65 lines equal those at this note's
+base byte for byte. It ties three runs and six receipts to `ks-escape-2075`:
+
+```text
+record-escape-judged-open-1125b: stale-receipt: ks-escape-2075: the row or its scenario changed since the judgement
+record-escape-judged-open-1125b: stale-receipt: ks-no-fill-admitted-after-close: the row or its scenario changed since the judgement
+record-escape-live-1125b: stale-receipt: ks-escape-2075: the row or its scenario changed since the judgement
+record-escape-live-1125b: stale-receipt: ks-no-fill-admitted-after-close: the row or its scenario changed since the judgement
+record-loop-1-1125b: stale-receipt: ks-escape-2075: the row or its scenario changed since the judgement
+record-loop-1-1125b: stale-receipt: ks-no-fill-admitted-after-close: the row or its scenario changed since the judgement
+```
+
+The four receipts of the two live runs, `record-escape-live-1125b` and
+`record-loop-1-1125b`, are the four the amendment keeps: they stay in the tree under a
+stop of their own. The two receipts of the control `record-escape-judged-open-1125b`
+are the validator's fifth and sixth. That pair is among the thirteen and retires only
+if both verdicts of its replacement carry. Any other pair whose remade verdict differs
+stays as well, by condition 3.
+
 ## The plan behind the answer
 
 No run is made, no receipt is removed and no fence is probed until the answer stands.
