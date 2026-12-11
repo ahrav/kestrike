@@ -3,22 +3,40 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use spdk_sys as sys;
 
+use crate::native::Environment;
+
 static LIVE: AtomicBool = AtomicBool::new(false);
+
+/// `INSTALLED` records whether a hold has installed the shim's process-wide log callback.
+static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct HeldLog(());
 
 impl HeldLog {
-    /// `begin` returns `None` while another `HeldLog` of the process is live or draining.
+    /// `begin` returns `None` while another `HeldLog` of the process is live or draining. It also returns `None` for a hold that would install the callback while the environment's latch is set.
     ///
     /// # Safety
     ///
-    /// The caller must keep other threads from logging through SPDK during the process's first `begin` call.
+    /// During the call that installs the callback, the caller must keep other threads from logging through SPDK and from initializing the environment.
     pub(crate) unsafe fn begin() -> Option<Self> {
+        // SAFETY: `initialize` sets the latch before its first native step. During callback installation, the caller excludes concurrent SPDK logging and environment initialization.
+        unsafe { Self::begin_at(Environment::latched()) }
+    }
+
+    /// # Safety
+    ///
+    /// The contract of `begin` holds, and `latched` is false only while no thread of an SPDK environment runs.
+    pub(crate) unsafe fn begin_at(latched: bool) -> Option<Self> {
         if LIVE.swap(true, Ordering::AcqRel) {
             return None;
         }
-        // SAFETY: On the first call, the caller keeps other threads from logging through SPDK until `begin` returns.
+        if latched && !INSTALLED.load(Ordering::Acquire) {
+            LIVE.store(false, Ordering::Release);
+            return None;
+        }
+        // SAFETY: On the installing call, the caller keeps other threads from logging through SPDK until `begin_at` returns.
         unsafe { sys::spdk_sys_log_hold() };
+        INSTALLED.store(true, Ordering::Release);
         Some(Self(()))
     }
 }

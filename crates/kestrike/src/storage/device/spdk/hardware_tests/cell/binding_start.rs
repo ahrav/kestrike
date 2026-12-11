@@ -1172,4 +1172,8 @@ impl HeldLog {
     pub(crate) unsafe fn begin() -> Option<Self> {
         None
     }
+
+    pub(crate) unsafe fn begin_at(_latched: bool) -> Option<Self> {
+        None
+    }
 }

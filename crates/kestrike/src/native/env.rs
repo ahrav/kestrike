@@ -386,6 +386,11 @@ pub struct Environment {
 }
 
 impl Environment {
+    #[cfg(test)]
+    pub(crate) fn latched() -> bool {
+        INITIALIZED.load(Ordering::Acquire)
+    }
+
     /// Initializes the process's environment on the calling thread.
     ///
     /// # Errors

@@ -53,7 +53,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `removed` | an unlink and a sync through one held descriptor of the directory, where `NotFound` counts as removed at the unlink alone | the path writer's discard, with `NotFound` from any of its steps answered by a sync of the directory by its path |
 | `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
 | `head_form!` | expands its tokens | expands to nothing |
-| `HeldLog` | the hold on SPDK's log lines over the shim's log callback, in `cell/binding/held_log.rs` | a type with no value, whose `begin` returns none: the start commit's shim has no log callback, and the start form holds no line |
+| `HeldLog` | the hold on SPDK's log lines over the shim's log callback, in `cell/binding/held_log.rs` | a type with no value, whose `begin` and `begin_at` return none: the start commit's shim has no log callback, and the start form holds no line |
 | `forward_single_reach!` | the capped driver's forward of the single-reach statement | expands to nothing |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a

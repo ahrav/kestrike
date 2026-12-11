@@ -1517,11 +1517,12 @@ fn served(
     binder: &dyn Owner,
 ) -> i32 {
     // SAFETY: `HeldLog::begin` runs before `tenure` starts the owner's SPDK environment.
-    let _held = unsafe { super::binding::HeldLog::begin() };
+    let held = unsafe { super::binding::HeldLog::begin() };
     let serving = Serving::start(Duration::MAX);
     let exit = owned(&exercise.base, ordinal, |lock| {
         tenure(exercise, (ordinal, lock), loaded, shape, binder)
     });
+    drop(held);
     drop(serving);
     exit
 }

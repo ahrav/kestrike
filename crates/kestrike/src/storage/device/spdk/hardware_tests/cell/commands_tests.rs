@@ -8770,6 +8770,8 @@ fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream()
         let mut refused =
             || unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text) } != 0;
         let begin = || unsafe { HeldLog::begin() };
+        let late = unsafe { HeldLog::begin_at(true) }.is_none();
+        super::owner_tests::put(&root.join("late"), late.to_string().as_bytes()).unwrap();
         let (held, second) = (begin(), begin());
         let once = held.is_some() && second.is_none();
         super::owner_tests::put(&root.join("held"), b"").unwrap();
@@ -8798,10 +8800,11 @@ fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream()
     let root = scratch.path();
     let take = || {
         let read = |name: &str| state::read(root, name).map(Option::unwrap_or_default);
-        match (read("logged")?.as_str(), read("owned")?.as_str()) {
-            ("true", "0 Ok(Some(0)) true") => Ok(()),
+        let marks = [read("late")?, read("logged")?, read("owned")?];
+        match marks.each_ref().map(String::as_str) {
+            ["true", "true", "0 Ok(Some(0)) true"] => Ok(()),
             marks => Err(std::io::Error::other(format!(
-                "the refused parses' mark and the owner's end read {marks:?}"
+                "the latched hold's mark, the refused parses' mark and the owner's end read {marks:?}"
             ))),
         }
     };
@@ -8842,12 +8845,14 @@ fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream()
     let first = body
         .lines()
         .find(|line| !line.trim_start().starts_with("//"));
-    let hold = "    let _held = unsafe { super::binding::HeldLog::begin() };";
+    let hold = "    let held = unsafe { super::binding::HeldLog::begin() };";
     assert_eq!(first, Some(hold), "served's first statement");
     let names = served.split(|point: char| !(point.is_alphanumeric() || point == '_'));
-    let uses = names.filter(|name| *name == "_held").count();
-    assert_eq!(uses, 1, "the hold's uses");
+    let uses = names.filter(|name| *name == "held").count();
+    assert_eq!(uses, 2, "the hold's uses");
     assert!(served.contains("owned(&exercise.base, ordinal, "));
+    let end = "    });\n    drop(held);\n    drop(serving);\n    exit";
+    assert!(served.ends_with(end), "served's end: {served}");
 }
 
 #[test]
