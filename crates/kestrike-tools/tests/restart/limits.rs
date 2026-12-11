@@ -13,7 +13,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::bounded::{
-    Cleanup, Sent, bounded, bounded_by, bounded_with, nonblocking, raw, read_once, watch,
+    Cleanup, KEPT, Sent, Word, ZERO, bounded, bounded_by, bounded_with, nonblocking, raw,
+    read_once, watch,
 };
 use super::run::{Removed, Start};
 use super::token::started_again;
@@ -176,7 +177,17 @@ struct Watched(OwnedFd);
 impl Watched {
     fn of(id: libc::pid_t) -> Self {
         // SAFETY: `pidfd_open` takes a process id and a flags word and touches no memory.
-        let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+        let opened = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_open,
+                Word::from(id),
+                ZERO,
+                ZERO,
+                ZERO,
+                ZERO,
+                ZERO,
+            )
+        };
         let descriptor = i32::try_from(opened)
             .ok()
             .filter(|&descriptor| descriptor >= 0)
@@ -228,16 +239,17 @@ impl Watched {
 
     /// `kill` sends `SIGKILL` to the process the pidfd was opened for.
     fn kill(&self) {
-        let none = std::ptr::null::<libc::siginfo_t>();
-        // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number, a null
-        // `siginfo_t` pointer and the flags word by value.
+        // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number and the flags
+        // word by value, and reads a zero `siginfo_t` pointer as absent.
         let sent = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
-                self.0.as_raw_fd(),
-                libc::SIGKILL,
-                none,
-                0,
+                Word::from(self.0.as_raw_fd()),
+                Word::from(libc::SIGKILL),
+                ZERO,
+                ZERO,
+                ZERO,
+                ZERO,
             )
         };
         assert_eq!(sent, 0, "pidfd_send_signal: {}", io::Error::last_os_error());
@@ -313,6 +325,17 @@ fn a_limit_that_the_clock_cannot_represent_starts_no_child() {
         "{message}"
     );
     assert!(!marker.exists(), "no child started");
+}
+
+#[test]
+fn a_child_that_writes_past_the_kept_bytes_is_killed_and_named() {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "exec head -c 80000000 /dev/zero"]);
+    let message = refused(command, &Instant::now);
+    assert!(
+        message.ends_with(&format!(" wrote more than {KEPT} bytes; {KILLED}")),
+        "{message}"
+    );
 }
 
 #[test]
@@ -1163,7 +1186,7 @@ fn a_stream_is_read_without_waiting_and_kept_where_a_read_would_block() {
     }
     let flags = |end: &dyn AsRawFd| {
         // SAFETY: `F_GETFL` requires only the descriptor and touches no memory.
-        unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL) }
+        unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL, 0 as libc::c_ulong) }
     };
     let (reader, mut writer) = io::pipe().expect("a pipe is made");
     assert_eq!(flags(&reader) & libc::O_NONBLOCK, 0);
