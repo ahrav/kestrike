@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -671,7 +671,12 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   (`aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`), and hold
   them to the rule the zone loop holds its own flip to (`listed_layout` in `failover/zone_loop/plan.rs`): the
   capacity leaves the receipt's layout two payload units or more, and the volume's one `kestrike:layout` tag
-  states that layout. A reply that shows a smaller capacity, another layout in the tag, several such tags or
+  states that layout. The layout's four fields are `units`, `slots`, `slot_units` and `entries`, and the tag
+  states them as four decimal numbers joined by `/`, in that order (`LAYOUT_TAG` in
+  `crates/kestrike-aws/src/ec2/actions.rs`). `units` counts 4096-byte units, and `Size` counts GiB of 262,144
+  such units each, so the capacity passes where `Size` times 262,144, less `units`, is 2 or more: for a `Size`
+  of 4, where 1,048,576 less `units` is 2 or more. A reply whose capacity leaves fewer than 2 by that count,
+  another layout in the tag, several such tags or
   none, and a read that fails or shows no `Size`, stop exit B: retain the active volume and escalate to
   `{escalation_owner}` with the receipt and the reply. `flip_for` reads no listing and no tag, so this check is
   the operator's too, and a reply that passes it shows the volume as listed at that read alone. For an exit B that step 3 chose on a loss, repeat
