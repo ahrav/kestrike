@@ -27,10 +27,11 @@ const LISTING_MINUTE: u64 = 10;
 
 type Case<'a> = (&'a str, Vec<(&'a str, String)>, Vec<(String, bool)>);
 
-const BUILDS: [&str; 5] = [
+const BUILDS: [&str; 6] = [
     "test --locked --workspace --no-run --test sim_worker",
     "test --locked --workspace --no-run --test net_unit",
     "test --locked --workspace --no-run --test failover_unit",
+    "test --locked --workspace --no-run --test storage_unit",
     "test --locked --workspace --no-run --lib --exclude campaign-supervisor --exclude kept-threads \
      --exclude kestrike-aws --exclude kestrike-tools --exclude sim-host --exclude source-anchors \
      --exclude spdk-sys --exclude unit-test-attribute",
@@ -375,11 +376,18 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
         .iter()
         .map(|message| format!("{message}\n"))
         .collect();
-    let later: Vec<String> = ["build-net", "build-failover", "build-library", "build"]
-        .iter()
-        .map(|step| listed.evidence(&format!("{step}.txt")))
-        .collect();
+    let later: Vec<String> = [
+        "build-net",
+        "build-failover",
+        "build-storage",
+        "build-library",
+        "build",
+    ]
+    .iter()
+    .map(|step| listed.evidence(&format!("{step}.txt")))
+    .collect();
     let expected = [
+        finished.to_owned(),
         finished.to_owned(),
         finished.to_owned(),
         finished.to_owned(),
@@ -390,6 +398,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
         "build-worker",
         "build-net",
         "build-failover",
+        "build-storage",
         "build-library",
         "build",
     ] {
@@ -400,7 +409,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
     }
     let record = record(lane);
     let summary = format!(
-        r"\A(- the largest process of the build(-worker|-net|-failover|-library)? step, cargo \(exit 0\) peaked at \d+ MiB resident, within its bound of \d+ MiB\n){{5}}- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, a copy that keeps the time of the build record {}\n\z",
+        r"\A(- the largest process of the build(-worker|-net|-failover|-storage|-library)? step, cargo \(exit 0\) peaked at \d+ MiB resident, within its bound of \d+ MiB\n){{6}}- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, a copy that keeps the time of the build record {}\n\z",
         regex::escape(&record.display().to_string())
     );
     first(&summary, &lane.read("summary.md"));
@@ -527,6 +536,7 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
         "build-worker",
         "build-net",
         "build-failover",
+        "build-storage",
         "build-library",
         "build",
         "list",
@@ -684,7 +694,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     );
     first(r"\nLIBRARY_PEAK_MIB=\d+\n", &script);
     first(
-        r"\nUNIT_TEST_PROCESSES=\('kestrike-\[0-9a-f\]\+' 'net_unit-\[0-9a-f\]\+' 'failover_unit-\[0-9a-f\]\+'\)\n",
+        r"\nUNIT_TEST_PROCESSES=\('kestrike-\[0-9a-f\]\+' 'net_unit-\[0-9a-f\]\+' 'failover_unit-\[0-9a-f\]\+' 'storage_unit-\[0-9a-f\]\+'\)\n",
         &script,
     );
     let bound = body(&script, "peak_bound");

@@ -5922,12 +5922,17 @@ impl Cell {
     }
 
     fn beside(open: Opened) -> Self {
+        Self::identified(open, "vol0simulated")
+    }
+
+    /// `identified` is `beside` over a state directory whose identity record names `serial`.
+    fn identified(open: Opened, serial: &str) -> Self {
         let scratch = Scratch::new();
         let dir = scratch.path().join("state");
         std::fs::create_dir(&dir).unwrap();
         let mut base = base(&dir);
         base.bytes = 1 << 30;
-        let identity = super::record::identity(&base, "vol0simulated", "nvme1n1");
+        let identity = super::record::identity(&base, serial, "nvme1n1");
         state::publish(&dir, super::record::IDENTITY, identity.as_bytes()).unwrap();
         let start = start_record(&base, 1, "b1", (1_000_000, None, None), true);
         state::publish(&dir, &record_name("start", 1), start.as_bytes()).unwrap();
@@ -6050,6 +6055,74 @@ fn fill_then_check_of_a_warm_owner_exit_0_and_time_only_on_the_hosts_clock() {
         );
         assert_eq!(result["first_hit_ms"], first_hit_ms, "{source}");
         assert_eq!(tagged(&out, "CLOCK").unwrap()["source"], source);
+    }
+}
+
+/// `fill` and `check` read the mappings record of whichever kind `start` bound. Over a record of kind `nvme` that names the identity record's serial they run to exit 0. Over one that names another serial each exits 2 ahead of its connect and leaves the state directory as it was: `fill` where the pattern stands and no ledger does, and `check` in the state that its run to exit 0 left. The start form's record holds no kind, so this case ends there at its first line.
+#[test]
+fn fill_then_check_run_over_a_record_of_kind_nvme_that_names_the_identity_record_s_serial() {
+    let Some(other) = Record::sample().of_another_kind() else {
+        return;
+    };
+    let cell = Cell::new(Opened::Warm);
+    cell.pattern_published();
+    other.write(cell.dir());
+    let before = tree(cell.dir());
+    let mut mem = Mem::new();
+    assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "another serial");
+    assert_eq!((cell.connects.get(), tree(cell.dir())), (0, before));
+
+    let held = other.restated("vol0simulated").unwrap();
+    held.write(cell.dir());
+    assert_eq!(cell.fill(&mut mem), 0);
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "{out}");
+    let result = tagged(&out, "RESULT").unwrap();
+    assert_eq!(result["ok"], Value::Bool(true), "{out}");
+
+    other.write(cell.dir());
+    let before = (tree(cell.dir()), mem.asked, cell.connects.get());
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!((exit, out.as_str()), (2, ""), "another serial");
+    let after = (tree(cell.dir()), mem.asked, cell.connects.get());
+    assert_eq!(after, before, "another serial");
+}
+
+/// With no mappings record, `fill` and `check` take an identity serial of the form the binding file's `serial_admitted` accepts, the one `start` takes a device's serial in. In the head form that holds a stated serial with punctuation: behind a refused open `fill` exits 1 ahead of any connect and `check` prints its RESULT and CLOCK and exits 0, as they do over a record of kind `nvme` that names that serial. The start form admits a volume ID alone, and both commands exit 2 there.
+#[test]
+fn fill_and_check_take_a_punctuated_identity_serial_with_no_mappings_record() {
+    let serial = "SN_0.1/a";
+    let cell = Cell {
+        _quiet: Some(super::binding::spawn_quiet()),
+        ..Cell::identified(Opened::Refused, serial)
+    };
+    let unreached = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("fill connected behind a refused open")
+    };
+    if !super::binding::serial_admitted(serial) {
+        let before = tree(cell.dir());
+        assert_eq!(filled(&cell.exercise, unreached), 2);
+        let (exit, out) = cell.check(&seen("b1", true), None);
+        assert_eq!((exit, out.as_str()), (2, ""));
+        assert_eq!((cell.connects.get(), tree(cell.dir())), (0, before));
+        return;
+    }
+    let record = (Record::sample().of_another_kind()).and_then(|record| record.restated(serial));
+    for recorded in [None, record] {
+        let row = recorded.is_some();
+        if let Some(record) = recorded {
+            record.write(cell.dir());
+        }
+        assert_eq!(filled(&cell.exercise, unreached), 1, "a record: {row}");
+        let (exit, out) = cell.check(&seen("b1", true), None);
+        assert_eq!(exit, 0, "a record: {row}: {out}");
+        let result = tagged(&out, "RESULT").unwrap();
+        assert_eq!(
+            (&result["open"], &result["reason_code"]),
+            (&Value::from("refused"), &Value::from("check:open")),
+            "a record: {row}"
+        );
+        assert!(tagged(&out, "CLOCK").is_some(), "a record: {row}: {out}");
     }
 }
 
