@@ -85,7 +85,7 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 16] = [
+const CREDITED: [&str; 17] = [
     "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
     "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
     "binding_tests.rs a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore .output() _quiet",
@@ -93,6 +93,7 @@ const CREDITED: [&str; 16] = [
     "commands_tests.rs with_private_descriptor_table unshare _quiet",
     "device_tests.rs written_on_each_side_of_a_split_descriptor_table unshare _quiet",
     "device_tests.rs dropped_on_a_thread_with_a_descriptor_table_of_its_own unshare _quiet",
+    "extend_tests.rs launched .spawn() quiet",
     "measure_steps_tests.rs a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot .output() _quiet",
     "owner_tests.rs a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store unshare _quiet",
     "owner_tests.rs clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero spawn crate::exact_child",

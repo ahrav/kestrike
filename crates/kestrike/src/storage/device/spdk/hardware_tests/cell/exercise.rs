@@ -198,7 +198,11 @@ while a custody mark of this boot stands, and while any mark stands where the bo
 owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
-writes the mark again each second, and ending it there is a killed owner. The owner installs the mark by a
+writes the mark again each second, and ending it there is a killed owner. From an unproven stop until its mark
+stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
+second, or each quarter of that timeout where that is shorter. While the manager takes the asks, a stop of the
+unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
+nothing and exits 1. The owner installs the mark by a
 link of a file it wrote with no name and holds that file open. A file that another writer puts at
 cell-unstopped stays: an owner that finds one at its install refuses its tenure, a proven stop removes the mark only where
 the name still holds the file the owner installed, and the write behind an unproven stop takes a file that
