@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 
-use proc_macro2::{Span, TokenStream, TokenTree};
+use proc_macro2::{Spacing, Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::spanned::Spanned;
@@ -1617,7 +1617,7 @@ fn opaque_imports(tokens: &[TokenTree]) -> BTreeSet<usize> {
 }
 
 fn path_sep(a: &proc_macro2::Punct, b: &proc_macro2::Punct) -> bool {
-    a.as_char() == ':' && b.as_char() == ':' && a.spacing() == proc_macro2::Spacing::Joint
+    a.as_char() == ':' && b.as_char() == ':' && a.spacing() == Spacing::Joint
 }
 
 fn possible_module_attribute(
@@ -1658,10 +1658,24 @@ fn qualified_self_prefix(prefix: &[TokenTree]) -> bool {
         return false;
     };
     let previous = &prefix[..open];
-    if matches!(previous.last(), Some(TokenTree::Group(_)))
-        || matches!(previous.last(), Some(TokenTree::Ident(ident)) if !matches!(ident.to_string().as_str(), "return" | "break" | "yield" | "match" | "if" | "while" | "in"))
-        || matches!(previous, [.., TokenTree::Punct(a), TokenTree::Punct(b)] if path_sep(a, b))
-    {
+    let starts_operand = match previous {
+        [
+            ..,
+            TokenTree::Ident(keyword),
+            TokenTree::Punct(quote),
+            TokenTree::Ident(_),
+        ] if keyword == "break" && quote.as_char() == '\'' && quote.spacing() == Spacing::Joint => {
+            true
+        }
+        [.., TokenTree::Ident(keyword)] => matches!(
+            keyword.to_string().as_str(),
+            "return" | "break" | "yield" | "match" | "if" | "while" | "in"
+        ),
+        [.., TokenTree::Group(_)] => false,
+        [.., TokenTree::Punct(a), TokenTree::Punct(b)] if path_sep(a, b) => false,
+        _ => true,
+    };
+    if !starts_operand {
         return false;
     }
     let mut qualifiers = &prefix[open + 1..];

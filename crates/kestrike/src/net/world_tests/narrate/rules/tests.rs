@@ -1186,6 +1186,7 @@ fn opaque_verbatim_and_failure_impl_markers_are_located() {
         r#"impl Failure { fn run() { wrap!(Self::Violation(0, "hidden")); } }"#,
         r#"fn run() { wrap!(<Failure>::Violation(0, "qualified opaque")); }"#,
         r#"fn run() { wrap!(return <Failure>::Violation(0, "qualified after return")); }"#,
+        r#"fn run() { wrap!('outer: loop { break 'outer <Failure>::Violation(0, "qualified after label"); }); }"#,
         r#"fn run() { wrap!(match <Failure>::Violation(0, "qualified scrutinee") { _ => () }); }"#,
         r#"fn run() { wrap!(for _ in <Failure>::Violation(0, "qualified iterator").items() {}); }"#,
         r#"fn run() { wrap!(if <Failure>::Violation(0, "qualified if").is_bad() {}); }"#,
