@@ -90,27 +90,26 @@ impl<'a> Source<'a> {
         if entries[attribute].group().is_some() {
             return Some("an item inside a group".to_owned());
         }
-        let direct: Vec<usize> = self
+        let top: Vec<usize> = self
             .tokens
             .direct_entries(None)?
             .map(|(index, _)| index)
             .collect();
-        let at = direct.iter().position(|index| *index == attribute)?;
-        let mut first = at.checked_sub(1)?;
+        let mut ahead = top.get(..entries[attribute].place().checked_sub(1)?)?;
         loop {
-            let before = |back: usize| first.checked_sub(back).map(|place| direct[place]);
-            if before(1).is_some_and(|index| matches!(entries[index].kind(), Kind::DocComment)) {
-                first -= 1;
-            } else if before(1).is_some_and(|index| self.bracket(index) == Some(Bracket::Square))
-                && before(2).is_some_and(|index| self.spelled(index) == "#")
-            {
-                first -= 2;
-            } else {
-                break;
-            }
+            ahead = match ahead {
+                [rest @ .., doc] if matches!(entries[*doc].kind(), Kind::DocComment) => rest,
+                [rest @ .., sign, group]
+                    if self.spelled(*sign) == "#"
+                        && self.bracket(*group) == Some(Bracket::Square) =>
+                {
+                    rest
+                }
+                _ => break,
+            };
         }
         let mut item = Vec::new();
-        for index in direct[first..].iter().copied() {
+        for index in top[ahead.len()..].iter().copied() {
             if matches!(entries[index].kind(), Kind::DocComment) {
                 continue;
             }
@@ -193,7 +192,6 @@ fn lines(text: &str) -> Vec<String> {
     };
     let mut sections = Vec::new();
     let mut found = Vec::new();
-    let mut asked = Vec::new();
     let mut calls = Vec::new();
     let mut named = Vec::new();
     for (at, entry) in tokens.entries().iter().enumerate() {
@@ -202,22 +200,19 @@ fn lines(text: &str) -> Vec<String> {
             Some("closed_at_start") if at > 0 && source.word(at - 1) == Some("fn") => {
                 found.push("a function closed_at_start is defined".to_owned());
             }
-            Some("fcntl") => {
-                if let Some((call, line)) = source.asked(at) {
-                    calls.push(call);
-                    asked.push(line);
-                }
-            }
+            Some("fcntl") => calls.extend(source.asked(at)),
             Some("F_GETFD") => named.push(entry.range().start),
             _ => {}
         }
     }
     if !sections.is_empty() {
-        found.append(&mut asked);
         let outside = named
             .iter()
-            .filter(|name| !calls.iter().any(|call| call.contains(name)));
-        found.extend(outside.map(|_| "an F_GETFD stands outside a call of fcntl".to_owned()));
+            .filter(|name| !calls.iter().any(|(call, _)| call.contains(name)))
+            .count();
+        found.extend(calls.into_iter().map(|(_, line)| line));
+        let line = "an F_GETFD stands outside a call of fcntl".to_owned();
+        found.extend(std::iter::repeat_n(line, outside));
     }
     found.append(&mut sections);
     found
@@ -273,24 +268,21 @@ fn sources(package: &Path) -> Result<Vec<(String, String)>, String> {
                 pending.push(path);
                 continue;
             }
+            let listed = path.extension().is_some_and(|ending| ending == "rs");
             if !kind.is_file() {
-                let bytes = name.as_encoded_bytes();
-                if bytes.starts_with(b".") {
+                if name.as_encoded_bytes().starts_with(b".") {
                     continue;
                 }
-                if !bytes.ends_with(b".rs") {
-                    let to = fs::metadata(package.join(&path))
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
-                    if !to.is_dir() {
-                        continue;
-                    }
+                let leads = || fs::metadata(package.join(&path)).map(|to| to.is_dir());
+                if listed || leads().map_err(|error| format!("{}: {error}", path.display()))? {
+                    return Err(format!(
+                        "{}: the entry is neither a regular file nor a directory",
+                        path.display()
+                    ));
                 }
-                return Err(format!(
-                    "{}: the entry is neither a regular file nor a directory",
-                    path.display()
-                ));
+                continue;
             }
-            if path.extension().is_none_or(|ending| ending != "rs") {
+            if !listed {
                 continue;
             }
             let text = read_source(&package.join(&path))
@@ -340,7 +332,7 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
         one,
         "a trailing comma leaves the call's line as it is"
     );
-    let asks = |call: &str| planted(&RECORDER.replace(CALL, call)).swap_remove(0);
+    let asks = |call: &str| planted(&RECORDER.replace(CALL, call));
     let rows = [
         ("libc::fcntl(fd, libc::F_GETFD)", "fd , libc :: F_GETFD"),
         ("libc::fcntl(fd, libc::r#F_GETFD)", "fd , libc :: F_GETFD"),
@@ -363,18 +355,20 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
     ];
     for (call, operands) in rows {
         let line = format!("src/planted.rs: a call of fcntl with F_GETFD passes {operands}");
-        assert_eq!(asks(call), line, "{call}");
         assert_ne!(line, one[0], "{call}");
+        assert_eq!(asks(call), [line, one[1].clone(), one[2].clone()], "{call}");
     }
     let raw = RECORDER.replace(
         CALL,
         &format!("{CALL};\n        libc::fcntl(fd, libc::r#F_GETFD)"),
     );
     assert_eq!(
-        planted(&raw)[..2],
+        planted(&raw),
         [
-            "src/planted.rs: a call of fcntl with F_GETFD passes fd , libc :: F_GETFD".to_owned(),
-            one[0].clone(),
+            "src/planted.rs: a call of fcntl with F_GETFD passes fd , libc :: F_GETFD",
+            one[0].as_str(),
+            one[1].as_str(),
+            one[2].as_str(),
         ],
         "a raw spelling of the command beside the accepted call gives a line of its own"
     );
@@ -397,25 +391,45 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
     );
     let two = "static RECORD: [extern \"C\" fn(); 2] = [record, other];";
     assert_eq!(
-        planted(&RECORDER.replace(STATIC, two))[2],
-        "src/planted.rs: a link_section names .init_array on # [cfg(target_os = \"linux\")] # [used] # [unsafe(link_section = \".init_array\")] static RECORD : [extern \"C\" fn(); 2] = [record, other] ;",
+        planted(&RECORDER.replace(STATIC, two)),
+        [
+            one[0].as_str(),
+            one[1].as_str(),
+            "src/planted.rs: a link_section names .init_array on # [cfg(target_os = \"linux\")] # [used] # [unsafe(link_section = \".init_array\")] static RECORD : [extern \"C\" fn(); 2] = [record, other] ;",
+        ],
         "one attribute over two callbacks gives another line than the one recorder's"
     );
     let attributes =
         "#[cfg(target_os = \"linux\")]\n#[used]\n#[unsafe(link_section = \".init_array\")]\n";
-    for (form, changed) in [
+    let on = |item: &str| format!("src/planted.rs: a link_section names .init_array on {item}");
+    let recorder = "static RECORD : extern \"C\" fn () = record ;";
+    for (form, changed, item) in [
         (
             "a narrower cfg_attr",
             RECORDER.replace(
                 "#[unsafe(link_section = \".init_array\")]",
                 "#[cfg_attr(target_env = \"gnu\", unsafe(link_section = \".init_array\"))]",
             ),
+            format!(
+                "# [cfg(target_os = \"linux\")] # [used] # [cfg_attr(target_env = \"gnu\", \
+                 unsafe(link_section = \".init_array\"))] {recorder}"
+            ),
         ),
         (
             "a further cfg",
             RECORDER.replace("#[used]", "#[cfg(target_env = \"gnu\")]\n#[used]"),
+            format!(
+                "# [cfg(target_os = \"linux\")] # [cfg(target_env = \"gnu\")] # [used] \
+                 # [unsafe(link_section = \".init_array\")] {recorder}"
+            ),
         ),
-        ("no used attribute", RECORDER.replace("#[used]\n", "")),
+        (
+            "no used attribute",
+            RECORDER.replace("#[used]\n", ""),
+            format!(
+                "# [cfg(target_os = \"linux\")] # [unsafe(link_section = \".init_array\")] {recorder}"
+            ),
+        ),
         (
             "a macro's body",
             RECORDER.replace(
@@ -424,27 +438,25 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
                     "macro_rules! register {{\n    () => {{\n{attributes}{STATIC}\n    }};\n}}"
                 ),
             ),
+            "an item inside a group".to_owned(),
         ),
     ] {
         assert_ne!(changed, RECORDER, "{form}");
-        let report = planted(&changed);
-        assert_eq!(report[..2], one[..2], "{form}");
-        assert_ne!(report[2], one[2], "{form}");
+        assert_eq!(
+            planted(&changed),
+            [one[0].clone(), one[1].clone(), on(&item)],
+            "{form}"
+        );
     }
-    assert_eq!(
-        planted(&RECORDER.replace(
-            &format!("{attributes}{STATIC}"),
-            &format!("macro_rules! register {{\n    () => {{\n{attributes}{STATIC}\n    }};\n}}"),
-        ))[2],
-        "src/planted.rs: a link_section names .init_array on an item inside a group"
-    );
+    let outside = "src/planted.rs: an F_GETFD stands outside a call of fcntl";
+    let beside = [one[0].as_str(), one[1].as_str(), one[2].as_str(), outside];
     let bound = RECORDER.replace(
         CALL,
         &format!("{CALL};\n        let command = libc::F_GETFD;\n        libc::fcntl(fd, command)"),
     );
     assert_eq!(
-        planted(&bound)[3],
-        "src/planted.rs: an F_GETFD stands outside a call of fcntl",
+        planted(&bound),
+        beside,
         "a command bound to a name beside the accepted call gives a line of its own"
     );
     for call in [
@@ -455,11 +467,7 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
     ] {
         assert_eq!(
             planted(&RECORDER.replace(CALL, call)),
-            [
-                one[1].as_str(),
-                one[2].as_str(),
-                "src/planted.rs: an F_GETFD stands outside a call of fcntl",
-            ],
+            [one[1].as_str(), one[2].as_str(), outside],
             "{call}"
         );
     }
@@ -468,9 +476,16 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
         &format!("{CALL};\n        (libc::fcntl)(fd, libc::F_GETFD)"),
     );
     assert_eq!(
-        planted(&callee)[3],
-        "src/planted.rs: an F_GETFD stands outside a call of fcntl",
+        planted(&callee),
+        beside,
         "a parenthesized callee beside the accepted call gives a line of its own"
+    );
+    let documented = RECORDER.replace("#[used]\n", "\x2f\x2f\x2f Starts once.\n#[used]\n");
+    assert_ne!(documented, RECORDER);
+    assert_eq!(
+        planted(&documented),
+        one,
+        "a doc comment among the recorder's attributes changes no line"
     );
     let inner = format!(
         "#![allow(unused_imports)]\n{attributes}{STATIC}\n{}",
@@ -529,18 +544,36 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
     );
 }
 
+/// `Scratch::drop` attempts cleanup during panic unwinding and ignores removal errors if the
+/// thread is already panicking.
+#[cfg(target_os = "linux")]
+struct Scratch(PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let removed = fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            removed.expect("the scratch is removed");
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
-fn the_walk_passes_over_a_hidden_link_and_refuses_each_other_entry_that_is_no_regular_file() {
+fn the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_the_rest() {
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::symlink;
     use std::time::Duration;
 
-    let scratch = kestrike_tools::temp_dir::make_temp_dir(
-        "start-recorder-",
-        crate::scratch_support::scratch_root(),
-    )
-    .expect("the scratch is made");
+    let scratch = Scratch(
+        kestrike_tools::temp_dir::make_temp_dir(
+            "start-recorder-",
+            crate::scratch_support::scratch_root(),
+        )
+        .expect("the scratch is made"),
+    );
+    let scratch = &scratch.0;
     let src = scratch.join("src");
     fs::create_dir_all(src.join("tools")).expect("the tree is made");
     fs::write(src.join("tools/recorder.rs"), RECORDER).expect("the recorder is written");
@@ -553,47 +586,56 @@ fn the_walk_passes_over_a_hidden_link_and_refuses_each_other_entry_that_is_no_re
     )
     .expect("written");
     symlink("recorder.rs", src.join("tools/recorder.rs~")).expect("the backup link is made");
+    // The `.#recorder.rs` fixture tests whether the leading-dot rule takes precedence over the
+    // `.rs` suffix rule.
     symlink("absent", src.join(".#recorder.rs")).expect("the lock link is made");
     symlink("absent", src.join(".lock")).expect("the hidden link is made");
-    let found = sources(&scratch).expect("the tree reads");
+    let found = sources(scratch).expect("the tree reads");
     let paths: Vec<&str> = found.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(
         paths,
         ["src/.hidden.rs", "src/section.rs", "src/tools/recorder.rs"]
     );
+    let recorded = RECORDED.map(|line| {
+        line.replace(
+            "src/tools/chaos_validate_contract.rs",
+            "src/tools/recorder.rs",
+        )
+    });
+    assert_eq!(
+        report(&found),
+        [
+            "src/.hidden.rs: a function closed_at_start is defined",
+            "src/section.rs: a link_section names .rodata.tag on # [link_section = \".rodata.tag\"] static TAG : u8 = 0 ;",
+            recorded[0].as_str(),
+            recorded[1].as_str(),
+            recorded[2].as_str(),
+        ],
+        "the report reads each selected source of the tree"
+    );
 
     let looped = std::io::Error::from_raw_os_error(libc::ELOOP).to_string();
     let absent = std::io::Error::from_raw_os_error(libc::ENOENT).to_string();
+    let neither = "the entry is neither a regular file nor a directory";
     for (name, to, refusal) in [
-        (
-            "module",
-            "tools",
-            "the entry is neither a regular file nor a directory",
-        ),
+        ("module", "tools", neither),
+        ("linked.rs", "tools/recorder.rs", neither),
         ("gone", "absent", absent.as_str()),
         ("turn", "turn", looped.as_str()),
     ] {
         let link = src.join(name);
         symlink(to, &link).expect("the link is made");
-        assert_eq!(sources(&scratch), Err(format!("src/{name}: {refusal}")));
+        assert_eq!(sources(scratch), Err(format!("src/{name}: {refusal}")));
+        assert_eq!(read_source(&link), Err(looped.clone()), "{name}");
         fs::remove_file(&link).expect("the link is removed");
     }
-
-    let linked = src.join("linked.rs");
-    symlink("tools/recorder.rs", &linked).expect("the link is made");
-    assert_eq!(
-        sources(&scratch),
-        Err("src/linked.rs: the entry is neither a regular file nor a directory".to_owned())
-    );
-    assert_eq!(read_source(&linked), Err(looped));
-    fs::remove_file(&linked).expect("the link is removed");
 
     let pipe = src.join("pipe.rs");
     let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).expect("the path holds no NUL");
     // SAFETY: `name` is a NUL-terminated path that lives across the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     assert_eq!(
-        sources(&scratch),
+        sources(scratch),
         Err("src/pipe.rs: the entry is neither a regular file nor a directory".to_owned())
     );
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -602,7 +644,7 @@ fn the_walk_passes_over_a_hidden_link_and_refuses_each_other_entry_that_is_no_re
         std::thread::spawn(move || sender.send(read_source(&pipe)))
     };
     let refused = receiver.recv_timeout(Duration::from_secs(30));
-    if refused == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+    if refused.is_err() {
         let until = std::time::Instant::now() + Duration::from_secs(10);
         while !reader.is_finished() && std::time::Instant::now() < until {
             let _ = fs::OpenOptions::new()
@@ -612,8 +654,8 @@ fn the_walk_passes_over_a_hidden_link_and_refuses_each_other_entry_that_is_no_re
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    if reader.is_finished() {
-        let _ = reader.join();
+    if refused.is_ok() || reader.is_finished() {
+        reader.join().expect("the reader ends").expect("sent");
     }
     assert_eq!(
         refused,
@@ -624,10 +666,9 @@ fn the_walk_passes_over_a_hidden_link_and_refuses_each_other_entry_that_is_no_re
     fs::rename(&src, scratch.join("held")).expect("the tree is renamed");
     symlink("held", &src).expect("the tree's link is made");
     assert_eq!(
-        sources(&scratch),
+        sources(scratch),
         Err("src: the source directory is a link or no directory".to_owned())
     );
-    fs::remove_dir_all(&scratch).expect("the scratch is removed");
 }
 
 #[cfg(target_os = "linux")]
@@ -637,33 +678,43 @@ fn the_harness_writes_its_help_on_standard_error_where_it_started_without_standa
     use std::time::Duration;
 
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let started = |closed: &str| {
+    let started = |closed: &str, argument: &str| {
         let mut command = Command::new("/bin/sh");
         command
             .args(["-c", &format!("exec \"$@\"{closed}"), "sh"])
             .arg(env!("CARGO_BIN_EXE_kestrike-tools"))
             .arg(&top)
-            .args(["chaos-run-scenario", "--help"])
+            .args(["chaos-run-scenario", argument])
             .env_clear();
         crate::restart::bounded(command, Duration::from_secs(60))
     };
-    let open = started("");
+    let open = started("", "--help");
     assert_eq!(open.status.code(), Some(2), "{open:?}");
     assert!(
         open.stdout.starts_with(b"usage: chaos-run-scenario "),
         "{open:?}"
     );
     assert!(open.stderr.is_empty(), "{open:?}");
-    let closed = started(" 1>&-");
+    let closed = started(" 1>&-", "--help");
     assert_eq!(
         (closed.status.code(), &closed.stdout, &closed.stderr),
         (Some(2), &Vec::new(), &open.stdout),
         "the help goes to standard error where descriptor 1 was closed at the start"
     );
-    let neither = started(" 1>&- 2>&-");
+    let neither = started(" 1>&- 2>&-", "--help");
     assert_eq!(
-        neither.status.code(),
-        Some(2),
+        (neither.status.code(), &neither.stdout, &neither.stderr),
+        (Some(2), &Vec::new(), &Vec::new()),
         "the harness exits 2 where descriptors 1 and 2 were closed at the start"
+    );
+    let refused = started("", "--no-such-option");
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(!refused.stderr.is_empty(), "{refused:?}");
+    let unheard = started(" 2>&-", "--no-such-option");
+    assert_eq!(unheard.status.code(), Some(2), "{unheard:?}");
+    assert!(
+        unheard.stdout.starts_with(b"usage: chaos-run-scenario ") && unheard.stderr.is_empty(),
+        "the usage goes to standard output where descriptor 2 was closed at the start: {unheard:?}"
     );
 }
