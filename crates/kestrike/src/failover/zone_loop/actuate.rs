@@ -93,7 +93,9 @@ use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in,
 };
-use crate::failover::zone_loop::plan::{Step, Survey, displaced, drained, hold_due, pending};
+use crate::failover::zone_loop::plan::{
+    Step, Survey, displaced, drained, hold_due, pending, unissuable,
+};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
 use crate::failover::zone_loop::status::ShardState;
@@ -555,7 +557,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let spent = match step {
                 Step::Replace { .. } => {
                     let exhausted = budget.writes == 0 && budget.calls == 0;
-                    exhausted && !records(view, shard).is_some_and(hold_due)
+                    let free =
+                        records(view, shard).is_some_and(hold_due) || self.alarms(view, shard);
+                    exhausted && !free
                 }
                 _ if writes(&step) => budget.writes == 0,
                 _ => budget.calls == 0,
@@ -586,7 +590,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (verdict, reply, reclaim, None)
             };
             self.count(step, verdict, reply, reclaim);
-            if ran && writes(&step) && !outside(view, &step) {
+            if ran && self.charged(view, &step) {
                 self.tried.retain(|(tried, _)| *tried != step);
                 if budget.writes < left && verdict != Verdict::Advance {
                     self.tried.push((step, survey.status.tick));
@@ -629,6 +633,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn conflicted(&mut self) -> Verdict {
         self.telemetry.events.failed(ReconcileError::Conflict);
         Verdict::Alarm(Reason::Step(ReconcileError::Conflict))
+    }
+
+    fn alarms(&self, view: &ZoneView, shard: Shard) -> bool {
+        let Some(held) = records(view, shard) else {
+            return false;
+        };
+        let Some(receipt) = pending(held).filter(|receipt| !receipt.held) else {
+            return false;
+        };
+        let limit = self.bounds.config().create_attempts_max;
+        let refused = unissuable(receipt, self.unissued.get(&shard)).is_some();
+        let uncreated = receipt.phase.volume().is_none();
+        uncreated && !hold_due(held) && (receipt.attempt > limit || refused)
+    }
+
+    fn charged(&self, view: &ZoneView, step: &Step) -> bool {
+        let alarms = matches!(step, Step::Replace { shard, .. } if self.alarms(view, *shard));
+        writes(step) && !outside(view, step) && !alarms
     }
 
     /// Feeds one step's reservation, attach record, attach request and reclamation results to the status's events.
@@ -683,7 +705,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn yielding(&self, survey: &Survey, view: &ZoneView, order: Vec<usize>) -> Vec<usize> {
         let steps = &survey.plan.steps;
         let budget = self.bounds.config().writes_per_tick as usize;
-        let counted = |step: &&Step| writes(step) && !outside(view, step);
+        let counted = |step: &&Step| self.charged(view, step);
         if self.tried.is_empty() || steps.iter().filter(counted).count() <= budget {
             return order;
         }
@@ -702,7 +724,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let yielded = |at: usize| {
             let first = yields.get(&steps[at].shard());
-            writes(&steps[at]) && first.is_some_and(|&(_, first)| at >= first)
+            self.charged(view, &steps[at]) && first.is_some_and(|&(_, first)| at >= first)
         };
         let mut last: Vec<usize> = (0..steps.len()).filter(|&at| yielded(at)).collect();
         last.sort_by_key(|&at| {
@@ -1004,6 +1026,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             |(volume, seq), listing| match by_shard.get(&listing.shard) {
                 Some(held) => held.volume == *volume && kept(held, *seq),
                 None => listed.contains(&listing.shard),
+            },
+        );
+        self.unissued.retain(
+            |shard, &mut (request, attempt, _)| match records(view, *shard) {
+                Some(held) => pending(held).is_some_and(|receipt| {
+                    receipt.phase.volume().is_none()
+                        && (receipt.request, receipt.attempt) == (request, attempt)
+                }),
+                None => listed.contains(shard),
             },
         );
     }

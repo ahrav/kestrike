@@ -100,8 +100,16 @@ const _: () = assert!(
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 const VOLUME_UNIT_LIMIT: u64 = super::extent::LOCATOR_START_LIMIT;
 
+/// The widest prefix, in units, a validated volume holds. A volume holds at most [`VOLUME_UNIT_LIMIT`] units, and
+/// validation requires a payload of the clean reserve plus the largest object's charged units, each one unit or
+/// more ([`PAYLOAD_UNIT_MIN`]), so validation refuses every prefix above this value.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) const PREFIX_UNIT_MAX: u64 = VOLUME_UNIT_LIMIT - 2;
+pub(crate) const PREFIX_UNIT_MAX: u64 = VOLUME_UNIT_LIMIT - PAYLOAD_UNIT_MIN;
+
+/// The fewest payload units a validated volume holds: one for the clean reserve and one for the largest object's
+/// record. It is a necessary minimum; a configuration's reserve and largest record can need more.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) const PAYLOAD_UNIT_MIN: u64 = 2;
 
 /// Unvalidated storage configuration. Every field is a required caller input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
