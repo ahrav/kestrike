@@ -93,6 +93,11 @@ const CAPTURE: CaptureConfig = CaptureConfig {
     extent_words: 1 << 12,
 };
 
+thread_local! {
+    pub(super) static WRITER_REFUSED: Cell<bool> = const { Cell::new(false) };
+    pub(super) static LANE_ENDS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
         flush_ns: 1,
@@ -1076,7 +1081,7 @@ where
         let (submit, submitted) = mpsc::channel::<u64>();
         let (report, reported) = mpsc::channel::<Result<(), String>>();
         let (seeded_here, code_here) = (&seeded, &code);
-        threads.spawn(move || {
+        let writer = move || {
             let Ok(turn_us) = submitted.recv() else {
                 return;
             };
@@ -1088,7 +1093,18 @@ where
             let panicked = || record_error(&io::Error::other("the writer panicked"));
             let written = written.unwrap_or_else(|_| Err(panicked()));
             drop(report.send(written));
-        });
+        };
+        let spawned = match WRITER_REFUSED.with(|refused| refused.replace(false)) {
+            true => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+            false => std::thread::Builder::new()
+                .name("open-record-writer".to_owned())
+                .spawn_scoped(threads, writer)
+                .map(drop),
+        };
+        let mut write = match spawned {
+            Ok(()) => Write::Idle,
+            Err(error) => Write::Done(Err(format!("open record writer {:?}", error.kind()))),
+        };
         let lane = CpuSet::current()
             .and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus))
             .map_err(|error| format!("lane {:?}", error.kind()));
@@ -1108,7 +1124,6 @@ where
                 .capturing(policy, EngineBudget::unlimited())
                 .map_err(|uncaptured| format!("capture {:?}", uncaptured.cause))
         });
-        let mut write = Write::Idle;
         let mut recovery = Vec::new();
         let served = crate::host::serve(
             &gate,
@@ -1120,6 +1135,9 @@ where
                     Ok(duties) => duties,
                     Err(why) => return Some(Exit::Fault(why.clone())),
                 };
+                if let Write::Done(Err(why)) = &write {
+                    return Some(Exit::Fault(why.clone()));
+                }
                 let exit = duties.turn(owner, now);
                 match write {
                     Write::Idle => {
@@ -1154,7 +1172,6 @@ where
             gated.patience_us,
         );
         drop(submit);
-        let client = duties.ok().map(Duties::end);
         let (exit, released) = match served {
             Served::Ended { exit, shutdown } => {
                 let crate::net::Shutdown { disk, .. } = *shutdown;
@@ -1165,6 +1182,12 @@ where
                 kept: owner,
             } => (ending, kept(&rig, owner, "shutdown")),
         };
+        LANE_ENDS.with(|ends| {
+            if let Some(ends) = ends.borrow_mut().as_mut() {
+                ends();
+            }
+        });
+        let client = duties.ok().map(Duties::end);
         if let Write::Running = write {
             write = Write::Done(write.polled(&reported, true).unwrap_or(Ok(())));
         }

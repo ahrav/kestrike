@@ -1959,3 +1959,44 @@ fn a_publisher_that_panics_at_any_record_write_returns_a_refused_tenure() {
         assert_eq!(rig.stops, drivers.get(), "{which}");
     }
 }
+
+#[test]
+fn a_refused_writer_thread_ends_serving_at_its_first_turn_with_the_driver_stopped() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let _refused = Flag::set(&super::owner::WRITER_REFUSED);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "Exit::Fault", &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert_eq!(
+        tenured.reason.as_deref(),
+        Some("open record writer WouldBlock")
+    );
+    assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (1, 1, 0));
+}
+
+#[test]
+fn the_driver_goes_back_to_the_rig_ahead_of_the_store_lane_s_end() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let order = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (stops, ends) = (Rc::clone(&order), Rc::clone(&order));
+    rig.watch = Some(Box::new(move |control| {
+        if control.is_none() {
+            stops.borrow_mut().push("stop");
+        }
+    }));
+    super::owner::LANE_ENDS.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || ends.borrow_mut().push("lane")));
+    });
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
+    assert_eq!(*order.borrow(), ["stop", "lane"]);
+}
