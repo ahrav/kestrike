@@ -1912,7 +1912,7 @@ preemption bound, with `$LOOM` as the version. Each lane prints the evidence's `
 | 120 | A write to standard output or standard error fails | What the stream took |
 
 The case `tools::lane_summary::tests::each_recorded_lane_summary_prints_the_program_s_lines` compares
-the word's standard output and exit code with 295 rows of `report_recorded.json`, recorded from the
+the word's standard output and exit code with 299 rows of `report_recorded.json`, recorded from the
 lane's inline program under Python 3.9.25 over evidence directories, inventories and stand-ins for
 `git`, `cargo` and the launcher. Three differences stand beside those of
 [The lane's reads](#the-lanes-reads). A witness or bound pattern is read by the test selection's
