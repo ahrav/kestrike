@@ -218,14 +218,20 @@ operator's to keep empty.
 
 Run them in bash from the root of a checkout of the commit that holds this file. `head` is that commit. Each
 block is one parenthesized command, which runs in a subshell: paste or run it whole, as a command of its
-own. The run form of a block is a fresh, non-interactive bash that reads no startup file, under an
+own. The run form of a publishing block, the first block or a later build's, is a fresh, non-interactive
+bash that reads no startup file, under an
 environment that its command line names, with the block's text in a file:
 `env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" bash --noprofile --norc <block-file>`.
 It hands the block the calling shell's `TMPDIR`, or `/tmp` where that shell holds none or an empty one: the
 cell's cases make their scratch directories under it, and an empty value gives them a relative path.
-What this text states of a block's byte comparisons holds for a block run in that form. A block pasted into
-another shell runs under that shell's options, functions, signal handlers, hash table of command locations
-and aliases, and this text bounds none of them. The guards in a block's own lines (`hash -r` at its opening,
+The form passes no `CARGO_HOME`, `RUSTUP_HOME` or `RUSTUP_TOOLCHAIN`: under it Cargo's home is `$HOME/.cargo`,
+whose configuration file is the one the operator keeps empty, rustup's home is `$HOME/.rustup`, and the
+toolchain is the one rustup selects there.
+What this text states of a publishing block's byte comparisons holds for a block run in that form. A block
+pasted into another shell runs under that shell's options, functions, signal handlers, hash table of command
+locations and aliases, and this text bounds none of them. The block of "Reading a pair" takes its four
+inputs from the shell it is pasted into, so it has no run form, and it holds neither the opening `hash -r`
+nor the unset of `LC_ALL`. The guards in a block's own lines (`hash -r` at its opening,
 the unsets of its names, `command` and the `LC_ALL=C` prefixes) stay as a second defense behind the run form.
 The opening `hash -r` empties bash's table of remembered command locations, so a location that the calling
 shell held for a name starts no command of the block; in a shell whose hashing is turned off (`set +h`) that
