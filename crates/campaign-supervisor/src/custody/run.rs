@@ -229,11 +229,17 @@ impl Custody {
         self.launch_checked(&proc, store, directory, launch)
     }
 
+    /// A caller runs `check_proc` ahead of an attempt's first effect and
+    /// passes the returned `/proc` root to [`Self::launch_checked`].
+    /// `check_proc` polls `unreaped_gates` without waiting for running
+    /// gates to exit.
     pub(crate) fn check_proc(&mut self) -> Result<kept_threads::descriptor::Proc, Error> {
         sys::reap_ended(&mut self.unreaped_gates);
         Ok(kept_threads::descriptor::check_proc()?)
     }
 
+    /// `proc` is the root that [`Self::check_proc`] returned, and the
+    /// gate's process descriptor opens beneath it.
     pub(crate) fn launch_checked(
         &mut self,
         proc: &kept_threads::descriptor::Proc,
