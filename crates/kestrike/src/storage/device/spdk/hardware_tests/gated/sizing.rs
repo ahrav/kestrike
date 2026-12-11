@@ -14,6 +14,8 @@ use crate::storage::store::ITEM_LIMIT;
 use crate::storage::{EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig};
 
 const GUARD_LIMIT: usize = 1 << 26;
+/// The layout reserves two checkpoint entries per key.
+const EXTENTS: u64 = 2;
 
 /// The volume record's layout and the shard record's page count and page cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +47,7 @@ pub(crate) fn sized(
             "classes: a class of {largest} bytes passes one extent's payload of {EXTENT_PAYLOAD}"
         ));
     }
-    let cap = (shape.keys.checked_mul(2)).ok_or("keys: the entry cap")?;
+    let cap = (shape.keys.checked_mul(EXTENTS)).ok_or("keys: the entry cap")?;
     let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
     let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;

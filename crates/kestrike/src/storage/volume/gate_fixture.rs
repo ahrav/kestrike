@@ -130,8 +130,12 @@ pub(crate) fn fenced_pair(authority: &super::ServingAuthority) -> Option<Pair> {
 
 pub(crate) fn pending_for(own: Pair) -> super::ServingAuthority {
     let mut authority = super::ServingAuthority::fixture_standby();
-    authority.pending_fence = Some(super::fence::Fenced::assumed_for(own));
+    pend(&mut authority, own);
     authority
+}
+
+pub(crate) fn pend(authority: &mut super::ServingAuthority, own: Pair) {
+    authority.pending_fence = Some(super::fence::Fenced::assumed_for(own));
 }
 
 pub(crate) struct ZeroClock;
