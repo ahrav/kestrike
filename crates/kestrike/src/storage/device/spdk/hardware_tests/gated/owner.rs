@@ -4,21 +4,35 @@
 //!
 //! - CAP-RETURNS: On a clean stop, the rig receives the capped driver back from [`Inside`] and calls `stop_driver`
 //!   once.
-//! - PAIR-BEFORE-CONNECT (I3): the connect hands out the rig's driver only when the host-local record holds the
-//!   caller's whole pair.
+//! - BOUND-BEFORE-WRITE: The tenure writes a store record or starts a driver only after the adapter confirms that
+//!   the rig's device is the volume the host-local record binds, the host-local record holds the caller's whole
+//!   pair, the adapter's driver issues as that pair, the store stands outside a published retirement and the storage
+//!   over the layout to be seeded initializes.
+//! - PAIR-BEFORE-CONNECT: The connect hands out the rig's driver only when the host-local record holds the caller's
+//!   whole pair and the adapter's driver issues as that pair.
 //! - SEED-ONCE: The owner seeds an empty store with shard and volume records and refuses a half-seeded store.
+//! - RECORDS-IN-THE-LOCK: The start and open records stand in the owner lock's state directory. The open record
+//!   reads `cold` or `warm` only when the tenure returns an accepted open.
+//! - TURNS-HAND-OFF: A serving turn delegates the open's record writes to a writer thread and polls for the write
+//!   result.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 
 use serde_json::{Value, json};
 
+use super::super::super::disk::SpdkDisk;
+use super::super::cell::cap::Capped;
+use super::super::cell::commands;
+use super::super::cell::device::Spdk;
 use super::super::cell::measure::Stopped;
 use super::super::cell::owner::{CellRig, Cut, FORM, Opened, Refused, Shape, variant};
 use super::super::cell::state;
-use super::sizing::{self, Pattern, Sized};
+use super::sizing::{self, INTERVALS, Pattern, Sized};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::InstanceId;
@@ -40,7 +54,7 @@ use crate::host::serve::{Attachment, Custody, Endpoint, Handover, Served, Unbrou
 use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
 use crate::net::link::Faults;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::net::{Keys, PacketPool};
+use crate::net::{Keys, OwnerConfig, PacketPool};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::device::spdk::connect::ConnectError;
 use crate::storage::owner_fixture::TestPlatform;
@@ -49,14 +63,13 @@ use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
     BootClock, CaptureConfig, CapturePolicy, CpuSet, Disk, EngineBudget, OpenReason, PoolKind,
-    QuiesceProgress, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError,
+    QuiesceProgress, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError, Storage,
 };
 
 const START_FORM: u64 = 1;
 pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
                               commit can build; the gated owner runs the cache's own sequences for the other exercises";
 const PLAYED: [&str; 1] = ["attachment-listing"];
-const INTERVALS: usize = 4;
 const WINDOW_US: u64 = 10_000_000;
 const REPORT_PERIOD_US: u64 = 100_000;
 const VIEW_US: u64 = 50_000;
@@ -65,11 +78,13 @@ const STORE_DEADLINE_US: u64 = 5_000;
 const LISTING_DEADLINE_US: u64 = 5_000;
 const TIME_CEILING_NS: u64 = 1_000_000;
 const PACED_UNIT_NS: u64 = 100_000;
-const BUDGET: usize = 1 << 26;
+/// The least report and preempt timeout the tenure admits, in microseconds of the turn clock. A tenure over a driver
+/// whose limits fall below that minimum returns a `bounds` refusal before writing to the store.
+pub(crate) const DEADLINE_FLOOR_US: u64 = 100_000;
 
 const CAPTURE: CaptureConfig = CaptureConfig {
-    n_max: 1 << 12,
-    slot_bound: 1 << 12,
+    n_max: sizing::CAPTURE_SLOTS,
+    slot_bound: sizing::CAPTURE_SLOTS,
     byte_trigger: u64::MAX,
     time_ceiling_ns: TIME_CEILING_NS,
     paced_unit_ns: PACED_UNIT_NS,
@@ -91,41 +106,72 @@ pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
     margin: 1,
 };
 
+/// `Inside` adapts the rig's capped driver for the cache and reports the reservation pair, volume binding, and stop
+/// status.
 pub(crate) trait Inside<'a, R: CellRig<'a>> {
     type Disk: Disk;
 
+    /// Both timeouts are microseconds of the turn clock.
     fn limits(&self) -> ReservationLimits;
 
-    /// `issued(caller)` identifies the pair under which the driver returned by `wrap(capped, caller)` issues
-    /// reservation commands.
-    fn issued(&self, caller: Pair) -> Pair;
+    /// `issued` returns the pair under which the driver from `wrap(rig.driver(), caller)` issues reservation
+    /// commands. The device adapter reads it from `rig`.
+    fn issued(&self, rig: &R, caller: Pair) -> Pair;
+
+    /// `binds` returns `Ok(())` when it verifies that `rig`'s device matches `local`'s bound volume. On failure, it
+    /// returns the reason in `Err`.
+    fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String>;
+
+    /// `unproven` returns true when `rig` records a driver stop it could not prove.
+    fn unproven(&self, rig: &R) -> bool;
 
     fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Self::Disk;
 
     fn unwrap(&mut self, disk: Self::Disk) -> R::Disk;
 }
 
+/// The device rig's adapter hands the rig's capped driver to the cache unchanged.
 pub(crate) struct Direct {
     pub(crate) limits: ReservationLimits,
-    pub(crate) pair: Pair,
 }
 
-impl<'a, R: CellRig<'a>> Inside<'a, R> for Direct {
-    type Disk = R::Disk;
+impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
+    type Disk = Capped<SpdkDisk<'l>>;
 
     fn limits(&self) -> ReservationLimits {
         self.limits
     }
 
-    fn issued(&self, _: Pair) -> Pair {
-        self.pair
+    fn issued(&self, rig: &Spdk<'a, 'l>, _: Pair) -> Pair {
+        rig.pair
     }
 
-    fn wrap(&mut self, capped: R::Disk, _: Pair) -> R::Disk {
+    /// `binds` returns `Ok(())` when the rig attaches through `local`'s owner lock and that lock's mappings name
+    /// `local`'s instance and volume.
+    fn binds(&self, rig: &Spdk<'a, 'l>, local: &FreshRecords<'_>) -> Result<(), String> {
+        if !std::ptr::eq(&rig.lock.0, local.lock) {
+            return Err("the rig attaches through another owner lock".to_owned());
+        }
+        let mappings = (rig.lock.0.mappings()).map_err(|error| format!("mappings {error:?}"))?;
+        let volume = mappings.nvme.as_ref().map(|nvme| nvme.volume.as_str());
+        if mappings.instance != local.binding.instance || volume != Some(&local.binding.volume) {
+            return Err(format!(
+                "the locked mappings name instance {} and volume {volume:?}",
+                mappings.instance
+            ));
+        }
+        Ok(())
+    }
+
+    fn unproven(&self, rig: &Spdk<'a, 'l>) -> bool {
+        rig.unstopped || rig.registration.is_some()
+    }
+
+    fn wrap(&mut self, capped: Self::Disk, _: Pair) -> Self::Disk {
         capped
     }
 
-    fn unwrap(&mut self, disk: R::Disk) -> R::Disk {
+    fn unwrap(&mut self, disk: Self::Disk) -> Self::Disk {
         disk
     }
 }
@@ -137,8 +183,15 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
     }
 }
 
+/// Like `state::publish`, a `Publisher` writes a named record in the supplied directory.
+pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8]) -> io::Result<()> + Sync + 'p;
+
+/// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
+pub(crate) fn boot_ticks() -> Option<u64> {
+    crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME)
+}
+
 pub(crate) struct Gated<'g> {
-    pub(crate) dir: &'g Path,
     pub(crate) ordinal: u64,
     pub(crate) pair: Pair,
     pub(crate) local: FreshRecords<'g>,
@@ -147,6 +200,8 @@ pub(crate) struct Gated<'g> {
     pub(crate) stop: &'g AtomicBool,
     pub(crate) patience_us: u64,
     pub(crate) opened: &'g dyn Fn(),
+    pub(crate) ticks: &'g dyn Fn() -> Option<u64>,
+    pub(crate) publish: &'g Publisher<'g>,
 }
 
 #[derive(Debug)]
@@ -154,6 +209,7 @@ pub(crate) struct Tenured {
     pub(crate) open: Opened,
     pub(crate) code: String,
     pub(crate) reason: Option<String>,
+    pub(crate) ended: Option<String>,
     pub(crate) stopped: Stopped,
     pub(crate) installed: u64,
 }
@@ -162,6 +218,7 @@ struct Ending {
     code: String,
     reason: Option<String>,
     stopped: Stopped,
+    record: Option<String>,
 }
 
 impl Ending {
@@ -170,6 +227,7 @@ impl Ending {
             code: code.into(),
             reason: None,
             stopped: Stopped::Clean,
+            record: None,
         }
     }
 
@@ -196,25 +254,50 @@ fn stopped(stop: Result<(), Cut>) -> Stopped {
     }
 }
 
-/// `read` services the rig when `try_borrow_mut` succeeds. Each successful clock read supplies the storage's next
-/// raw tick sample. On clock failure, `read` sets `failed` and `stop` and returns `None`; `now` returns the last
-/// value.
-struct Turns<'r, 'm, R> {
+fn record_error(error: &io::Error) -> String {
+    format!("open record {:?}", error.kind())
+}
+
+pub(super) struct Turns<'r, 'm, R> {
     rig: &'r RefCell<&'m mut R>,
     platform: &'r TestPlatform,
+    ticks: &'r dyn Fn() -> Option<u64>,
+    patience: u64,
     last: Cell<u64>,
     failed: Cell<bool>,
     stop: &'r AtomicBool,
 }
 
-impl<'a, R: CellRig<'a>> Turns<'_, '_, R> {
-    fn read(&self) -> Option<u64> {
+impl<'r, 'm, 'a, R: CellRig<'a>> Turns<'r, 'm, R> {
+    pub(super) fn new(
+        rig: &'r RefCell<&'m mut R>,
+        platform: &'r TestPlatform,
+        ticks: &'r dyn Fn() -> Option<u64>,
+        patience: u64,
+        stop: &'r AtomicBool,
+    ) -> Self {
+        Self {
+            rig,
+            platform,
+            ticks,
+            patience,
+            last: Cell::new(0),
+            failed: Cell::new(false),
+            stop,
+        }
+    }
+
+    pub(super) fn read(&self) -> Option<u64> {
         if let Ok(mut rig) = self.rig.try_borrow_mut() {
             rig.service();
         }
-        let Some(ticks) = crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME) else {
+        let Some(ticks) = (self.ticks)() else {
             self.failed.set(true);
             self.stop.store(true, Ordering::Release);
+            let past = (self.last.get())
+                .saturating_add(self.patience)
+                .saturating_add(1);
+            self.last.set(past);
             return None;
         };
         self.platform.ticks(&[Some(ticks)]);
@@ -223,8 +306,12 @@ impl<'a, R: CellRig<'a>> Turns<'_, '_, R> {
         Some(now)
     }
 
-    fn now(&self) -> u64 {
+    pub(super) fn now(&self) -> u64 {
         self.read().unwrap_or_else(|| self.last.get())
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.failed.get()
     }
 }
 
@@ -239,10 +326,11 @@ struct Scope<'d> {
     run: String,
     cycle: u64,
     ordinal: u64,
+    publish: &'d Publisher<'d>,
 }
 
 impl Scope<'_> {
-    fn start(&self, named: bool, seeded: &[String], first: Value) -> std::io::Result<()> {
+    fn start(&self, named: bool, seeded: &[String], first: Value) -> io::Result<()> {
         let value = json!({
             "form": START_FORM,
             "run": self.run,
@@ -256,10 +344,14 @@ impl Scope<'_> {
             "first_publish": first,
         });
         let name = format!("cell-gated.{}", self.ordinal);
-        state::publish(self.dir, &name, format!("{value}\n").as_bytes())
+        (self.publish)(self.dir, &name, format!("{value}\n").as_bytes())
     }
 
-    fn open(&self, open: Opened, code: &str, session: Option<(u64, u64)>) -> std::io::Result<()> {
+    fn name(&self) -> String {
+        format!("cell-open.{}", self.ordinal)
+    }
+
+    fn line(&self, open: Opened, code: &str, session: Option<(u64, u64)>) -> String {
         let value = json!({
             "open": open.word(),
             "reason_code": code,
@@ -275,8 +367,30 @@ impl Scope<'_> {
             "cycle": self.cycle,
             "ordinal": self.ordinal,
         });
-        let name = format!("cell-open.{}", self.ordinal);
-        state::publish(self.dir, &name, format!("{value}\n").as_bytes())
+        format!("{value}\n")
+    }
+
+    fn accepted(&self, open: Opened, code: &str, session: (u64, u64)) -> io::Result<()> {
+        let line = self.line(open, code, Some(session));
+        let spare = self.line(Opened::Refused, "record", None);
+        let mut publish = |dir: &Path, name: &str, bytes: &[u8]| (self.publish)(dir, name, bytes);
+        commands::published(self.dir, &self.name(), (&line, &spare), &mut publish)
+    }
+
+    fn refused(&self, code: &str) -> Result<(), String> {
+        let name = self.name();
+        let line = self.line(Opened::Refused, code, None);
+        let Err(error) = (self.publish)(self.dir, &name, line.as_bytes()) else {
+            return Ok(());
+        };
+        match state::remove(self.dir, &name) {
+            Ok(()) => Err(record_error(&error)),
+            Err(kept) => Err(format!(
+                "{}, its removal {:?}",
+                record_error(&error),
+                kept.kind()
+            )),
+        }
     }
 }
 
@@ -366,49 +480,62 @@ where
 {
     let (run, cycle) = rig.scope();
     let scope = Scope {
-        dir: gated.dir,
+        dir: gated.local.lock.state_dir(),
         run: run.to_owned(),
         cycle,
         ordinal: gated.ordinal,
+        publish: gated.publish,
     };
-    match opened(rig, inside, gated, &scope) {
+    let mut tenured = match opened(rig, inside, gated, &scope) {
         Ok(tenured) => tenured,
         Err(ending) => {
-            let written = scope.open(Opened::Refused, &ending.code, None);
-            let stopped = match (written, ending.stopped) {
-                (Err(error), Stopped::Clean) => {
-                    Stopped::Unfinished(format!("open record {:?}", error.kind()))
-                }
-                (_, stopped) => stopped,
-            };
+            let written = scope.refused(&ending.code).err();
             Tenured {
                 open: Opened::Refused,
                 code: ending.code,
                 reason: ending.reason,
-                stopped,
+                ended: written.or(ending.record),
+                stopped: ending.stopped,
                 installed: 0,
             }
         }
+    };
+    if inside.unproven(rig) && !matches!(tenured.stopped, Stopped::Unproven(_)) {
+        tenured.stopped = Stopped::Unproven("rig-unstopped".to_owned());
     }
+    tenured
 }
 
 struct Prepared<S, L> {
     client: Client<S, L>,
     holder: Holder,
     shard: Shard,
+    inputs: Inputs,
     role: Role,
     reached: Reached,
     recorded: VolumeRecord,
     named: bool,
     seeded: Vec<String>,
+    storage: Storage<TestPlatform>,
 }
 
 fn prepared(
     gated: &Gated<'_>,
     scope: &Scope<'_>,
+    sized: &Sized,
+    (bounds, limits): (Bounds, ReservationLimits),
 ) -> Result<Prepared<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>, Ending> {
+    let lock = gated.local.lock;
+    match super::super::cell::owner::condemned(lock.state_dir()) {
+        Ok(false) => {}
+        Ok(true) => {
+            let why = "the retirement marker names the soak store".to_owned();
+            return Err(Ending::named("store")(why));
+        }
+        Err(cut) => return Err(Ending::named("store")(cut.what)),
+    }
     let (mut client, (shard, host, namespace)) =
-        crate::soak::gated_client(gated.local.lock).map_err(Ending::named("store"))?;
+        crate::soak::gated_client(lock).map_err(Ending::named("store"))?;
     let binding = &gated.local.binding;
     let volume = VolumeId::new(&binding.volume).ok_or_else(|| Ending::clean("binding"))?;
     let instance = InstanceId::new(&binding.instance).ok_or_else(|| Ending::clean("binding"))?;
@@ -417,23 +544,26 @@ fn prepared(
         host,
         instance,
     };
-    let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
-        .map_err(Ending::named("sizing-pattern"))?;
+    let inputs = Inputs::new(shard, holder, bounds, limits, INTERVALS)
+        .ok_or_else(|| Ending::named("bounds")("the limits disagree with the bounds".to_owned()))?;
     let started = |seeded: &[String], named: bool| {
         let written = scope.start(named, seeded, Value::Null);
         written.map_err(|error| Ending::named("record")(format!("{:?}", error.kind())))
     };
-    let (named, seeded) = match client.read::<ShardRecord>(Key::Shard(shard)) {
+    let carried =
+        |layout| sizing::storage(gated.shape, layout).map_err(Ending::named("sizing-storage"));
+    let (named, seeded, built) = match client.read::<ShardRecord>(Key::Shard(shard)) {
         Ok(read) => {
             let named = read.value().checkpoint.is_some();
             started(&[], named)?;
-            (named, Vec::new())
+            (named, Vec::new(), None)
         }
         Err(StoreError::Absent) => {
+            let storage = carried(&sized.layout)?;
             started(&[], false)?;
-            let seeded = seed(&mut client, records((shard, &holder, namespace), &sized))?;
+            let seeded = seed(&mut client, records((shard, &holder, namespace), sized))?;
             started(&seeded, false)?;
-            (false, seeded)
+            (false, seeded, Some(storage))
         }
         Err(error) => return Err(Ending::clean(store_code(&error))),
     };
@@ -447,21 +577,62 @@ fn prepared(
         );
         return Err(Ending::named("sizing-pages")(why));
     }
+    let storage = match built {
+        Some(storage) => storage,
+        None => carried(&recorded.layout)?,
+    };
     Ok(Prepared {
         client,
         holder,
         shard,
+        inputs,
         role,
         reached: Reached::of(&record, Execution::new([0; EXECUTION])),
         recorded,
         named,
         seeded,
+        storage,
     })
 }
 
 fn kept<'a, R: CellRig<'a>, T>(rig: &RefCell<&mut R>, held: T, what: &str) -> Result<(), Cut> {
     rig.borrow_mut().contain(held);
     Err(Cut::unproven(what))
+}
+
+fn preflight<'a, R, W>(rig: &R, inside: &W, gated: &Gated<'_>) -> Result<(), Ending>
+where
+    R: CellRig<'a>,
+    W: Inside<'a, R>,
+{
+    inside
+        .binds(rig, &gated.local)
+        .map_err(Ending::named("binding"))?;
+    let held = LocalSource::local(&gated.local)
+        .map_err(|error| Ending::named("local")(format!("{error:?}")))?;
+    if held.pair() != gated.pair || inside.issued(rig, gated.pair) != gated.pair {
+        return Err(Ending::clean("pair"));
+    }
+    let limits = inside.limits();
+    let (report, preempt) = (limits.report_timeout(), limits.preempt_timeout());
+    if report.min(preempt) < DEADLINE_FLOOR_US {
+        let why = format!(
+            "the limits' timeouts of {report} and {preempt} us fall below {DEADLINE_FLOOR_US} us"
+        );
+        return Err(Ending::named("bounds")(why));
+    }
+    Ok(())
+}
+
+fn endpoint(storage: &Storage<TestPlatform>, read_ops: u32) -> OwnerConfig {
+    let mut config = crate::net::owner_tests::OWNER;
+    config.request_slots = config.request_slots.min(read_ops).max(1);
+    config.peer_requests = config.peer_requests.min(config.request_slots);
+    let fills = u32::try_from(storage.fill_capacity()).unwrap_or(u32::MAX);
+    config.put.puts = config.put.puts.min(fills);
+    config.put.peer_puts = config.put.peer_puts.min(config.put.puts);
+    config.put.run_waiters = config.put.run_waiters.min(config.put.puts);
+    config
 }
 
 fn opened<'a, R, W>(
@@ -475,18 +646,7 @@ where
     W: Inside<'a, R>,
 {
     let gate = HostGate::qualified();
-    let Prepared {
-        mut client,
-        holder,
-        shard,
-        role,
-        reached,
-        recorded,
-        named,
-        seeded,
-    } = prepared(&gated, scope)?;
-    let storage =
-        sizing::storage(gated.shape, &recorded.layout).map_err(Ending::named("sizing-storage"))?;
+    preflight(rig, inside, &gated)?;
     let limits = inside.limits();
     let bounded = |error: &dyn std::fmt::Debug| Ending::named("bounds")(format!("{error:?}"));
     let bounds = Bounds::new(
@@ -498,8 +658,6 @@ where
         0,
     )
     .map_err(|error| bounded(&error))?;
-    let inputs = Inputs::new(shard, holder, bounds, limits, INTERVALS)
-        .ok_or_else(|| bounded(&"the limits disagree with the bounds"))?;
     let periods = Periods::new(
         &bounds,
         VIEW_US,
@@ -507,19 +665,36 @@ where
         (STORE_DEADLINE_US, LISTING_DEADLINE_US),
     )
     .map_err(|error| bounded(&error))?;
+    let packets = crate::net::owner_tests::packet_arena(32, 16_384);
+    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, 8)
+        .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
+    let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
+        .map_err(Ending::named("sizing-pattern"))?;
+    let Prepared {
+        mut client,
+        holder,
+        shard,
+        inputs,
+        role,
+        reached,
+        recorded,
+        named,
+        seeded,
+        storage,
+    } = prepared(&gated, scope, &sized, (bounds, limits))?;
     let peers = crate::host::inputs::peers(&holder, &recorded, |_| None).unwrap_or_default();
     let planner = rig.planner();
     let arena = rig.arena();
     let rig = RefCell::new(rig);
     let inside = RefCell::new(inside);
-    let turns = Turns {
-        rig: &rig,
-        platform: &storage.platform,
-        last: Cell::new(0),
-        failed: Cell::new(false),
-        stop: gated.stop,
-    };
-    let clocked = |ending: Ending| match turns.failed.get() {
+    let turns = Turns::new(
+        &rig,
+        &storage.platform,
+        gated.ticks,
+        gated.patience_us,
+        gated.stop,
+    );
+    let clocked = |ending: Ending| match turns.failed() {
         true => Ending {
             reason: Some(ending.code),
             code: "clock".to_owned(),
@@ -527,14 +702,11 @@ where
         },
         false => ending,
     };
-    let packets = crate::net::owner_tests::packet_arena(32, 16_384);
-    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, 8)
-        .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
     let entries = crate::net::owner_tests::entries();
     let (_near, owner_end, _net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
     let principals = &crate::net::owner_tests::PRINCIPALS[..1];
     let endpoint = Endpoint {
-        config: crate::net::owner_tests::OWNER,
+        config: endpoint(&storage, gated.shape.values().read_ops),
         keys: Keys {
             principals,
             entries: &entries[..1],
@@ -547,11 +719,10 @@ where
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
     let connect = || {
+        let issued = inside.borrow().issued(&**rig.borrow(), pair);
         let barring = match LocalSource::local(lock).map(|record| record.pair()) {
             Err(error) => Some(Ending::named("local")(format!("{error:?}"))),
-            Ok(held) if held != pair || inside.borrow().issued(pair) != pair => {
-                Some(Ending::clean("pair"))
-            }
+            Ok(held) if held != pair || issued != pair => Some(Ending::clean("pair")),
             Ok(_) => None,
         };
         if let Some(barring) = barring {
@@ -562,12 +733,13 @@ where
         match rig.borrow_mut().driver() {
             Ok(capped) => Ok((inside.borrow_mut().wrap(capped, pair), pair)),
             Err(refused) => {
-                let stop = refused.stop.map_or(Ok(()), |what| {
-                    Err(Cut {
-                        what,
-                        unproven: refused.unproven,
-                    })
-                });
+                let stop = match (refused.unproven, refused.stop) {
+                    (true, what) => {
+                        Err(Cut::unproven(what.unwrap_or_else(|| refused.code.clone())))
+                    }
+                    (false, Some(what)) => Err(Cut::new(what)),
+                    (false, None) => Ok(()),
+                };
                 *barred.borrow_mut() = Some(Ending {
                     reason: refused.reason,
                     ..Ending::behind(refused.code, stop)
@@ -600,11 +772,15 @@ where
     );
     let stop = |disk| {
         let capped = inside.borrow_mut().unwrap(disk);
-        rig.borrow_mut().stop_driver(capped)
+        let stopped = rig.borrow_mut().stop_driver(capped);
+        stopped.map_err(|cut| match inside.borrow().unproven(&**rig.borrow()) {
+            true => Cut::unproven(cut.what),
+            false => cut,
+        })
     };
     let tenure = match recovered {
         Recovery::Tenure(tenure) => tenure,
-        Recovery::Waits => return Err(Ending::clean("Recovery::Waits")),
+        Recovery::Waits => return Err(clocked(Ending::clean("Recovery::Waits"))),
         Recovery::Ended(ended) => {
             let released = match ended.device {
                 Release::Driver(disk) => stop(disk),
@@ -639,7 +815,7 @@ where
         depth: planner.table_depth,
         tick: planner.tick,
     };
-    let mut budget = EngineBudget::new(BUDGET);
+    let mut budget = EngineBudget::new(planner.budget);
     let withdrawn = Cell::new(false);
     let brought = crate::host::bring_up(
         &gate,
@@ -704,7 +880,27 @@ where
     let code = code.to_string();
     let installed = owner.recovery_report().warm.installed;
     let session = (owner.tenure().generation().get(), owner.tenure().get());
-    let (served, published) = std::thread::scope(|threads| {
+    let named_here = |client: Option<Client<_, _>>| {
+        let mut client = client?;
+        let read = client.read::<ShardRecord>(Key::Shard(shard)).ok()?;
+        read.value()
+            .checkpoint
+            .is_some_and(|checkpoint| checkpoint.session == session.1)
+            .then_some(())
+    };
+    let (exit, released, write, named_at_end) = std::thread::scope(|threads| {
+        let (submit, submitted) = mpsc::channel::<u64>();
+        let (report, reported) = mpsc::channel::<io::Result<()>>();
+        let (seeded_here, code_here) = (&seeded, &code);
+        threads.spawn(move || {
+            let Ok(turn_us) = submitted.recv() else {
+                return;
+            };
+            let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
+            let written = (scope.start(named, seeded_here, first))
+                .and_then(|()| scope.accepted(open, code_here, session));
+            drop(report.send(written));
+        });
         let lane = CpuSet::current()
             .and_then(|cpus| Lane::start(&gate, threads, client, &storage, cpus))
             .map_err(|error| format!("lane {:?}", error.kind()));
@@ -724,7 +920,7 @@ where
                 .capturing(policy, EngineBudget::unlimited())
                 .map_err(|uncaptured| format!("capture {:?}", uncaptured.cause))
         });
-        let mut published = false;
+        let mut write = Write::Idle;
         let mut recovery = Vec::new();
         let served = crate::host::serve(
             &gate,
@@ -737,55 +933,124 @@ where
                     Err(why) => return Some(Exit::Fault(why.clone())),
                 };
                 let exit = duties.turn(owner, now);
-                let checkpoint = (duties.open() == Open::Opened)
-                    .then(|| owner.report_entry(now, &duties.observed()))
-                    .flatten()
-                    .and_then(|entry| entry.checkpoint);
-                if published || !checkpoint.is_some_and(|named| named.session == session.1) {
-                    return exit;
+                match write {
+                    Write::Idle => {
+                        let checkpoint = (duties.open() == Open::Opened)
+                            .then(|| owner.report_entry(now, &duties.observed()))
+                            .flatten()
+                            .and_then(|entry| entry.checkpoint);
+                        if checkpoint.is_some_and(|named| named.session == session.1) {
+                            write = match submit.send(now) {
+                                Ok(()) => Write::Running,
+                                Err(_) => Write::Done(Err("open record writer".to_owned())),
+                            };
+                        }
+                    }
+                    Write::Running => {
+                        if let Some(done) = write.polled(&reported, false) {
+                            let faulted = done.as_ref().err().cloned();
+                            write = Write::Done(done);
+                            if let Some(why) = faulted {
+                                return Some(Exit::Fault(why));
+                            }
+                            (gated.opened)();
+                        }
+                    }
+                    Write::Done(_) => {}
                 }
-                let first = json!({"cause": "time-ceiling", "turn_us": now});
-                let written = scope
-                    .start(named, &seeded, first)
-                    .and_then(|()| scope.open(open, &code, Some(session)));
-                if let Err(error) = written {
-                    return Some(Exit::Fault(format!("open record {:?}", error.kind())));
-                }
-                published = true;
-                (gated.opened)();
                 exit
             },
             &mut recovery,
             gated.patience_us,
         );
-        if let Ok(duties) = duties {
-            drop(duties.end());
+        drop(submit);
+        let client = duties.ok().map(Duties::end);
+        let (exit, released) = match served {
+            Served::Ended { exit, shutdown } => {
+                let crate::net::Shutdown { disk, .. } = *shutdown;
+                (exit, stop(disk))
+            }
+            Served::Kept {
+                ending,
+                kept: owner,
+            } => (ending, kept(&rig, owner, "shutdown")),
+        };
+        if let Write::Running = write {
+            write = Write::Done(write.polled(&reported, true).unwrap_or(Ok(())));
         }
-        (served, published)
+        let named_at_end = match write {
+            Write::Done(Ok(())) => None,
+            _ => named_here(client),
+        };
+        (exit, released, write, named_at_end)
     });
-    let (exit, released) = match served {
-        Served::Ended { exit, shutdown } => {
-            let crate::net::Shutdown { disk, .. } = *shutdown;
-            (exit, stop(disk))
-        }
-        Served::Kept {
-            ending,
-            kept: owner,
-        } => (ending, kept(&rig, owner, "shutdown")),
+    let written = match write {
+        Write::Done(done) => Some(done),
+        Write::Idle | Write::Running => None,
     };
-    if !published {
+    if !matches!(written, Some(Ok(()))) {
+        let record = match named_at_end {
+            Some(()) => {
+                let first = json!({"cause": "time-ceiling", "turn_us": turns.now()});
+                (scope.start(named, &seeded, first))
+                    .err()
+                    .map(|error| record_error(&error))
+            }
+            None => None,
+        };
+        let code = match written {
+            Some(Err(_)) => "Exit::Fault".to_owned(),
+            _ => exit_code(&exit),
+        };
+        let reason = match written {
+            Some(Err(why)) => Some(why),
+            _ => exit_reason(&exit),
+        };
         return Err(clocked(Ending {
-            reason: exit_reason(&exit),
-            ..Ending::behind(exit_code(&exit), released)
+            reason,
+            record,
+            ..Ending::behind(code, released)
         }));
     }
+    let ended = match (&exit, turns.failed()) {
+        (_, true) => Some("clock".to_owned()),
+        (Exit::Stopped, false) => None,
+        (exit, false) => Some(exit_code(exit)),
+    };
     Ok(Tenured {
         open,
         code,
         reason: None,
+        ended,
         stopped: self::stopped(released),
         installed,
     })
+}
+
+enum Write {
+    Idle,
+    Running,
+    Done(Result<(), String>),
+}
+
+impl Write {
+    fn polled(
+        &self,
+        reported: &mpsc::Receiver<io::Result<()>>,
+        wait: bool,
+    ) -> Option<Result<(), String>> {
+        let received = match wait {
+            true => reported
+                .recv()
+                .map_err(|_| mpsc::TryRecvError::Disconnected),
+            false => reported.try_recv(),
+        };
+        match received {
+            Ok(written) => Some(written.map_err(|error| record_error(&error))),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err("open record writer".to_owned())),
+        }
+    }
 }
 
 fn released<'a, R, D, P>(
@@ -803,10 +1068,14 @@ where
     let mut out = Vec::with_capacity(16);
     let first = turns.now();
     let mut progress = volume.close();
-    while !matches!(progress, QuiesceProgress::Quiesced(_))
-        && turns.now().saturating_sub(first) <= patience_us
-    {
-        let _ = volume.poll_storage(turns.now(), &mut out);
+    while !matches!(progress, QuiesceProgress::Quiesced(_)) {
+        let Some(now) = turns.read() else {
+            break;
+        };
+        if now.saturating_sub(first) > patience_us {
+            break;
+        }
+        let _ = volume.poll_storage(now, &mut out);
         out.clear();
         progress = volume.close();
     }

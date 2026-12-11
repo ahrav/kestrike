@@ -1,5 +1,5 @@
 //! The layout reserves checkpoint slots for the entry cap, one delta block per INSERT or REMOVE record in one
-//! tenure, and the suffix bounds' margins. The shard's one coverage page holds every invalidation's interval below
+//! tenure, and the suffix bounds' margins. The shard's one coverage page holds `INTERVALS` intervals of every key below
 //! its cap. A capturing tenure requires each class to fit within one extent's payload.
 
 use std::num::{NonZeroU16, NonZeroU32};
@@ -16,6 +16,8 @@ use crate::storage::{EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageC
 const GUARD_LIMIT: usize = 1 << 26;
 /// The layout reserves two checkpoint entries per key.
 const EXTENTS: u64 = 2;
+pub(crate) const CAPTURE_SLOTS: usize = 1 << 12;
+pub(crate) const INTERVALS: usize = 4;
 
 /// The volume record's layout and the shard record's page count and page cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,12 @@ pub(crate) fn sized(
     pattern: Pattern,
     bounds: &SuffixBounds,
 ) -> Result<Sized, String> {
+    let slots = shape.keys.checked_add(1).ok_or("keys: past u64")?;
+    if slots > CAPTURE_SLOTS as u64 {
+        return Err(format!(
+            "keys: a pool of {slots} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
+        ));
+    }
     let largest = shape.largest()? as u64;
     if largest > EXTENT_PAYLOAD {
         return Err(format!(
@@ -68,14 +76,15 @@ pub(crate) fn sized(
         entries,
     };
     shape.payload(&layout)?;
-    let intervals = usize::try_from(pattern.invalidations.max(1))
-        .map_err(|_| "invalidations: the coverage page")?;
-    let page = crate::storage::page_coverage::page_len(intervals);
+    let entries = (usize::try_from(shape.keys).ok())
+        .and_then(|keys| keys.checked_mul(INTERVALS))
+        .ok_or("keys: the coverage page")?;
+    let page = crate::storage::page_coverage::page_len(entries.max(1));
     let page_cap = (page <= ITEM_LIMIT)
         .then(|| u32::try_from(page).ok().and_then(NonZeroU32::new))
         .flatten()
         .ok_or(format!(
-            "invalidations: a coverage page of {page} bytes passes the store's item limit of {ITEM_LIMIT}"
+            "keys: a coverage page of {page} bytes passes the store's item limit of {ITEM_LIMIT}"
         ))?;
     Ok(Sized {
         layout,
