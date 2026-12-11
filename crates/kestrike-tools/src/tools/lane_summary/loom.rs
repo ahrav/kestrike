@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -29,17 +30,29 @@ static FUNCTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"fn ({}+)\(([^)]*)\)", *WORD)).expect("the pattern"));
 
 /// Every entry under `tree` that `named` takes by its name, read through directories and
-/// through no link to one.
+/// through no link to one. A directory that is absent, is no directory or refuses its listing
+/// by permission adds no entry.
 ///
 /// # Errors
 ///
-/// `entries` refuses a directory under `tree` that cannot be listed.
+/// `entries` refuses a directory under `tree` whose listing fails another way.
 fn entries(tree: &Path, named: &dyn Fn(&str) -> bool) -> Result<Vec<PathBuf>, Stop> {
     let mut found = Vec::new();
     let mut pending = vec![tree.to_path_buf()];
     while let Some(directory) = pending.pop() {
-        let Ok(listing) = fs::read_dir(&directory) else {
-            continue;
+        let listing = match fs::read_dir(&directory) {
+            Ok(listing) => listing,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => {
+                return Err(Stop::refused(format!("{}: {error}", directory.display())));
+            }
         };
         for entry in listing {
             let entry = entry
