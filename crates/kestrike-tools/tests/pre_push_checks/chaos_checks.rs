@@ -16,11 +16,25 @@ pub const CONTRACT_CHECK: &str = "chaos-validate-contract chaos/ledger.json --ro
 pub fn contract_command() -> String {
     format!("bash scripts/tool.sh {CONTRACT_CHECK}")
 }
+pub fn paired_lines(head: &str, base: &str, argv: &[&str]) -> String {
+    let command = argv.join(" ");
+    let head = &head[..12];
+    let base = &base[..12];
+    let pair = format!("{command}: refs/heads/x: remote base {base}");
+    format!(
+        "pre-push: {head}: {command}\npre-push: {head}: {pair}\npre-push: {pair}: findings: tip 0, base 0\n"
+    )
+}
+
 /// A Rust source the judges' cases read: its change runs them at a tip that holds [`JUDGES`].
 pub const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
 
 /// The root of the chaos judges' library; a tip that holds it holds their cases.
 pub const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
+
+/// The root of the contract validator's tool. The hook starts the contract check at a base whose
+/// tree holds the ledger only where that tree also holds an entry at this path.
+pub const VALIDATOR_ROOT: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
 
 /// The line the stand-in `cargo` logs for the judges' row.
 pub const JUDGES_RUN: &str = "cargo test --locked --package kestrike-tools --lib -- chaos_";
@@ -38,14 +52,15 @@ pub const PROJECT: &str = "out_of_scope:\n  - p\nfrozen_paths:\n  - chaos/projec
 pub const RUN: &str =
     "{\"system_build\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n";
 
-/// `contract` commits a chaos contract with the tools launcher as [`TOOL`] and the judges' library root
-/// as a stub, and returns the commit.
+/// `contract` commits a chaos contract with the tools launcher as [`TOOL`] and stubs at the judges'
+/// library root and at the validator's tool root, and returns the commit.
 pub fn contract(fx: &Fixture) -> String {
     fx.commit(&[
         ("chaos/ledger.json", "{}\n"),
         ("chaos/READINESS.md", "r\n"),
         ("scripts/tool.sh", TOOL),
         (JUDGES, "j\n"),
+        (VALIDATOR_ROOT, "v\n"),
         ("chaos/receipts/fences/row.json", "{}\n"),
         ("chaos/runs/run/run.json", RUN),
         ("chaos/project.yaml", PROJECT),
@@ -108,9 +123,12 @@ fn a_launcher_change_runs_each_chaos_check_whose_marker_the_tip_holds() {
     let fx = Fixture::new();
     let base = contract(&fx);
     for (removed, expected) in [
-        (None, vec![CONTRACT_CHECK, JUDGES_RUN]),
-        (Some(JUDGES), vec![CONTRACT_CHECK]),
-        (Some("chaos/ledger.json"), vec![JUDGES_RUN]),
+        (
+            None,
+            vec![CONTRACT_CHECK, CONTRACT_CHECK, JUDGES_RUN, JUDGES_RUN],
+        ),
+        (Some(JUDGES), vec![CONTRACT_CHECK; 2]),
+        (Some("chaos/ledger.json"), vec![JUDGES_RUN; 2]),
     ] {
         fx.git(&["checkout", "-q", "--detach", &base]);
         let before = match removed {
@@ -140,7 +158,10 @@ fn a_claim_change_runs_the_validator_and_the_judges_test() {
     let head = fx.commit(&[("chaos/READINESS.md", "r\n\n")]);
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+    assert_eq!(
+        fx.ran(),
+        [CONTRACT_CHECK, CONTRACT_CHECK, JUDGES_RUN, JUDGES_RUN]
+    );
 }
 
 /// The controls select each chaos row whose marker the pushed tip holds.
@@ -157,7 +178,17 @@ fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds
     let lacking = fx.commit(&[(CONTROLS, "depth, n and k\n")]);
     let run = fx.push(&[(&held, &base), (&lacking, &start)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN, CONTRACT_CHECK]);
+    assert_eq!(
+        fx.ran(),
+        [
+            CONTRACT_CHECK,
+            CONTRACT_CHECK,
+            JUDGES_RUN,
+            JUDGES_RUN,
+            CONTRACT_CHECK,
+            CONTRACT_CHECK
+        ]
+    );
 }
 
 /// A chaos change at a tip that holds `chaos/ledger.json` runs the replay after the contract check, and
@@ -175,12 +206,15 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(run.stderr.contains(&started), "{}", run.stderr);
     assert_eq!(run.stdout, "", "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK; 2]);
     let refused = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
     fx.clear();
     let run = fx.push(&[(&refused, &head)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+    assert_eq!(
+        fx.ran(),
+        [CONTRACT_CHECK, CONTRACT_CHECK, JUDGES_RUN, JUDGES_RUN]
+    );
     assert_eq!(
         run.stdout,
         "chaos-receipt-replay: chaos/runs/run/run.json has system_build None, not 64 lowercase \
@@ -198,7 +232,10 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure
     fx.clear();
     let run = fx.push(&[(&removed, &head)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+    assert_eq!(
+        fx.ran(),
+        [CONTRACT_CHECK, CONTRACT_CHECK, JUDGES_RUN, JUDGES_RUN]
+    );
     assert!(
         !run.stderr.contains("chaos-receipt-replay"),
         "{}",
@@ -699,7 +736,16 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let run = fx.push(&[(&tips[0], ZERO), (&tips[1], ZERO), (&tips[2], ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     run.admitted(&[ADMIT; 3]);
-    assert_eq!(run.failures(), [ADMIT; 3], "{}", run.stderr);
+    assert_eq!(
+        run.failures()
+            .iter()
+            .filter(|line| line.ends_with("merge base unavailable"))
+            .count(),
+        expected.len(),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(run.failures().len(), 3 + expected.len());
     assert_eq!(fx.ran(), expected);
     for tip in &tips {
         let line = super::push::reconcile_line(tip);

@@ -1,9 +1,9 @@
 use std::io::Cursor;
 
 use super::{
-    Entries, Exposure, Gap, Kernel, Mapping, Reading, Root, Status, Taken, Unusable, Walk, advice,
-    barred, exposed, letters, mapping, placed, planted, remapped, taken, unrunnable, walked,
-    writable,
+    Entries, Exposure, Gap, Kernel, Mapping, Reading, Root, Status, Taken, Unusable, VALIDATOR,
+    Walk, advice, barred, exposed, letters, mapping, placed, planted, predates_validator, remapped,
+    taken, unrunnable, walked, writable,
 };
 use crate::hook::{Check, ORDER};
 
@@ -3299,7 +3299,7 @@ fn the_tool_s_directory_is_used_only_as_the_user_s_own_directory_that_no_one_els
 }
 
 #[test]
-fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host() {
+fn a_tip_takes_the_shared_lock_only_for_a_shared_target_row_that_runs_on_this_host() {
     for row in ORDER {
         let cargo = matches!(
             row.check,
@@ -3309,11 +3309,9 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
                 | Check::LinksSelfTest
                 | Check::TlaCheck
                 | Check::Judges
-                | Check::Contract
         );
-        let anywhere = row.check == Check::Contract;
         assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
-        assert_eq!(placed(row.check, false), anywhere, "{:?}", row.check);
+        assert!(!placed(row.check, false), "{:?}", row.check);
     }
 }
 
@@ -5931,4 +5929,103 @@ fn a_mount_the_crossing_listing_refuses_or_lacks_has_no_entry_opened_below_it() 
         run(None, &mapped),
         (refused(Exposure::Mapped), through_parent + 1, at_parent)
     );
+}
+
+/// One record of `git ls-tree -z`: a mode, a kind and a full object id, a tab, the path and a NUL.
+fn record(mode: &str, kind: &str, path: &str) -> String {
+    format!("{mode} {kind} {}\t{path}\0", "a".repeat(40))
+}
+
+const LEDGER: &str = "chaos/ledger.json";
+
+/// The empty base report stands only for a listing of the ledger alone as a regular file. A
+/// record at [`VALIDATOR`] of any kind, a ledger of another kind and an empty listing each leave
+/// the base's own run to decide.
+#[test]
+fn only_a_listing_of_the_ledger_alone_as_a_regular_file_predates_the_validator() {
+    let regular = record("100644", "blob", LEDGER);
+    assert_eq!(predates_validator(&regular, LEDGER), Ok(true));
+    assert_eq!(
+        predates_validator(&record("100755", "blob", LEDGER), LEDGER),
+        Ok(true)
+    );
+    for root in [
+        record("100644", "blob", VALIDATOR),
+        record("120000", "blob", VALIDATOR),
+        record("040000", "tree", VALIDATOR),
+        record("160000", "commit", VALIDATOR),
+    ] {
+        assert_eq!(
+            predates_validator(&format!("{regular}{root}"), LEDGER),
+            Ok(false)
+        );
+        assert_eq!(
+            predates_validator(&format!("{root}{regular}"), LEDGER),
+            Ok(false)
+        );
+        assert_eq!(predates_validator(&root, LEDGER), Ok(false));
+    }
+    for ledger in [
+        record("120000", "blob", LEDGER),
+        record("040000", "tree", LEDGER),
+        record("160000", "commit", LEDGER),
+    ] {
+        assert_eq!(predates_validator(&ledger, LEDGER), Ok(false));
+    }
+    assert_eq!(predates_validator("", LEDGER), Ok(false));
+}
+
+/// A listing cut short of its last NUL, a record of another form or path, and a path listed
+/// twice each refuse the listing, so none of them reads as a tree without the validator.
+#[test]
+fn a_truncated_malformed_or_repeated_record_refuses_the_listing() {
+    let regular = record("100644", "blob", LEDGER);
+    let id = "a".repeat(40);
+    let cut = "the listing ends short of a record's NUL";
+    for listing in [&regular[..regular.len() - 1], "100644 blob", "\n"] {
+        assert_eq!(predates_validator(listing, LEDGER), Err(cut.to_owned()));
+    }
+    for malformed in [
+        String::new(),
+        LEDGER.to_owned(),
+        format!("100644 blob {id} {LEDGER}"),
+        format!("100644 blob {}\t{LEDGER}", &id[..39]),
+        format!("100644 blob {}\t{LEDGER}", id.to_uppercase()),
+        format!("100644 tree {id}\t{LEDGER}"),
+        format!("100600 blob {id}\t{LEDGER}"),
+        format!("040000 blob {id}\t{LEDGER}"),
+        format!("100644  blob {id}\t{LEDGER}"),
+        format!("100644 blob {id}\t{LEDGER}/"),
+        format!("100644 blob {id}\tchaos"),
+        format!("100644 blob {id}\t{LEDGER}\t"),
+        format!("100644 blob {id}\t\"{LEDGER}\""),
+    ] {
+        assert_eq!(
+            predates_validator(&format!("{regular}{malformed}\0"), LEDGER),
+            Err(format!("unexpected record {malformed:?}")),
+        );
+    }
+    for path in [LEDGER, VALIDATOR] {
+        let twice = record("100644", "blob", path).repeat(2);
+        assert_eq!(
+            predates_validator(&format!("{regular}{twice}"), LEDGER),
+            Err(format!("two records of {path}"))
+        );
+    }
+}
+
+/// [`VALIDATOR`] names the root of the tool the contract row starts: the checkout this binary was
+/// built from holds a file there, and the file's stem is the tool's name with `_` for each `-`.
+#[test]
+fn the_validator_s_root_is_the_file_of_the_tool_the_contract_row_starts() {
+    let name = Check::Contract.row().argv[2];
+    assert_eq!(name, crate::tools::chaos_validate_contract::NAME);
+    let root = std::path::Path::new(VALIDATOR);
+    assert_eq!(
+        root.file_name().and_then(std::ffi::OsStr::to_str),
+        Some(format!("{}.rs", name.replace('-', "_")).as_str())
+    );
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert!(top.join(root).is_file(), "{VALIDATOR}");
+    assert_eq!(Check::Contract.row().held, Some(LEDGER));
 }
