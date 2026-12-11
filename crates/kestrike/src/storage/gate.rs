@@ -301,6 +301,10 @@ impl<W: GateWord> Drop for GateGuard<'_, W> {
 
 #[cfg(test)]
 mod tests {
+    macro_rules! unit_test {
+        ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+    }
+
     use std::cell::UnsafeCell;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 

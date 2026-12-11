@@ -240,7 +240,7 @@ fn admissions_a_retry_and_a_rebuild_of_the_gate_s_own_log_leave_one_unreleased_r
     assert_eq!(unreleased, [other, retry]);
     let mut rebuilt = gate_with(2, 1);
     rebuilt
-        .rebuild([parent, other, retry], world.now_us)
+        .rebuild([parent, other, retry], [], world.now_us)
         .unwrap();
     assert_eq!(restarts(&rebuilt), one_each);
     let restored: Vec<Action> = rebuilt.unreleased().copied().collect();
@@ -265,7 +265,7 @@ fn two_restored_restarts_of_one_host_are_each_refused_for_the_other_and_neither_
         let live = second.admitted[0];
         world.put(shard_record(6, 1, Some(3)));
         let restored = logged(&world, 9, 6);
-        gate.rebuild([restored], world.now_us).unwrap();
+        gate.rebuild([restored], [], world.now_us).unwrap();
         assert_eq!(restarts(&gate), BTreeMap::from([(1, 2)]));
         world.hosts.get_mut(&host(1)).unwrap().digest = digest;
         for id in [live.id, restored.id] {
@@ -300,7 +300,7 @@ fn restored_beside_a_host_with_no_build(hosts: u32) -> (World, Gate, [Action; 2]
     world.hosts.get_mut(&host(1)).unwrap().digest = None;
     let rows = [logged(&world, 8, 2), logged(&world, 7, 1)];
     let mut gate = Gate::new(Bounds::new(hosts, 1, 10, 10_000, 5_000, 100, 0).unwrap());
-    gate.rebuild(rows, world.now_us).unwrap();
+    gate.rebuild(rows, [], world.now_us).unwrap();
     let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(started.decisions, [Decision::Accepted]);
     (world, gate, rows)

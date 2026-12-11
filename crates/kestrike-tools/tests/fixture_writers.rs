@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -1040,26 +1040,7 @@ echo "stand-in: writing $name"
 cat "$replies/$name.reply" > "$out"
 "#;
 
-/// Writes the executable script at `path` through a child process, the one process that holds the file open
-/// for writing. `execve` refuses a file that any process holds open for writing with `ETXTBSY`, and a child
-/// that another test thread forks inherits every descriptor of this process until its own `execve`. No
-/// descriptor of the script is open here, so the script starts whatever the other threads fork.
-pub(super) fn write_script(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the script's writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's standard input is a pipe")
-        .write_all(text.as_bytes())
-        .expect("the script's text reaches the writer");
-    let status = writer.wait().expect("the script's writer is reaped");
-    assert!(status.success(), "the script is written: {status}");
-}
+pub(super) use crate::stand_in::executable as write_script;
 
 fn stand_in(
     scratch: &Path,

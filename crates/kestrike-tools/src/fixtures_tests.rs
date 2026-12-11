@@ -1,10 +1,11 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::process::Command;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -17,37 +18,7 @@ use crate::json::{Value, parse};
 use crate::paths::tests::Scratch;
 use crate::tools;
 
-/// Writes the executable stand-in at `path` through a child process, the one process that holds the file open
-/// for writing. `execve` refuses a file that any process holds open for writing with `ETXTBSY`, and a child
-/// that another test thread forks inherits every descriptor of this process until its own `execve`. No
-/// descriptor of the stand-in is open here, so the stand-in starts whatever the other threads fork.
-/// `script` captures the writer's stdout and stderr. If the writer exits unsuccessfully, its stderr
-/// stands in the panic's message. `script` drops the writer's standard input at the end of the write,
-/// which closes it before `wait_with_output` reads the two streams.
-pub(crate) fn script(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the stand-in's writer starts");
-    let sent = writer
-        .stdin
-        .take()
-        .expect("the writer's standard input is a pipe")
-        .write_all(text.as_bytes());
-    let output = writer
-        .wait_with_output()
-        .expect("the stand-in's writer is reaped");
-    assert!(
-        sent.is_ok() && output.status.success(),
-        "the stand-in is written: {sent:?}, {}: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
+pub(crate) use crate::stand_in::executable as script;
 
 fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
