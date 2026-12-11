@@ -1253,10 +1253,10 @@ pub(crate) fn published(
     Err(error)
 }
 
-/// `open_published` publishes the open record and prints its diagnostics at once. Its callers run ahead of the
-/// driver's attach; three of them, `held_last` and `tenure`'s custody and arena refusals, print ahead of the
-/// teardown of the driver environment they bound. The announcement, which runs beside a driver, calls
-/// [`open_noted`].
+/// The diagnostics of `open_published` wait in the owner's `said` scope, which `owned` opens, and are written
+/// behind the end record. `held_last` and `tenure`'s custody and arena refusals call it ahead of the teardown of
+/// the driver environment they bound, so their lines wait in that queue through the teardown. The announcement,
+/// which runs beside a driver, calls [`open_noted`].
 pub(crate) fn open_published(
     base: &Base,
     ordinal: u64,
