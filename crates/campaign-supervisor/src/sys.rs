@@ -97,13 +97,19 @@ fn result(code: libc::c_int) -> io::Result<()> {
 
 /// # Safety
 ///
-/// A nonnegative `fd` must be a new descriptor that nothing else owns.
+/// A positive `fd` must be a new descriptor that nothing else owns.
 unsafe fn owned(fd: libc::c_long) -> io::Result<File> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     let fd =
         libc::c_int::try_from(fd).map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
+    if fd == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "an open returned 0, which is refused as a descriptor number",
+        ));
+    }
     let words = [Word::from(fd), Word::from(libc::F_GETFD), 0, 0, 0, 0];
     // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
     let flags = unsafe { raw(libc::SYS_fcntl, words) };
@@ -1564,6 +1570,29 @@ pub(crate) mod tests {
     /// filter's error action carries error number 0.
     fn pidfd_open_returns_zero() {
         answers(libc::SYS_pidfd_open, libc::SECCOMP_RET_ERRNO);
+    }
+
+    #[test]
+    fn an_open_answered_with_zero_is_refused_and_leaves_descriptor_zero_open() {
+        use std::os::unix::fs::MetadataExt;
+        const ID: &str =
+            "sys::tests::an_open_answered_with_zero_is_refused_and_leaves_descriptor_zero_open";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+        let before = zero().expect("premise: descriptor 0 is open");
+        answers(libc::SYS_openat2, libc::SECCOMP_RET_ERRNO);
+        let refused = super::open_dir_nofollow(c"/").map(std::mem::forget);
+        let after = zero().ok();
+        let refused = refused.expect_err("an `openat2` that returns 0 is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        assert_eq!(
+            after,
+            Some(before),
+            "the refused open closed or replaced descriptor 0"
+        );
     }
 
     #[test]
