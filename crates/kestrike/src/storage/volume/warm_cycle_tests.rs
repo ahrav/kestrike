@@ -531,6 +531,17 @@ pub(crate) fn install_tick() -> (usize, usize, usize, bool) {
     (lane, installed, left, publishing)
 }
 
+/// The bytes an attach charges for the arrays that the storage's read operations alone size: the read records, the
+/// ready set and the waiting set. Every attach of a storage with `read_ops` read operations charges at least this
+/// sum, so a harness outside the volume module bounds an attach's charge from below by that count alone.
+pub(crate) fn read_arrays(read_ops: u32) -> usize {
+    use super::super::read::ReadRecord;
+    use super::super::ready::{SlotSet, WaitingSet};
+    crate::records::Records::<ReadRecord<'_>>::metadata_bytes(read_ops)
+        .saturating_add(SlotSet::metadata_bytes(read_ops))
+        .saturating_add(WaitingSet::metadata_bytes(read_ops))
+}
+
 /// The pool's residuals against the cycle's account, with `installed` the entries the warm load installed, and its
 /// retirement counts.
 fn inventory(

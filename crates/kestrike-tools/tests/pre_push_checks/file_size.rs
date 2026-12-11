@@ -395,6 +395,7 @@ pub(crate) fn behind(path: &Path, kept: usize) -> String {
 #[test]
 fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
     let mut fx = Fixture::new();
+    fx.commit(&[("scripts/tool.sh", super::chaos_checks::TOOL)]);
     let (base, plain) = unasserted(&fx);
     let recorded = fx.commit(&[
         ("chaos/tests/runs/run/run.json", "{}"),
@@ -413,6 +414,7 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
                 .expect("the script has a name");
             [&[script], &argv[3..]].concat().join(" ")
         })
+        .flat_map(|line| [line.clone(), line])
         .collect();
     for (soft, head, emptied) in [
         (Some(ROOM), &plain, false),
@@ -431,7 +433,7 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
         let kept = if emptied { 0 } else { limit - announced.len() };
         let announcements: String = rows
             .iter()
-            .map(|argv| format!("pre-push: {}: {}\n", &head[..12], argv.join(" ")))
+            .map(|argv| super::chaos_checks::paired_lines(head, &base, argv))
             .collect();
         let failed = format!(
             "pre-push: failed: scripts/tool.sh scan-weakened-tests --base {base} --head {head}\n"
@@ -544,10 +546,18 @@ fn alone(
 fn a_check_starts_with_the_file_size_signal_at_its_default_action() {
     let fx = Fixture::checking();
     super::push::executable(&fx.bin.join("python3"), SIGNALS);
-    super::push::executable(&fx.bin.join("cargo"), SIGNALS);
+    super::push::executable(
+        &fx.bin.join("cargo"),
+        &format!("{SIGNALS}{}\n", super::push::CASE_PASSED),
+    );
     let head = fx.commit(&super::push::SELECTED);
-    let checks =
-        [super::push::VALIDATOR, "test"].map(|first| (first.to_owned(), false, false, false));
+    let checks = [
+        super::push::VALIDATOR,
+        super::push::VALIDATOR,
+        "test",
+        "test",
+    ]
+    .map(|first| (first.to_owned(), false, false, false));
     for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
         let mut command = fx.tool();
         started(&mut command, disposition, None);
