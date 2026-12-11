@@ -3,7 +3,8 @@
 //! [`publish`] refuses an output that exists or that the loader's search
 //! path cannot carry, reads the program interpreter the executable
 //! requests and the libraries the interpreter resolves for it, all before
-//! it writes anything. It then creates the output directory, opens a store
+//! it writes anything. The listing starts the interpreter by the
+//! descriptor its digest was read through. It then creates the output directory, opens a store
 //! over it, and copies the executable, the lockfile and each library in
 //! through create-once. The build record is created last, so a build
 //! record exists only beside every file it names: a publication
@@ -125,16 +126,22 @@ fn publish_scoped(
             let refused =
                 || Invalid::Elf(format!("the interpreter {path:?} is no printable ASCII"));
             let text = Text::new(&path).ok_or_else(refused)?;
-            let sha256 = Digest::read(host(Path::new(&path))?).map_err(|error| {
+            let failed = |error| {
                 Error::Incomplete(format!("the interpreter {path} failed its read: {error}"))
-            })?;
-            Some(Loader { path: text, sha256 })
+            };
+            let mut interpreter = host(Path::new(&path))?;
+            let sha256 = Digest::read(&mut interpreter).map_err(failed)?;
+            let interpreter = interpreter.pinned().map_err(failed)?;
+            Some((Loader { path: text, sha256 }, interpreter))
         }
     };
     let mut libraries = BTreeMap::new();
-    if let Some(loader) = &loader {
+    // The listing starts the interpreter by the descriptor its digest was
+    // read through, so the record's digest names the file that listed.
+    if let Some((loader, interpreter)) = &loader {
+        let (requested, executable) = (loader.path.as_str(), &built.executable);
         let resolved =
-            loader::resolve_publishing(loader.path.as_str(), &built.executable, search, context);
+            loader::resolve_publishing(interpreter, requested, executable, search, context);
         checkpoint(context)?;
         let found = resolved.map_err(|invalid| match invalid {
             Invalid::Io(error) => Error::Incomplete(format!("the loader listing failed: {error}")),
@@ -212,7 +219,7 @@ fn publish_scoped(
     let build = Build {
         executable,
         libraries: digests,
-        loader,
+        loader: loader.map(|(loader, _)| loader),
         lock: Digest::of(&built.lock),
         machine,
         provenance: built.provenance.clone(),
