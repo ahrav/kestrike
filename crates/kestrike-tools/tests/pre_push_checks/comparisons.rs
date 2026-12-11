@@ -4,7 +4,7 @@
 
 #[cfg(target_os = "linux")]
 use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN};
-use super::chaos_checks::{CONTROLS, JUDGES, contract, contract_command};
+use super::chaos_checks::{CONTROLS, JUDGES, VALIDATOR_ROOT, contract, contract_command};
 use super::push::{Fixture, finished};
 #[cfg(target_os = "linux")]
 use super::push::{ROW_LOCK, ZERO};
@@ -205,7 +205,7 @@ fn a_base_outside_the_tips_history_or_older_than_the_ledger_starts_no_launcher()
     let fx = Fixture::new();
     let early = fx.commit(&[("scripts/tool.sh", STARTED)]);
     contract(&fx);
-    fx.git(&["rm", "-q", "--", JUDGES]);
+    fx.git(&["rm", "-q", "--", JUDGES, VALIDATOR_ROOT]);
     let clean = validator(&fx, "");
     let aside = fx.commit(&[("scripts/tool.sh", STARTED), (CONTROLS, "aside\n")]);
     fx.git(&["checkout", "-q", "--detach", &clean]);
@@ -245,6 +245,124 @@ fn a_base_outside_the_tips_history_or_older_than_the_ledger_starts_no_launcher()
         assert_eq!(fx.worktrees(), 1);
     }
     assert_eq!(fx.lines(".base"), [""; 0], "a base's launcher started");
+}
+
+/// An entry in `$STUB_LOG.base` reveals that the hook ran the base's launcher, whose exit 2 gives
+/// the base an unreadable report.
+const UNPORTED: &str = "echo started >> \"$STUB_LOG.base\"\nexit 2\n";
+
+/// Git lists the ledger alone among `chaos/ledger.json` and [`VALIDATOR_ROOT`] in the tree of the
+/// commit `unported` returns.
+fn unported(fx: &Fixture) -> String {
+    contract(fx);
+    fx.git(&["rm", "-q", "--", JUDGES, VALIDATOR_ROOT]);
+    fx.commit(&[("scripts/tool.sh", UNPORTED)])
+}
+
+/// When Git lists only the ledger among `chaos/ledger.json` and [`VALIDATOR_ROOT`] in the base's
+/// tree, the hook compares the tip with an empty base report and the log of the base's launcher
+/// stays empty: a tip whose validator prints nothing passes, and each finding of a tip refuses
+/// the push as new and replays the tip's output.
+#[test]
+fn a_base_that_holds_the_ledger_and_predates_the_validator_starts_no_launcher() {
+    let fx = Fixture::new();
+    let old = unported(&fx);
+    let clean = validator(&fx, "");
+    let finding = "row: stale-receipt: run: old\n";
+    let found = validator(&fx, finding);
+    let label = format!(
+        "{}: refs/heads/x: remote base {}",
+        contract_command(),
+        &old[..12]
+    );
+    let skipped = format!(
+        "pre-push: {label}: this commit's tree holds chaos/ledger.json and no entry at \
+         {VALIDATOR_ROOT}, so each finding at the tip counts as new\n"
+    );
+    let run = fx.push(&[(&clean, &old)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stderr.contains(&skipped), "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    assert_eq!(fx.worktrees(), 1);
+    let run = fx.push(&[(&found, &old)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains(&skipped), "{}", run.stderr);
+    assert_eq!(
+        run.failures(),
+        [format!(
+            "{label}: new: chaos/ledger.json: {}",
+            finding.trim_end()
+        )],
+        "{}",
+        run.stderr
+    );
+    assert_eq!(run.stdout, finding);
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(fx.lines(".base"), [""; 0], "the base's launcher started");
+}
+
+/// The hook requires `git ls-tree` to exit 0 and return a valid listing before it uses an empty
+/// base report. A listing that exits nonzero, ends short of a record's NUL, or holds a malformed
+/// record or a path twice refuses a tip whose validator prints nothing, and the log of the base's
+/// launcher stays empty. A listing that holds a record at [`VALIDATOR_ROOT`] starts the base's
+/// launcher, whose exit 2 refuses the row.
+#[test]
+fn a_listing_of_the_base_that_fails_or_is_malformed_refuses_the_row() {
+    let fx = Fixture::new();
+    let old = unported(&fx);
+    let clean = validator(&fx, "");
+    let listing = format!(
+        "git ls-tree -z --full-tree {old} -- :(literal)chaos/ledger.json :(literal){VALIDATOR_ROOT}"
+    );
+    let ledger = format!("100644 blob {old}\\tchaos/ledger.json");
+    let root = format!("100644 blob {old}\\t{VALIDATOR_ROOT}");
+    for (reply, reason, started) in [
+        (
+            "echo cannot-list >&2; exit 3".to_owned(),
+            "ended with exit status: 3",
+            false,
+        ),
+        (
+            format!("printf '{ledger}'; exit 0"),
+            "the listing ends short of a record's NUL",
+            false,
+        ),
+        (
+            "printf 'chaos/ledger.json\\000'; exit 0".to_owned(),
+            "unexpected record \"chaos/ledger.json\"",
+            false,
+        ),
+        (
+            format!("printf '{ledger}\\000{ledger}\\000'; exit 0"),
+            "two records of chaos/ledger.json",
+            false,
+        ),
+        (
+            format!("printf '{ledger}\\000{root}\\000'; exit 0"),
+            "incomplete validator output or unexpected exit Some(2)",
+            true,
+        ),
+    ] {
+        fx.wrap_git_around(&format!(
+            "case \"$1:$6\" in 'ls-tree::(literal)chaos/ledger.json') {reply};; esac"
+        ));
+        let run = fx.push(&[(&clean, &old)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        let failures = run.failures();
+        assert_eq!(failures.len(), 1, "{}", run.stderr);
+        assert!(
+            failures[0].contains(reason) && failures[0].contains(&listing) != started,
+            "{}",
+            run.stderr
+        );
+        assert_eq!(fx.worktrees(), 1);
+        assert_eq!(
+            fx.lines(".base").len(),
+            usize::from(started),
+            "{}",
+            run.stderr
+        );
+    }
 }
 
 /// When the base predates the judges' library, the hook runs cases only at the tip. Passing cases

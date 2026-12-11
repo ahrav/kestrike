@@ -164,6 +164,12 @@ const MAP_LIMIT: u64 = 340 * 33;
 /// `admit` reads the base commit from the argument behind this option.
 const BASE_OPTION: &str = "--base";
 
+/// The root of the contract validator's tool, which the contract row's launcher builds and starts.
+const VALIDATOR: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
+
+/// Git reads a path behind this magic as a name, byte for byte.
+const LITERAL: &str = ":(literal)";
+
 #[cfg(test)]
 #[path = "worktree_tests.rs"]
 pub(super) mod tests;
@@ -807,6 +813,97 @@ fn in_history(environ: &Environ, base: &Text, tip: &Text) -> Result<Result<bool,
     })
 }
 
+/// `predates_validator` reads `listing`, the whole standard output of a `git ls-tree -z --full-tree`
+/// of one commit at `ledger` and at [`VALIDATOR`]. It returns `Ok(true)` when `listing` consists of
+/// a single regular-file record for `ledger`. It returns `Ok(false)` for every other well-formed
+/// listing.
+///
+/// # Errors
+///
+/// `predates_validator` rejects truncated or malformed records. Each record requires a mode, a
+/// kind and a full object id, followed by a tab, one of the two paths and a terminating NUL.
+/// `predates_validator` rejects duplicate paths.
+pub(super) fn predates_validator(listing: &str, ledger: &str) -> Result<bool, String> {
+    let records = match listing.strip_suffix('\0') {
+        Some(records) => records.split('\0').collect(),
+        None if listing.is_empty() => Vec::new(),
+        None => return Err("the listing ends short of a record's NUL".into()),
+    };
+    let (mut regular, mut validator) = (None, false);
+    for record in records {
+        let form = || format!("unexpected record {record:?}");
+        let (meta, path) = record.split_once('\t').ok_or_else(form)?;
+        let fields: Vec<&str> = meta.split(' ').collect();
+        let file = match fields.as_slice() {
+            ["100644" | "100755", "blob", id] if git::is_object_id(id) => true,
+            ["120000", "blob", id] | ["040000", "tree", id] | ["160000", "commit", id]
+                if git::is_object_id(id) =>
+            {
+                false
+            }
+            _ => return Err(form()),
+        };
+        let repeated = if path == ledger {
+            regular.replace(file).is_some()
+        } else if path == VALIDATOR {
+            std::mem::replace(&mut validator, true)
+        } else {
+            return Err(form());
+        };
+        if repeated {
+            return Err(format!("two records of {path}"));
+        }
+    }
+    Ok(regular == Some(true) && !validator)
+}
+
+/// `older_than_validator` lists the tree of `base` at `ledger` and at [`VALIDATOR`] with one
+/// `git ls-tree -z --full-tree`, whose standard output goes to an unlinked file in `tree`, and
+/// gives the listing to [`predates_validator`].
+///
+/// # Errors
+///
+/// The inner error is a reason that refuses the row: Git exits other than 0, as it does where
+/// this clone lacks a tree of `base`, the output is unreadable, or [`predates_validator`] refuses
+/// the listing. The outer error ends the push: the output file cannot be created, Git cannot
+/// start, or the wait for Git gives no status.
+fn older_than_validator(
+    environ: &Environ,
+    tree: &Path,
+    base: &Text,
+    ledger: &str,
+) -> Result<Result<bool, String>, Ended> {
+    let base = argument(base);
+    let paths = [ledger, VALIDATOR].map(|path| OsString::from(format!("{LITERAL}{path}")));
+    let args = [
+        OsStr::new("ls-tree"),
+        "-z".as_ref(),
+        "--full-tree".as_ref(),
+        &base,
+        "--".as_ref(),
+        &paths[0],
+        &paths[1],
+    ];
+    let label = git::label(&args);
+    let file =
+        comparison::capture(tree).map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
+    let started = git::git_spawned(environ, |git| {
+        git.args(args)
+            .stdin(Stdio::null())
+            .stdout(file.try_clone()?)
+            .process_group(0);
+        Ok(())
+    });
+    let mut child = started.map_err(|error| Ended::Fault(format!("git: {error}")))?;
+    let status = cancel::wait(&mut child, || true).map_err(|unwaited| ended("git", unwaited))?;
+    if !status.success() {
+        return Ok(Err(format!("{label} ended with {status}")));
+    }
+    Ok(comparison::text(file)
+        .and_then(|listing| predates_validator(&listing, ledger))
+        .map_err(|reason| format!("{label}: {reason}")))
+}
+
 fn base_results(
     environ: &Environ,
     top: &Path,
@@ -851,6 +948,17 @@ fn base_results(
             Ok(false) => (),
             Ok(true) => return skipped(&format!("the tip adds {marker} to this commit's tree")),
             Err(error) => return Ok(vec![format!("{label}: {marker}: {error}")]),
+        }
+        if check == Check::Contract {
+            match older_than_validator(environ, &tree, base, marker)? {
+                Ok(false) => (),
+                Ok(true) => {
+                    return skipped(&format!(
+                        "this commit's tree holds {marker} and no entry at {VALIDATOR}"
+                    ));
+                }
+                Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
+            }
         }
         if let Err(reason) = private_build(top, &tree, base)? {
             return Ok(vec![format!("{label}: {reason}")]);

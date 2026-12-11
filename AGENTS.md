@@ -129,7 +129,9 @@ block device.
   The row runs at a base that the tip's history holds and whose tree holds
   the row's marker file wherever the tip's tree holds it; against any other
   base every finding at the tip is new and a failing case leaves the
-  comparison incomplete.
+  comparison incomplete. The same holds for the contract check against a
+  base whose tree holds the ledger and no entry at the validator's tool
+  root, a commit older than the validator.
   The Linux integration case
   `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
   is not a hook row. It runs in `cargo test -p kestrike-tools --test tools`,

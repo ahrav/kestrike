@@ -32,6 +32,10 @@ pub const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/
 /// The root of the chaos judges' library; a tip that holds it holds their cases.
 pub const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
 
+/// The root of the contract validator's tool. The hook starts the contract check at a base whose
+/// tree holds the ledger only where that tree also holds an entry at this path.
+pub const VALIDATOR_ROOT: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
+
 /// The line the stand-in `cargo` logs for the judges' row.
 pub const JUDGES_RUN: &str = "cargo test --locked --package kestrike-tools --lib -- chaos_";
 
@@ -48,14 +52,15 @@ pub const PROJECT: &str = "out_of_scope:\n  - p\nfrozen_paths:\n  - chaos/projec
 pub const RUN: &str =
     "{\"system_build\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n";
 
-/// `contract` commits a chaos contract with the tools launcher as [`TOOL`] and the judges' library root
-/// as a stub, and returns the commit.
+/// `contract` commits a chaos contract with the tools launcher as [`TOOL`] and stubs at the judges'
+/// library root and at the validator's tool root, and returns the commit.
 pub fn contract(fx: &Fixture) -> String {
     fx.commit(&[
         ("chaos/ledger.json", "{}\n"),
         ("chaos/READINESS.md", "r\n"),
         ("scripts/tool.sh", TOOL),
         (JUDGES, "j\n"),
+        (VALIDATOR_ROOT, "v\n"),
         ("chaos/receipts/fences/row.json", "{}\n"),
         ("chaos/runs/run/run.json", RUN),
         ("chaos/project.yaml", PROJECT),

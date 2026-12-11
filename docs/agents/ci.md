@@ -3909,7 +3909,17 @@ commits the pushed history holds. For any other base the hook prints the
 reason and compares the tip's report with an empty one: each finding at the
 tip is new, and each failing case leaves the comparison incomplete. A history
 read that exits with another status than 0 or 1, as it does for a base this
-clone lacks, refuses the push. Both judges' Cargo commands also start with
+clone lacks, refuses the push. For the contract check the hook also lists the
+base's tree with `git ls-tree -z --full-tree <base>` at the ledger and at the
+validator's tool root,
+`crates/kestrike-tools/src/tools/chaos_validate_contract.rs`. A listing that
+exits 0 and holds one record, the ledger as a regular file, names a base that
+is older than the validator: the hook starts no launcher there, prints the
+reason and compares the tip's report with an empty one, so a tip whose
+validator prints no finding passes and each finding at the tip is new. A
+listing that exits nonzero, ends short of a record's NUL, or holds a record of
+another form, of another path or of a path twice refuses the push. Every other
+listing runs the row at the base. Both judges' Cargo commands also start with
 `CARGO_TERM_QUIET=false` and without `RUST_TEST_NOCAPTURE`, so libtest prints
 one outcome line for each case whatever the pusher's Cargo configuration and
 environment hold.
