@@ -549,7 +549,7 @@ impl Mappings {
 
     fn synced(readable: io::Result<File>) -> io::Result<()> {
         let readable = readable?;
-        step(RecordStep::DirectorySync, || readable.sync_all())
+        super::record_step::sync_directory(&readable)
     }
 
     /// Syncs the directory holding `path`, so a rename into it or an unlink
@@ -566,7 +566,7 @@ impl Mappings {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let directory = step(RecordStep::DirectoryOpen, || File::open(directory))?;
-        step(RecordStep::DirectorySync, || directory.sync_all())
+        super::record_step::sync_directory(&directory)
     }
 
     /// Reads the file at `path`, its lines in any order. A device section

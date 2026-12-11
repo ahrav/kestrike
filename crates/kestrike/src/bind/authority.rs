@@ -305,7 +305,7 @@ impl OwnerLock {
         use super::record_step::{RecordStep, step};
         let directory = step(RecordStep::DirectoryOpen, || self.directory().readable())?;
         step(RecordStep::Unlink, || self.directory().unlink(name))?;
-        step(RecordStep::DirectorySync, || directory.sync_all())
+        super::record_step::sync_directory(&directory)
     }
 
     fn stored_identity(&self, record: &LocalRecord) -> Result<(), AdmissionError> {

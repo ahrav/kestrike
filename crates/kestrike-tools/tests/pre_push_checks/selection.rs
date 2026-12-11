@@ -157,7 +157,7 @@ fn each_links_input_runs_its_checks() {
         "tla/Lifecycle.tla",
         "crates/kestrike-tools/src/links/check.rs",
         "crates/kestrike-tools/tests/model_links/runs.rs",
-        "crates/kestrike-tools/src/classes.rs",
+        "crates/kestrike-tools/src/acceptance/mod.rs",
     ] {
         repository.git(&["checkout", "-q", "--detach", &base]);
         let text = std::fs::read_to_string(repository.top.join(path)).unwrap_or_default();
@@ -181,8 +181,9 @@ fn each_links_input_runs_its_checks() {
         &[
             (&lines[0], &check),
             (&lines[1], &check),
+            (&lines[2], &[Check::SelectTests, Check::Admit]),
             (&lines[3], &loaded),
-            (&lines[4], &check),
+            (&lines[4], &[Check::SelectTests, Check::Admit, Check::Links]),
             (&lines[5], &[Check::Links, Check::LinksSelfTest]),
             (&lines[6], &[Check::LinksSelfTest]),
             (&lines[7], &check),
@@ -306,6 +307,11 @@ fn each_validator_dependency_alone_selects_both_rows_at_the_pushed_tip() {
         "rust-toolchain.toml",
         ".github/workflows/agent-checks.yml",
         "outside/contract/member",
+        "crates/kestrike-tools/src/tools/chaos_judge_validity.rs",
+        "crates/campaign-supervisor/src/campaign/calibration/controls.rs",
+        "crates/campaign-supervisor/src/campaign/seeds/required.rs",
+        "crates/campaign-supervisor/src/campaign/seeds.rs",
+        "crates/campaign-supervisor/src/protocol/summary.rs",
         "chaos/runs/new/run.json",
         "chaos/READINESS.md",
     ] {
@@ -348,8 +354,7 @@ fn each_validator_dependency_alone_selects_both_rows_at_the_pushed_tip() {
 
 const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
 
-/// A change to the calibration controls runs the judges' test at a tip that holds it and not at one cut
-/// after its removal.
+/// A change to the controls selects the contract row and, while the tip holds the judges, their cases.
 #[test]
 fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds_it() {
     if child().is_some() {
@@ -359,7 +364,7 @@ fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds
     let base = contract(&repository);
     let held = repository.commit(&[(CONTROLS, "depth, n and k\n")]);
     repository.git(&["checkout", "-q", "--detach", &base]);
-    repository.git(&["rm", "-q", "--", "chaos/tests/test_judges.py"]);
+    repository.git(&["rm", "-q", "--", super::chaos_checks::JUDGES]);
     let start = repository.commit(&[]);
     let lacking = repository.commit(&[(CONTROLS, "depth, n and k\n")]);
     assert_plan(
@@ -369,7 +374,10 @@ fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds
             "a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds_it",
         ),
         &[(&held, &base), (&lacking, &start)],
-        &[(&held, &[Check::Judges])],
+        &[
+            (&held, &[Check::Contract, Check::Judges]),
+            (&lacking, &[Check::Contract]),
+        ],
     );
 }
 
@@ -420,7 +428,12 @@ fn a_change_to_the_start_helper_alone_runs_the_links_and_the_host_stop_cases() {
         &[(&helper, &base), (&beside, &helper)],
         &[(
             &helper,
-            &[Check::LinksSelfTest, Check::HostStop, Check::TlaCheck],
+            &[
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::HostStop,
+                Check::TlaCheck,
+            ],
         )],
     );
 }
@@ -519,16 +532,15 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
     }
     let (repository, _) = fixture("replay");
     let base = repository.commit(&[
-        ("chaos/READINESS.md", "r\n"),
-        ("scripts/tool.sh", super::push::LAUNCHER_STUB),
-        (super::push::VALIDATOR, STUB),
+        ("chaos/survey.md", "s\n"),
+        ("scripts/tool.sh", super::chaos_checks::TOOL),
     ]);
-    let before = repository.commit(&[("chaos/READINESS.md", "r\n\n")]);
+    let before = repository.commit(&[("chaos/survey.md", "s\n\n")]);
     let held = repository.commit(&[
         ("chaos/ledger.json", "r\n"),
         ("chaos/project.yaml", super::chaos_checks::PROJECT),
     ]);
-    let head = repository.commit(&[("chaos/READINESS.md", "r\n\n\n")]);
+    let head = repository.commit(&[("chaos/survey.md", "s\n\n\n")]);
     assert_plan(
         &repository,
         &id(

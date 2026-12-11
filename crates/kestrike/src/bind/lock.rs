@@ -379,7 +379,7 @@ impl std::error::Error for Carried {}
 /// or `ELOOP`, and
 /// `O_PATH` opens a caller's directory whose mode withholds read permission, such as `0o300`. `read(true)`
 /// meets the access mode `OpenOptions` requires; the kernel ignores the access mode under `O_PATH`.
-fn open_directory(dir: &Path) -> io::Result<File> {
+pub(crate) fn open_directory(dir: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)

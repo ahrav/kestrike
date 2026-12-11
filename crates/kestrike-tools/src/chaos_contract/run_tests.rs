@@ -349,6 +349,13 @@ fn tree(scratch: &Scratch) -> Text {
     for name in ["j.py", "k.py", "h.py"] {
         std::fs::write(scratch.0.join(name), name).expect("a scratch file");
     }
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for path in crate::judges::files("chaos_harness").expect("the build lists the harness") {
+        let to = scratch.0.join(crate::judges::below_top(path));
+        std::fs::create_dir_all(to.parent().expect("a hashed file stands in a directory"))
+            .expect("the library's directory");
+        std::fs::copy(package.join(path), &to).expect("a hashed file of the harness");
+    }
     Text::from(scratch.0.to_str().expect("a UTF-8 path"))
 }
 
@@ -374,6 +381,11 @@ fn stale_gives_each_reason_in_its_order() {
     let mut outside = Object::new();
     outside.insert(Text::from("k.py"), digest(b"k.py"));
     outside.insert(Text::from("../a\0b"), digest(b""));
+    let mut built = Object::new();
+    let harness = crate::judges::digest("chaos_harness").expect("the build hashes the harness");
+    built.insert(Text::from("chaos-run-scenario"), string(harness));
+    let mut rebuilt = built.clone();
+    rebuilt.insert(Text::from("chaos-run-scenario"), digest(b"h.py"));
     let cases = [
         (
             with(fresh.clone(), "scenario", string("t")),
@@ -400,11 +412,65 @@ fn stale_gives_each_reason_in_its_order() {
             Some("../a\0b differs from the file that produced it"),
         ),
         (with(fresh.clone(), "judge", Value::Object(wider)), None),
+        (
+            with(fresh.clone(), "harness", Value::Object(built.clone())),
+            None,
+        ),
+        (
+            with(fresh.clone(), "harness", Value::Object(rebuilt)),
+            Some("chaos-run-scenario differs from the build that produced it"),
+        ),
         (fresh.clone(), None),
     ];
     for (receipt, expected) in cases {
         assert_eq!(reason(receipt).as_deref(), expected);
     }
+    let hashed = crate::judges::files("chaos_harness").expect("the build lists the harness");
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for path in ["build.rs", "../../Cargo.lock"] {
+        assert!(hashed.contains(&path), "{path}");
+        let changed = scratch.0.join(crate::judges::below_top(path));
+        std::fs::write(&changed, b"another library").expect("a hashed file changes in the tree");
+        assert_eq!(
+            reason(with(fresh.clone(), "harness", Value::Object(built.clone()))).as_deref(),
+            Some("chaos-run-scenario differs from the build that produced it"),
+            "{path}"
+        );
+        std::fs::copy(package.join(path), &changed).expect("the hashed file stands again");
+        assert_eq!(
+            reason(with(fresh.clone(), "harness", Value::Object(built.clone()))),
+            None,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn stale_requires_the_harness_tool_in_a_receipt_a_judge_tool_wrote() {
+    let ledger = r#"{"scenarios": [{"id": "s", "judge": "chaos-judge-validity s", "invariants": ["i"]}],
+        "invariants": [{"id": "i", "judge": "chaos-judge-invariant i"}]}"#;
+    let mut checker = Checker::new(object(ledger), Arguments::default());
+    let mut judge = Object::new();
+    judge.insert(Text::from("chaos-judge-invariant"), digest(b"a library"));
+    let command = Value::Array(vec![string("chaos-judge-invariant"), string("i")]);
+    let judged = with(receipt(&checker, "i", "held"), "command", command);
+    let judged = with(judged, "judge", Value::Object(judge));
+    let mut reason = |receipt: Object| {
+        checker
+            .stale(&Text::from("i"), &receipt)
+            .expect("no refusal")
+            .map(|reason| reason.to_string())
+    };
+    assert_eq!(
+        reason(judged.clone()).as_deref(),
+        Some("its harness digests leave out chaos-run-scenario")
+    );
+    let mut harness = Object::new();
+    harness.insert(Text::from("chaos-run-scenario"), digest(b"a library"));
+    assert_eq!(
+        reason(with(judged, "harness", Value::Object(harness))),
+        None
+    );
 }
 
 #[test]
