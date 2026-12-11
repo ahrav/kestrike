@@ -431,6 +431,7 @@ const ROUNDS: usize = 64;
 
 /// `nonblocking` adds `O_NONBLOCK` to the status flags of `stream`'s open file description.
 pub(crate) fn nonblocking(stream: &impl AsFd) -> io::Result<()> {
+    let stream = stream.as_fd();
     let flags = fcntl_getfl(stream)?;
     Ok(fcntl_setfl(stream, flags | OFlags::NONBLOCK)?)
 }
@@ -533,9 +534,7 @@ pub(crate) fn read_once(
         Ok(count) => {
             if bytes.capacity() - bytes.len() < count {
                 let added = bytes.len().max(count).min(room);
-                bytes
-                    .try_reserve_exact(added)
-                    .map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
+                bytes.try_reserve_exact(added)?;
             }
             bytes.extend_from_slice(&chunk[..count]);
         }

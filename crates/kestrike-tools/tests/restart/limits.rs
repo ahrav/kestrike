@@ -13,7 +13,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::bounded::{
-    Cleanup, KEPT, Sent, bounded, bounded_by, bounded_with, nonblocking, raw, read_once, watch,
+    Cleanup, KEPT, Sent, bounded, bounded_by, bounded_started, bounded_with, nonblocking, raw,
+    read_once, watch,
 };
 use super::run::{Removed, Start};
 use super::token::started_again;
@@ -301,21 +302,42 @@ fn a_limit_that_the_clock_cannot_represent_starts_no_child() {
 /// output limit.
 #[test]
 fn a_child_that_writes_past_the_kept_bytes_is_killed_and_named() {
-    let mut command = Command::new("/bin/sh");
     let (out, err) = (KEPT / 2, KEPT - KEPT / 2 + 1);
     let script =
         format!("head -c {out} /dev/zero; head -c {err} /dev/zero >&2; exec sleep {SLEEPS}");
-    command.args(["-c", &script]);
-    let payload =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bounded(command, LIMIT)))
+    assert_eq!(KEPT, 268_435_456);
+    let said = format!(" wrote more than 268435456 bytes; {KILLED}");
+    let started = |mut command: Command| {
+        super::waitable().expect("SIGCHLD keeps a child's status");
+        command
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        bounded_started(command.spawn().expect("the shell starts"), LIMIT)
+    };
+    let runs: [(&str, &dyn Fn(Command) -> std::process::Output); 2] = [
+        ("bounded", &|command| bounded(command, LIMIT)),
+        ("bounded_started", &started),
+    ];
+    for (entry, run) in runs {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &script]);
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(command)))
             .expect_err("the run is refused");
-    let message = payload
-        .downcast_ref::<String>()
-        .expect("the panic carries a formatted message");
-    assert!(
-        message.ends_with(&format!(" wrote more than {KEPT} bytes; {KILLED}")),
-        "{message}"
-    );
+        let message = payload
+            .downcast_ref::<String>()
+            .expect("the panic carries a formatted message");
+        assert!(message.ends_with(&said), "{entry}: {message}");
+    }
+}
+
+#[test]
+fn a_process_descriptor_of_no_positive_id_is_refused_as_invalid() {
+    for id in [0, -1, libc::pid_t::MIN] {
+        let refused = watch(id).err().and_then(|error| error.raw_os_error());
+        assert_eq!(refused, Some(libc::EINVAL), "{id}");
+    }
 }
 
 /// With 8192-byte reads, `HELD` spans 12 full reads and a final 1696 bytes.
@@ -381,6 +403,8 @@ fn a_run_returns_output_at_the_limit_and_ends_one_byte_past_it_on_either_stream(
 fn a_read_past_the_room_appends_nothing_and_a_reservation_stops_at_the_limit() {
     let (reader, mut writer) = io::pipe().expect("a pipe is made");
     nonblocking(&reader).expect("the flag is set");
+    let flags = rustix::fs::fcntl_getfl(&reader).expect("the flags read");
+    assert!(flags.contains(rustix::fs::OFlags::NONBLOCK), "{flags:?}");
     let mut stream = Some(reader);
     let mut read = |written: &[u8], bytes: &mut Vec<u8>, most: usize| {
         writer.write_all(written).expect("the bytes are written");

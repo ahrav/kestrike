@@ -45,7 +45,7 @@ fn sources(directory: &Path) -> Result<Vec<(String, String)>, String> {
             .file_type()
             .map_err(|error| format!("{name}: {error}"))?;
         if !kind.is_file() {
-            if name.starts_with('.') {
+            if name.starts_with('.') && !kind.is_dir() {
                 continue;
             }
             return Err(format!("{name}: the entry is no regular file"));
@@ -61,7 +61,7 @@ fn sources(directory: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 #[test]
-fn no_source_of_this_directory_calls_syscall_or_fcntl() {
+fn no_source_of_this_directory_spells_syscall_or_fcntl_before_a_parenthesis_group() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/restart");
     let sources = sources(&directory).unwrap_or_else(|refused| panic!("{refused}"));
     let mut found = Vec::new();
@@ -127,7 +127,6 @@ fn a_hidden_regular_source_is_read_and_a_visible_entry_of_another_kind_is_refuse
     fs::write(directory.join(".hidden.rs"), hidden).expect("the hidden source is written");
     fs::write(directory.join("b.rs"), "fn b() {}\n").expect("the source is written");
     fs::write(directory.join("notes.txt"), "syscall(1)").expect("the notes are written");
-    fs::create_dir(directory.join(".kept")).expect("the hidden directory is made");
     std::os::unix::fs::symlink("b.rs", directory.join(".link.rs")).expect("the link is made");
     let read = sources(directory).expect("the directory reads");
     assert_eq!(
@@ -144,9 +143,13 @@ fn a_hidden_regular_source_is_read_and_a_visible_entry_of_another_kind_is_refuse
         Err("link.rs: the entry is no regular file".to_owned())
     );
     fs::remove_file(directory.join("link.rs")).expect("the link is removed");
-    fs::create_dir(directory.join("nested")).expect("the directory is made");
-    assert_eq!(
-        sources(directory),
-        Err("nested: the entry is no regular file".to_owned())
-    );
+    for nested in ["nested", ".kept"] {
+        fs::create_dir(directory.join(nested)).expect("the directory is made");
+        assert_eq!(
+            sources(directory),
+            Err(format!("{nested}: the entry is no regular file"))
+        );
+        fs::remove_dir(directory.join(nested)).expect("the directory is removed");
+    }
+    assert_eq!(sources(directory).as_ref(), Ok(&read));
 }

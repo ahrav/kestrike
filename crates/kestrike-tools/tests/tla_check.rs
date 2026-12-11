@@ -39,7 +39,12 @@ fn packet_stream(stdout: bool) {
     const USAGE: usize = 1 << 20;
     let mut bytes = Vec::new();
     let status = loop {
-        assert!(read_once(&mut read, &mut bytes, USAGE).unwrap());
+        let fits = read_once(&mut read, &mut bytes, USAGE);
+        if !matches!(fits, Ok(true)) {
+            pin.signal(libc::SIGKILL).unwrap();
+            child.wait().unwrap();
+            panic!("the packet pipe reads within {USAGE} bytes: {fits:?}");
+        }
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
