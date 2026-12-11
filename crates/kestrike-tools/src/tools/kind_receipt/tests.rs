@@ -3,6 +3,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::receipt::{DIGESTS, LISTING, LOCK, READ_OPENS, Receipt, check, seed};
+use crate::genmc::case::tests::socket_at;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 
@@ -468,9 +469,8 @@ fn check_opens_for_reading_a_regular_file_alone_and_refuses_a_socket_at_each_of_
             );
         };
         fs::remove_file(place).unwrap();
-        let socket = std::os::unix::net::UnixListener::bind(place).unwrap();
+        socket_at(place);
         opened("a socket");
-        drop(socket);
         fs::remove_file(place).unwrap();
         let path = std::ffi::CString::new(place.to_str().unwrap()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -481,6 +481,9 @@ fn check_opens_for_reading_a_regular_file_alone_and_refuses_a_socket_at_each_of_
         opened("a link to a device");
         fs::remove_file(place).unwrap();
         fs::write(place, bytes).unwrap();
+        // `check` refuses a receipt that its group or others may write. `set_permissions` gives the
+        // restored entry mode 0644 under every umask and every inherited default ACL.
+        fs::set_permissions(place, Permissions::from_mode(0o644)).unwrap();
         READ_OPENS.set(0);
         assert_eq!(check(&kind), Ok(()), "the entry back");
         assert_eq!(READ_OPENS.get(), 3, "one read open a regular file");
