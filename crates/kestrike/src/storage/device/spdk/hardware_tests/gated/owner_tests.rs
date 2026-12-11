@@ -39,11 +39,20 @@ use crate::storage::{
 
 const WATCHDOG: Duration = Duration::from_secs(60);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unstopped {
+    Never,
+    Marked,
+    AtStop,
+    AtConnect,
+}
+
 struct Doubled {
     registry: Control,
     limits: ReservationLimits,
     pinned: Option<Pair>,
-    unstopped: bool,
+    unstopped: Unstopped,
+    issues: Cell<u32>,
 }
 
 impl Doubled {
@@ -52,7 +61,8 @@ impl Doubled {
             registry: registry(),
             limits: ReservationLimits::new(8, 2, 1_000_000, 1_000_000).unwrap(),
             pinned: None,
-            unstopped: false,
+            unstopped: Unstopped::Never,
+            issues: Cell::new(0),
         }
     }
 }
@@ -65,6 +75,7 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
     }
 
     fn issued(&self, _: &Sim<'a>, caller: Pair) -> Pair {
+        self.issues.set(self.issues.get() + 1);
         self.pinned.unwrap_or(caller)
     }
 
@@ -72,8 +83,13 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
         Ok(())
     }
 
-    fn unproven(&self, _: &Sim<'a>) -> bool {
-        self.unstopped
+    fn unproven(&self, rig: &Sim<'a>) -> bool {
+        match self.unstopped {
+            Unstopped::Never => false,
+            Unstopped::Marked => true,
+            Unstopped::AtStop => rig.stops > 0,
+            Unstopped::AtConnect => self.issues.get() > 1,
+        }
     }
 
     fn wrap(&mut self, capped: Capped<SimDisk>, pair: Pair) -> Capped<Reserving> {
@@ -1042,7 +1058,7 @@ fn an_unproven_stop_the_rig_reports_or_a_refused_start_marks_reads_unproven() {
     let (mut rig, _) = self::rig(&arena);
     rig.stop_refuses = true;
     let mut doubled = Doubled {
-        unstopped: true,
+        unstopped: Unstopped::AtStop,
         ..Doubled::new()
     };
     let tenured = tenure_of(&mut rig, &mut doubled, &setup, 1);
@@ -1562,7 +1578,7 @@ fn a_refused_start_s_stop_text_stays_when_the_rig_records_its_stop_unproven() {
         ..Refused::new("driver-start")
     });
     let mut doubled = Doubled {
-        unstopped: true,
+        unstopped: Unstopped::AtConnect,
         ..Doubled::new()
     };
     let tenured = tenure_of(&mut rig, &mut doubled, &setup, 1);
@@ -2401,5 +2417,42 @@ fn a_marker_or_a_stored_page_that_cannot_be_read_refuses_with_its_code_and_no_dr
     assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
     assert!(tenured.code.starts_with("StoreError::"), "{tenured:?}");
     assert_eq!(store_records(&setup), before);
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+}
+
+#[test]
+fn a_rig_that_records_an_unproven_stop_is_refused_ahead_of_every_store_write_and_driver() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let marked = || Doubled {
+        unstopped: Unstopped::Marked,
+        ..Doubled::new()
+    };
+    let unproven = Stopped::Unproven("rig-unstopped".to_owned());
+    let setup = owner_setup();
+    let (mut rig, drivers) = rig(&arena);
+    let tenured = tenured_by(&mut rig, &mut marked(), &setup, Run::of(1));
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "rig-unstopped", &unproven),
+        "{tenured:?}"
+    );
+    assert!(no_store(&setup) && absent(&setup.state.join("cell-gated.1")));
+    assert_eq!(
+        record(&setup, "cell-open.1")["reason_code"],
+        "rig-unstopped"
+    );
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+
+    let setup = owner_setup();
+    seeded_for(&setup, |_| {}, true);
+    let before = store_records(&setup);
+    let (mut rig, drivers) = self::rig(&arena);
+    let tenured = tenured_by(&mut rig, &mut marked(), &setup, Run::of(1));
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Refused, &unproven)
+    );
+    assert_eq!(store_records(&setup), before);
+    assert_eq!(shard_record(&setup).attempts, 0);
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
 }

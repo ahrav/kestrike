@@ -747,6 +747,12 @@ where
     R: CellRig<'a>,
     W: Inside<'a, R>,
 {
+    if inside.unproven(rig) {
+        return Err(Ending {
+            stopped: Stopped::Unproven("rig-unstopped".to_owned()),
+            ..Ending::clean("rig-unstopped")
+        });
+    }
     inside
         .binds(rig, &gated.local)
         .map_err(Ending::named("binding"))?;
