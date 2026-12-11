@@ -279,6 +279,45 @@ impl Corpus {
             .collect()
     }
 
+    fn module_bindings<'a>(
+        &'a self,
+        module: &'a str,
+        name: &'a str,
+    ) -> impl Iterator<Item = (usize, &'a Site, &'a [String], bool)> {
+        self.events()
+            .filter_map(move |(file, site, event)| match event {
+                Event::PathImport {
+                    name: imported,
+                    source,
+                    block: None,
+                    type_only: false,
+                } if (imported == name || imported == "*")
+                    && self.group(file, &site.inline) == module =>
+                {
+                    Some((file, site, source.as_slice(), imported == "*"))
+                }
+                _ => None,
+            })
+    }
+
+    fn module_may_export_helper(&self, module: &str, name: &str, namespace: &str) -> bool {
+        self.module_bindings(module, name)
+            .any(|(file, site, source, glob)| {
+                let prefix = if glob {
+                    Some(source)
+                } else {
+                    source
+                        .split_last()
+                        .filter(|(last, _)| *last == name)
+                        .map(|(_, prefix)| prefix)
+                };
+                prefix.is_some_and(|prefix| {
+                    self.qualify(file, site, prefix)
+                        .is_none_or(|target| target == namespace)
+                })
+            })
+    }
+
     fn qualify(&self, file: usize, site: &Site, prefix: &[String]) -> Option<String> {
         let uses_self = prefix == ["Self"];
         let prefix = if uses_self {
@@ -481,14 +520,22 @@ impl<'a> Solver<'a> {
                     &format!("cannot resolve imported rule constant {name}"),
                 );
             }
-            [(rank, false, target, _), ..]
+            [(_, false, target, _), ..]
                 if prefix.is_empty()
-                    && *rank != usize::MAX
+                    && !imported
                     && self
                         .corpus
                         .imports(file, site, "*", true, true)
                         .any(|(at, path)| {
-                            self.corpus.qualify(file, at, path).as_ref() != Some(target)
+                            self.corpus.qualify(file, at, path).is_none_or(|module| {
+                                module != *target
+                                    && (matches.iter().any(|(_, _, group, _)| *group == module)
+                                        || self
+                                            .corpus
+                                            .module_bindings(&module, name)
+                                            .next()
+                                            .is_some())
+                            })
                         }) =>
             {
                 self.error(
@@ -650,7 +697,14 @@ impl<'a> Solver<'a> {
                         let ordinary =
                             !matches!(prefix[0].as_str(), "crate" | "self" | "super" | "Self");
                         let aliases = self.corpus.alias_targets(file, site, prefix);
-                        if namespace.is_some() && aliases.contains(&namespace) {
+                        if namespace.as_ref().is_some_and(|namespace| {
+                            aliases.iter().flatten().any(|module| {
+                                module == namespace
+                                    || self
+                                        .corpus
+                                        .module_may_export_helper(module, last, namespace)
+                            })
+                        }) {
                             let reason = if function.method && call.is_some() {
                                 format!("{last} used as a qualified method call")
                             } else {
