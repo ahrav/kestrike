@@ -654,6 +654,7 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         current if current.as_os_str().is_empty() => Path::new("."),
         state => state,
     };
+    let named = state;
     let refused = |error: &dyn std::fmt::Debug| {
         format!(
             "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run: {error:?}"
@@ -685,7 +686,9 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         }
     })?;
     authority_directory(&state).map_err(|error| refused(&error))?;
-    let lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
+    let lock = OwnerLock::acquire(&state)
+        .map_err(|error| format!("owner lock: {error}"))?
+        .reached_by(named);
     lock.check_authority_directory()
         .map_err(|error| refused(&error))?;
     Ok(lock)

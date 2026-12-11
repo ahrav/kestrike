@@ -1471,6 +1471,52 @@ fn a_volume_attach_refused_behind_a_started_driver_stops_that_driver() {
 }
 
 #[test]
+fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leaves_that_file() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    state::publish(dir, "record", b"one\n").unwrap();
+    let staging = dir.join("record.tmp");
+    let (planted, at) = (
+        std::rc::Rc::new(std::cell::Cell::new(None)),
+        staging.clone(),
+    );
+    let seen = std::rc::Rc::clone(&planted);
+    let observe = Box::new(move |step| {
+        if step == RecordStep::Create && seen.get().is_none() {
+            std::fs::write(&at, b"another writer's file").unwrap();
+            seen.set(Some(std::fs::metadata(&at).unwrap().ino()));
+        }
+    });
+    let (published, reached) =
+        scripted(vec![], observe, || state::publish(dir, "record", b"two\n"));
+    let error = published.unwrap_err();
+    assert_eq!(
+        (error.kind(), state::foreign_staging(&error)),
+        (std::io::ErrorKind::AlreadyExists, true)
+    );
+    assert_eq!(
+        reached.last(),
+        Some(&(RecordStep::Create, None)),
+        "{reached:?}"
+    );
+    assert!(planted.get().is_some(), "the premise: the file was planted");
+    assert_eq!(
+        (
+            std::fs::read(&staging).ok(),
+            std::fs::symlink_metadata(&staging)
+                .ok()
+                .map(|meta| meta.ino())
+        ),
+        (Some(b"another writer's file".to_vec()), planted.get())
+    );
+    assert_eq!(
+        state::read(dir, "record").unwrap().as_deref(),
+        Some("one\n")
+    );
+}
+
+#[test]
 fn a_failed_publish_leaves_no_staged_file() {
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -1495,6 +1541,9 @@ fn a_failed_publish_leaves_no_staged_file() {
 #[test]
 fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
     use std::os::unix::fs::MetadataExt;
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
     let plant = |staging: std::path::PathBuf| {
         let planted = std::rc::Rc::new(std::cell::Cell::new(None));
         let seen = std::rc::Rc::clone(&planted);

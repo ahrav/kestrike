@@ -8,8 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::binding::Files;
-use crate::bind::Unconfirmed;
+use super::binding::{self, Files};
 
 pub(crate) const OWNER: &str = "cell-owner";
 pub(crate) const OWNER_LIMIT: usize = 1 << 20;
@@ -45,16 +44,18 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let written = match Files::write_kept(&target, bytes) {
         Ok(written) => written,
         Err(error) => {
-            return Err(match Unconfirmed::of(&error) {
-                Some(Unconfirmed::Installed) => io::Error::other(Replaced(target)),
-                Some(Unconfirmed::Staging) => error,
-                None => {
-                    let mut staged = target.clone().into_os_string();
-                    staged.push(".tmp");
-                    let _ = fs::remove_file(staged);
-                    error
-                }
-            });
+            if binding::install_refused(&error) {
+                return Err(io::Error::other(Replaced(target)));
+            }
+            let foreign =
+                binding::staging_refused(&error) || error.kind() == io::ErrorKind::AlreadyExists;
+            if foreign {
+                return Err(io::Error::new(error.kind(), ForeignStaging(error)));
+            }
+            let mut staged = target.clone().into_os_string();
+            staged.push(".tmp");
+            let _ = fs::remove_file(staged);
+            return Err(error);
         }
     };
     installed(&target, &written)
@@ -64,8 +65,19 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 /// one it wrote. That file stands at the staging name, and a further publish under the same name would begin by
 /// unlinking it.
 pub(crate) fn foreign_staging(error: &io::Error) -> bool {
-    Unconfirmed::of(error) == Some(Unconfirmed::Staging)
+    (error.get_ref()).is_some_and(|payload| payload.is::<ForeignStaging>())
 }
+
+#[derive(Debug)]
+struct ForeignStaging(io::Error);
+
+impl fmt::Display for ForeignStaging {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(text)
+    }
+}
+
+impl std::error::Error for ForeignStaging {}
 
 /// `installed` returns `Ok` where the entry at `path` has the device and inode of `written`, and an error of kind
 /// `Other` that names `path` on a device or inode mismatch. `installed` propagates metadata lookup errors.
@@ -160,10 +172,7 @@ pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
 }
 
 pub(crate) fn remove(dir: &Path, name: &str) -> io::Result<()> {
-    match Files::discard(&dir.join(name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => sync_directory(dir),
-        done => done,
-    }
+    binding::removed(dir, name)
 }
 
 pub(crate) fn retire(dir: &Path, name: &str) -> io::Result<()> {

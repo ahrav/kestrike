@@ -1270,7 +1270,7 @@ pub(crate) fn sealed_by(
     ended.record["verdict"] = serde_json::Value::Null;
     ended.record["unsynced"] = format!("{:?}", error.kind()).into();
     let amended = format!("{}\n", ended.record);
-    if publish(amended.as_bytes()).is_err() {
+    if state::foreign_staging(&error) || publish(amended.as_bytes()).is_err() {
         retire();
     }
     ended

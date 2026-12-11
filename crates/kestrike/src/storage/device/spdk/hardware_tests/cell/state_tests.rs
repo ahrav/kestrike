@@ -522,3 +522,34 @@ fn only_the_state_module_of_the_cell_names_write_kept_or_write_bytes() {
         assert_eq!(names_a_record_writer(text), names, "{text}");
     }
 }
+
+#[test]
+fn a_removal_whose_directory_sync_reports_not_found_returns_that_error_with_no_second_sync() {
+    use super::binding::{RecordStep, Scripted};
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    publish(dir, "record", b"one\n").unwrap();
+    let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::ENOENT));
+    let (removed, reached) =
+        super::owner_tests::scripted(vec![failed], Box::new(|_| {}), || remove(dir, "record"));
+    assert_eq!(
+        removed.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound)
+    );
+    assert_eq!(
+        reached,
+        [
+            (RecordStep::Unlink, None),
+            (RecordStep::DirectoryOpen, None),
+            (RecordStep::DirectorySync, Some(failed.1)),
+        ]
+    );
+    assert!(!dir.join("record").exists());
+    let (absent, reached) =
+        super::owner_tests::scripted(vec![], Box::new(|_| {}), || remove(dir, "record"));
+    assert_eq!(absent.map_err(|error| error.kind()), Ok(()));
+    assert_eq!(reached.len(), 3, "{reached:?}");
+}

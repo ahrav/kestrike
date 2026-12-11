@@ -384,6 +384,26 @@ impl Mappings {
     /// error of kind `Other`: that entry stays at `path`, and the record
     /// the rename replaced is gone.
     pub fn write(&self, path: &Path) -> io::Result<()> {
+        Self::write_bytes(path, self.encoded()?.as_bytes())
+    }
+
+    /// `write_in` replaces the entry `name` in the directory `directory` holds, even when that directory's path
+    /// names another directory during the call.
+    ///
+    /// # Errors
+    ///
+    /// `write_in` returns `InvalidInput` for a record [`write`](Self::write) refuses, and the errors of
+    /// [`write_bytes_in`](Self::write_bytes_in).
+    pub(crate) fn write_in(&self, directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
+        Self::write_bytes_in(directory, name, self.encoded()?.as_bytes())
+    }
+
+    /// # Errors
+    ///
+    /// `encoded` returns `InvalidInput` for a record with no device, a field value containing a line feed or
+    /// `=`, a text longer than `MAPPINGS_BYTES`, and a text that `Self::parse` rejects or parses as a different
+    /// record.
+    fn encoded(&self) -> io::Result<String> {
         if self.nvme.is_none() && self.eni.is_none() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -402,7 +422,7 @@ impl Mappings {
         if !matches!(Self::parse(&text), Ok(read) if read == *self) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        Self::write_bytes(path, text.as_bytes())
+        Ok(text)
     }
 
     /// `read_bytes` reads the regular file at `path` in full when `accept` admits the opened file's metadata.
@@ -486,6 +506,7 @@ impl Mappings {
     /// renames it onto `name`. The match and the rename are two calls: an entry that takes the staging name
     /// between them is installed by the rename, and the caller's look at `name` behind the rename refuses it.
     fn installed_in(directory: &HeldDirectory, name: &OsStr, bytes: &[u8]) -> io::Result<File> {
+        HeldDirectory::admits(name)?;
         let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
         // A fresh, unlinked-first temporary file gets this mode and follows no planted link.
@@ -518,12 +539,19 @@ impl Mappings {
     /// # Errors
     ///
     /// `discard` can return a [`HeldDirectory::readable`] or sync error after the unlink succeeds.
+    #[cfg(test)]
     pub(crate) fn discard(path: &Path) -> io::Result<()> {
         let (directory, name) = HeldDirectory::containing(path)?;
+        Self::discard_in(&directory, name)
+    }
+
+    /// # Errors
+    ///
+    /// `discard_in` returns the unlink error, including `NotFound`, before any sync. An error from opening or
+    /// syncing `directory` follows a completed unlink.
+    pub(crate) fn discard_in(directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
         step(RecordStep::Unlink, || directory.unlink(name))?;
-        Self::synced(step(RecordStep::DirectoryOpen, move || {
-            directory.readable()
-        }))
+        Self::sync_in(directory)
     }
 
     /// Removes the entry `name` of `directory` durably. An absent entry counts as removed only behind a sync of

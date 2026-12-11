@@ -4193,6 +4193,62 @@ fn the_directory_check_judges_the_mode_of_the_directory_the_lock_holds() {
     assert_eq!(checked, Err(AdmissionError::StateDirectory));
 }
 
+#[test]
+fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names_another_place_during_the_walk()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let elsewhere = Setup::new();
+    let name = elsewhere.state.file_name().unwrap().to_owned();
+    let base = PathBuf::from(format!("/run/user/{owner}")).join(&name);
+    if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&base) {
+        use std::io::Write;
+        let _written = writeln!(
+            std::io::stderr(),
+            "not run: this user makes no directory under /run: {error}"
+        );
+        return;
+    }
+    let (parent, aside) = (base.join("parent"), base.join("parent-aside"));
+    let state = parent.join(&name);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&state)
+        .unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (from, held, target) = (
+        parent.clone(),
+        aside.clone(),
+        elsewhere.state.parent().unwrap().to_owned(),
+    );
+    let walk = super::replay_control::ahead_of("directoryWalk", move || {
+        fs::rename(&from, &held).unwrap();
+        std::os::unix::fs::symlink(&target, &from).unwrap();
+        let back = super::replay_control::ahead_of("directoryIdentity", move || {
+            fs::remove_file(&from).unwrap();
+            fs::rename(&held, &from).unwrap();
+        });
+        std::mem::forget(back);
+    });
+    let outside = !elsewhere.state.starts_with("/run");
+    let checked = lock.check_authority_directory();
+    drop(walk);
+    let swapped = parent.is_symlink() || aside.exists();
+    let walked = fs::symlink_metadata(&parent).is_ok_and(|meta| meta.is_dir());
+    drop(lock);
+    if parent.is_symlink() {
+        fs::remove_file(&parent).unwrap();
+    }
+    fs::remove_dir_all(&base).unwrap();
+    assert!(outside, "the premise: the other place is outside /run");
+    assert_eq!(
+        (checked, swapped, walked),
+        (Err(AdmissionError::StateDirectory), false, true),
+        "(the check, the ancestor still swapped, the ancestor a directory)"
+    );
+}
+
 /// A stand-in directory for a setup's state path. `re_point` moves the locked directory aside and puts the
 /// stand-in at the path, as a link to it or as the directory itself; `restore` removes the stand-in and moves the
 /// locked directory back.

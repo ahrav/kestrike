@@ -78,6 +78,10 @@ impl HeldDirectory {
         self.0.metadata()
     }
 
+    pub(crate) fn admits(name: &OsStr) -> io::Result<()> {
+        component(name).map(drop)
+    }
+
     pub(crate) fn is(&self, other: &Metadata) -> io::Result<bool> {
         let own = self.metadata()?;
         Ok((own.dev(), own.ino()) == (other.dev(), other.ino()))

@@ -132,10 +132,14 @@ fn admitted_directory(state_dir: &Path, meta: &fs::Metadata) -> Result<u32, Admi
     }
     let path = super::binder::private_canonical(state_dir, owner)
         .map_err(|_| AdmissionError::StateDirectory)?;
-    if path.starts_with("/run") || path.starts_with("/var/run") {
+    if under_run(&path) {
         return Err(AdmissionError::StateDirectory);
     }
     Ok(owner)
+}
+
+fn under_run(path: &Path) -> bool {
+    path.starts_with("/run") || path.starts_with("/var/run")
 }
 
 impl OwnerLock {
@@ -330,6 +334,11 @@ impl OwnerLock {
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         let refused = |_| AdmissionError::StateDirectory;
         let held = self.directory().metadata().map_err(refused)?;
+        if under_run(self.state_dir()) {
+            return Err(AdmissionError::StateDirectory);
+        }
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("directoryWalk");
         let owner = admitted_directory(self.state_dir(), &held)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryIdentity");

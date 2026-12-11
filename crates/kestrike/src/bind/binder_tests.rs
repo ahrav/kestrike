@@ -2042,6 +2042,136 @@ fn an_own_state_path_re_pointed_at_a_listed_peer_ahead_of_the_consult_refuses_wi
     );
 }
 
+#[test]
+fn an_own_state_path_re_pointed_at_a_listed_peer_leaves_the_bind_s_and_the_release_s_record_acts_in_the_locked_directory()
+ {
+    let mut seen = Vec::new();
+    for (row, step, fail) in [
+        ("bind", "bindPreflight", None),
+        ("bind", "publish", None),
+        ("bind", "unlink", Some("vfio-pci/bind")),
+        ("release", "readRecord", None),
+        ("release", "unlink", None),
+    ] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let metadata = FakeMetadata::new();
+        let own = fixture.state_dir();
+        let aside = fixture.root.join("run-aside");
+        let peer = fixture.root.join("owner-2");
+        fs::create_dir_all(&peer).unwrap();
+        let recorded = bind_volume(&binder, VOLUME, ALLOWLISTED).is_ok();
+        let copied = fs::copy(mappings_path(&own), mappings_path(&peer)).is_ok();
+        let released = binder.release(&[]).is_ok();
+        let bound = row == "bind" || bind_eni(&binder, None, &metadata).is_ok();
+        let record = bounded_record(&mappings_path(&peer));
+        let names_the_controller = record
+            .clone()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .is_some_and(|text| {
+                let named = |bdf: &str| text.lines().any(|line| line == bdf);
+                named(&format!("nvme.bdf={BDF}")) && !named(&format!("eni.bdf={ENI_BDF}"))
+            });
+        let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false)));
+        let (ran, path, moved, target) = (
+            std::rc::Rc::clone(&acted),
+            own.clone(),
+            aside.clone(),
+            peer.clone(),
+        );
+        let ahead = super::replay_control::ahead_of(step, move || {
+            let (runs, _) = ran.get();
+            let re_pointed = fs::rename(&path, &moved).is_ok() && symlink(&target, &path).is_ok();
+            ran.set((runs + 1, re_pointed));
+        });
+        let others = [peer.clone()];
+        let manifest = Fixture::manifest_of(&fixture.host);
+        binder.kernel.fail.replace(fail);
+        let result = if row == "release" {
+            binder.release(&others)
+        } else {
+            binder
+                .bind(&request(false, true, &metadata, &manifest, &others))
+                .map(drop)
+        };
+        binder.kernel.fail.replace(None);
+        drop(ahead);
+        let answer = match &result {
+            Ok(()) => "Ok",
+            Err(BindError::Step { .. }) => "Step",
+            Err(_) => "another refusal",
+        };
+        let kept = bounded_record(&mappings_path(&peer)) == record;
+        let own_record = bounded_record(&mappings_path(&aside))
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|text| {
+                text.lines()
+                    .any(|line| line == format!("eni.bdf={ENI_BDF}"))
+            });
+        let driver = observed(&fixture, ENI_BDF).0;
+        let restored = fs::remove_file(&own).is_ok() && fs::rename(&aside, &own).is_ok();
+        if mappings_path(&own).exists() {
+            drop(binder.release(&[]));
+        }
+        seen.push((
+            (row, step),
+            (
+                recorded,
+                copied,
+                released,
+                bound,
+                names_the_controller,
+                restored,
+            ),
+            acted.get(),
+            (answer, kept, own_record, driver),
+            format!("{result:?}"),
+        ));
+    }
+    let premise = (true, true, true, true, true, true);
+    let shown: Vec<_> = seen
+        .iter()
+        .map(|(row, premise, acted, answer, _)| (*row, *premise, *acted, answer.clone()))
+        .collect();
+    let (vfio, ena) = (Some("vfio-pci".to_owned()), Some("ena".to_owned()));
+    assert_eq!(
+        shown,
+        [
+            (
+                ("bind", "bindPreflight"),
+                premise,
+                (1, true),
+                ("Ok", true, Some(true), vfio.clone())
+            ),
+            (
+                ("bind", "publish"),
+                premise,
+                (1, true),
+                ("Ok", true, Some(true), vfio)
+            ),
+            (
+                ("bind", "unlink"),
+                premise,
+                (1, true),
+                ("Step", true, None, ena.clone())
+            ),
+            (
+                ("release", "readRecord"),
+                premise,
+                (1, true),
+                ("Ok", true, None, ena.clone())
+            ),
+            (
+                ("release", "unlink"),
+                premise,
+                (1, true),
+                ("Ok", true, None, ena)
+            ),
+        ],
+        "((row, step), premise (a bind wrote the controller's record, copied into the peer's directory, a release removed it, the release rows bound the ENI, the copy names the controller and not the ENI, the path restored), (act runs, re-pointed), (answer, the peer's record keeps its bytes, the locked directory's record names the ENI, ENI driver)): {seen:?}"
+    );
+}
+
 /// If the first lookup of another owner's record returns an error other than
 /// `NotFound` and the reader then answers `NotFound`, the bind refuses with
 /// the lookup's error.

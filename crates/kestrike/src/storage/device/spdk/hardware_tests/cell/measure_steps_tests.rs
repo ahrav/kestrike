@@ -666,6 +666,17 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     );
     assert_eq!(kept, end);
 
+    let foreign = Scratch::new();
+    std::fs::create_dir(foreign.path().join("record.tmp")).unwrap();
+    let (calls, retired) = (Cell::new(0), Cell::new(false));
+    let colliding = |line: &[u8]| {
+        calls.set(calls.get() + 1);
+        state::publish(foreign.path(), "record", line)
+    };
+    let refused = sealed_by(end.clone(), colliding, || retired.set(true));
+    assert_eq!((calls.get(), retired.get(), refused.exit), (1, true, 1));
+    assert!(foreign.path().join("record.tmp").is_dir());
+
     let entry = scratch.path().join("cell-record");
     symlink("/nonexistent/record", &entry).unwrap();
     assert_eq!(sealed(&inputs, end.clone(), false).exit, 1);
@@ -1125,6 +1136,29 @@ fn a_stale_mappings_file_is_discarded_and_every_other_step_leaves_the_file() {
     assert_eq!(cleared(Binding::RemoveThenBind, &lock), Ok(()));
     assert!(!path.exists());
     assert!(cleared(Binding::RemoveThenBind, &lock).is_err());
+}
+
+#[test]
+fn a_stale_mappings_file_is_discarded_in_the_locked_directory_behind_a_re_pointed_state_path() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (state, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+    std::fs::create_dir(&state).unwrap();
+    Record::sample().write(&state);
+    let lock = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+    let lock = lock.unwrap();
+    std::fs::rename(&state, &aside).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    Record::sample().write(&state);
+    let stand_in = std::fs::read(super::binding::mappings_path(&state)).unwrap();
+    assert_eq!(cleared(Binding::RemoveThenBind, &lock), Ok(()));
+    assert!(!super::binding::mappings_path(&aside).exists());
+    assert_eq!(
+        std::fs::read(super::binding::mappings_path(&state)).ok(),
+        Some(stand_in)
+    );
 }
 
 #[test]

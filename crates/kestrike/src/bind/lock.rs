@@ -69,6 +69,10 @@ fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
         .mode(mode)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    locked(file)
+}
+
+fn locked(file: File) -> io::Result<File> {
     if !file.metadata()?.is_file() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -93,6 +97,7 @@ pub struct OwnerLock {
     _file: File,
     directory: HeldDirectory,
     state_dir: PathBuf,
+    named: PathBuf,
     _one_thread: std::marker::PhantomData<std::cell::Cell<()>>,
 }
 
@@ -114,9 +119,6 @@ impl OwnerLock {
     /// # Errors
     ///
     /// `acquire` returns `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock entry such as a FIFO with a reader, and the open error otherwise; a FIFO without a reader fails the open with `ENXIO`.
-    ///
-    /// `acquire` returns an error of kind `Other` when the file it locked differs, by device and inode, from the
-    /// `bind.lock` entry of the directory it holds.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
         // `Path::parent` of a bare file name is the empty path, which
         // `canonicalize` refuses; the current directory holds the file then.
@@ -125,24 +127,33 @@ impl OwnerLock {
         } else {
             state_dir
         };
+        let named = state_dir.to_owned();
         let state_dir = fs::canonicalize(state_dir)?;
         let directory = HeldDirectory::open_nofollow(&state_dir)?;
-        let file = lock_file(&state_dir.join(LOCK_NAME), 0o666)?;
-        if !directory.links(OsStr::new(LOCK_NAME), &file)? {
-            return Err(io::Error::other(
-                "the state directory changed while its lock was taken",
-            ));
-        }
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockFile");
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        let file = locked(directory.entry(OsStr::new(LOCK_NAME), flags, 0o666)?)?;
         Ok(Self {
             _file: file,
             directory,
             state_dir,
+            named,
             _one_thread: std::marker::PhantomData,
         })
     }
 
     pub(crate) fn state_dir(&self) -> &Path {
         &self.state_dir
+    }
+
+    pub(crate) fn named(&self) -> &Path {
+        &self.named
+    }
+
+    pub(crate) fn reached_by(mut self, named: &Path) -> Self {
+        named.clone_into(&mut self.named);
+        self
     }
 
     pub(crate) fn directory(&self) -> &HeldDirectory {

@@ -685,9 +685,9 @@ impl<K: Kernel> Binder<K> {
     pub fn bind(&self, request: &BindRequest<'_>) -> Result<Mappings, BindError> {
         let lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
             .map_err(BindError::Lock)?;
-        let path = mappings_path(&self.state_dir);
+        let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
-            if path.exists() {
+            if lock.directory().target_metadata(record).is_ok() {
                 return Err(BindError::AlreadyBound);
             }
             if (request.device.is_none() && request.eni.is_none())
@@ -795,17 +795,20 @@ impl<K: Kernel> Binder<K> {
             nvme,
             eni: eni.as_ref().map(|(_, checked)| checked.binding.clone()),
         };
-        checkpoint::step("publish", "", || mappings.write(&path)).map_err(|error| {
-            BindError::Step {
-                step: "mappings",
-                error: Some(error),
-                state: self.state(mappings.first_bdf()),
-            }
+        checkpoint::step("publish", "", || {
+            mappings.write_in(lock.directory(), record)
+        })
+        .map_err(|error| BindError::Step {
+            step: "mappings",
+            error: Some(error),
+            state: self.state(mappings.first_bdf()),
         })?;
         let mut moved = Vec::new();
         if let Err(error) = self.move_recorded(request, controller, eni, &mut moved) {
             let error = match self.restore_moved(&mappings, &moved) {
-                Ok(()) => match checkpoint::step("unlink", "", || Mappings::discard(&path)) {
+                Ok(()) => match checkpoint::step("unlink", "", || {
+                    Mappings::discard_in(lock.directory(), record)
+                }) {
                     Err(discard) if moved.is_empty() => BindError::Step {
                         step: "mappings",
                         error: Some(discard),
@@ -1329,9 +1332,8 @@ impl<K: Kernel> Binder<K> {
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
         let lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
             .map_err(BindError::Lock)?;
-        let path = mappings_path(&self.state_dir);
-        let mappings = checkpoint::step("readRecord", "", || Mappings::read(&path))
-            .map_err(BindError::Mappings)?;
+        let mappings =
+            checkpoint::step("readRecord", "", || lock.mappings()).map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         mappings
             .check_current(&instance, &boot)
@@ -1385,14 +1387,14 @@ impl<K: Kernel> Binder<K> {
         drop(guards);
         // The record goes before the device locks, so a bind that takes a
         // released device's lock finds no stale record of it.
-        let discarded =
-            checkpoint::step("unlink", "", || Mappings::discard(&path)).map_err(|error| {
-                BindError::Step {
-                    step: "mappings",
-                    error: Some(error),
-                    state: self.state(mappings.first_bdf()),
-                }
-            });
+        let discarded = checkpoint::step("unlink", "", || {
+            Mappings::discard_in(lock.directory(), OsStr::new(MAPPINGS_NAME))
+        })
+        .map_err(|error| BindError::Step {
+            step: "mappings",
+            error: Some(error),
+            state: self.state(mappings.first_bdf()),
+        });
         drop(locks);
         discarded
     }

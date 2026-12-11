@@ -199,3 +199,49 @@ fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
         )
     );
 }
+
+#[test]
+fn a_state_path_re_pointed_while_the_owner_lock_is_taken_locks_the_entry_of_the_opened_directory() {
+    let fixture = Fixture::new(4096);
+    let state = state_dir(&fixture);
+    let aside = fixture.root.join("state-aside");
+    let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false)));
+    let (ran, path, moved) = (std::rc::Rc::clone(&acted), state.clone(), aside.clone());
+    let ahead = super::replay_control::ahead_of("ownerLockFile", move || {
+        let (runs, _) = ran.get();
+        let re_pointed = fs::rename(&path, &moved).is_ok() && fs::create_dir(&path).is_ok();
+        ran.set((runs + 1, re_pointed));
+    });
+    let held = OwnerLock::acquire(&state);
+    drop(ahead);
+    let outcome = held.as_ref().map(drop).map_err(io::Error::kind);
+    let stand_in_entry = fs::symlink_metadata(state.join("bind.lock")).is_ok();
+    let opened_locked = locked(&aside.join("bind.lock"));
+    let second = OwnerLock::acquire(&aside)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(held);
+    let after_release = OwnerLock::acquire(&aside)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(fixture);
+    assert_eq!(
+        (
+            acted.get(),
+            outcome,
+            stand_in_entry,
+            opened_locked,
+            second,
+            after_release
+        ),
+        (
+            (1, true),
+            Ok(()),
+            false,
+            true,
+            Err(io::ErrorKind::WouldBlock),
+            Ok(())
+        ),
+        "((act runs, re-pointed), acquire, a lock entry in the stand-in, the opened directory's entry locked, a second acquire of the opened directory, an acquire of it after the release)"
+    );
+}

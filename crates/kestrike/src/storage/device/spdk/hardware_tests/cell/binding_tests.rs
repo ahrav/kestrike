@@ -627,7 +627,7 @@ const INSTALL_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal.
-const REPLACEMENTS: [(&str, &str, &str); 43] = [
+const REPLACEMENTS: [(&str, &str, &str); 44] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -869,6 +869,47 @@ const REPLACEMENTS: [(&str, &str, &str); 43] = [
         ADAPTER,
         "/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.\n",
         "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "pub(crate) fn staging_refused(error: &io::Error) -> bool {\n",
+            "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Staging)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn install_refused(error: &io::Error) -> bool {\n",
+            "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {\n",
+            "    Mappings::remove_in(&bind::HeldDirectory::open(dir)?, name.as_ref())\n",
+            "}\n",
+            "\n",
+            "fn record_discarded(lock: &OwnerLock) -> io::Result<()> {\n",
+            "    Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())\n",
+            "}\n",
+        ),
+        concat!(
+            "pub(crate) fn staging_refused(_error: &io::Error) -> bool {\n",
+            "    false\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn install_refused(_error: &io::Error) -> bool {\n",
+            "    false\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {\n",
+            "    let path = dir.join(name);\n",
+            "    match Mappings::discard(&path) {\n",
+            "        Err(error) if error.kind() == io::ErrorKind::NotFound => Mappings::sync_directory_of(&path),\n",
+            "        done => done,\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "fn record_discarded(lock: &OwnerLock) -> io::Result<()> {\n",
+            "    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))\n",
+            "}\n",
+        ),
     ),
     (
         ADAPTER,
@@ -6939,7 +6980,12 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
     let cleared = |source| between(source, "pub(crate) fn cleared(", "\n}\n");
     assert_eq!(cleared(built), cleared(start));
     assert!(cleared(built).contains("(step: Binding, lock: &OwnerLock)"));
-    assert!(cleared(built).contains("Mappings::discard(&bind::mappings_path(lock.0.state_dir()))"));
+    assert!(cleared(built).contains("record_discarded(lock)"));
+    let discard = |source| between(source, "fn record_discarded(", "\n}\n");
+    let held = "Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())";
+    let by_path = "Mappings::discard(&bind::mappings_path(lock.0.state_dir()))";
+    assert!(discard(start).contains(by_path));
+    assert!(built == start || discard(built).contains(held));
     let order = [
         "let lock = OwnerLock::acquire(&self.state_dir)",
         "self.release_under(lock, serial, whole)",
@@ -6974,7 +7020,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             1
         );
         let helpers = helpers(source);
-        let writers = ["Mappings::discard(", ".write(&bind::mappings_path("];
+        let writers = ["record_discarded(lock)", ".write(&bind::mappings_path("];
         for writer in writers {
             assert_eq!(helpers.matches(writer).count(), 1, "{writer}");
         }

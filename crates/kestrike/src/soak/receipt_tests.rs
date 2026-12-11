@@ -712,8 +712,10 @@ fn a_receipt_addressed_through_a_re_pointed_state_path_is_refused_and_the_stand_
             fs::rename(&stand_in, &state).unwrap();
         }
 
+        BEFORE_REMOVAL.set(Some(Box::new(|| {})));
         let refused = ["authority", "mappings", "assignment"]
             .map(|name| open_receipt(&state.join(name), &lock).err());
+        let never_created = BEFORE_REMOVAL.take().is_some();
         let beside = open_receipt(&outside, &lock).err();
 
         let kept = ["authority", "mappings"].map(|name| fs::read(state.join(name)).unwrap());
@@ -752,7 +754,107 @@ fn a_receipt_addressed_through_a_re_pointed_state_path_is_refused_and_the_stand_
             "{row}"
         );
         assert_eq!(created, Some(std::io::ErrorKind::NotFound), "{row}");
+        assert!(
+            never_created,
+            "{row}: no call created a file and removed it"
+        );
         assert_eq!(locked, b"the locked record", "{row}");
         assert_eq!(receipt, b"a receipt outside", "{row}");
     }
+}
+
+#[test]
+fn a_receipt_whose_parent_was_opened_in_a_stand_in_is_refused_when_the_state_path_names_the_locked_directory_again()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state("receipt-parent-stand-in");
+    fs::write(state.join("authority"), b"the locked record").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (aside, stand_in) = (
+        state.with_extension("aside"),
+        state.with_extension("stand-in"),
+    );
+    fs::DirBuilder::new().mode(0o700).create(&stand_in).unwrap();
+    fs::write(stand_in.join("authority"), b"the stand-in's record").unwrap();
+    let mut seen = Vec::new();
+    for name in ["authority", "assignment"] {
+        fs::rename(&state, &aside).unwrap();
+        fs::rename(&stand_in, &state).unwrap();
+        let (path, held, other) = (state.clone(), aside.clone(), stand_in.clone());
+        BEHIND_PARENT.set(Some(Box::new(move || {
+            fs::rename(&path, &other).unwrap();
+            fs::rename(&held, &path).unwrap();
+        })));
+        BEFORE_REMOVAL.set(Some(Box::new(|| {})));
+        let refused = open_receipt(&state.join(name), &lock).err();
+        let never_created = BEFORE_REMOVAL.take().is_some();
+        let restored = BEHIND_PARENT.take().is_none();
+        seen.push((
+            name,
+            refused,
+            (restored, never_created),
+            fs::read(stand_in.join("authority")).ok(),
+            lookup(&stand_in.join("assignment")),
+            fs::read(state.join("authority")).ok(),
+        ));
+    }
+    drop(lock);
+    fs::remove_dir_all(&stand_in).unwrap();
+    remove(&state);
+    let moved = Some(MOVED.to_owned());
+    let kept = Some(b"the stand-in's record".to_vec());
+    let locked = Some(b"the locked record".to_vec());
+    let absent = Some(std::io::ErrorKind::NotFound);
+    assert_eq!(
+        seen,
+        [
+            (
+                "authority",
+                moved.clone(),
+                (true, true),
+                kept.clone(),
+                absent,
+                locked.clone()
+            ),
+            ("assignment", moved, (true, true), kept, absent, locked),
+        ],
+        "(name, refusal, (the path named the locked directory again, no file created), the stand-in's record, the stand-in's absent name, the locked record)"
+    );
+}
+
+#[test]
+fn a_receipt_addressed_through_a_retargeted_link_to_the_state_directory_is_refused() {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state("receipt-link-retargeted");
+    fs::write(state.join("authority"), b"the locked record").unwrap();
+    let (link, stand_in) = (
+        state.with_extension("link"),
+        state.with_extension("stand-in"),
+    );
+    std::os::unix::fs::symlink(&state, &link).unwrap();
+    let lock = crate::soak::bound::owner_lock(&link.join("mappings")).unwrap();
+    let stable = open_receipt(&link.join("receipt"), &lock).map(drop);
+    fs::DirBuilder::new().mode(0o700).create(&stand_in).unwrap();
+    fs::write(stand_in.join("authority"), b"the stand-in's record").unwrap();
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&stand_in, &link).unwrap();
+    BEFORE_REMOVAL.set(Some(Box::new(|| {})));
+    let refused =
+        ["authority", "assignment"].map(|name| open_receipt(&link.join(name), &lock).err());
+    let never_created = BEFORE_REMOVAL.take().is_some();
+    let kept = fs::read(stand_in.join("authority")).ok();
+    let created = lookup(&stand_in.join("assignment"));
+    drop(lock);
+    fs::remove_file(&link).unwrap();
+    fs::remove_dir_all(&stand_in).unwrap();
+    remove(&state);
+    let other = Some(
+        "receipt: the state directory's path names another directory than the locked one"
+            .to_owned(),
+    );
+    assert_eq!(stable, Ok(()), "the control, with the link stable");
+    assert_eq!(refused, [other.clone(), other]);
+    assert!(never_created);
+    assert_eq!(kept, Some(b"the stand-in's record".to_vec()));
+    assert_eq!(created, Some(std::io::ErrorKind::NotFound));
 }
