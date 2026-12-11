@@ -86,7 +86,7 @@ fn loader_refusal(
     if row == "21500" {
         let limit = Room::of(doc).limit(input, space).expect("a limited start");
         let limit = limit.checked_mul(1024).expect("a limit in bytes");
-        return image().segments > limit && observed.stopped_before_judging(139, b"");
+        return image().outsized(limit) && observed.stopped_before_judging(139, b"");
     }
     let binary = env!("CARGO_BIN_EXE_kestrike-tools");
     let failed_mapping = |seen: &Observation| {

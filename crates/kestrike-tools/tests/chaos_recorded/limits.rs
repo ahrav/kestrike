@@ -239,11 +239,33 @@ pub(super) struct Image {
     pub(super) sizes: Sizes,
 }
 
+impl Image {
+    /// `outsized` returns whether the image exceeds `limit` bytes at `execve`, by the sum of its
+    /// segments or by the span of its first mapping.
+    pub(super) fn outsized(&self, limit: u64) -> bool {
+        self.segments > limit || self.sizes.span.saturating_mul(1024) > limit
+    }
+}
+
+/// `empty_page` returns whether Linux of `release` maps the page that holds the start of a
+/// `LOAD` segment of length zero. Linux before 6.7 maps that page, and Linux 6.7 and later maps
+/// zero pages. `empty_page` requires a decimal `major.minor` prefix with both components in the
+/// `u32` range; otherwise it returns `None`.
+fn empty_page(release: &str) -> Option<bool> {
+    let number = |text: &str| {
+        let digits = text.bytes().all(|byte| byte.is_ascii_digit());
+        digits.then(|| text.parse::<u32>().ok()).flatten()
+    };
+    let (major, rest) = release.split_once('.')?;
+    let minor = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    Some((number(major)?, number(&rest[..minor])?) < (6, 7))
+}
+
 /// `kept` gives the bytes of the pages of `page` bytes that the segments of `loads` cover, each
 /// segment a start and a length in ascending order, a page two segments share counted once and
 /// the pages between two segments left out. It gives `None` for a `page` of zero and where a
 /// sum leaves the range of `u64`.
-fn kept(loads: &[(u64, u64)], page: u64) -> Option<u64> {
+fn kept(loads: &[(u64, u64)], page: u64, empty_page: bool) -> Option<u64> {
     if page == 0 {
         return None;
     }
@@ -255,7 +277,7 @@ fn kept(loads: &[(u64, u64)], page: u64) -> Option<u64> {
             .div_ceil(page)
             .checked_mul(page)?;
         let first = first.max(covered);
-        if length > 0 && end > first {
+        if (length > 0 || empty_page) && end > first {
             bytes = bytes.checked_add(end - first)?;
             covered = end;
         }
@@ -326,7 +348,10 @@ pub(super) fn image() -> &'static Image {
         // SAFETY: `sysconf` takes one integer and reads no memory of the caller.
         let page =
             u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size");
-        let kept = kept(&loads, page).expect("the pages of the image's segments");
+        let release = fs::read_to_string("/proc/sys/kernel/osrelease").expect("a kernel release");
+        let empty = empty_page(release.trim_end());
+        let empty = empty.unwrap_or_else(|| panic!("{release:?} names a kernel release"));
+        let kept = kept(&loads, page, empty).expect("the pages of the image's segments");
         let span = span(&loads, page).expect("the span of the image's segments");
         Image {
             segments,
@@ -352,9 +377,9 @@ pub(super) enum AddressSpace {
 /// less `base.kept` and `image.span` less `base.span`, less `less`. `moved` gives `None` where a
 /// sum leaves the range of `u64` and where the limit in bytes does.
 fn moved(recorded: u64, image: Sizes, base: Sizes, less: u64) -> Option<u64> {
-    let by_kept = recorded.checked_add(image.kept)?.checked_sub(base.kept)?;
-    let by_span = recorded.checked_add(image.span)?.checked_sub(base.span)?;
-    let limit = by_kept.max(by_span).checked_sub(less)?;
+    let grown = |now: u64, then: u64| i128::from(now) - i128::from(then);
+    let growth = grown(image.kept, base.kept).max(grown(image.span, base.span));
+    let limit = u64::try_from(i128::from(recorded) + growth - i128::from(less)).ok()?;
     limit.checked_mul(1024).map(|_| limit)
 }
 
@@ -815,31 +840,77 @@ fn a_recorded_traceback_loses_its_frame_lines_and_keeps_every_other_line() {
 /// the page adds a page.
 #[test]
 fn the_mapped_size_counts_each_kept_page_once_and_no_page_between_segments() {
-    assert_eq!(kept(&[(0, 0x1800), (0x10000, 0x800)], 0x1000), Some(0x3000));
-    assert_eq!(kept(&[(0, 0x1800), (0x40000, 0x800)], 0x1000), Some(0x3000));
-    assert_eq!(kept(&[(0, 0x1800), (0x1900, 0x800)], 0x1000), Some(0x3000));
-    assert_eq!(kept(&[(0x1538, 0x0ac8)], 0x1000), Some(0x1000));
-    assert_eq!(kept(&[(0x1538, 0x0ac9)], 0x1000), Some(0x2000));
     assert_eq!(
-        kept(&[(0, 0x1800), (0x10000, 0x800)], 0x10000),
+        kept(&[(0, 0x1800), (0x10000, 0x800)], 0x1000, false),
+        Some(0x3000)
+    );
+    assert_eq!(
+        kept(&[(0, 0x1800), (0x40000, 0x800)], 0x1000, false),
+        Some(0x3000)
+    );
+    assert_eq!(
+        kept(&[(0, 0x1800), (0x1900, 0x800)], 0x1000, false),
+        Some(0x3000)
+    );
+    assert_eq!(kept(&[(0x1538, 0x0ac8)], 0x1000, false), Some(0x1000));
+    assert_eq!(kept(&[(0x1538, 0x0ac9)], 0x1000, false), Some(0x2000));
+    assert_eq!(
+        kept(&[(0, 0x1800), (0x10000, 0x800)], 0x10000, false),
         Some(0x20000)
     );
-    assert_eq!(kept(&[(0, 0)], 0x1000), Some(0));
-    assert_eq!(kept(&[(0, 1)], 0), None);
-    assert_eq!(kept(&[], 0), None);
-    assert_eq!(kept(&[], 0x1000), Some(0));
-    assert_eq!(kept(&[(u64::MAX, 1)], 0x1000), None);
+    assert_eq!(kept(&[(0, 0)], 0x1000, false), Some(0));
+    assert_eq!(kept(&[(0, 1)], 0, false), None);
+    assert_eq!(kept(&[], 0, false), None);
+    assert_eq!(kept(&[], 0x1000, false), Some(0));
+    assert_eq!(kept(&[(u64::MAX, 1)], 0x1000, false), None);
+}
+
+#[test]
+fn a_kernel_before_6_7_maps_the_page_of_a_segment_of_length_zero() {
+    assert_eq!(empty_page("6.12.115-140.213.amzn2023.aarch64"), Some(false));
+    assert_eq!(empty_page("6.7.0"), Some(false));
+    assert_eq!(empty_page("6.7-rc1"), Some(false));
+    assert_eq!(empty_page("7.0.0"), Some(false));
+    assert_eq!(empty_page("6.6.87"), Some(true));
+    assert_eq!(empty_page("5.10.0-28-arm64"), Some(true));
+    for release in ["", "6", "6.", ".7", "6.x", "x.7", "+6.7", "6.99999999999"] {
+        assert_eq!(empty_page(release), None, "{release:?}");
+    }
+    assert_eq!(kept(&[(0x1538, 0)], 0x1000, true), Some(0x1000));
+    assert_eq!(kept(&[(0x2000, 0)], 0x1000, true), Some(0));
+    assert_eq!(
+        kept(&[(0, 0x1800), (0x2538, 0), (0x10000, 0x800)], 0x1000, true),
+        Some(0x4000)
+    );
+    assert_eq!(
+        kept(&[(0, 0x1800), (0x1900, 0), (0x1a00, 0x800)], 0x1000, true),
+        Some(0x3000)
+    );
+}
+
+#[test]
+fn an_image_is_outsized_by_its_segments_sum_or_by_its_span() {
+    let image = |segments, span| Image {
+        segments,
+        sizes: Sizes { kept: 20_480, span },
+    };
+    let limit = 25_000 * 1024;
+    assert!(image(26_000 * 1024, 26_100).outsized(limit));
+    assert!(image(20_000 * 1024, 30_720).outsized(limit));
+    assert!(image(20_000 * 1024, 25_001).outsized(limit));
+    assert!(!image(20_000 * 1024, 25_000).outsized(limit));
+    assert!(image(20_000 * 1024, u64::MAX).outsized(limit));
 }
 
 #[test]
 fn a_segment_of_length_zero_keeps_no_page_at_any_address() {
-    assert_eq!(kept(&[(0x1538, 0)], 0x1000), Some(0));
+    assert_eq!(kept(&[(0x1538, 0)], 0x1000, false), Some(0));
     assert_eq!(
-        kept(&[(0, 0x1800), (0x2538, 0), (0x10000, 0x800)], 0x1000),
+        kept(&[(0, 0x1800), (0x2538, 0), (0x10000, 0x800)], 0x1000, false),
         Some(0x3000)
     );
     assert_eq!(
-        kept(&[(0, 0x1800), (0x1900, 0), (0x1a00, 0x800)], 0x1000),
+        kept(&[(0, 0x1800), (0x1900, 0), (0x1a00, 0x800)], 0x1000, false),
         Some(0x3000)
     );
 }
@@ -866,7 +937,7 @@ fn the_span_runs_from_the_first_segment_s_page_to_the_furthest_segment_s_page_en
         (0x1000_0000, 4),
     ];
     assert_eq!(span(&far, 0x1000), Some(0x1000_1000));
-    assert_eq!(kept(&far, 0x1000), Some(0x6000));
+    assert_eq!(kept(&far, 0x1000, false), Some(0x6000));
     assert_eq!(span(&[], 0x1000), None);
     assert_eq!(span(&[(0, 1)], 0), None);
     assert_eq!(span(&[(u64::MAX, 1)], 0x1000), None);
@@ -891,8 +962,9 @@ fn a_limit_moves_by_the_larger_difference_of_the_image_s_two_extents() {
         Some(27_648)
     );
     assert_eq!(moved(21_500, sizes(43_012, 43_112), BASE, 0), Some(40_356));
-    assert_eq!(moved(21_500, sizes(100, 24_296), BASE, 0), None);
-    assert_eq!(moved(21_500, sizes(24_156, 100), BASE, 0), None);
+    assert_eq!(moved(21_500, sizes(100, 24_296), BASE, 0), Some(21_500));
+    assert_eq!(moved(21_500, sizes(24_156, 100), BASE, 0), Some(21_500));
+    assert_eq!(moved(24_000, sizes(100, 200), BASE, 0), None);
     assert_eq!(moved(25_000, BASE, BASE, 25_001), None);
     let same = sizes(7, 7);
     assert_eq!(moved((1 << 54) - 1, same, same, 0), Some((1 << 54) - 1));

@@ -769,7 +769,7 @@ The ordinary `chaos_recorded` tests compare each eligible limited start and each
 cases with its recording. For a difference they require a witness: a recorded completion on the
 same evidence that the tool gives with and without the limit, a recorded memory fault at the
 stage the tool reached, or a loader refusal. The loader check uses `readelf -lW` on the test's
-own tool image for the case whose load segments exceed the limit. To see every literal difference
+own tool image for the case whose load segments, or whose span, exceed the limit. To see every literal difference
 on the current image, run the three strict diagnostic replays separately from the ordinary tests:
 
 ```sh
@@ -789,8 +789,11 @@ row of `judges_hasher_rows.json` and the 23 panel cases. The validator's limited
 limit applies to two extents of the image. At `execve` the kernel maps the first segment of a
 position-independent image over the span from the first segment's page to the end of the furthest
 segment's page, and then unmaps what lies past that segment. After `execve` the image keeps the
-pages of its `LOAD` segments at the host's page size: a page two segments share counts once, the
-pages between segments count as none, and a segment of no memory size covers no page. That file's
+pages of its `LOAD` segments at the host's page size: a page two segments share counts once and the
+pages between segments count as none. A segment of no memory size covers no page on Linux 6.7 and
+later, and on an older kernel the page that holds its start where it starts inside a page; the
+image's read takes the running kernel's release from `/proc/sys/kernel/osrelease` and counts as that
+kernel maps. The older rule is read from the kernel's source and was run on no such kernel. That file's
 `tool_room` holds both extents of the image the rows were checked against, the sizes the limits are
 counted from: `base_kept_kib`, 24,156 KiB of kept pages, and `base_span_kib`, 24,296 KiB of span,
 on Linux AArch64, pages of 4 KiB, Rust 1.99.0, the `workspace` lane's profile values. The moved
@@ -814,7 +817,7 @@ judge's own among them, or a host whose loader, C library or page size differs f
 one. The sizes are unmeasured on other targets. Find what the start gained before changing a size.
 Where the gain stays, lowering `base_kept_kib` and `base_span_kib` by the same size gives every
 start that room, the loader starts among them: the start recorded at 21,500 KiB must stay under the
-image's segment sum and those at 25,000 KiB short of mapping a shared library. Run
+image's segment sum or its span, and those at 25,000 KiB short of mapping a shared library. Run
 `cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::`, which shows both, and
 record the change of the bases, its size and its reason in `docs/DECISIONS.md`: from then on the
 bases differ from the measured extents by what was granted.
