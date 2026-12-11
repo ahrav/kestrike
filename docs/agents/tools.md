@@ -744,7 +744,8 @@ form of the walk in a tree, and the case
 `the_harness_writes_its_help_on_standard_error_where_it_started_without_standard_output` starts the
 built `chaos-run-scenario` through `restart::bounded`, which needs a kernel with `pidfd_open` and
 `waitid` with `P_PIDFD`: it requires the help on standard error where descriptor 1 started closed, and
-the usage behind a refused argument on standard output where descriptor 2 started closed.
+output that begins with the usage line on standard output, behind a refused argument, where descriptor 2
+started closed.
 `chaos-validate-contract` starts on
 every target, and off Linux it also keeps UTF-8 for names, arguments and output whatever the locale,
 where on Linux it takes the codec of the locale's codeset

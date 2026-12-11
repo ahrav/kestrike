@@ -155,13 +155,13 @@ fn sources(directory: &Path) -> Result<Vec<(String, String)>, String> {
             .file_name()
             .into_string()
             .map_err(|name| format!("{}: the name is no UTF-8", name.display()))?;
-        if name.starts_with('.') {
-            continue;
-        }
         let kind = entry
             .file_type()
             .map_err(|error| format!("{name}: {error}"))?;
         if !kind.is_file() {
+            if name.starts_with('.') {
+                continue;
+            }
             return Err(format!("{name}: the entry is no regular file"));
         }
         if name.ends_with(".rs") {
@@ -227,7 +227,7 @@ fn a_short_or_narrow_operand_is_refused_and_each_full_form_is_accepted() {
             "fcntl passes the third operand `{operand}`, which is no one token cast `as libc::c_ulong`"
         )
     };
-    let rows: [(&str, Vec<String>); 16] = [
+    let rows: [(&str, Vec<String>); 17] = [
         ("libc::syscall(libc::SYS_pidfd_open, id, 0)", vec![short(3)]),
         (
             "libc::syscall(call, watch.as_raw_fd(), libc::SIGKILL, none, 0)",
@@ -241,6 +241,10 @@ fn a_short_or_narrow_operand_is_refused_and_each_full_form_is_accepted() {
         (
             "libc::syscall(n, id, ZERO, ZERO, ZERO, ZERO, ZERO)",
             vec![narrow("id")],
+        ),
+        (
+            "libc::syscall(n, i32::from(id), ZERO, ZERO, ZERO, ZERO, ZERO)",
+            vec![narrow("i32 :: from (id)")],
         ),
         (
             "libc::syscall(n, Word::from(id) as i32, ZERO, ZERO, ZERO, ZERO, ZERO)",

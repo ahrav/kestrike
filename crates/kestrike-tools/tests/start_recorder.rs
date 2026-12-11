@@ -452,12 +452,21 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
     let beside = [one[0].as_str(), one[1].as_str(), one[2].as_str(), outside];
     let bound = RECORDER.replace(
         CALL,
-        &format!("{CALL};\n        let command = libc::F_GETFD;\n        libc::fcntl(fd, command)"),
+        &format!(
+            "{CALL};\n        let command = libc::F_GETFD;\n        let again = libc::F_GETFD;\n        \
+             libc::fcntl(fd, command)"
+        ),
     );
     assert_eq!(
         planted(&bound),
-        beside,
-        "a command bound to a name beside the accepted call gives a line of its own"
+        [
+            one[0].as_str(),
+            one[1].as_str(),
+            one[2].as_str(),
+            outside,
+            outside
+        ],
+        "each command bound to a name beside the accepted call gives a line of its own"
     );
     for call in [
         "(|fd, cmd, _| (unsafe { libc::fcntl(fd, cmd) }, libc::fcntl))\
@@ -466,7 +475,7 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
         "({ two_operands; libc::fcntl })(fd, libc::F_GETFD, 0 as libc::c_ulong)",
     ] {
         assert_eq!(
-            planted(&RECORDER.replace(CALL, call)),
+            asks(call),
             [one[1].as_str(), one[2].as_str(), outside],
             "{call}"
         );
