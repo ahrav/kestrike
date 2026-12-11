@@ -554,16 +554,70 @@ pub(super) fn sources(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>
     )
 }
 
-/// `links` returns the paths whose change needs the links check at `commit`. A commit without the registry
-/// returns the registry alone, so removing or renaming the registry at a tip selects the links check,
-/// which refuses that tree. A registry the tree holds as a blob and Git fails to print is the failure of
-/// [`shown_file`], and bytes [`link_inputs`] cannot iterate return `None`, on which a line with a
-/// nonempty diff selects the links check, which reports the defect.
+fn registry_parents() -> impl Iterator<Item = &'static str> {
+    LINKS_REGISTRY
+        .match_indices('/')
+        .map(|(at, _)| &LINKS_REGISTRY[..at])
+}
+
+/// `holds_links_registry` returns true when the tree of `commit` has an entry at the registry's path or
+/// holds a parent directory of that path as a symbolic link. A checkout can supply the registry through
+/// such a link.
+pub(super) fn holds_links_registry(reads: Reads<'_>, commit: &Text) -> Result<bool, Failure> {
+    let paths: Vec<_> = std::iter::once(LINKS_REGISTRY)
+        .chain(registry_parents())
+        .collect();
+    let found = entries(reads, commit, &paths)?;
+    Ok(
+        matches!(found[0], Some(Entry::Blob | Entry::Link | Entry::Tree))
+            || found[1..].contains(&Some(Entry::Link)),
+    )
+}
+
+/// `links` returns the paths whose change needs the links check at `commit`: the registry, each file the
+/// registry names, and `.gitattributes` at the root and in each directory above those files. A checkout
+/// attribute can change the bytes the links check reads.
+///
+/// If `commit` lacks the registry and no parent directory of the registry is a symbolic link, `links`
+/// returns the registry's path and its parent directories. Removing the registry or a link that supplied
+/// it then selects the links check, which refuses that tree.
+///
+/// When `links` returns `None`, a nonempty diff selects the links check, which reports the defect.
+/// `links` returns `None` when:
+///
+/// - [`link_inputs`] refuses the registry's bytes;
+/// - a named path contains a non-plain component;
+/// - the named paths exceed [`LISTED`] bytes in one listing;
+/// - the tree holds a named path as anything other than a regular blob;
+/// - `commit` lacks the registry and a parent directory of the registry is a symbolic link.
 pub(super) fn links(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, Failure> {
     let Some(bytes) = shown_file(reads, commit, LINKS_REGISTRY)? else {
-        return Ok(Some([LINKS_REGISTRY].into_iter().collect()));
+        let parents: Vec<_> = registry_parents().collect();
+        if !parents.is_empty() && entries(reads, commit, &parents)?.contains(&Some(Entry::Link)) {
+            return Ok(None);
+        }
+        return Ok(Some(
+            std::iter::once(LINKS_REGISTRY).chain(parents).collect(),
+        ));
     };
-    Ok(link_inputs(&bytes))
+    let Some(mut members) = link_inputs(&bytes) else {
+        return Ok(None);
+    };
+    let Some(paths) = members.paths() else {
+        return Ok(None);
+    };
+    let size = paths.iter().try_fold(0_usize, |size, path| {
+        size.checked_add(LITERAL.len() + path.len())
+    });
+    if size.is_none_or(|size| size > LISTED)
+        || entries(reads, commit, &paths)?
+            .iter()
+            .any(|entry| *entry != Some(Entry::Blob))
+    {
+        return Ok(None);
+    }
+    members.add_checkout_attributes();
+    Ok(Some(members))
 }
 
 /// `destination_refs` returns the `git rev-list` arguments that select the remote-tracking refs of the

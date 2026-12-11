@@ -819,6 +819,24 @@ fn the_start_wait_reads_nothing_behind_a_sleep_that_reaches_its_limit() {
         ),
         (vec![Some(9)], 9, vec![], "a wait that enters at its limit"),
         (
+            vec![Some(10)],
+            9,
+            vec![],
+            "a wait that enters past its limit",
+        ),
+        (
+            vec![Some(0), Some(10)],
+            9,
+            vec![nine],
+            "past the limit behind the sleep",
+        ),
+        (
+            vec![Some(0), Some(u64::MAX)],
+            9,
+            vec![nine],
+            "the clock's last reading behind the sleep",
+        ),
+        (
             vec![Some(4), Some(9)],
             9,
             vec![Duration::from_micros(5)],
@@ -999,24 +1017,36 @@ fn awaited_reads_the_ready_record_again_when_the_unit_ends() {
         Err("KESTRIKE_CELL_WORKLOAD: the owner of start 1 loaded another workload".to_owned());
     let malformed = Err("cell-ready.1 is no record".to_owned());
     let other = "cd".repeat(32);
-    let other = Some(other.as_str());
+    let unready =
+        Err("the owner of start 1 ended and left no ready record behind its open".to_owned());
+    let confirmed = |digest| Some((digest, true));
+    let pending = Some((other.as_str(), false));
+    let other = confirmed(other.as_str());
     for (open, digest, expected) in [
-        (None, Some(SNAPSHOT), Ok(None)),
+        (None, confirmed(SNAPSHOT), Ok(None)),
         (None, other, loaded.clone()),
         (Some(Opened::Warm), other, loaded.clone()),
         (Some(Opened::Cold), other, loaded.clone()),
         (Some(Opened::Refused), other, loaded),
         (None, None, malformed.clone()),
         (Some(Opened::Warm), None, malformed),
+        (None, pending, Ok(None)),
+        (Some(Opened::Warm), pending, unready.clone()),
+        (Some(Opened::Cold), pending, unready),
+        (Some(Opened::Refused), pending, Ok(Some(Opened::Refused))),
     ] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
         publish(dir, "ready", 1, &pending_ready_record(&base, 1, SNAPSHOT));
-        let ready =
-            digest.map_or_else(|| "{\n".to_owned(), |digest| ready_record(&base, 1, digest));
+        let ready = match digest {
+            Some((digest, true)) => ready_record(&base, 1, digest),
+            Some((digest, false)) => pending_ready_record(&base, 1, digest),
+            None => "{\n".to_owned(),
+        };
         let mut records = vec![("ready", ready)];
-        if let Some(open) = open {
-            records.push(("open", open_record(&base, 1, &record(open))));
+        let line = open.map(|open| open_record(&base, 1, &record(open)));
+        if let Some(line) = &line {
+            records.push(("open", line.clone()));
         }
         let mut units = ListedOnce(Fake {
             live: vec![unit_name(&base, 1)],
@@ -1036,7 +1066,14 @@ fn awaited_reads_the_ready_record_again_when_the_unit_ends() {
             (&mut clock, 9),
             &mut |_| panic!("a pause after the unit ended"),
         );
-        let row = format!("{open:?} beside a ready record of digest {digest:?}");
+        let row = format!("{open:?} beside a ready record of digest and confirmation {digest:?}");
+        if let Ok(Some((opening, read))) = &waited {
+            let published = line.as_ref().expect("an open record the census published");
+            assert_eq!(read, published, "{row}: the published line");
+            let parsed = super::rules::Opening::parse(published).unwrap();
+            assert_eq!(opening, &parsed, "{row}: the published record");
+        }
+        let waited = waited.map(|found| found.map(|(opening, _)| opening.open));
         assert_eq!(waited, expected, "{row}");
         assert_eq!(reads, expected_reads, "{row}: clock reads");
         assert_eq!(units.0.listings, 1, "{row}");
@@ -1048,7 +1085,7 @@ fn awaited_reads_the_ready_record_again_when_the_unit_ends() {
 fn awaited_checks_the_clock_after_an_ended_unit_confirms_start_s_digest() {
     let late = Err("the open record did not stand inside the limit".to_owned());
     for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
-        for reading in [Some(8), Some(9), None] {
+        for reading in [Some(8), Some(9), Some(10), Some(u64::MAX), None] {
             let scratch = Scratch::new();
             let (dir, base) = (scratch.path(), base(scratch.path()));
             publish(dir, "ready", 1, &pending_ready_record(&base, 1, SNAPSHOT));
@@ -1071,6 +1108,7 @@ fn awaited_checks_the_clock_after_an_ended_unit_confirms_start_s_digest() {
                     "{open:?}: the census publishes both records before the clock read"
                 );
                 publish(dir, "ready", 1, "{\n");
+                publish(dir, "open", 1, "{\n");
                 reading
             };
             let waited = awaited_by(
@@ -1085,10 +1123,20 @@ fn awaited_checks_the_clock_after_an_ended_unit_confirms_start_s_digest() {
             assert_eq!(reads, 1, "{row}: the clock was read once");
             if reading == Some(8) {
                 let (opening, read) = waited.unwrap().unwrap();
-                assert_eq!((opening.open, read), (open, line), "{row}");
+                assert_eq!(
+                    (opening.open, read),
+                    (open, line),
+                    "{row}: the open record as it stood ahead of the clock's read"
+                );
             } else {
                 assert_eq!(waited, late, "{row}");
             }
+            let torn = state::read(dir, &record_name("open", 1)).unwrap();
+            assert_eq!(
+                torn.as_deref(),
+                Some("{\n"),
+                "{row}: the clock's read replaced the open record"
+            );
             assert!(units.0.stopped.is_empty(), "{row}: the wait stops no unit");
         }
     }
@@ -2330,10 +2378,26 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
     let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
     let executable = "/opt/kestrike-test";
     let words = run_words("made-run-1-4-1", 60, &env, executable);
-    let ebs = cased_words("made-run-1-4-1", 60, &env, executable, OWNER_CASE);
+    let ebs = cased_words("made-run-1-4-1", 60, (&env, &[]), executable, OWNER_CASE);
     assert_eq!(words, ebs);
+    let unset = ["KESTRIKE_CELL_KEYS", "KESTRIKE_CELL_EVENT"].map(str::to_owned);
+    let mut unsetting = cased_words("made-run-1-4-1", 60, (&env, &unset), executable, OWNER_CASE);
+    let at = unsetting
+        .iter()
+        .position(|word| word == executable)
+        .unwrap();
+    let properties: Vec<String> = unsetting.drain(at - 2..at).collect();
+    let named = [
+        "--property=UnsetEnvironment=KESTRIKE_CELL_KEYS",
+        "--property=UnsetEnvironment=KESTRIKE_CELL_EVENT",
+    ];
+    assert_eq!(
+        properties, named,
+        "one property a name, ahead of the executable"
+    );
+    assert_eq!(unsetting, words, "the other words stand as without them");
     let case = "storage::device::spdk::hardware_tests::cell::binding::kinds::owner";
-    let mut other = cased_words("made-run-1-4-1", 60, &env, executable, case);
+    let mut other = cased_words("made-run-1-4-1", 60, (&env, &[]), executable, case);
     let exact = other.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(other[exact + 1], case);
     assert_eq!(

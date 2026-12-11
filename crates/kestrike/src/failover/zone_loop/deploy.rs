@@ -29,7 +29,8 @@
 //!   reservation, designation, release or attach start and charges its start to none of the tick's admission
 //!   budgets (TRANSFER-HOLD in `zone_loop::plan`). `withhold` applies the gate's APART rule to the survey's
 //!   designations. It reads a host in flight by each form [`Gate::flight`] counts: the host holds an unreleased
-//!   action, reports an exit in progress or an active roll, or holds a slot of the installed wave
+//!   action, reports an exit in progress or an active roll, appears in [`Gate::host_moves`], or holds a slot of the
+//!   installed wave
 //!   ([`Gate::slotted`]). It drops a designation for a shard whose owner host is in flight when the designated host
 //!   is in flight too or is the target of another owner's unreleased transfer. A designation for an owner that reads
 //!   lost goes ahead, so a fresh takeover's designation does. When a shard's owner is lost and its named standby is
@@ -79,11 +80,12 @@ use std::num::NonZeroU32;
 
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
+use crate::failover::records::Host;
 use crate::failover::report::HostReport;
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
-    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Observation as View, Reason,
-    RebuildError, ShardFact, State, TickOutcome,
+    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, MoveId, Observation as View,
+    Reason, RebuildError, ShardFact, State, TickOutcome,
 };
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
@@ -91,7 +93,7 @@ use crate::failover::zone_loop::actuate::records;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{Observation, ZoneView};
-use crate::failover::zone_loop::plan::{Plan, Step, Survey, hold_due, need_of, owner_hold};
+use crate::failover::zone_loop::plan::{Moves, Plan, Step, Survey, hold_due, need_of, owner_hold};
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
@@ -206,7 +208,8 @@ impl Deploy {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Opens the deploy phase with a fresh gate; admission waits for [`ZoneLoop::rebuild_deploy`] to take the
-    /// controller's action log.
+    /// controller's action log and its standing moves outside the gate. A reopened phase carries no move of the
+    /// earlier gate: the controller's record is their one source ([`Gate::rebuild`]).
     ///
     /// ```compile_fail,E0599
     /// # use kestrike::failover::reconcile::StandbyGate;
@@ -257,13 +260,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Ok(())
     }
 
+    /// [`Gate::rebuild`] on the open phase's gate, over the controller's action log and its standing moves outside
+    /// the gate. `None` while the phase is closed.
     pub fn rebuild_deploy(
         &mut self,
         log: Vec<Action>,
+        moves: Vec<(Host, MoveId)>,
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
-        Some(deploy.gate.rebuild(log, now_us))
+        Some(deploy.gate.rebuild(log, moves, now_us))
     }
 
     /// # Errors
@@ -459,6 +465,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 store_alarm: self.reconciler.store_state().0 != Alarm::Clear,
                 warming: survey.status.holds.warm_up || unreported,
                 designating,
+                // The survey reads the records of the directory's shards alone.
+                inventory: false,
             },
         }
     }
@@ -602,10 +610,20 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeS
         .collect()
 }
 
+/// The hosts under a move outside the gate of the open phase ([`Gate::host_moves`]), which the plan leaves out of
+/// its choices (MOVE-EXCLUDED in `zone_loop::plan`).
+pub(super) fn moving(deploy: Option<&Deploy>) -> Moves {
+    match deploy {
+        Some(deploy) if !deploy.gate.rebuilt() => Moves::Unknown,
+        Some(deploy) => Moves::Known(deploy.gate.host_moves().map(|held| held.host).collect()),
+        None => Moves::NONE,
+    }
+}
+
 /// Drops each designation that would pair an owner host in flight with a standby host that is in flight or is the
 /// target of another owner's unreleased transfer, unless the owner reads lost. A host is in flight while it holds an
-/// unreleased action, its report shows an exit in progress or an active roll, or it holds a slot of the installed
-/// wave ([`Gate::slotted`]).
+/// unreleased action, its report shows an exit in progress or an active roll, it holds a slot of the installed
+/// wave ([`Gate::slotted`]), or the gate lists it in [`Gate::host_moves`].
 pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan: &mut Plan) {
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
         return;
@@ -634,6 +652,7 @@ pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan:
     let flying: BTreeSet<_> = (deploy.gate.unreleased().map(|action| action.host))
         .chain(exiting)
         .chain(slotted)
+        .chain(deploy.gate.host_moves().map(|held| held.host))
         .collect();
     // The target of an unreleased transfer runs that shard's warm takeover, so the gate refuses it as the standby of
     // another owner in flight. A shard of the transfer's own host takes the designation: the gate admits that pair,

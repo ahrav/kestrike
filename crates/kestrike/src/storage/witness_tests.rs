@@ -76,7 +76,6 @@ fn charged_covers_observed(spent: &WorkBudget, observed: probe::Counts, label: &
 /// allowance the observer's primitives are within the charge by kind, and
 /// the pin is cleared.
 #[test]
-#[cfg_attr(miri, ignore = "weak compare-exchange fails spuriously under Miri")]
 fn every_allowance_stops_at_a_stage_boundary_with_primitives_within_the_charge() {
     let storage = ready(8);
     let id = publish(&storage, key(0x51), DEADLINE, &body(0x51));
@@ -205,7 +204,6 @@ fn every_allowance_stops_at_a_stage_boundary_with_primitives_within_the_charge()
 /// subtract that takes a credit idle in the record, equals the coordination
 /// attempts charged, on the uncontended hit and when a right is stolen once.
 #[test]
-#[cfg_attr(miri, ignore = "weak compare-exchange fails spuriously under Miri")]
 fn failed_reservation_attempts_are_charged_one_for_one() {
     fn steal(slot_word: &std::sync::atomic::AtomicU64) {
         slot_word.fetch_add(super::word::REF, Ordering::Relaxed);
