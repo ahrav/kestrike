@@ -151,6 +151,14 @@ fn lane(plan: &Plan<'_>) -> Lane {
     if let Some(listing) = plan.replaces {
         command.env("STAND_IN_REPLACES", listing);
     }
+    // The workspace lane starts this test executable under a Cargo runner variable of its own, so
+    // the stand-in counts the runner variables `unheld_case` adds.
+    for (name, _) in std::env::vars_os() {
+        let bytes = name.as_encoded_bytes();
+        if bytes.starts_with(b"CARGO_TARGET_") && bytes.ends_with(b"_RUNNER") {
+            command.env_remove(&name);
+        }
+    }
     let ran = ran(&mut command, &scratch.0);
     Lane { scratch, ran }
 }
