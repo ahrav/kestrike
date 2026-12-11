@@ -179,22 +179,17 @@ fn bound_address_space() -> io::Result<()> {
         .checked_mul(page)
         .and_then(|mapped| mapped.checked_add(REJUDGE_BYTES))
         .ok_or_else(|| invalid("the address space bound passes the integer range"))?;
-    let mut limit = libc::rlimit {
+    let mut limit = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `getrlimit` writes the one `rlimit` that `limit` names, which lives through the
-    // call.
-    if unsafe { libc::getrlimit(libc::RLIMIT_AS, &raw mut limit) } != 0 {
+    // SAFETY: `&raw mut limit` supplies writable storage for one `rlimit64` throughout the call.
+    if unsafe { libc::getrlimit64(libc::RLIMIT_AS, &raw mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    limit.rlim_cur = if limit.rlim_max == libc::RLIM_INFINITY {
-        wanted
-    } else {
-        wanted.min(limit.rlim_max)
-    };
-    // SAFETY: `setrlimit` reads the one initialized `rlimit` that `limit` names.
-    if unsafe { libc::setrlimit(libc::RLIMIT_AS, &raw const limit) } != 0 {
+    limit.rlim_cur = wanted.min(limit.rlim_max);
+    // SAFETY: `&raw const limit` supplies one initialized `rlimit64` throughout the call.
+    if unsafe { libc::setrlimit64(libc::RLIMIT_AS, &raw const limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
