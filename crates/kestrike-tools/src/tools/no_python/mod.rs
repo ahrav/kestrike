@@ -7,11 +7,14 @@
 //! calls it on its own tree: `--staged` on the index, which the pre-commit hook starts,
 //! `--pushed` on the tip of each ref line of standard input, which the pre-push hook starts,
 //! `--commit` on one commit, which the hosted job starts on its checkout's head, and the build
-//! script of the package `no-python` on the index of the checkout that Cargo builds.
+//! script of the package `no-python` on the index of the checkout that Cargo builds. With
+//! `--since BASE`, [`ranged`] judges the head if `BASE` reaches it. Otherwise, it judges each
+//! commit on the head's first-parent chain that `BASE` cannot reach.
 
 pub const NAME: &str = "no-python";
 
 mod left;
+mod range;
 mod rule;
 mod tree;
 
@@ -24,8 +27,9 @@ use std::path::Path;
 use std::process::Stdio;
 
 pub use left::LEFT;
+pub use range::{chain, gained, ranged};
 pub use rule::{ENDINGS, Finding, faults, findings, listed, scanned, starts};
-pub use tree::{Held, LEFT_PATH, Start, Tree, is_object_id, judged, output, read};
+pub use tree::{Held, LEFT_PATH, Start, Tree, is_object_id, judged, output, read, rows, verdict};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::git::{caller_environ, git_spawned};
@@ -33,9 +37,9 @@ use crate::hook::{Plan, argument};
 use crate::stream::{catch_file_size_signal, emit};
 use crate::text::{Text, escaped};
 
-const USAGE: &str = "usage: no-python [-h] (--staged | --pushed | --commit COMMIT)";
+const USAGE: &str = "usage: no-python [-h] (--staged | --pushed | --commit COMMIT [--since BASE])";
 
-const OPTIONS: [Opt; 4] = [
+const OPTIONS: [Opt; 5] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
@@ -50,6 +54,13 @@ const OPTIONS: [Opt; 4] = [
     },
     Opt {
         names: &["--commit"],
+        kind: Kind::Value {
+            required: false,
+            check: any,
+        },
+    },
+    Opt {
+        names: &["--since"],
         kind: Kind::Value {
             required: false,
             check: any,
@@ -72,16 +83,22 @@ fn help() -> String {
          start a Python interpreter today: a tree passes with exactly the lines of its own\n\
          list, and fails for each other such line and for each line of the list it lacks. A\n\
          tree with no such file has no verdict.\n\n\
+         With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
+         that BASE does not reach, and COMMIT's own tree where BASE reaches it. Such a commit\n\
+         also fails for each row of its port list that the list of its first parent lacks.\n\
+         A commit with no parent, or whose first parent holds no port list, is read by its\n\
+         tree alone.\n\n\
          Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails,\n\
-         where a reply of Git has another form than the tool reads, where COMMIT names no\n\
-         single commit and where a ref line has another form than Git writes.\n\n\
+         where a reply of Git has another form than the tool reads, where COMMIT or BASE names\n\
+         no single commit and where a ref line has another form than Git writes.\n\n\
          optional arguments:\n  \
          -h, --help       show this help message and exit\n  \
          --staged         read the index\n  \
          --pushed         read the tip of each ref line Git gives a pre-push hook on standard\n                   \
          input, a deleted ref's line aside\n  \
-         --commit COMMIT  read the tree of one commit\n"
+         --commit COMMIT  read the tree of one commit\n  \
+         --since BASE     with --commit, read each commit of its first-parent chain above BASE\n"
     )
 }
 
@@ -113,31 +130,49 @@ pub fn tips(input: &[u8]) -> Result<Vec<String>, String> {
 enum Mode {
     Staged,
     Pushed,
-    Commit(OsString),
+    Commit(OsString, Option<OsString>),
 }
 
-/// `named` returns the trees of `mode`: `None` for the index, and the full id of each commit.
-fn named(start: Start<'_>, mode: &Mode) -> Result<Vec<Option<String>>, String> {
-    let rev = match mode {
-        Mode::Staged => return Ok(vec![None]),
-        Mode::Pushed => {
-            let mut input = Vec::new();
-            io::stdin()
-                .lock()
-                .read_to_end(&mut input)
-                .map_err(|error| format!("standard input: {error}"))?;
-            return Ok(tips(&input)?.into_iter().map(Some).collect());
-        }
-        Mode::Commit(rev) => rev.to_str().ok_or("--commit names no commit in UTF-8")?,
-    };
+/// `commit` resolves `rev` to a single commit's full object ID and uses `option` to label
+/// invalid revisions.
+fn commit(start: Start<'_>, option: &str, rev: &OsStr) -> Result<String, String> {
+    let rev = rev
+        .to_str()
+        .ok_or_else(|| format!("{option} names no commit in UTF-8"))?;
     let peeled = format!("{rev}^{{commit}}");
     let reply = output(
         start,
         &["rev-parse", "--verify", "--end-of-options", &peeled],
     )?;
     match reply.strip_suffix(b"\n").map(std::str::from_utf8) {
-        Some(Ok(id)) if is_object_id(id.as_bytes()) => Ok(vec![Some(id.to_owned())]),
-        _ => Err(format!("--commit {rev:?} names no single commit")),
+        Some(Ok(id)) if is_object_id(id.as_bytes()) => Ok(id.to_owned()),
+        _ => Err(format!("{option} {rev:?} names no single commit")),
+    }
+}
+
+/// `verdicts` judges each tree of `mode` and returns its label, `the index` or the commit's
+/// full object ID, alongside that tree's faults.
+fn verdicts(start: Start<'_>, mode: &Mode) -> Result<Vec<(String, Vec<String>)>, String> {
+    let tree = |id: String| -> Result<(String, Vec<String>), String> {
+        let faults = judged(start, Tree::Commit(&id))?;
+        Ok((id, faults))
+    };
+    match mode {
+        Mode::Staged => Ok(vec![("the index".to_owned(), judged(start, Tree::Staged)?)]),
+        Mode::Pushed => {
+            let mut input = Vec::new();
+            io::stdin()
+                .lock()
+                .read_to_end(&mut input)
+                .map_err(|error| format!("standard input: {error}"))?;
+            tips(&input)?.into_iter().map(tree).collect()
+        }
+        Mode::Commit(rev, None) => Ok(vec![tree(commit(start, "--commit", rev)?)?]),
+        Mode::Commit(rev, Some(base)) => {
+            let head = commit(start, "--commit", rev)?;
+            let base = commit(start, "--since", base)?;
+            ranged(start, &head, &base)
+        }
     }
 }
 
@@ -158,15 +193,19 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let reader = Reader::new(NAME, USAGE, &help, Prefixes::Refuse, &OPTIONS);
     let parsed = match reader.parse(args) {
         Parsed::Run(values) => {
+            let since = values.get("--since");
             let chosen = [
                 values.flag("--staged").then_some(Mode::Staged),
                 values.flag("--pushed").then_some(Mode::Pushed),
                 values
                     .get("--commit")
-                    .map(|rev| Mode::Commit(rev.to_owned())),
+                    .map(|rev| Mode::Commit(rev.to_owned(), since.map(OsStr::to_owned))),
             ];
             let mut chosen = chosen.into_iter().flatten();
             match (chosen.next(), chosen.next()) {
+                (Some(Mode::Staged | Mode::Pushed), None) if since.is_some() => {
+                    reader.refuse("--since goes with --commit".into())
+                }
                 (Some(mode), None) => Parsed::Run(mode),
                 _ => reader
                     .refuse("exactly one of --staged, --pushed and --commit is required".into()),
@@ -198,23 +237,17 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         })
     };
     let refused = |sentence: &str| fail(&format!("{NAME}: {}\n", escaped(sentence)), 2);
-    let trees = match named(&start, &mode) {
-        Ok(trees) => trees,
+    let judged = match verdicts(&start, &mode) {
+        Ok(judged) => judged,
         Err(sentence) => return refused(&sentence),
     };
     let (mut passed, mut failed) = (String::new(), String::new());
-    for id in &trees {
-        let words = id.as_deref().unwrap_or("the index");
-        match judged(&start, id.as_deref().map_or(Tree::Staged, Tree::Commit)) {
-            Ok(faults) if faults.is_empty() => {
-                passed.push_str(&format!("{NAME}: {words}: the tree holds no Python\n"));
-            }
-            Ok(faults) => {
-                for fault in faults {
-                    failed.push_str(&format!("{NAME}: {words}: {fault}\n"));
-                }
-            }
-            Err(sentence) => return refused(&sentence),
+    for (words, faults) in &judged {
+        if faults.is_empty() {
+            passed.push_str(&format!("{NAME}: {words}: the tree holds no Python\n"));
+        }
+        for fault in faults {
+            failed.push_str(&format!("{NAME}: {words}: {fault}\n"));
         }
     }
     if !failed.is_empty() {

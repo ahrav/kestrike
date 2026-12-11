@@ -82,8 +82,9 @@ jobs:
       # hold their trees to.
       - name: No Python
         env:
+          NO_PYTHON_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
           RUSTUP_TOOLCHAIN: ${{ env.STABLE }}
-        run: bash scripts/tool.sh no-python --commit HEAD
+        run: bash scripts/tool.sh no-python --commit HEAD --since "$NO_PYTHON_BASE"
 
   lane-script:
     if: >-

@@ -316,6 +316,33 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
     Ok(held)
 }
 
+/// `rows` returns the port-list rows from `held`'s tree, or `Ok(None)` if [`LEFT_PATH`] is absent.
+///
+/// # Errors
+///
+/// `rows` returns an error naming [`LEFT_PATH`] if the port list contains invalid UTF-8 or
+/// [`listed`] rejects its text.
+pub fn rows(held: &Held) -> Result<Option<Vec<(String, String)>>, String> {
+    let Some(source) = &held.list else {
+        return Ok(None);
+    };
+    std::str::from_utf8(source)
+        .ok()
+        .and_then(listed)
+        .map(Some)
+        .ok_or_else(|| format!("{LEFT_PATH}: the port list has another form than the rule reads"))
+}
+
+/// `verdict` returns one line per fault in `held`'s tree using the caller-supplied port-list
+/// `rows`.
+pub fn verdict(held: &Held, rows: &[(String, String)]) -> Vec<String> {
+    let rows: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|(path, line)| (path.as_str(), line.as_str()))
+        .collect();
+    faults(&held.found, &rows)
+}
+
 /// `judged` returns the faults of `tree` by the rule, one line each, and no line for a tree
 /// that passes. The port list is the one the tree holds at [`LEFT_PATH`].
 ///
@@ -325,18 +352,6 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
 /// and where its port list has another form than [`listed`] reads.
 pub fn judged(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<String>, String> {
     let held = read(start, tree)?;
-    let Some(source) = &held.list else {
-        return Err(format!("the tree holds no port list at {LEFT_PATH}"));
-    };
-    let rows = std::str::from_utf8(source)
-        .ok()
-        .and_then(listed)
-        .ok_or_else(|| {
-            format!("{LEFT_PATH}: the port list has another form than the rule reads")
-        })?;
-    let rows: Vec<(&str, &str)> = rows
-        .iter()
-        .map(|(path, line)| (path.as_str(), line.as_str()))
-        .collect();
-    Ok(faults(&held.found, &rows))
+    let rows = rows(&held)?.ok_or_else(|| format!("the tree holds no port list at {LEFT_PATH}"))?;
+    Ok(verdict(&held, &rows))
 }

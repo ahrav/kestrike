@@ -1371,7 +1371,8 @@ change that ports a line removes its row in the same commit, and the list leaves
 The list is a constant of the rule's source: no option, other file of the tree or variable adds a row,
 so a new starting line needs an edit of the rule itself, which
 [the review policy](../../REVIEW.md) has a reviewer report. A change that adds a starting line
-together with its row passes every entry, and that report is the one control on it.
+together with its row passes the hooks and the build script, which read one tree. The hosted step
+fails it: the port list of each commit it reads holds only rows of its first parent's list.
 
 Each entry reads the list from the tree it judges, the file's text in the index or in the commit, so
 a tree is held to its own list whatever checkout built the tool: a change that stages a new line
@@ -1390,11 +1391,19 @@ readings of the checkout's list to the same rows.
 | `no-python --staged` | The whole index, from any directory of the work tree; an unmerged path once, at its stage 2, the side of the branch being merged into, and where that side holds none at stage 3, else at stage 1 | `.githooks/pre-commit`, behind the comment-marker scan |
 | `no-python --pushed` | The tree of each ref line's local commit on standard input, a deleted ref's line aside | `.githooks/pre-push`, ahead of `pre-push-checks` |
 | The build script of `crates/no-python` | The index of the checkout Cargo builds, read as `--staged` reads it | A build that selects the whole workspace, as `cargo check --workspace`, `cargo clippy --workspace` and `cargo test --workspace`; a build of named packages (`-p kestrike`) leaves the package out |
-| `no-python --commit HEAD` | The tree of the checkout's head, a pull request's test merge | The step `No Python` of the job `comment-policy` of `.github/workflows/agent-checks.yml` |
+| `no-python --commit HEAD --since BASE` | The tree of the checkout's head, a pull request's test merge, and the tree of each other commit on the head's first-parent chain that `BASE` does not reach. `BASE` is the test merge's first parent on a pull request, the commit `main` held before a push, and `origin/main` on the schedule and on a manual start | The step `No Python` of the job `comment-policy` of `.github/workflows/agent-checks.yml` |
 
 The hosted step runs on a pull request of this repository, on a push to `main`, on the workflow's
-schedule and on a manual start, and reads the head each time: of a push that adds several commits to
-`main` it reads the last one's tree, after the push. Two kinds of change get no run of the step: a
+schedule and on a manual start, and reads the head each time. With `--since` it reads a range as
+well: each commit on the head's first-parent chain that the base does not reach. On a pull request
+that is the test merge, read against the base branch's tip, and on a push to `main` it is each commit
+the push adds to `main`'s first-parent chain, after the push. Each commit of the range is held to the
+rule by its own tree, so a Python file that one commit of a push adds and a later one deletes fails
+the step. Each is also held to its first parent's port list: a row of the commit's list that the
+parent's list lacks is a fault, where each occurrence in the parent's list matches one in the
+commit's, so the list only loses rows along the chain. A commit with no parent, and a commit whose
+first parent holds no port list, as the commit that brought the rule, is read by its tree alone. A
+commit that a merge brings in behind its second parent is outside the range. Two kinds of change get no run of the step: a
 pull request from a fork, which the job's condition leaves out, and a push to `main` whose run GitHub
 replaces while it waits behind a running one of the workflow's concurrency group; the run of the later
 push reads its own head. `main` moves by one merge for each pull request, whose test merge the step
@@ -1419,14 +1428,17 @@ index is outside every entry until `git add` stages it.
 | --- | --- | --- |
 | 0 | Every tree read passes | One line on standard output for each tree: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the commit's full id |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
-| 2 | A tree has no verdict: Git does not start or fails, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, the tree's port list has another form than the rule reads, a file the rule reads whole does not fit in memory, `COMMIT` names no single commit, or a ref line is not two ref names and two full object ids in four fields | One line on standard error |
+| 2 | A tree has no verdict: Git does not start or fails, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, the tree's port list has another form than the rule reads, a file the rule reads whole does not fit in memory, `COMMIT` or `BASE` names no single commit, or a ref line is not two ref names and two full object ids in four fields | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
 | 120 | A write to standard output or standard error fails | What reached the stream |
 
 The tool replaces no script and has no row in [Rules held twice](#rules-held-twice). The cases
 `no_python::entries` hold each entry to a new `.py` file, a file renamed to `.py`, a first line that
 names an interpreter, a workflow line that starts one and a new starting line in
-`scripts/rust-lane.sh`, and hold the checkout's index and head to the rule through the tool.
+`scripts/rust-lane.sh`, and hold the checkout's index and head to the rule through the tool. They
+run the hosted step's command line, read from the workflow, on a range whose earlier commit adds a
+Python file that a later one deletes, and on a commit that adds a starting line together with its
+row.
 
 ## The readiness word tables
 

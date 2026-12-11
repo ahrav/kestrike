@@ -771,8 +771,10 @@ fn the_pre_commit_hook_reads_the_index_git_gives_it_for_the_commit() {
 fn the_hosted_step_and_the_hooks_start_the_tool_by_their_modes() {
     let text = |path: &str| fs::read_to_string(top().join(path)).expect("the file reads");
     let workflow = text(".github/workflows/agent-checks.yml");
-    let step = "      - name: No Python\n        env:\n          RUSTUP_TOOLCHAIN: ${{ env.STABLE }}\n        \
-                run: bash scripts/tool.sh no-python --commit HEAD\n";
+    let step = "      - name: No Python\n        env:\n          NO_PYTHON_BASE: ${{ github.event_name == \
+                'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}\n          \
+                RUSTUP_TOOLCHAIN: ${{ env.STABLE }}\n        run: bash scripts/tool.sh no-python \
+                --commit HEAD --since \"$NO_PYTHON_BASE\"\n";
     assert!(workflow.contains(step), "the step No Python");
     assert_eq!(workflow.matches("tool.sh no-python").count(), 1);
     let commit = text(".githooks/pre-commit");
@@ -966,15 +968,24 @@ fn a_reply_of_git_of_another_form_has_no_verdict() {
 #[test]
 fn the_command_line_names_exactly_one_mode() {
     let repo = passing("no-python-command");
-    let usage = "usage: no-python [-h] (--staged | --pushed | --commit COMMIT)\n";
+    let usage = "usage: no-python [-h] (--staged | --pushed | --commit COMMIT [--since BASE])\n";
     let help = tool(&repo, &["--help"], "");
     assert_eq!((help.code, help.stderr.as_str()), (Some(0), ""));
     assert!(help.stdout.starts_with(usage) && help.stdout.contains(LEFT_PATH));
     let one = "exactly one of --staged, --pushed and --commit is required";
-    let rows: [(&[&str], &str); 6] = [
+    let rows: [(&[&str], &str); 9] = [
         (&[], one),
         (&["--staged", "--pushed"], one),
         (&["--staged", "--commit", "HEAD"], one),
+        (&["--since", "HEAD"], one),
+        (
+            &["--staged", "--since", "HEAD"],
+            "--since goes with --commit",
+        ),
+        (
+            &["--pushed", "--since", "HEAD"],
+            "--since goes with --commit",
+        ),
         (&["--tree"], "unrecognized arguments: --tree"),
         (&["--staged=1"], "ignored explicit argument '1'"),
         (&["--commit"], "expected one argument"),
@@ -1027,4 +1038,132 @@ fn a_failed_write_of_the_verdict_is_exit_120() {
     let said = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(120), "{said}");
     assert!(said.starts_with("no-python: standard output: "), "{said}");
+}
+
+const STEP_STARTS: &str = "        run: bash scripts/tool.sh no-python ";
+
+fn step(repo: &Repo, base: &str) -> Run {
+    let workflow = fs::read_to_string(top().join(".github/workflows/agent-checks.yml"))
+        .expect("the workflow reads");
+    let (_, behind) = workflow
+        .split_once(STEP_STARTS)
+        .expect("the step's command");
+    let words = behind.lines().next().expect("the command's line");
+    let args: Vec<&str> = words
+        .split(' ')
+        .map(|word| match word {
+            "\"$NO_PYTHON_BASE\"" => base,
+            word => word,
+        })
+        .collect();
+    tool(repo, &args, "")
+}
+
+const NOTHING: &[(&str, &str)] = &[];
+
+#[test]
+fn a_python_file_added_and_deleted_within_a_push_fails_the_hosted_step() {
+    let repo = passing("no-python-range-file");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    added(&repo, "tools/new.py", "x = 1\n");
+    let held = repo.commit(NOTHING);
+    repo.git(&["rm", "-q", "--", "tools/new.py"]);
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    let fault = "tools/new.py: the file's name is a Python file's";
+    assert_eq!(
+        read(step(&repo, &base)),
+        (Some(1), String::new(), lines(&held, &[fault]))
+    );
+}
+
+fn gained(path: &str, line: &str) -> String {
+    format!("{path}: the port list holds a row that the first parent's list lacks: {line}")
+}
+
+#[test]
+fn a_starting_line_added_together_with_its_row_fails_the_hosted_step() {
+    let repo = passing("no-python-range-row");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let lane = fs::read_to_string(repo.repo.join(LANE)).expect("the lane script reads");
+    added(&repo, LANE, &format!("{lane}{LANE_LINE}\n"));
+    added(&repo, LEFT_PATH, &with_row(LANE, LANE_LINE));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    let fault = gained(LANE, LANE_LINE);
+    assert_eq!(
+        read(step(&repo, &base)),
+        (Some(1), String::new(), lines(&tip, &[&fault]))
+    );
+    repo.git(&["checkout", "-q", "-b", "target", &base]);
+    repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "merge", &tip]);
+    let merge = repo.git(&["rev-parse", "HEAD"]);
+    assert_eq!(
+        read(step(&repo, "HEAD^1")),
+        (Some(1), String::new(), lines(&merge, &[&fault]))
+    );
+}
+
+#[test]
+fn a_range_that_only_removes_rows_passes_the_hosted_step_commit_by_commit() {
+    let repo = passing("no-python-range-port");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    assert_eq!(read(step(&repo, &base)), passed(&base));
+    assert_eq!(read(step(&repo, &repo.base)), passed(&base));
+    let (path, line) = LEFT[0];
+    let ported: String = LEFT[1..]
+        .iter()
+        .map(|(path, line)| format!("    (\"{path}\", r#\"{line}\"#),\n"))
+        .collect();
+    let held = fs::read_to_string(repo.repo.join(path)).expect("the listed file reads");
+    let cut = held.replacen(&format!("{line}\n"), "", 1);
+    assert_ne!(held, cut, "the listed file holds the row's line");
+    added(&repo, path, &cut);
+    added(
+        &repo,
+        LEFT_PATH,
+        &format!("pub const LEFT: &[(&str, &str)] = &[\n{ported}];\n"),
+    );
+    let port = repo.commit(NOTHING);
+    let tip = repo.commit(&[("notes.txt", "m\n")]);
+    let both = passed(&port).1 + &passed(&tip).1;
+    assert_eq!(read(step(&repo, &base)), (Some(0), both, String::new()));
+    assert_eq!(read(step(&repo, &port)), passed(&tip));
+}
+
+#[test]
+fn a_second_copy_of_a_listed_row_fails_the_hosted_step_once() {
+    let repo = passing("no-python-range-copy");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let (path, line) = LEFT[0];
+    let held = fs::read_to_string(repo.repo.join(path)).expect("the listed file reads");
+    added(&repo, path, &format!("{held}{line}\n"));
+    added(&repo, LEFT_PATH, &with_row(path, line));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &base)),
+        (Some(1), String::new(), lines(&tip, &[&gained(path, line)]))
+    );
+}
+
+#[test]
+fn a_range_the_tool_cannot_read_has_no_verdict() {
+    let repo = passing("no-python-range-unread");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let since = |commit: &str, base: &str, sentence: &str| {
+        no_verdict(&repo, &["--commit", commit, "--since", base], "", sentence);
+    };
+    since("HEAD", "absent", "git rev-parse");
+    since("HEAD", "^HEAD", "--since \"^HEAD\" names no single commit");
+    since("^HEAD", "HEAD", "--commit \"^HEAD\" names no single commit");
+    since(&repo.base, "HEAD", "the tree holds no port list at");
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let root = repo.git(&["commit-tree", "-m", "root", &tree]);
+    since("HEAD", &root, "the tree holds no port list at");
+    assert_eq!(
+        read(tool(&repo, &["--commit", &root, "--since", &head], "")),
+        passed(&root)
+    );
 }
