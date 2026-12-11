@@ -583,7 +583,7 @@ fn the_device_rig_refuses_a_single_reach_mapping_at_its_admission_ahead_of_the_s
     use super::super::binding::{Check, OwnerLock, held};
     use super::super::device::attachable;
     use super::super::measure_steps_tests::{freed, made_host};
-    let _quiet = super::super::binding::spawn_quiet();
+    let _quiet = quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();

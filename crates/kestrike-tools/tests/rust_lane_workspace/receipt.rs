@@ -111,7 +111,8 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
     let lib = |kib| row("kestrike-0a1b", kib);
     let net = |kib| row("net_unit-6a7b", kib);
     let failover = |kib| row("failover_unit-8c9d", kib);
-    let within = net(half) + &failover(half);
+    let storage = |kib| row("storage_unit-0e1f", kib);
+    let within = net(half) + &failover(half) + &storage(half);
     let other = row("sim_worker-4e5f", 1024);
     let valid = lib(at) + &within;
     let mut invalid = valid.clone().into_bytes();
@@ -140,22 +141,32 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         ),
         (
             "net_unit at the bound",
-            Some((lib(half) + &net(at) + &failover(half)).into_bytes()),
+            Some((lib(half) + &net(at) + &failover(half) + &storage(half)).into_bytes()),
             0,
         ),
         (
             "net_unit over the bound",
-            Some((lib(half) + &net(over) + &failover(half)).into_bytes()),
+            Some((lib(half) + &net(over) + &failover(half) + &storage(half)).into_bytes()),
             1,
         ),
         (
             "failover_unit at the bound",
-            Some((lib(half) + &net(half) + &failover(at)).into_bytes()),
+            Some((lib(half) + &net(half) + &failover(at) + &storage(half)).into_bytes()),
             0,
         ),
         (
             "failover_unit over the bound",
-            Some((lib(half) + &net(half) + &failover(over)).into_bytes()),
+            Some((lib(half) + &net(half) + &failover(over) + &storage(half)).into_bytes()),
+            1,
+        ),
+        (
+            "storage_unit at the bound",
+            Some((lib(half) + &net(half) + &failover(half) + &storage(at)).into_bytes()),
+            0,
+        ),
+        (
+            "storage_unit over the bound",
+            Some((lib(half) + &net(half) + &failover(half) + &storage(over)).into_bytes()),
             1,
         ),
         (
@@ -165,12 +176,17 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         ),
         (
             "no row of net_unit",
-            Some((lib(half) + &failover(half) + &other).into_bytes()),
+            Some((lib(half) + &failover(half) + &storage(half) + &other).into_bytes()),
             1,
         ),
         (
             "no row of failover_unit",
-            Some((lib(half) + &net(half) + &other).into_bytes()),
+            Some((lib(half) + &net(half) + &storage(half) + &other).into_bytes()),
+            1,
+        ),
+        (
+            "no row of storage_unit",
+            Some((lib(half) + &net(half) + &failover(half) + &other).into_bytes()),
             1,
         ),
         ("an empty record", Some(vec![]), 1),
