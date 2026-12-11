@@ -532,7 +532,7 @@ struct Prepared<S, L> {
     recorded: VolumeRecord,
     named: bool,
     seeded: Vec<String>,
-    storage: Storage<TestPlatform>,
+    storage: Result<Storage<TestPlatform>, Ending>,
 }
 
 fn prepared(
@@ -601,9 +601,9 @@ fn prepared(
         pages_hold(&mut client, &record)?;
     }
     let storage = match (built, ours) {
-        (Some(storage), _) => storage,
-        (None, true) => carried(&recorded.layout)?,
-        (None, false) => carried(&sized.layout)?,
+        (Some(storage), _) => Ok(storage),
+        (None, true) => Ok(carried(&recorded.layout)?),
+        (None, false) => carried(&sized.layout),
     };
     Ok(Prepared {
         client,
@@ -742,9 +742,11 @@ where
     let arena = rig.arena();
     let rig = RefCell::new(rig);
     let inside = RefCell::new(inside);
+    let unplanned = TestPlatform::heap(4096);
+    let platform = storage.as_ref().map_or(&unplanned, |storage| &storage.platform);
     let turns = Turns::new(
         &rig,
-        &storage.platform,
+        platform,
         gated.ticks,
         gated.patience_us,
         gated.stop,
@@ -760,17 +762,6 @@ where
     let entries = crate::net::owner_tests::entries();
     let (_near, owner_end, _net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
     let principals = &crate::net::owner_tests::PRINCIPALS[..1];
-    let endpoint = Endpoint {
-        config: endpoint(&storage, gated.shape.values().read_ops),
-        keys: Keys {
-            principals,
-            entries: &entries[..1],
-            epoch: 1,
-            put: principals,
-        },
-        transport: owner_end,
-        receive: &receive,
-    };
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
     let connect = || {
@@ -854,6 +845,28 @@ where
             return Err(clocked(Ending { stopped, ..ending }));
         }
     };
+    let storage = match &storage {
+        Ok(storage) => storage,
+        Err(ending) => {
+            let released = kept(&rig, tenure, "tenure");
+            return Err(clocked(Ending {
+                code: ending.code.clone(),
+                reason: ending.reason.clone(),
+                ..Ending::behind("", released)
+            }));
+        }
+    };
+    let endpoint = Endpoint {
+        config: endpoint(storage, gated.shape.values().read_ops),
+        keys: Keys {
+            principals,
+            entries: &entries[..1],
+            epoch: 1,
+            put: principals,
+        },
+        transport: owner_end,
+        receive: &receive,
+    };
     let warm = tenure.warm().is_some();
     let link = crate::host::link::Link::default();
     let handover = Handover {
@@ -865,7 +878,7 @@ where
         tries: 1,
     };
     let attachment = Attachment {
-        storage: &storage,
+        storage,
         clock: ScriptedClock::trusted(),
         depth: planner.table_depth,
         tick: planner.tick,
@@ -892,7 +905,7 @@ where
         Err(unbrought) => {
             let Unbrought { exit, custody, .. } = *unbrought;
             let coded = |outcome| Ending {
-                reason: exit_reason(&exit),
+                reason: exit_reason(&exit).or_else(|| Some(exit_code(&exit))),
                 ..match exit {
                     Exit::Fault(_) => Ending::clean(exit_code(&exit)),
                     _ => Ending::clean(OpenReason::Metadata(outcome).to_string()),
@@ -962,7 +975,7 @@ where
             drop(report.send(written));
         });
         let lane = CpuSet::current()
-            .and_then(|cpus| Lane::start(&gate, threads, client, &storage, cpus))
+            .and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus))
             .map_err(|error| format!("lane {:?}", error.kind()));
         let mut duties = lane.and_then(|lane| {
             let policy = CapturePolicy::new(

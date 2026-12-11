@@ -376,6 +376,10 @@ fn a_stop_ahead_of_the_first_publish_refuses_the_open_and_stops_the_driver_once(
         (Opened::Refused, &Stopped::Clean)
     );
     assert!(!tenured.code.starts_with("opened"), "{tenured:?}");
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.starts_with("Exit::")),
+        "{tenured:?}"
+    );
     assert_eq!((rig.stops, drivers.get(), rig.contained), (1, 1, 0));
     assert_eq!(
         record(&setup, "cell-gated.1")["first_publish"],
@@ -455,6 +459,17 @@ fn a_shard_record_of_another_volume_beside_the_bound_volume_s_record_ends_retire
     };
     seeded_for(&setup, paged, true);
     refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
+
+    let setup = owner_setup();
+    seeded_for(&setup, |record| record.active = elsewhere, true);
+    let run = Run {
+        shape: Shape {
+            concurrency: 1 << 20,
+            ..shape()
+        },
+        ..Run::of(1)
+    };
+    refused_with_no_driver(&setup, run, "Exit::Retired");
 }
 
 #[test]
