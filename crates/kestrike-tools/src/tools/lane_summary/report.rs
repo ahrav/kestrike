@@ -109,8 +109,9 @@ impl Summary<'_> {
         read_text(&self.evidence.join(name))
     }
 
-    /// The JSON document of the evidence file `name`, or `None` for a file that cannot be read,
-    /// is no UTF-8 or is no JSON.
+    /// `load` returns `Ok(Some(value))` for the evidence file `name` when parsing yields a
+    /// non-null JSON value. Read errors, invalid UTF-8, malformed JSON, and top-level `null`
+    /// yield `Ok(None)`.
     ///
     /// # Errors
     ///
@@ -120,6 +121,7 @@ impl Summary<'_> {
             return Ok(None);
         };
         match json::parse(&text) {
+            Ok(Value::Null) => Ok(None),
             Ok(value) => Ok(Some(value)),
             Err(error) if error.reason() == json::DEPTH_REASON => {
                 Err(Stop::refused(format!("{name}: {error}")))
