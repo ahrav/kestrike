@@ -530,10 +530,7 @@ impl Case {
     }
 
     fn stand_in(&self, name: &str, text: &str) {
-        let path = self.dir.join("bin").join(name);
-        fs::write(&path, text).expect("the stand-in is written");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-            .expect("the stand-in is executable");
+        crate::stand_in::executable(&self.dir.join("bin").join(name), text);
     }
 
     fn records(&self) -> Vec<Record> {

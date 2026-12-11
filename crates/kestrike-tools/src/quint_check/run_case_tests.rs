@@ -627,7 +627,7 @@ fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
 }
 
 #[test]
-fn a_typecheck_judges_the_open_log_after_its_name_is_replaced() {
+fn a_typecheck_refuses_a_replaced_log_before_judgment() {
     let case = typecheck("renamed", None);
     let quint = "#!/bin/sh\nset -eu\nprintf '%s\\n' 'Error: invalid model'\nmv quint.log written.log\n: > quint.log\n";
     let ran = own(&case, quint, 600, &Interrupt::new());
@@ -637,10 +637,10 @@ fn a_typecheck_judges_the_open_log_after_its_name_is_replaced() {
         fs::read(directory.join("written.log")).unwrap(),
         b"Error: invalid model\n"
     );
-    assert_eq!(
-        ran.end,
-        End::Failed("renamed: the model does not typecheck".into())
-    );
+    let path = directory.join("quint.log");
+    let sentence = format!("{}: is not the log opened for this case", path.display());
+    assert_eq!(ran.end, End::Failed(sentence));
+    assert_eq!(ran.lines, "RUN  renamed\n");
 }
 
 #[test]

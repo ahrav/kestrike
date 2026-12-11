@@ -30,7 +30,13 @@ const EXEMPTIONS: [&str; 4] = ["miri", "kani", "loom", "protocol_contract"];
 const GUARD: &str = "#[cfg(all(target_arch=\"aarch64\",not(target_feature=\"lse\"),not(any(miri,kani,loom,protocol_contract))))]";
 
 /// The roots of `crates/kestrike/src` that compile the module tree, in the order of their faults.
-const ROOTS: [&str; 4] = ["lib.rs", "worker.rs", "net_unit.rs", "failover_unit.rs"];
+const ROOTS: [&str; 5] = [
+    "lib.rs",
+    "worker.rs",
+    "net_unit.rs",
+    "failover_unit.rs",
+    "storage_unit.rs",
+];
 
 /// The guard item: its attribute, then one call of the builtin through its absolute path, which no
 /// `use` import or macro named `compile_error` can rebind, holding one cooked string literal and at
@@ -343,6 +349,7 @@ fn manifest_faults(manifest: &str) -> Vec<String> {
         ("sim_worker", "src/worker.rs"),
         ("net_unit", "src/net_unit.rs"),
         ("failover_unit", "src/failover_unit.rs"),
+        ("storage_unit", "src/storage_unit.rs"),
     ] {
         let paths: Vec<Option<&DeValue<'_>>> = targets
             .iter()
@@ -562,7 +569,8 @@ fn each_planted_fault_gives_its_sentence_and_each_admitted_change_gives_none() {
         ("a redirected net_unit root", manifest("path = \"src/net_unit.rs\"", "path = \"tests/net_unit.rs\""), "the manifest does not select src/net_unit.rs as the net_unit root".to_owned()),
         ("a redirected failover_unit root", manifest("path = \"src/failover_unit.rs\"", "path = \"tests/failover_unit.rs\""), "the manifest does not select src/failover_unit.rs as the failover_unit root".to_owned()),
         ("the unit-test attribute ahead of the include of failover_unit", planted.include("failover_unit.rs", "#[macro_use]\nextern crate unit_test_attribute;\n\nINCLUDE"), unopened("failover_unit.rs")),
-        ("a fourth test target of the module tree", planted.with(|inputs| inputs.manifest.push_str("\n[[test]]\nname = \"storage_unit\"\npath = \"src/storage_unit.rs\"\n")), "the manifest's test targets ['src/storage_unit.rs'] compile the module tree from roots this check does not read".to_owned()),
+        ("a redirected storage_unit root", manifest("path = \"src/storage_unit.rs\"", "path = \"tests/storage_unit.rs\""), "the manifest does not select src/storage_unit.rs as the storage_unit root".to_owned()),
+        ("a fifth test target of the module tree", planted.with(|inputs| inputs.manifest.push_str("\n[[test]]\nname = \"index_unit\"\npath = \"src/index_unit.rs\"\n")), "the manifest's test targets ['src/index_unit.rs'] compile the module tree from roots this check does not read".to_owned()),
         ("the unit-test attribute ahead of the include", planted.include("net_unit.rs", "#[macro_use]\nextern crate unit_test_attribute;\n\nINCLUDE"), unopened("net_unit.rs")),
         ("a root macro ahead of the include", planted.include("lib.rs", "#[cfg(test)]\nmacro_rules! library_unit_test {\n    ($($test:tt)*) => {};\n}\n\nINCLUDE"), unopened("lib.rs")),
         ("a redirected build script", manifest("publish = false", "publish = false\nbuild = \"other.rs\""), BUILD.to_owned()),
@@ -659,7 +667,7 @@ fn each_planted_fault_gives_its_sentence_and_each_admitted_change_gives_none() {
             EXEMPTION.to_owned(),
         ));
     }
-    assert_eq!(faults.len(), 51);
+    assert_eq!(faults.len(), 52);
     for (name, inputs, fault) in &faults {
         assert_eq!(configuration_faults(inputs), [fault.as_str()], "{name}");
     }

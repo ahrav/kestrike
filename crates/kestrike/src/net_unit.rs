@@ -2,10 +2,7 @@
 //! `cfg(test)` with the test harness, keeping the tests the tree hands to
 //! `net_unit_test!` and dropping the ones it hands to `library_unit_test!`,
 //! which the library's test target keeps, and to `failover_unit_test!`, which
-//! `failover_unit` keeps. Each test of the tree is therefore a test of
-//! exactly one of the three targets, under the same path in every listing's
-//! terms, and no compiler type-checks, monomorphises or generates code for
-//! another target's tests.
+//! `failover_unit` keeps.
 //!
 //! The dropped tests' fixtures compile here without the tests that use
 //! them, so the target allows the dead code and the unused imports and
@@ -49,3 +46,8 @@ macro_rules! failover_unit_test {
     ($($test:tt)*) => {};
 }
 pub(crate) use failover_unit_test;
+
+macro_rules! storage_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use storage_unit_test;

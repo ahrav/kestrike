@@ -4,11 +4,9 @@
 //!
 //! `judge_quint_replay_recorded.json` holds one row for each recorded start: the word, its arguments
 //! and environment, the files of a fresh directory, the exit status, both streams and every file the
-//! start made or changed. Each replay case makes the row's directory, starts
-//! `bash scripts/tool.sh judge-quint` there and compares the exit status, stdout, stderr, and new or
-//! modified files with the recording. The document's header names the commit and the blob the rows
-//! were recorded from and states each normalization; this module applies those normalizations to
-//! the replay output.
+//! start made or changed. Each replay case makes the row's directory, runs `judge-quint` through
+//! Cargo's `kestrike-tools` binary and compares the exit status, streams and file changes with the
+//! recording. The replay expands fixture tokens before launch and normalizes the captured output.
 //!
 //! [`document`] refuses a document recorded from another commit or blob and a row without one of
 //! its outputs. [`replayed`] refuses rows whose per-word counts or ordered `<word> <name>` digest
@@ -19,10 +17,10 @@
 //! Every other row is compared strictly, so a change that moves the registry's cases removes the
 //! rows that rest on them in the same change and names them with the reason.
 //!
-//! [`incidental`] normalizes both texts before comparison. It replaces each `usage: ` block with
-//! `<usage>\n`, maps the line prefixes `judge-quint.py: error: ` and `judge-quint: error: ` to
-//! `<program>: error: ` and normalizes matched OS-error text by error number. The replay compares
-//! the exit status and all remaining bytes exactly.
+//! Stream and changed-file comparisons use normalized text decoded as UTF-8 with replacement.
+//! For inline records, [`incidental`] also normalizes usage blocks, program prefixes and OS-error
+//! text on both sides. Digest records compare the length and SHA-256 of normalized text before
+//! the incidental step.
 //!
 //! Each word's replay, and the control that alters a verdict, runs in a process of its own through
 //! [`apart`]: a start of this executable with the case's exact name. That process holds the
@@ -91,22 +89,11 @@ const RUN_VARIABLES: [&str; 4] = [
     "QUINT_HOST_RUN",
 ];
 
-/// `KEPT` names the variables of the test process that reach the launcher: `PATH` holds rustup,
-/// Cargo, Python and Git, `HOME`, `RUSTUP_HOME` and `CARGO_HOME` place the toolchains and Cargo's
-/// registry, `RUSTUP_TOOLCHAIN` names the toolchain, `CARGO_BUILD_JOBS` caps the build's jobs and
-/// `TMPDIR` names the directory of scratch files.
-const KEPT: [&str; 7] = [
-    "PATH",
-    "HOME",
-    "RUSTUP_HOME",
-    "CARGO_HOME",
-    "RUSTUP_TOOLCHAIN",
-    "CARGO_BUILD_JOBS",
-    "TMPDIR",
-];
+/// The replay copies the variables of `KEPT` from the test process to the CLI when set. The CLI
+/// finds the `git` executable on `PATH`, and Git reads its user configuration under `HOME`.
+const KEPT: [&str; 2] = ["PATH", "HOME"];
 
-/// `WITHIN` bounds one start through the launcher, which builds the binary under `target/tools`
-/// when the checkout requires a fresh build.
+/// Time allowed to run one row or list the cases, including capture of both streams.
 const WITHIN: Duration = Duration::from_secs(1800);
 
 /// `STARTS` caps the starts one case runs at one time, where the host has that many processors.
@@ -483,21 +470,38 @@ fn models() -> &'static str {
     })
 }
 
-/// `launcher` returns `bash <script> <tool>` with the variables of [`KEPT`] alone, started in the
-/// checkout's top with the script named from there, or in `directory` with the script's whole path.
-fn launcher(tool: &str, directory: Option<&Path>) -> Command {
-    let mut command = Command::new("bash");
-    match directory {
-        Some(directory) => command
-            .arg(top().join("scripts/tool.sh"))
-            .current_dir(directory),
-        None => command.arg("scripts/tool.sh").current_dir(top()),
-    };
-    command.arg(tool).env_clear().envs(
-        KEPT.iter()
-            .filter_map(|name| Some((name, std::env::var_os(name)?))),
-    );
+/// Passes the checkout as the CLI's first argument. The working directory is the row's scratch
+/// directory when supplied and the checkout otherwise. Copies only the set [`KEPT`] variables
+/// from the test process. Sends child coverage profiles outside the paths the replay observes.
+fn tool_command(tool: &str, directory: Option<&Path>) -> Command {
+    let top = top();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"));
     command
+        .arg(top)
+        .arg(tool)
+        .current_dir(directory.unwrap_or(top))
+        .env_clear()
+        .envs(
+            KEPT.iter()
+                .filter_map(|name| Some((name, std::env::var_os(name)?))),
+        )
+        .env("LLVM_PROFILE_FILE", "/dev/null");
+    command
+}
+
+#[test]
+fn each_replay_command_discards_its_child_coverage_profile() {
+    for (tool, directory) in [
+        ("quint-check", None),
+        ("judge-quint", Some(Path::new("row"))),
+    ] {
+        let command = tool_command(tool, directory);
+        let profile = command
+            .get_envs()
+            .find(|(name, _)| *name == "LLVM_PROFILE_FILE")
+            .and_then(|(_, value)| value);
+        assert_eq!(profile, Some("/dev/null".as_ref()), "{tool}");
+    }
 }
 
 /// A case's input texts as `quint-check cases` lists them for the checkout, and the `inputs` member
@@ -511,7 +515,7 @@ struct Inputs {
 fn inputs() -> &'static HashMap<String, Inputs> {
     static INPUTS: OnceLock<HashMap<String, Inputs>> = OnceLock::new();
     INPUTS.get_or_init(|| {
-        let mut command = launcher("quint-check", None);
+        let mut command = tool_command("quint-check", None);
         command.arg("cases");
         let ended = bounded(command, WITHIN);
         assert!(
@@ -1036,7 +1040,6 @@ fn most() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get().min(STARTS))
 }
 
-/// A row's directory, removed when the value drops.
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -1045,9 +1048,7 @@ impl Drop for Scratch {
     }
 }
 
-/// `started` makes a fresh directory with the row's files, starts
-/// `bash scripts/tool.sh judge-quint` with the row's arguments and environment, and returns what
-/// the start gave. The directory is removed when `started` returns.
+/// Runs `judge-quint` with the row's files, arguments and environment.
 fn started(row: &Row, document: &Document) -> Given {
     let fixture = &document.fixture;
     let root = scratch_root()
@@ -1058,7 +1059,7 @@ fn started(row: &Row, document: &Document) -> Given {
     let scratch = made.0.as_path();
     materialized(scratch, &document.files[&row.name], fixture);
     let before = snapshot(scratch);
-    let mut command = launcher("judge-quint", (!row.at_top).then_some(scratch));
+    let mut command = tool_command("judge-quint", (!row.at_top).then_some(scratch));
     for argument in &row.arguments {
         command.arg(argument.replace("<scratch>", scratch.to_str().expect("a UTF-8 path")));
     }
