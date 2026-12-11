@@ -1777,40 +1777,40 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
 #[test]
 fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_the_refusal() {
     use crate::failover::zone_loop::actuate::Discard;
-    let mut cell = Actuated::new(6, 1);
-    let start_us = cell.now_us;
-    let enrolling = cell.planned(|step| matches!(step, Step::Reserve { .. }));
-    assert!(reserved(&enrolling).is_some());
-    assert_eq!(enrolling.status.gate, None);
-    let warm = ((cell.now_us - start_us) / (10 * S)) as usize + 2;
-    let gate = StandbyGate::qualified();
     let short = Bounds::new(1, 1, 10 * S, 30 * S, 300 * S, 30 * S, 0).unwrap();
     for bounds in [gate_bounds(), short] {
+        let mut cell = Actuated::new(6, 1);
+        let start_us = cell.now_us;
+        let enrolling = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+        assert!(reserved(&enrolling).is_some());
+        assert_eq!(enrolling.status.gate, None);
+        let warm = ((cell.now_us - start_us) / (10 * S)) as usize + 2;
+        let gate = StandbyGate::qualified();
         let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
         assert_eq!(opened, Err(OpenRefusal::Unserved));
+        assert!(cell.zone.gate().is_none());
+        let ended = Command::HostMoved {
+            host: host(1),
+            id: MoveId::new([7; 16]),
+        };
+        assert_eq!(cell.zone.command(ended), Err(CommandRefusal::Closed));
+        let rebuilt = cell
+            .zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
+        assert_eq!(rebuilt, None);
+        let stored = |cell: &Actuated| {
+            let now = cell.snapshot();
+            (now.shards, now.census)
+        };
+        let refused = stored(&cell);
+        let world = &mut cell.fixture.world;
+        let stale = cell.zone.actuate(&gate, &enrolling, cell.now_us, world);
+        assert_eq!(stale.err(), Some(Discard::Superseded));
+        let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
+        assert_eq!(held_ticks(&mut cell, warm), unplaced);
+        assert_eq!(cell.survey().status.gate, None);
+        assert_eq!(stored(&cell), refused);
     }
-    assert!(cell.zone.gate().is_none());
-    let ended = Command::HostMoved {
-        host: host(1),
-        id: MoveId::new([7; 16]),
-    };
-    assert_eq!(cell.zone.command(ended), Err(CommandRefusal::Closed));
-    let rebuilt = cell
-        .zone
-        .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
-    assert_eq!(rebuilt, None);
-    let stored = |cell: &Actuated| {
-        let now = cell.snapshot();
-        (now.shards, now.census)
-    };
-    let refused = stored(&cell);
-    let world = &mut cell.fixture.world;
-    let stale = cell.zone.actuate(&gate, &enrolling, cell.now_us, world);
-    assert_eq!(stale.err(), Some(Discard::Superseded));
-    let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
-    assert_eq!(held_ticks(&mut cell, warm), unplaced);
-    assert_eq!(cell.survey().status.gate, None);
-    assert_eq!(stored(&cell), refused);
 }
 
 /// A zone of six hosts and two shards with a deploy phase open at a cap of two hosts and two transfers. Shard 1 of
