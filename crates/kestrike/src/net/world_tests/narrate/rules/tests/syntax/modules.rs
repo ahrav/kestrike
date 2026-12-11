@@ -34,11 +34,16 @@ impl Declaration {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Copy, Clone, Default, PartialEq, Eq)]
+struct Modes {
+    explicit: bool,
+    plain: bool,
+}
+
 struct Edge<'a> {
     parent: &'a str,
     name: String,
-    explicit: bool,
+    modes: Modes,
 }
 
 fn parent(path: &str) -> &Path {
@@ -129,11 +134,11 @@ pub(super) fn map<'a>(
     failures: &mut Vec<String>,
 ) -> BTreeMap<String, String> {
     let files: BTreeMap<_, _> = files.collect();
-    let mut explicit = BTreeSet::new();
+    let mut owners: BTreeMap<&str, Modes> = BTreeMap::new();
     let mut edges = BTreeMap::new();
     for round in 0..=files.len() {
         let mut errors = Vec::new();
-        let mut next = BTreeMap::new();
+        let mut next: BTreeMap<_, Edge<'_>> = BTreeMap::new();
         let mut bodies = BTreeMap::new();
         for (&source, declarations) in &files {
             for declaration in *declarations {
@@ -143,12 +148,24 @@ pub(super) fn map<'a>(
                     record_body(&mut bodies, source, name, site, None, &mut errors);
                     continue;
                 }
-                let Some(paths) = candidates(source, declaration, explicit.contains(source)) else {
+                let mode = owners.get(source).copied().unwrap_or_default();
+                let Some(mut paths) = candidates(source, declaration, mode.explicit) else {
                     errors.push(format!(
                         "{source}:{site}: module path leaves the source root"
                     ));
                     continue;
                 };
+                if mode.explicit && mode.plain {
+                    let Some(plain) = candidates(source, declaration, false) else {
+                        errors.push(format!(
+                            "{source}:{site}: module path leaves the source root"
+                        ));
+                        continue;
+                    };
+                    paths.extend(plain);
+                    paths.sort();
+                    paths.dedup();
+                }
                 let mut targets = paths
                     .iter()
                     .filter_map(|path| files.get_key_value(path.to_str()?));
@@ -177,30 +194,41 @@ pub(super) fn map<'a>(
                     Some(target),
                     &mut errors,
                 );
-                let edge = Edge {
-                    parent: source,
-                    name,
-                    explicit: declaration.external.path.is_some(),
+                let has_path = declaration.external.path.is_some();
+                let mut modes = Modes {
+                    explicit: has_path,
+                    plain: !has_path,
                 };
-                if let Some(other) = next.insert(target, edge)
-                    && next[&target] != other
-                {
-                    errors.push(format!(
-                        "{source}:{site}: {target}: conflicting module owners"
-                    ));
+                if let Some(previous) = next.get(&target) {
+                    if previous.parent != source || previous.name != name {
+                        errors.push(format!(
+                            "{source}:{site}: {target}: conflicting module owners"
+                        ));
+                        continue;
+                    }
+                    modes.explicit |= previous.modes.explicit;
+                    modes.plain |= previous.modes.plain;
                 }
+                next.insert(
+                    target,
+                    Edge {
+                        parent: source,
+                        name,
+                        modes,
+                    },
+                );
             }
         }
-        let updated: BTreeSet<_> = next
+        let updated = next
             .iter()
-            .filter_map(|(&target, edge)| edge.explicit.then_some(target))
+            .map(|(&target, edge)| (target, edge.modes))
             .collect();
         edges = next;
-        if updated == explicit {
+        if updated == owners {
             failures.extend(errors);
             break;
         }
-        explicit = updated;
+        owners = updated;
         if round == files.len() {
             failures.push("module path ownership did not stabilize".into());
         }

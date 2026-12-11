@@ -216,12 +216,62 @@ impl Corpus {
                 })
     }
 
+    fn imports<'a>(
+        &'a self,
+        file: usize,
+        site: &'a Site,
+        name: &'a str,
+        include_block: bool,
+    ) -> impl Iterator<Item = (&'a Site, &'a [String])> {
+        self.files[file]
+            .found
+            .iter()
+            .filter_map(move |(at, event)| match event {
+                Event::PathImport {
+                    name: imported,
+                    source,
+                    block,
+                } if imported == name
+                    && at.inline == site.inline
+                    && !self.pruned[file][at.owner]
+                    && block.is_none_or(|(start, end)| {
+                        include_block && (start..=end).contains(&site.place)
+                    }) =>
+                {
+                    Some((at, source.as_slice()))
+                }
+                _ => None,
+            })
+    }
+
     fn imported(&self, file: usize, site: &Site, name: &str, include_block: bool) -> bool {
-        self.files[file].found.iter().any(|(at, event)| {
-            at.inline == site.inline
-                && !self.pruned[file][at.owner]
-                && matches!(event, Event::PathImport { name: imported, block }
-                    if imported == name && block.is_none_or(|(start, end)| include_block && (start..=end).contains(&site.place)))
+        self.imports(file, site, name, include_block)
+            .next()
+            .is_some()
+    }
+
+    fn import_matches(&self, file: usize, site: &Site, name: &str, group: &str) -> bool {
+        self.imports(file, site, name, true).all(|(at, source)| {
+            source.split_last().is_some_and(|(last, prefix)| {
+                last == name && self.qualify(file, at, prefix).as_deref() == Some(group)
+            })
+        })
+    }
+
+    fn aliases_namespace(
+        &self,
+        file: usize,
+        site: &Site,
+        prefix: &[String],
+        namespace: &str,
+    ) -> bool {
+        let Some((name, tail)) = prefix.split_first() else {
+            return false;
+        };
+        self.imports(file, site, name, true).any(|(at, path)| {
+            let mut target = path.to_vec();
+            target.extend_from_slice(tail);
+            self.qualify(file, at, &target).as_deref() == Some(namespace)
         })
     }
 
@@ -343,6 +393,14 @@ impl<'a> Solver<'a> {
             );
         };
         let imported = prefix.is_empty() && self.corpus.imported(file, site, name, true);
+        let globs: BTreeSet<_> = if prefix.is_empty() {
+            self.corpus
+                .imports(file, site, "*", true)
+                .filter_map(|(at, source)| self.corpus.qualify(file, at, source))
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let mut matches = Vec::new();
         let mut hidden = Vec::new();
         for (other, at, event) in self.corpus.events() {
@@ -355,14 +413,16 @@ impl<'a> Solver<'a> {
                 } if declared == name => {
                     let target = self.corpus.group(other, &at.inline);
                     if qualified.as_ref().is_none_or(|group| group == &target) {
-                        let rank = if qualified.is_some() || other == file && target == group {
+                        let rank = if qualified.is_some() {
+                            usize::from(other != file)
+                        } else if other == file && target == group {
                             0
                         } else if other == file && !imported && group.starts_with(&target) {
                             group.len().saturating_sub(target.len())
                         } else {
                             usize::MAX
                         };
-                        matches.push((rank, other == file && target == group, value));
+                        matches.push((rank, other == file && target == group, target, value));
                     }
                 }
                 Event::Opaque {
@@ -385,9 +445,9 @@ impl<'a> Solver<'a> {
                 _ => {}
             }
         }
-        matches.sort_unstable_by_key(|&(rank, _, _)| rank);
-        let selected_here = matches.first().is_some_and(|&(rank, here, _)| {
-            here && matches.get(1).is_none_or(|other| other.0 != rank)
+        matches.sort_unstable_by_key(|matched| matched.0);
+        let selected_here = matches.first().is_some_and(|(rank, here, _, _)| {
+            *here && matches.get(1).is_none_or(|other| other.0 != *rank)
         });
         let mut obstructed = false;
         for (other, at, macro_name, shadows) in hidden {
@@ -405,20 +465,37 @@ impl<'a> Solver<'a> {
         }
         match matches.as_slice() {
             [] => self.error(file, site, &format!("no string constant {name}")),
-            [(first, _, _), (second, _, _), ..] if first == second => {
+            [(first, _, _, _), (second, _, _, _), ..] if first == second => {
                 self.error(file, site, &format!("ambiguous rule constant {name}"))
             }
-            [(_, here, Some(_)), ..] if imported && (*here || matches.len() > 1) => {
+            [(_, here, target, Some(_)), ..]
+                if imported
+                    && (*here
+                        || matches.len() > 1
+                        || !self.corpus.import_matches(file, site, name, target)) =>
+            {
                 self.error(
                     file,
                     site,
                     &format!("cannot resolve imported rule constant {name}"),
                 );
             }
-            [(_, _, Some(value)), ..] => {
+            [(_, false, target, _), ..]
+                if !globs.contains(target)
+                    && matches
+                        .iter()
+                        .any(|(_, _, target, _)| globs.contains(target)) =>
+            {
+                self.error(
+                    file,
+                    site,
+                    &format!("cannot resolve glob-imported rule constant {name}"),
+                );
+            }
+            [(_, _, _, Some(value)), ..] => {
                 self.report.rules.insert(value.clone());
             }
-            [(_, _, None), ..] => {
+            [(_, _, _, None), ..] => {
                 self.error(file, site, &format!("unsupported initializer for {name}"))
             }
         }
@@ -567,7 +644,16 @@ impl<'a> Solver<'a> {
                     _ => {
                         let ordinary =
                             !matches!(prefix[0].as_str(), "crate" | "self" | "super" | "Self");
-                        if ordinary
+                        if namespace.as_ref().is_some_and(|namespace| {
+                            self.corpus.aliases_namespace(file, site, prefix, namespace)
+                        }) {
+                            let reason = if function.method && call.is_some() {
+                                format!("{last} used as a qualified method call")
+                            } else {
+                                format!("cannot resolve helper path {}", path.join("::"))
+                            };
+                            self.error(file, site, &reason);
+                        } else if ordinary
                             && target
                                 .as_ref()
                                 .is_none_or(|target| !self.corpus.module_names.contains(target))

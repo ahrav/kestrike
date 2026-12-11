@@ -88,6 +88,7 @@ pub(super) enum Event {
     Reference(Vec<String>, Option<usize>),
     PathImport {
         name: String,
+        source: Vec<String>,
         block: Option<(Place, Place)>,
     },
     HistoryName(String),

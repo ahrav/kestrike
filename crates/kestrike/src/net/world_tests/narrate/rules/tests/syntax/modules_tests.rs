@@ -45,6 +45,28 @@ fn external_alternatives_cannot_share_rule_credit() {
 }
 
 #[test]
+fn explicit_and_plain_owners_can_share_one_source_body() {
+    let root =
+        r#"#[cfg(option)] #[path = "chosen.rs"] mod chosen; #[cfg(not(option))] mod chosen;"#;
+    let rule = r#"pub fn raise() { Failure::Violation(0, "same source"); }"#;
+    let report = ast_fixture(&[("lib.rs", root), ("chosen.rs", rule)], false).scan();
+    assert_eq!(report.rules, ["same source".into()].into());
+    assert!(report.failures.is_empty(), "{report:?}");
+    let mixed = ast_fixture(
+        &[
+            ("lib.rs", root),
+            ("chosen.rs", "mod leaf;"),
+            ("leaf.rs", rule),
+            ("chosen/leaf.rs", ""),
+        ],
+        false,
+    )
+    .scan();
+    assert!(mixed.rules.is_empty(), "{mixed:?}");
+    assert_eq!(mixed.failures, ["chosen.rs:1:5: ambiguous module file"]);
+}
+
+#[test]
 fn inline_and_external_alternatives_cannot_share_rule_credit() {
     let posix = "fn emit(rule: &str) { Failure::Violation(0, rule); }";
     let portable = "fn emit(_: &str) {} fn run() { emit(\"decoy\"); }";

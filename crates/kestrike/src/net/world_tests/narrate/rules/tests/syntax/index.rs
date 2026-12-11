@@ -715,6 +715,11 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
         self.type_alias(&item.ty);
+        if let syn::Type::Path(ty) = &*item.ty
+            && ty.qself.is_none()
+        {
+            self.path_import(item.ident.span(), name(&item.ident), fact_path(&ty.path));
+        }
         visit::visit_item_type(self, item);
     }
 
@@ -1193,6 +1198,17 @@ impl Index {
         }
     }
 
+    fn path_import(&mut self, span: Span, name: String, source: Vec<String>) {
+        self.push(
+            span,
+            Event::PathImport {
+                name,
+                source,
+                block: self.block,
+            },
+        );
+    }
+
     fn import(&mut self, tree: &syn::UseTree, prefix: &mut Vec<String>) {
         use syn::UseTree;
         let rename = match tree {
@@ -1209,19 +1225,13 @@ impl Index {
                 return;
             }
             UseTree::Rename(alias) => {
-                self.push(
-                    alias.rename.span(),
-                    Event::PathImport {
-                        name: name(&alias.rename),
-                        block: self.block,
-                    },
-                );
                 let original = name(&alias.ident);
                 let mut path = prefix.clone();
                 if original != "self" {
                     path.push(original.clone());
                 }
                 if !path.is_empty() {
+                    self.path_import(alias.rename.span(), name(&alias.rename), path.clone());
                     let local = if path.len() == 1 {
                         self.scopes
                             .iter()
@@ -1243,26 +1253,22 @@ impl Index {
                 rename
             }
             UseTree::Name(leaf) => {
-                let imported = if leaf.ident == "self" {
-                    prefix.last().cloned()
-                } else {
-                    Some(name(&leaf.ident))
-                };
-                if let Some(name) = imported {
-                    self.push(
-                        leaf.span(),
-                        Event::PathImport {
-                            name,
-                            block: self.block,
-                        },
-                    );
-                }
                 if leaf.ident == "self" {
+                    if let Some(name) = prefix.last() {
+                        self.path_import(leaf.span(), name.clone(), prefix.clone());
+                    }
                     return;
                 }
+                let name = name(&leaf.ident);
+                let mut source = prefix.clone();
+                source.push(name.clone());
+                self.path_import(leaf.span(), name, source);
                 false
             }
-            UseTree::Glob(_) => false,
+            UseTree::Glob(glob) => {
+                self.path_import(glob.span(), "*".into(), prefix.clone());
+                false
+            }
         };
         if rename || prefix.iter().any(|segment| segment == "Failure") {
             self.error(tree.span(), "renames Failure or imports its variants");
@@ -1653,8 +1659,8 @@ fn qualified_self_prefix(prefix: &[TokenTree]) -> bool {
     {
         qualifiers = rest;
     }
-    let chunks = qualifiers.chunks_exact(3);
-    chunks.remainder().is_empty() && chunks.into_iter().all(|chunk| {
+    let (chunks, tail) = qualifiers.as_chunks::<3>();
+    tail.is_empty() && chunks.iter().all(|chunk| {
         matches!(chunk, [TokenTree::Ident(_), TokenTree::Punct(a), TokenTree::Punct(b)] if path_sep(a, b))
     })
 }

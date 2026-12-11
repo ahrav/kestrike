@@ -199,6 +199,70 @@ fn raise() {
     );
 }
 #[test]
+fn an_import_cannot_credit_the_only_namesake_in_another_module() {
+    for (text, reason) in [
+        (
+            r#"use crate::intended::RULE_TEXT; mod intended {} mod other { const RULE_TEXT: &str = "decoy"; } fn run() { Failure::Violation(0, RULE_TEXT); }"#,
+            "cannot resolve imported rule constant RULE_TEXT",
+        ),
+        (
+            r#"const RULE_TEXT: &str = "ancestor"; mod intended { pub const RULE_TEXT: &str = "imported"; } mod child { use super::intended::*; fn run() { Failure::Violation(0, RULE_TEXT); } }"#,
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+    ] {
+        let report = ast_fixture(&[("lib.rs", text)], false).scan();
+        assert!(report.rules.is_empty(), "{report:?}");
+        assert_eq!(report.failures.len(), 1);
+        assert!(report.failures[0].ends_with(reason), "{report:?}");
+    }
+    let scoped = ast_fixture(&[("lib.rs", r#"use crate::intended::RULE_TEXT; mod intended { pub const RULE_TEXT: &str = "imported"; } fn run() { Failure::Violation(0, RULE_TEXT); }"#)], false).scan();
+    assert_eq!(scoped.rules, ["imported".into()].into());
+    assert!(scoped.failures.is_empty(), "{scoped:?}");
+}
+
+#[test]
+fn a_qualified_root_uses_its_own_source_file() {
+    let report = ast_fixture(&[
+        ("lib.rs", r#"const RULE_TEXT: &str = "library"; fn run() { Failure::Violation(0, crate::RULE_TEXT); }"#),
+        ("main.rs", r#"const RULE_TEXT: &str = "binary";"#),
+    ], false).scan();
+    assert_eq!(report.rules, ["library".into()].into());
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+#[test]
+fn aliased_helper_paths_report_calls_and_references() {
+    let report = ast_fixture(&[("lib.rs", r#"
+        mod producing { fn check(rule: &str) { Failure::Violation(0, rule); } }
+        mod observer { use crate::producing as via; fn run() { via::check("aliased"); let _ = via::check; } }
+    "#)], false).scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 2);
+    assert!(
+        report
+            .failures
+            .iter()
+            .all(|failure| failure.ends_with("cannot resolve helper path via::check")),
+        "{report:?}"
+    );
+    let method = ast_fixture(
+        &[(
+            "lib.rs",
+            r#"
+        struct Checker; type Alias = Checker;
+        impl Checker { fn check(&self, rule: &str) { Failure::Violation(0, rule); } }
+        fn run() { Alias::check(&Checker, "qualified alias"); }
+    "#,
+        )],
+        false,
+    )
+    .scan();
+    assert!(method.rules.is_empty(), "{method:?}");
+    assert_eq!(method.failures.len(), 1);
+    assert!(method.failures[0].ends_with("check used as a qualified method call"));
+}
+
+#[test]
 fn a_scoped_import_blocks_a_bare_constant_namesake() {
     let report = ast_fixture(
         &[(
