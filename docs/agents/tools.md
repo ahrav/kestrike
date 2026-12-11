@@ -2029,7 +2029,7 @@ files one a line, and `SCRATCH/violations.txt`, one line for each root whose ter
 with `reach-measure: <reason>` where the inline program ended in a traceback, and 2 with the usage for
 a command line of another form. The case
 `tools::reach_measure::tests::each_recorded_step_ends_as_the_program_did_and_leaves_its_files` compares
-both words with 90 rows recorded from the script's two inline programs, and the cases of
+both words with 91 rows recorded from the script's two inline programs, and the cases of
 `verification/reach/tool/tests/measure.rs` run the script over the tool through a stand-in launcher that
 starts this checkout's. Two differences stand: a last root or a width outside 64 bits is refused, and a
 profile name is matched as it stands, where the program read `*`, `?` and `[` in it as a glob.
@@ -2047,6 +2047,8 @@ gives it; the first line of `--version` of `LLVM_CONFIG`, `CLANG` and `CXX`; and
 where `ldd` names none, 1 with `genmc-record: <reason>` where a file cannot be read, a command fails
 or prints no line, or `rustc -vV` lacks a field, and 2 with the usage for another count of operands. The
 case `tools::genmc_record::tests::each_recorded_prefix_gives_the_program_s_record` compares the printed
-record and the written file with 28 rows recorded from the recipe's inline program over stand-ins for
+record and the written file with 31 rows recorded from the recipe's inline program over stand-ins for
 `ldd`, the compilers and `rustc`, and the cases of `crates/kestrike-tools/tests/genmc_recipe.rs` run the
-recipe's checks ahead of it.
+recipe's checks ahead of it. The record's module builds on Linux, where `judge-genmc` digests the
+`genmc-std` tree. On another host the tool exits 1 with
+`genmc-record: the identity of a GenMC toolchain is recorded on a Linux host`, and the other tools build.
