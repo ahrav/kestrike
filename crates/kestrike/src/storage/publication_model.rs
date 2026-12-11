@@ -9,6 +9,10 @@
 //! The negative controls are matched on their own assertions: one samples before the odd store, two each drop one of those fences, and one stores the fingerprint after the pair, so a reader that sees the pair can read it unwritten.
 //! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release publication_model`.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::sync::atomic::Ordering;
 
 use loom::sync::atomic::{AtomicBool, AtomicU64};
