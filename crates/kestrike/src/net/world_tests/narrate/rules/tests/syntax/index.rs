@@ -83,6 +83,10 @@ const WRAPPERS: [&str; 2] = ["Some", "then_some"];
 struct WrapperDeclarations(Vec<(Span, usize)>);
 
 impl WrapperDeclarations {
+    fn active(attrs: &[Attribute]) -> bool {
+        !Attributes::read(attrs).is_ok_and(|attrs| !attrs.active)
+    }
+
     fn note(&mut self, ident: &Ident) {
         if let Some(wrapper) = WRAPPERS.iter().position(|name| ident.unraw() == name) {
             self.0.push((ident.span(), wrapper));
@@ -114,6 +118,51 @@ impl WrapperDeclarations {
 }
 
 impl<'ast> Visit<'ast> for WrapperDeclarations {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if Self::active(item_attrs(item)) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
+        use syn::ImplItem;
+        if Self::active(attrs!(item, ImplItem, Const, Fn, Type, Macro)) {
+            visit::visit_impl_item(self, item);
+        }
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast syn::TraitItem) {
+        use syn::TraitItem;
+        if Self::active(attrs!(item, TraitItem, Const, Fn, Type, Macro)) {
+            visit::visit_trait_item(self, item);
+        }
+    }
+
+    fn visit_foreign_item(&mut self, item: &'ast syn::ForeignItem) {
+        use syn::ForeignItem;
+        if Self::active(attrs!(item, ForeignItem, Fn, Static, Type, Macro)) {
+            visit::visit_foreign_item(self, item);
+        }
+    }
+
+    fn visit_stmt_macro(&mut self, stmt: &'ast syn::StmtMacro) {
+        if Self::active(&stmt.attrs) {
+            visit::visit_stmt_macro(self, stmt);
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if Self::active(expr_attrs(expr)) {
+            visit::visit_expr(self, expr);
+        }
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if Self::active(&local.attrs) {
+            visit::visit_local(self, local);
+        }
+    }
+
     fn visit_signature(&mut self, sig: &'ast Signature) {
         self.note(&sig.ident);
         visit::visit_signature(self, sig);
@@ -140,8 +189,10 @@ impl<'ast> Visit<'ast> for WrapperDeclarations {
     }
 
     fn visit_variant(&mut self, variant: &'ast syn::Variant) {
-        self.note(&variant.ident);
-        visit::visit_variant(self, variant);
+        if Self::active(&variant.attrs) {
+            self.note(&variant.ident);
+            visit::visit_variant(self, variant);
+        }
     }
 
     fn visit_use_name(&mut self, leaf: &'ast syn::UseName) {

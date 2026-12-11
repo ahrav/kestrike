@@ -2439,6 +2439,30 @@ fn forwarded_then_some_reads_boolean_receivers() {
     );
 }
 
+#[test]
+fn disabled_wrapper_declarations_leave_forwarding_in_scope() {
+    let source = r#"
+        #[cfg(any())] fn Some(_: &str) -> Option<&'static str> { None }
+        enum Choices { #[cfg(any())] Some }
+        impl Choices {
+            #[cfg(any())] fn then_some(&self, _: &str) -> Option<&'static str> { None }
+        }
+        impl Cluster {
+            fn binding_rule(&self) -> Option<&'static str> {
+                #[cfg(any())] wrap! { fn Some(_: &str) {} }
+                if active { Some("prelude rule") } else { true.then_some("boolean rule") }
+            }
+            fn check(&self) {
+                if let Some(rule) = self.binding_rule() { Failure::Violation(0, rule); }
+            }
+        }
+    "#;
+    assert_ast_rules(
+        ast_fixture(&[("net/world_tests/cluster.rs", source)], false).scan(),
+        &["boolean rule", "prelude rule"],
+    );
+}
+
 /// A cataloged rule resolves from its full hash, a short and a long rule
 /// alike, and a longer rule that shares a cataloged rule's first 41 bytes
 /// resolves to nothing: no prefix selects a text. The failure view's tests
