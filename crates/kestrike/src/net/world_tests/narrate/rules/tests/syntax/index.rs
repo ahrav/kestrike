@@ -125,6 +125,7 @@ struct Index {
     file: File,
     owner: usize,
     function: Option<usize>,
+    observing_return: bool,
     scopes: Vec<BTreeMap<String, Binding>>,
     block_functions: BTreeMap<usize, usize>,
     attribute_owners: BTreeMap<usize, usize>,
@@ -146,6 +147,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         },
         owner: 0,
         function: None,
+        observing_return: false,
         scopes: Vec::new(),
         block_functions: BTreeMap::new(),
         attribute_owners: BTreeMap::new(),
@@ -275,6 +277,7 @@ impl Index {
             .remove(&sig.ident.span().byte_range().start)
             .unwrap_or_else(|| self.register(sig, visible));
         let previous = self.function.replace(id);
+        let saved_return = std::mem::replace(&mut self.observing_return, false);
         let items = self
             .scopes
             .iter()
@@ -295,9 +298,14 @@ impl Index {
                 _ => Binding::rule(Value::Unknown("unsupported parameter pattern")),
             });
         }
-        self.visit_block(body);
+        let inspect = super::super::FORWARDS.iter().any(|(path, _, _, how)| {
+            *path == self.file.path && matches!(how, super::super::Forward::Returns(target) if *target == self.file.functions[id].name)
+        });
+        self.observing_return = inspect;
+        self.walk_block(body, inspect);
         self.scopes = scopes;
         self.function = previous;
+        self.observing_return = saved_return;
     }
 
     fn named_closure(&mut self, ident: &Ident, closure: &syn::ExprClosure) -> usize {
@@ -322,6 +330,7 @@ impl Index {
     }
 
     fn closure(&mut self, closure: &syn::ExprClosure, id: Option<usize>) {
+        let saved_return = std::mem::replace(&mut self.observing_return, false);
         for attr in &closure.attrs {
             self.visit_attribute(attr);
         }
@@ -352,6 +361,7 @@ impl Index {
         self.visit_expr(&closure.body);
         self.scopes.pop();
         self.function = previous;
+        self.observing_return = saved_return;
     }
 
     fn visit_owned_item(&mut self, item: &Item) {
@@ -669,9 +679,6 @@ impl<'ast> Visit<'ast> for Index {
                         .iter()
                         .any(|seg| !seg.arguments.is_empty());
                 let shadowed = binding.is_some() && local.is_none();
-                if path.last().is_some_and(|last| last == "Some") {
-                    self.return_value(callee.span(), &args);
-                }
                 let args = args.iter().map(|arg| self.value(arg, &[])).collect();
                 self.push(
                     callee.span(),
@@ -698,9 +705,6 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let method = name(&call.method);
         let args = self.active_args(&call.args);
-        if method == "then_some" {
-            self.return_value(call.method.span(), &args);
-        }
         let args = args.iter().map(|arg| self.value(arg, &[])).collect();
         self.push(
             call.method.span(),
@@ -746,37 +750,22 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_block(&mut self, block: &'ast Block) {
-        self.scopes.push(BTreeMap::new());
-        for stmt in &block.stmts {
-            if let Stmt::Item(Item::Const(item)) = stmt
-                && self.active(&item.attrs)
-            {
-                let value = literal(&item.expr).map_or(
-                    Value::Unknown("unsupported local constant initializer"),
-                    Value::Text,
-                );
-                self.bind(&item.ident, Binding::item(value));
-            } else if let Stmt::Item(Item::Static(item)) = stmt
-                && self.active(&item.attrs)
-            {
-                self.unavailable(&item.ident);
-            } else if let Stmt::Item(Item::Use(item)) = stmt
-                && self.active(&item.attrs)
-            {
-                self.renamed_bindings(&item.tree);
-            } else if let Stmt::Item(Item::Fn(item)) = stmt
-                && self.active(&item.attrs)
-            {
-                let id = self.register(&item.sig, !matches!(item.vis, Visibility::Inherited));
-                let offset = item.sig.ident.span().byte_range().start;
-                self.block_functions.insert(offset, id);
-                self.bind(&item.sig.ident, Binding::Callable(id, true));
+        self.walk_block(block, false);
+    }
+
+    fn visit_expr_return(&mut self, expr: &'ast syn::ExprReturn) {
+        if self.observing_return {
+            for attr in &expr.attrs {
+                self.visit_attribute(attr);
             }
+            if let Some(value) = &expr.expr {
+                self.return_expr(value);
+            } else {
+                self.record_return(expr.span(), Value::Unknown("unsupported forwarded return"));
+            }
+        } else {
+            visit::visit_expr_return(self, expr);
         }
-        for stmt in &block.stmts {
-            self.visit_stmt(stmt);
-        }
-        self.scopes.pop();
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
@@ -807,32 +796,11 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_arm(&mut self, arm: &'ast syn::Arm) {
-        if self.active(&arm.attrs) {
-            self.scopes.push(BTreeMap::new());
-            for attr in &arm.attrs {
-                self.visit_attribute(attr);
-            }
-            self.visit_pat(&arm.pat);
-            self.mask(&arm.pat);
-            if let Some((_, guard)) = &arm.guard {
-                self.condition(guard);
-            }
-            self.visit_expr(&arm.body);
-            self.scopes.pop();
-        }
+        self.walk_arm(arm, false);
     }
 
     fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
-        for attr in &node.attrs {
-            self.visit_attribute(attr);
-        }
-        self.scopes.push(BTreeMap::new());
-        self.condition(&node.cond);
-        self.visit_block(&node.then_branch);
-        self.scopes.pop();
-        if let Some((_, other)) = &node.else_branch {
-            self.visit_expr(other);
-        }
+        self.walk_if(node, false);
     }
 
     fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
@@ -1074,12 +1042,138 @@ impl Index {
         }
     }
 
-    fn return_value(&mut self, span: Span, args: &[&Expr]) {
-        if let Some(id) = self.function
-            && args.len() == 1
-        {
+    fn walk_block(&mut self, block: &Block, returns: bool) {
+        self.scopes.push(BTreeMap::new());
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Item(Item::Const(item)) if self.active(&item.attrs) => {
+                    let value = literal(&item.expr).map_or(
+                        Value::Unknown("unsupported local constant initializer"),
+                        Value::Text,
+                    );
+                    self.bind(&item.ident, Binding::item(value));
+                }
+                Stmt::Item(Item::Static(item)) if self.active(&item.attrs) => {
+                    self.unavailable(&item.ident)
+                }
+                Stmt::Item(Item::Use(item)) if self.active(&item.attrs) => {
+                    self.renamed_bindings(&item.tree)
+                }
+                Stmt::Item(Item::Fn(item)) if self.active(&item.attrs) => {
+                    let id = self.register(&item.sig, !matches!(item.vis, Visibility::Inherited));
+                    let offset = item.sig.ident.span().byte_range().start;
+                    self.block_functions.insert(offset, id);
+                    self.bind(&item.sig.ident, Binding::Callable(id, true));
+                }
+                _ => {}
+            }
+        }
+        if let Some((last, preceding)) = block.stmts.split_last() {
+            for stmt in preceding {
+                self.visit_stmt(stmt);
+            }
+            if returns && let Stmt::Expr(expr, None) = last {
+                self.return_expr(expr);
+            } else {
+                self.visit_stmt(last);
+            }
+        }
+        self.scopes.pop();
+    }
+
+    fn walk_arm(&mut self, arm: &syn::Arm, returns: bool) {
+        if self.active(&arm.attrs) {
+            self.scopes.push(BTreeMap::new());
+            for attr in &arm.attrs {
+                self.visit_attribute(attr);
+            }
+            self.visit_pat(&arm.pat);
+            self.mask(&arm.pat);
+            if let Some((_, guard)) = &arm.guard {
+                self.condition(guard);
+            }
+            if returns {
+                self.return_expr(&arm.body);
+            } else {
+                self.visit_expr(&arm.body);
+            }
+            self.scopes.pop();
+        }
+    }
+
+    fn walk_if(&mut self, node: &syn::ExprIf, returns: bool) {
+        for attr in &node.attrs {
+            self.visit_attribute(attr);
+        }
+        self.scopes.push(BTreeMap::new());
+        self.condition(&node.cond);
+        self.walk_block(&node.then_branch, returns);
+        self.scopes.pop();
+        if let Some((_, other)) = &node.else_branch {
+            if returns {
+                self.return_expr(other);
+            } else {
+                self.visit_expr(other);
+            }
+        }
+    }
+
+    fn return_expr(&mut self, expr: &Expr) {
+        if !self.active(expr_attrs(expr)) {
+            return;
+        }
+        let args = match peel(expr) {
+            Expr::Block(node) if node.label.is_none() => {
+                for attr in &node.attrs {
+                    self.visit_attribute(attr);
+                }
+                return self.walk_block(&node.block, true);
+            }
+            Expr::If(node) => return self.walk_if(node, true),
+            Expr::Match(node) => {
+                for attr in &node.attrs {
+                    self.visit_attribute(attr);
+                }
+                self.visit_expr(&node.expr);
+                for arm in &node.arms {
+                    self.walk_arm(arm, true);
+                }
+                return;
+            }
+            Expr::Call(call) if matches!(peel(&call.func), Expr::Path(path) if path.path.segments.last().is_some_and(|seg| seg.ident.unraw() == "Some")) => {
+                self.active_args(&call.args)
+            }
+            Expr::MethodCall(call) if call.method.unraw() == "then_some" => {
+                self.active_args(&call.args)
+            }
+            Expr::Path(path)
+                if path
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| seg.ident.unraw() == "None") =>
+            {
+                return self.visit_expr(expr);
+            }
+            Expr::Return(_) | Expr::Continue(_) | Expr::Break(_) => return self.visit_expr(expr),
+            Expr::Macro(node)
+                if node.mac.path.is_ident("panic") || node.mac.path.is_ident("unreachable") =>
+            {
+                return self.visit_expr(expr);
+            }
+            _ => Vec::new(),
+        };
+        let value = match args.as_slice() {
+            [arg] => self.value(arg, &[]),
+            _ => Value::Unknown("unsupported forwarded return"),
+        };
+        self.record_return(expr.span(), value);
+        self.visit_expr(expr);
+    }
+
+    fn record_return(&mut self, span: Span, value: Value) {
+        if let Some(id) = self.function {
             let site = self.site(span);
-            let value = self.value(args[0], &[]);
             self.file.functions[id].returns.push((site, value));
         }
     }

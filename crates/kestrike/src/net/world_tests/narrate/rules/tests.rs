@@ -16,7 +16,7 @@ enum Forward {
     /// The site re-raises a rule another scanned producer raised, or one a
     /// history or reduction catalog declares from them.
     Raised,
-    /// The named function's one-argument `Some` and `then_some` calls supply the rules.
+    /// The named function supplies rules through explicit returns and tail expressions.
     Returns(&'static str),
 }
 
@@ -1395,12 +1395,37 @@ fn forwarded_rules_resolve_each_returned_value() {
         "{:?}",
         scanned.failures
     );
-    let scanned = forwarding("None");
-    assert!(
-        failed(&scanned, "the forwarded function returns no rule"),
-        "{:?}",
-        scanned.failures
+    for body in [
+        "None",
+        r#"let _ = Some("discarded"); None"#,
+        r#"let _ = true.then_some("discarded"); None"#,
+        r#"let nested = || { return Some("nested return"); }; nested(); None"#,
+    ] {
+        let scanned = forwarding(body);
+        assert!(scanned.rules.is_empty(), "{body}: {scanned:?}");
+        assert_eq!(scanned.failures.len(), 1, "{body}: {scanned:?}");
+        assert!(
+            failed(&scanned, "the forwarded function returns no rule"),
+            "{body}: {scanned:?}"
+        );
+    }
+    let scoped = forwarding(
+        r#"
+        Some("discarded");
+        match mode {
+            0 => { let tail = "local return value"; Some(#[cfg(false)] "disabled", tail) },
+            _ => ready.then_some(#[cfg(false)] "disabled", "method return"),
+        }
+    "#,
     );
+    assert_ast_rules(scoped, &["local return value", "method return"]);
+    let unresolved = forwarding(r#"if active { Some("supported return") } else { pickup() }"#);
+    assert_eq!(
+        unresolved.rules,
+        BTreeSet::from(["supported return".into()])
+    );
+    assert_eq!(unresolved.failures.len(), 1);
+    assert!(failed(&unresolved, "unsupported forwarded return"));
 }
 
 /// A cataloged rule resolves from its full hash, a short and a long rule
