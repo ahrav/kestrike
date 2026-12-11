@@ -2,7 +2,7 @@
 //!
 //! `Book::create` syncs the serialized header in an unnamed `O_TMPFILE`, links that inode at the ledger's name, and writes the header's line feed after `state::sync_directory` succeeds. The line feed makes the header a whole row. `Book::append` requires each line to pass `admissible`, refuses a session below the last line's, and limits the resulting ledger to `MAX_LEDGER` bytes.
 //!
-//! `single` requires the descriptor's inode to have exactly one link at the time of the check. `standing` looks up the entry at the ledger's name, `dir.join(LEDGER)`, without following a link, then requires `single`, that entry to be the descriptor's inode, and that entry's link count to be one. On every open, `Book::open` calls `standing` after row validation and again after its rereads, before the cut, the last whole row's rewrite, and both syncs. `Book::create` calls `single` and `state::installed` before writing the header's line feed. `Book::room` and `Book::append` call `standing` before a row write; failure of either check leaves the book usable.
+//! `single` requires the descriptor's inode to have exactly one link at the time of the check. `standing` looks up the entry at the ledger's name, `dir.join(LEDGER)`, without following a link, then requires `single`, that entry to be the descriptor's inode, and that entry's link count to be one. On every open, `Book::open` calls `standing` after row validation and again after its rereads, before the cut, the last whole row's rewrite, and both syncs. `Book::create` calls `single` and `state::installed` before writing the header's line feed. `Book::room` and `Book::append` call `standing` before a row write and require the length in the metadata it returns to equal the offset behind the book's last synced row; failure of either check leaves the book usable.
 
 use std::ffi::CString;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -33,6 +33,8 @@ pub(crate) const CHANGED: &str =
     "the ledger's last whole row changed between its read and its rewrite";
 pub(crate) const MOVED: &str =
     "the ledger's length or tail changed between its read and its rewrite";
+pub(crate) const RESIZED: &str =
+    "the ledger's file is of another length than the book's rows left it";
 pub(crate) const LEFT: &str =
     "the ledger's name was left, and create wrote no line feed behind the created file's header";
 pub(crate) const TAKEN: &str =
@@ -335,7 +337,7 @@ impl Book {
         }
     }
 
-    /// To test append error handling, pass a `File` that rejects writes, its path as `name`, and its byte length as `len`.
+    /// To test append error handling, pass a `File` that rejects writes, its path as `name`, and its byte length as `len`. `room` and `append` refuse with `RESIZED` a `len` other than the file's length.
     #[cfg(test)]
     pub(crate) fn unlocked(file: File, name: &Path, keys: u64, len: u64) -> Self {
         Self::over(file, name.to_owned(), keys, len)
@@ -459,7 +461,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// Before writing, `append` rejects `Op::Get`, lines that fail `admissible`, sessions below the last row's session, and rows that would exceed `MAX_LEDGER`. It returns `LINKED` if the descriptor's inode has a link count other than one. Otherwise it returns `RENAMED` if the entry at the ledger's name is another inode or none, and then `LINKED` if the lookup of the ledger's name read that inode with a link count other than one. It returns `the ledger: <kind>` if a metadata read fails. Each refusal leaves the book usable. After a write or sync failure, `append` attempts to truncate the file to its last synced length and sync it. If both operations succeed, `append` returns the original I/O error kind. If either fails, the error reports that the unsynced line may stand. After either recovery outcome, every later `append` on the same book fails before writing.
+    /// Before writing, `append` rejects `Op::Get`, lines that fail `admissible`, sessions below the last row's session, and rows that would exceed `MAX_LEDGER`. It returns `LINKED` if the descriptor's inode has a link count other than one. Otherwise it returns `RENAMED` if the entry at the ledger's name is another inode or none, and then `LINKED` if the lookup of the ledger's name read that inode with a link count other than one. It returns `the ledger: <kind>` if a metadata read fails. It returns `RESIZED` if the length in the metadata `standing` returns is another than the offset behind the book's last synced row, at which the row's write starts. Each refusal leaves the book usable. After a write or sync failure, `append` attempts to truncate the file to its last synced length and sync it. If both operations succeed, `append` returns the original I/O error kind. If either fails, the error reports that the unsynced line may stand. After either recovery outcome, every later `append` on the same book fails before writing.
     pub(crate) fn append(
         &mut self,
         op: Op,
@@ -531,7 +533,9 @@ impl Book {
         let len = (self.len.checked_add(row.len() as u64))
             .filter(|len| *len <= MAX_LEDGER)
             .ok_or("the line would take the ledger past its size")?;
-        standing(&self.file, &self.name)?;
+        if standing(&self.file, &self.name)?.len() != self.len {
+            return Err(RESIZED.to_owned());
+        }
         Ok((line, row, len))
     }
 }
