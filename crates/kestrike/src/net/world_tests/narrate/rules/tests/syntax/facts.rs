@@ -90,6 +90,7 @@ pub(super) enum Event {
         name: String,
         source: Vec<String>,
         block: Option<(Place, Place)>,
+        type_only: bool,
     },
     HistoryName(String),
     Text(String),

@@ -222,8 +222,9 @@ impl Corpus {
         site: &'a Site,
         name: &'a str,
         include_block: bool,
+        values: bool,
     ) -> impl Iterator<Item = (&'a Site, &'a [String])> {
-        self.files[file]
+        let scoped = self.files[file]
             .found
             .iter()
             .filter_map(move |(at, event)| match event {
@@ -231,48 +232,51 @@ impl Corpus {
                     name: imported,
                     source,
                     block,
+                    type_only,
                 } if imported == name
+                    && (!values || !type_only)
                     && at.inline == site.inline
                     && !self.pruned[file][at.owner]
                     && block.is_none_or(|(start, end)| {
                         include_block && (start..=end).contains(&site.place)
                     }) =>
                 {
-                    Some((at, source.as_slice()))
+                    Some((at, source.as_slice(), block.map(|(start, _)| start)))
                 }
                 _ => None,
-            })
+            });
+        let innermost = scoped.clone().filter_map(|(_, _, start)| start).max();
+        scoped
+            .filter(move |(_, _, start)| *start == innermost)
+            .map(|(at, source, _)| (at, source))
     }
 
     fn imported(&self, file: usize, site: &Site, name: &str, include_block: bool) -> bool {
-        self.imports(file, site, name, include_block)
+        self.imports(file, site, name, include_block, false)
             .next()
             .is_some()
     }
 
     fn import_matches(&self, file: usize, site: &Site, name: &str, group: &str) -> bool {
-        self.imports(file, site, name, true).all(|(at, source)| {
-            source.split_last().is_some_and(|(last, prefix)| {
-                last == name && self.qualify(file, at, prefix).as_deref() == Some(group)
+        self.imports(file, site, name, true, true)
+            .all(|(at, source)| {
+                source.split_last().is_some_and(|(last, prefix)| {
+                    last == name && self.qualify(file, at, prefix).as_deref() == Some(group)
+                })
             })
-        })
     }
 
-    fn aliases_namespace(
-        &self,
-        file: usize,
-        site: &Site,
-        prefix: &[String],
-        namespace: &str,
-    ) -> bool {
+    fn alias_targets(&self, file: usize, site: &Site, prefix: &[String]) -> Vec<Option<String>> {
         let Some((name, tail)) = prefix.split_first() else {
-            return false;
+            return Vec::new();
         };
-        self.imports(file, site, name, true).any(|(at, path)| {
-            let mut target = path.to_vec();
-            target.extend_from_slice(tail);
-            self.qualify(file, at, &target).as_deref() == Some(namespace)
-        })
+        self.imports(file, site, name, true, false)
+            .map(|(at, path)| {
+                let mut target = path.to_vec();
+                target.extend_from_slice(tail);
+                self.qualify(file, at, &target)
+            })
+            .collect()
     }
 
     fn qualify(&self, file: usize, site: &Site, prefix: &[String]) -> Option<String> {
@@ -392,15 +396,12 @@ impl<'a> Solver<'a> {
                 &format!("cannot resolve rule constant path {}", path.join("::")),
             );
         };
-        let imported = prefix.is_empty() && self.corpus.imported(file, site, name, true);
-        let globs: BTreeSet<_> = if prefix.is_empty() {
-            self.corpus
-                .imports(file, site, "*", true)
-                .filter_map(|(at, source)| self.corpus.qualify(file, at, source))
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
+        let imported = prefix.is_empty()
+            && self
+                .corpus
+                .imports(file, site, name, true, true)
+                .next()
+                .is_some();
         let mut matches = Vec::new();
         let mut hidden = Vec::new();
         for (other, at, event) in self.corpus.events() {
@@ -480,11 +481,15 @@ impl<'a> Solver<'a> {
                     &format!("cannot resolve imported rule constant {name}"),
                 );
             }
-            [(_, false, target, _), ..]
-                if !globs.contains(target)
-                    && matches
-                        .iter()
-                        .any(|(_, _, target, _)| globs.contains(target)) =>
+            [(rank, false, target, _), ..]
+                if prefix.is_empty()
+                    && *rank != usize::MAX
+                    && self
+                        .corpus
+                        .imports(file, site, "*", true, true)
+                        .any(|(at, path)| {
+                            self.corpus.qualify(file, at, path).as_ref() != Some(target)
+                        }) =>
             {
                 self.error(
                     file,
@@ -644,9 +649,8 @@ impl<'a> Solver<'a> {
                     _ => {
                         let ordinary =
                             !matches!(prefix[0].as_str(), "crate" | "self" | "super" | "Self");
-                        if namespace.as_ref().is_some_and(|namespace| {
-                            self.corpus.aliases_namespace(file, site, prefix, namespace)
-                        }) {
+                        let aliases = self.corpus.alias_targets(file, site, prefix);
+                        if namespace.is_some() && aliases.contains(&namespace) {
                             let reason = if function.method && call.is_some() {
                                 format!("{last} used as a qualified method call")
                             } else {
@@ -654,6 +658,7 @@ impl<'a> Solver<'a> {
                             };
                             self.error(file, site, &reason);
                         } else if ordinary
+                            && (aliases.is_empty() || aliases.iter().any(Option::is_none))
                             && target
                                 .as_ref()
                                 .is_none_or(|target| !self.corpus.module_names.contains(target))

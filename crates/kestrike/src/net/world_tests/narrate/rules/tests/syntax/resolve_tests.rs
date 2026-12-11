@@ -1,6 +1,6 @@
 //! The scan attributes a rule to its resolved source or reports the use site.
 
-use super::super::super::ast_fixture;
+use super::super::super::{assert_ast_refusal, assert_ast_refusals, ast_fixture};
 
 #[test]
 fn a_bare_constant_cannot_choose_between_other_files_by_ancestry() {
@@ -20,10 +20,9 @@ fn a_bare_constant_cannot_choose_between_other_files_by_ancestry() {
         false,
     )
     .scan();
-    assert!(report.rules.is_empty(), "{report:?}");
-    assert_eq!(
-        report.failures,
-        ["parent/child.rs:2:12: ambiguous rule constant RULE_TEXT"]
+    assert_ast_refusals(
+        &report,
+        &["parent/child.rs:2:12: ambiguous rule constant RULE_TEXT"],
     );
 
     let report = ast_fixture(
@@ -82,14 +81,9 @@ mod runner {
         false,
     )
     .scan();
-    assert!(report.rules.is_empty(), "{report:?}");
-    assert_eq!(
-        report.failures,
-        [
-            "fixture.rs:10:25: cannot resolve helper path labels::emit",
-            "fixture.rs:8:18: cannot resolve rule constant path labels::RULE_TEXT",
-            "fixture.rs:9:17: cannot resolve helper path labels::emit",
-        ]
+    assert_ast_refusals(
+        &report,
+        &["fixture.rs:8:18: cannot resolve rule constant path labels::RULE_TEXT"],
     );
 }
 #[test]
@@ -140,14 +134,13 @@ fn take() { let _ = ::labels::emit; }
         false,
     )
     .scan();
-    assert!(report.rules.is_empty(), "{report:?}");
-    assert_eq!(
-        report.failures,
-        [
+    assert_ast_refusals(
+        &report,
+        &[
             "lib.rs:5:14: cannot resolve rule constant path ::labels::RULE_TEXT",
             "lib.rs:6:13: cannot resolve helper path ::labels::emit",
             "lib.rs:7:21: cannot resolve helper path ::labels::emit",
-        ]
+        ],
     );
 }
 
@@ -209,11 +202,13 @@ fn an_import_cannot_credit_the_only_namesake_in_another_module() {
             r#"const RULE_TEXT: &str = "ancestor"; mod intended { pub const RULE_TEXT: &str = "imported"; } mod child { use super::intended::*; fn run() { Failure::Violation(0, RULE_TEXT); } }"#,
             "cannot resolve glob-imported rule constant RULE_TEXT",
         ),
+        (
+            r#"const RULE_TEXT: &str = "ancestor"; mod source { pub const RULE_TEXT: &str = "imported"; } mod exporter { pub use crate::source::RULE_TEXT; } mod child { use crate::exporter as via; use via::*; fn run() { Failure::Violation(0, RULE_TEXT); } }"#,
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
     ] {
         let report = ast_fixture(&[("lib.rs", text)], false).scan();
-        assert!(report.rules.is_empty(), "{report:?}");
-        assert_eq!(report.failures.len(), 1);
-        assert!(report.failures[0].ends_with(reason), "{report:?}");
+        assert_ast_refusal(&report, reason);
     }
     let scoped = ast_fixture(&[("lib.rs", r#"use crate::intended::RULE_TEXT; mod intended { pub const RULE_TEXT: &str = "imported"; } fn run() { Failure::Violation(0, RULE_TEXT); }"#)], false).scan();
     assert_eq!(scoped.rules, ["imported".into()].into());
@@ -223,7 +218,7 @@ fn an_import_cannot_credit_the_only_namesake_in_another_module() {
 #[test]
 fn a_qualified_root_uses_its_own_source_file() {
     let report = ast_fixture(&[
-        ("lib.rs", r#"const RULE_TEXT: &str = "library"; fn run() { Failure::Violation(0, crate::RULE_TEXT); }"#),
+        ("lib.rs", r#"type RULE_TEXT = u8; const RULE_TEXT: &str = "library"; fn run() { Failure::Violation(0, crate::RULE_TEXT); Failure::Violation(0, RULE_TEXT); }"#),
         ("main.rs", r#"const RULE_TEXT: &str = "binary";"#),
     ], false).scan();
     assert_eq!(report.rules, ["library".into()].into());
@@ -232,10 +227,21 @@ fn a_qualified_root_uses_its_own_source_file() {
 
 #[test]
 fn aliased_helper_paths_report_calls_and_references() {
-    let report = ast_fixture(&[("lib.rs", r#"
+    let report = ast_fixture(
+        &[(
+            "lib.rs",
+            r#"
         mod producing { fn check(rule: &str) { Failure::Violation(0, rule); } }
-        mod observer { use crate::producing as via; fn run() { via::check("aliased"); let _ = via::check; } }
-    "#)], false).scan();
+        mod unrelated { pub fn check(_: &str) {} }
+        mod observer { use crate::producing as via; fn run() {
+            via::check("aliased"); let _ = via::check;
+            { use crate::unrelated as via; via::check("shadowed"); let _ = via::check; }
+        } }
+    "#,
+        )],
+        false,
+    )
+    .scan();
     assert!(report.rules.is_empty(), "{report:?}");
     assert_eq!(report.failures.len(), 2);
     assert!(
@@ -257,9 +263,7 @@ fn aliased_helper_paths_report_calls_and_references() {
         false,
     )
     .scan();
-    assert!(method.rules.is_empty(), "{method:?}");
-    assert_eq!(method.failures.len(), 1);
-    assert!(method.failures[0].ends_with("check used as a qualified method call"));
+    assert_ast_refusal(&method, "check used as a qualified method call");
 }
 
 #[test]
@@ -278,9 +282,8 @@ fn raise() {
         false,
     )
     .scan();
-    assert!(report.rules.is_empty(), "{report:?}");
-    assert_eq!(
-        report.failures,
-        ["lib.rs:5:5: cannot resolve imported rule constant RULE_TEXT"]
+    assert_ast_refusals(
+        &report,
+        &["lib.rs:5:5: cannot resolve imported rule constant RULE_TEXT"],
     );
 }

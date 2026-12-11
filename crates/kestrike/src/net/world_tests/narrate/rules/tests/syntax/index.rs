@@ -718,7 +718,12 @@ impl<'ast> Visit<'ast> for Index {
         if let syn::Type::Path(ty) = &*item.ty
             && ty.qself.is_none()
         {
-            self.path_import(item.ident.span(), name(&item.ident), fact_path(&ty.path));
+            self.path_import(
+                item.ident.span(),
+                name(&item.ident),
+                fact_path(&ty.path),
+                true,
+            );
         }
         visit::visit_item_type(self, item);
     }
@@ -1198,13 +1203,14 @@ impl Index {
         }
     }
 
-    fn path_import(&mut self, span: Span, name: String, source: Vec<String>) {
+    fn path_import(&mut self, span: Span, name: String, source: Vec<String>, type_only: bool) {
         self.push(
             span,
             Event::PathImport {
                 name,
                 source,
                 block: self.block,
+                type_only,
             },
         );
     }
@@ -1231,7 +1237,12 @@ impl Index {
                     path.push(original.clone());
                 }
                 if !path.is_empty() {
-                    self.path_import(alias.rename.span(), name(&alias.rename), path.clone());
+                    self.path_import(
+                        alias.rename.span(),
+                        name(&alias.rename),
+                        path.clone(),
+                        false,
+                    );
                     let local = if path.len() == 1 {
                         self.scopes
                             .iter()
@@ -1255,18 +1266,18 @@ impl Index {
             UseTree::Name(leaf) => {
                 if leaf.ident == "self" {
                     if let Some(name) = prefix.last() {
-                        self.path_import(leaf.span(), name.clone(), prefix.clone());
+                        self.path_import(leaf.span(), name.clone(), prefix.clone(), false);
                     }
                     return;
                 }
                 let name = name(&leaf.ident);
                 let mut source = prefix.clone();
                 source.push(name.clone());
-                self.path_import(leaf.span(), name, source);
+                self.path_import(leaf.span(), name, source, false);
                 false
             }
             UseTree::Glob(glob) => {
-                self.path_import(glob.span(), "*".into(), prefix.clone());
+                self.path_import(glob.span(), "*".into(), prefix.clone(), false);
                 false
             }
         };

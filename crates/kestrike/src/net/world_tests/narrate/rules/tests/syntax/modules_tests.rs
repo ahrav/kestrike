@@ -1,6 +1,6 @@
 //! The scan requires one active source body for each declared module.
 
-use super::super::super::ast_fixture;
+use super::super::super::{assert_ast_refusals, ast_fixture};
 
 #[test]
 fn external_alternatives_cannot_share_rule_credit() {
@@ -19,13 +19,12 @@ fn external_alternatives_cannot_share_rule_credit() {
             false,
         );
         let report = corpus.scan();
-        assert!(report.rules.is_empty(), "{report:?}");
-        assert_eq!(
-            report.failures,
-            [format!(
+        assert_ast_refusals(
+            &report,
+            &[&format!(
                 "lib.rs:2:{}: module chosen/ has multiple source bodies",
                 if second.starts_with('#') { 45 } else { 23 }
-            )]
+            )],
         );
         assert_eq!(
             corpus.catalog_constants("posix.rs").unwrap_err(),
@@ -62,8 +61,7 @@ fn explicit_and_plain_owners_can_share_one_source_body() {
         false,
     )
     .scan();
-    assert!(mixed.rules.is_empty(), "{mixed:?}");
-    assert_eq!(mixed.failures, ["chosen.rs:1:5: ambiguous module file"]);
+    assert_ast_refusals(&mixed, &["chosen.rs:1:5: ambiguous module file"]);
 }
 
 #[test]
@@ -73,10 +71,9 @@ fn inline_and_external_alternatives_cannot_share_rule_credit() {
     for second in [format!("mod chosen {{ {portable} }}"), "mod chosen;".into()] {
         let root = format!("#[cfg(unix)] mod chosen {{ {posix} }}\n#[cfg(not(unix))] {second}");
         let report = ast_fixture(&[("lib.rs", &root), ("chosen.rs", portable)], false).scan();
-        assert!(report.rules.is_empty(), "{report:?}");
-        assert_eq!(
-            report.failures,
-            ["lib.rs:2:23: module chosen/ has multiple source bodies"]
+        assert_ast_refusals(
+            &report,
+            &["lib.rs:2:23: module chosen/ has multiple source bodies"],
         );
     }
 }

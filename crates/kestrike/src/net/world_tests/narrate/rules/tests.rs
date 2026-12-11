@@ -241,12 +241,7 @@ fn equal_module_labels_do_not_break_a_nonlocal_constant_tie() {
         false,
     )
     .scan();
-    assert!(report.rules.is_empty(), "{report:?}");
-    assert_eq!(report.failures.len(), 1, "{report:?}");
-    assert!(
-        report.failures[0].ends_with("ambiguous rule constant RULE_TEXT"),
-        "{report:?}"
-    );
+    assert_ast_refusal(&report, "ambiguous rule constant RULE_TEXT");
 }
 
 #[test]
@@ -309,11 +304,9 @@ fn macro_definition_markers_cover_variant_and_attribute_parameters() {
         ),
     ] {
         let report = ast_scan(text);
-        assert!(report.rules.is_empty(), "{report:?}");
-        assert_eq!(report.failures.len(), 1, "{report:?}");
-        assert_eq!(
-            report.failures,
-            [format!("fixture.rs:1:1: opaque {name} can hide {marker}")]
+        assert_ast_refusals(
+            &report,
+            &[&format!("fixture.rs:1:1: opaque {name} can hide {marker}")],
         );
     }
 }
@@ -361,6 +354,19 @@ fn ast_scan(text: &str) -> syntax::Report {
     ast_fixture(&[("fixture.rs", text)], false).scan()
 }
 
+fn assert_ast_refusals(report: &syntax::Report, failures: &[&str]) {
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(report.failures, failures);
+}
+
+fn assert_ast_refusal(report: &syntax::Report, reason: &str) {
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert!(
+        matches!(&report.failures[..], [failure] if failure.ends_with(reason)),
+        "{report:?}"
+    );
+}
+
 fn assert_ast_rules(report: syntax::Report, expected: &[&str]) {
     assert!(report.failures.is_empty(), "{report:#?}");
     let found: Vec<_> = report.rules.iter().map(String::as_str).collect();
@@ -392,9 +398,7 @@ fn named_statics_and_import_aliases_block_remote_constant_credit() {
         false,
     )
     .scan();
-    assert!(report.rules.is_empty(), "{report:?}");
-    assert_eq!(report.failures.len(), 1);
-    assert!(report.failures[0].ends_with("unsupported named rule source"));
+    assert_ast_refusal(&report, "unsupported named rule source");
     let local = r#"
         fn run() {
             {
@@ -832,9 +836,7 @@ fn intentionally_excluded_modules_do_not_supply_owners_or_rules() {
     assert!(!plain.modules.contains_key("tests/mod.rs"));
     assert_ast_rules(plain.scan(), &[]);
     let absent = ast_fixture(&[("lib.rs", explicit)], false).scan();
-    assert!(absent.rules.is_empty());
-    assert_eq!(absent.failures.len(), 1);
-    assert!(absent.failures[0].contains("has no scanned source"));
+    assert_ast_refusal(&absent, "has no scanned source");
 }
 
 #[test]
@@ -944,10 +946,7 @@ fn configuration_cannot_guess_a_rule_slot() {
             "conditional rule parameter slot",
         ),
     ] {
-        let report = ast_scan(source);
-        assert!(report.rules.is_empty(), "{report:?}");
-        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
-        assert!(report.failures[0].ends_with(failure), "{report:?}");
+        assert_ast_refusal(&ast_scan(source), failure);
     }
 }
 
@@ -1044,9 +1043,7 @@ fn disabled_members_leave_attributes_and_initializers_out() {
     assert_ast_rules(ast_scan(text), &["live const", "enabled impl macro"]);
     let enabled_opaque =
         ast_scan(r#"trait Mode { wrap!(Failure::Violation(0, "enabled opaque macro")); }"#);
-    assert!(enabled_opaque.rules.is_empty());
-    assert_eq!(enabled_opaque.failures.len(), 1);
-    assert!(enabled_opaque.failures[0].contains("opaque wrap can hide a rule sink"));
+    assert_ast_refusal(&enabled_opaque, "opaque wrap can hide a rule sink");
 }
 
 #[test]
@@ -1206,18 +1203,14 @@ fn opaque_verbatim_and_failure_impl_markers_are_located() {
         &[],
     );
     let loop_pattern = ast_scan("fn run() { for box Failure::Violation(_, _) in values {} }");
-    assert!(loop_pattern.rules.is_empty());
-    assert_eq!(loop_pattern.failures.len(), 1, "{loop_pattern:?}");
-    assert!(loop_pattern.failures[0].contains("opaque unparsed syntax"));
+    assert_ast_refusal(&loop_pattern, "opaque unparsed syntax can hide a rule sink");
     assert_ast_rules(
         ast_scan(r#"fn run() { wrap!(Wrapper::<Failure>::Violation(0, "unrelated variant")); }"#),
         &[],
     );
     let qualified =
         ast_scan(r#"fn run() { wrap!(<crate::Failure>::Violation(0, "hidden variant")); }"#);
-    assert!(qualified.rules.is_empty());
-    assert_eq!(qualified.failures.len(), 1);
-    assert!(qualified.failures[0].ends_with("opaque wrap can hide a rule sink"));
+    assert_ast_refusal(&qualified, "opaque wrap can hide a rule sink");
     let marked = r#"wrap! { trait T { pub const RULE_TEXT: &str = "hidden"; } }"#;
     let sink = "fn run() { Violation { rule: RULE_TEXT }; }";
     let remote = "const RULE_TEXT: &str = \"remote\";";
@@ -1771,9 +1764,7 @@ fn renamed_helper_imports_preserve_the_source_path() {
         }
     "#,
     );
-    assert!(local.rules.is_empty(), "{local:?}");
-    assert_eq!(local.failures.len(), 1);
-    assert!(local.failures[0].ends_with("emit used other than as a call"));
+    assert_ast_refusal(&local, "emit used other than as a call");
 }
 
 #[test]
@@ -1787,9 +1778,7 @@ fn helpers_in_local_impls_are_reported_when_their_calls_are_unresolved() {
         }
     "#,
     );
-    assert!(report.rules.is_empty(), "{report:?}");
-    assert_eq!(report.failures.len(), 1);
-    assert!(report.failures[0].ends_with("local impl helper calls are unresolved"));
+    assert_ast_refusal(&report, "local impl helper calls are unresolved");
 }
 
 #[test]
