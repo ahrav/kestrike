@@ -152,25 +152,7 @@ echo "decoy $0 $*" >> '@ROOT@/log'
 exit 3
 "#;
 
-/// Writes the executable script at `path` from a child process. `execve` refuses a file that any process
-/// holds open for writing with `ETXTBSY`, and another test thread's child inherits this process's
-/// descriptors until its own `execve`.
-fn script(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the script's writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's standard input is a pipe")
-        .write_all(text.as_bytes())
-        .expect("the script's text reaches the writer");
-    let status = writer.wait().expect("the script's writer is reaped");
-    assert!(status.success(), "the script is written: {status}");
-}
+use crate::stand_in::executable as script;
 
 /// The absolute path of `bash` on the test process's own `PATH`, resolved against the test process's
 /// directory. Cases start it from any working directory with any `PATH` for the launcher.

@@ -771,7 +771,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let reasons = crate::failover::rollout::Reason::COUNT as u8;
     let ended = row - 9;
     let enrolling = row - 5;
-    let cases: [Edit<'_>; 22] = [
+    let cases: [Edit<'_>; 25] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "one more shard enrolling past the stuck bound than shards that read enrolling",
@@ -796,6 +796,24 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
             &[(gate + 1, reasons + 1)],
             0,
             ReportError::Flag,
+        ),
+        (
+            "the gate reason host-move, a command's decision",
+            &[(gate + 1, reasons - 2)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason owns, a command's decision",
+            &[(gate + 1, reasons - 1)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason inventory, a command's decision",
+            &[(gate + 1, reasons)],
+            0,
+            ReportError::Field,
         ),
         (
             "a gate reason without a gate state",
@@ -1126,6 +1144,15 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         (Some(State::Halted), None),
         (Some(State::Admitting), Some(Reason::Busy)),
         (Some(State::Done), Some(Reason::Canary)),
+        (Some(State::Held), Some(Reason::HostMove)),
+        (Some(State::Halted), Some(Reason::HostMove)),
+        (Some(State::Verifying), Some(Reason::HostMove)),
+        (Some(State::Held), Some(Reason::Owns)),
+        (Some(State::Halted), Some(Reason::Owns)),
+        (Some(State::Verifying), Some(Reason::Owns)),
+        (Some(State::Held), Some(Reason::Inventory)),
+        (Some(State::Halted), Some(Reason::Inventory)),
+        (Some(State::Verifying), Some(Reason::Inventory)),
     ];
     for (state, reason) in refused {
         assert_eq!(

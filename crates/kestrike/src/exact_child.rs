@@ -9,21 +9,21 @@
 //! membership before spawning, because `spawn_quiet` waits for them to end.
 
 use std::io;
-use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use kept_threads::child;
 pub(crate) use kept_threads::child::{
     DRAINS, Outcome, credited, entered, is_child, report, signals_sent,
 };
+use kept_threads::child::{Launch, Launched};
 
 use crate::bind::fixture::spawn_quiet;
 
-/// Spawns `command` while no fixture or lock-holding test membership
+/// Spawns `launch` while no fixture or lock-holding test membership
 /// lives.
-fn quiet(command: &mut Command) -> io::Result<Child> {
+fn quiet(launch: &mut Launch) -> io::Result<Launched> {
     let quiet = spawn_quiet();
-    let child = command.spawn();
+    let child = launch.spawn();
     drop(quiet);
     child
 }
