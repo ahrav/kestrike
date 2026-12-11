@@ -133,7 +133,11 @@ Pull requests and pushes to `main` run, in dependency order:
    service manager that gives `systemd-run --user --scope -p Delegate=yes`:
    the case
    `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
-   fails with `systemd-run`'s reason where no delegated scope opens.
+   starts the built harness through a copy of the launcher with stand-ins for
+   `rustup`, Cargo and rustc. It fails with `systemd-run`'s reason where no
+   delegated scope opens. A real launcher build needs `rustup` and the workflow's
+   pinned toolchain. The Linux pre-push judges row runs the library cases
+   (`--lib -- chaos_`); this delegated-scope case runs in `--test tools`.
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
@@ -3872,17 +3876,70 @@ job runs them until then.
 
 The contract check starts as the tip's own launcher, `bash scripts/tool.sh
 chaos-validate-contract ...` in the tip's worktree, so the tip's own validator
-judges the tip's contract; a push that changes `chaos/` builds the tip's tools
-in the worktree once for each tip. The test selection's check,
-the receipt admission, receipt replay, links check and Verus reconciliation start
+judges the tip's contract. The launcher builds cold in the tip worktree's own
+`target/tools`. The contract row takes no shared target lock on its own. If any
+selected row for that tip uses the shared target, the hook holds the lock
+through all its rows and their cleanup.
+
+For each ref that selects either chaos row, the hook runs the same command in
+a detached checkout of its base with a separate build target. For an updated
+ref the base is the reported remote commit; a new ref uses its merge base
+with `refs/remotes/origin/main`. The validator prints `row: rule: detail`;
+the comparison keeps the ledger path, row, rule and full detail. Both judges'
+Cargo commands use the workspace lane's `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only` for the nested-input cases. The
+comparison keeps every case's name and outcome from a completed libtest
+report: its header's count equals the outcome lines of its block, each under
+a name of its own, and its one summary's counts match them. A notice that a
+case still runs is read past where that case's outcome follows; a case start
+without a verdict, and a case start behind the block, make the report
+incomplete. A finding that the base's output lacks refuses the push. A case
+that fails at the tip refuses the push as new only where the base's report
+holds the same case as passed, and passes the comparison where the base's
+report holds it as failed. The absence of a base failure is not a base pass:
+a failing case that the base ignored, or that the base's report lacks, makes
+the comparison incomplete. A missing base, failed checkout or build,
+incomplete comparison, or unreadable, ambiguous or incomplete result also
+refuses the push. An unavailable old tip cannot be replaced by
+`origin/main` for either comparison.
+
+The hook runs the row at a base only where `git merge-base --is-ancestor`
+reads the base as a commit of the tip's history and the base's tree holds the
+row's marker file wherever the tip's tree holds it (`chaos/ledger.json` for
+the contract check, `crates/kestrike-tools/src/chaos_judges/mod.rs` for the
+judges' row), so the base's launcher, Cargo and build scripts start only from
+commits the pushed history holds. For any other base the hook prints the
+reason and compares the tip's report with an empty one: each finding at the
+tip is new, and each failing case leaves the comparison incomplete. A history
+read that exits with another status than 0 or 1, as it does for a base this
+clone lacks, refuses the push. For the contract check the hook also lists the
+base's tree with `git ls-tree -z --full-tree <base>` at the ledger and at the
+validator's tool root,
+`crates/kestrike-tools/src/tools/chaos_validate_contract.rs`. A listing that
+exits 0 and holds one record, the ledger as a regular file, names a base that
+is older than the validator: the hook starts no launcher there, prints the
+reason and compares the tip's report with an empty one, so a tip whose
+validator prints no finding passes and each finding at the tip is new. A
+listing that exits nonzero, ends short of a record's NUL, or holds a record of
+another form, of another path or of a path twice refuses the push. Every other
+listing runs the row at the base. Both judges' Cargo commands also start with
+`CARGO_TERM_QUIET=false` and without `RUST_TEST_NOCAPTURE`, so libtest prints
+one outcome line for each case whatever the pusher's Cargo configuration and
+environment hold.
+
+The test selection's check, the receipt
+admission, receipt replay, links check and Verus reconciliation start
 as the hook's own image, as `/proc/self/exe <worktree> select-tests check`,
 `/proc/self/exe <worktree> verify-receipts admit [--base BASE]`,
 `/proc/self/exe <worktree> chaos-receipt-replay`,
 `/proc/self/exe <worktree> model-links check` and
 `/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges start as
-that running image with `.` and the ledger row's judge words. Each check starts with the
-push's environment, the tool's three streams and the worktree as its working
-directory.
+that running image with `.` and the ledger row's judge words. Checks run in the
+worktree with the push's environment and the build settings described above.
+The hook captures standard output for the two comparisons; other checks inherit
+all three standard streams.
+For a comparison row that adds a failure, the hook writes the tip's captured
+output to its own standard output.
 
 Before the worktree checks, the tool guards the chaos records: the receipts
 (each `.json` path under `chaos/receipts/` or `chaos/tests/receipts/`) and the
@@ -4323,7 +4380,9 @@ while its leader is the tool's own child that it has not reaped, a leader that
 ended and waits for its reap included, then reaps the leader; a leader already
 reaped gets no signal. The `cargo` of a row that builds into `target/tools`
 is the one kind of leader the tool does not reap there: it polls for that `cargo`'s end for at most
-ten seconds and leaves its reap to the probe of its group, behind the worktree's removal. On Apple's systems a `killpg` that fails with `EPERM`
+ten seconds and leaves its reap to the probe of its group, behind the worktree's removal. A compared
+command outside that kind, the contract check's launcher at the tip and the command of either chaos
+row at a base, is polled for the same ten seconds and reaped once the poll reads its end. On Apple's systems a `killpg` that fails with `EPERM`
 beside a leader that has ended reads as a group already ended, also where the
 group's only live members are processes the tool may not signal, which then
 run on; Linux reports success in both cases. It removes the worktree once, and the removal runs to
@@ -4333,10 +4392,12 @@ with the line of its kept worktree, a row's leader whose reap failed, and an
 unlocking of a row's lock that failed
 (`pre-push-checks: PATH: ERROR`, with the lock file's path), and
 exits `128 + n`. Where a check's SIGKILL or the wait behind it failed, or the
-`cargo` of a row had not ended ten seconds after its SIGKILL, a process of
+`cargo` of a row or a compared command had not ended ten seconds after its SIGKILL, a process of
 the check may still run in the worktree: the tool then keeps the worktree,
 prints the check's line and the worktree's path with the command that
-removes it, and exits `128 + n`. The same holds, with exit 1, where a probe
+removes it, and exits `128 + n`. For a command compared at a base, the kept
+worktree is the base's, the first line names the comparison in the place of
+`cargo`, and the tip's worktree is removed. The same holds, with exit 1, where a probe
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
 the guard, and the two scans are not interrupted; the record is acted on when each
@@ -4344,7 +4405,7 @@ returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check
 has a time limit, and the reap behind the SIGKILL of a check other than a
-row's `cargo` blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
+row's `cargo` and a compared command blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
 member of the group forks while it is delivered; on other systems such a
 process can run on.
 A `git worktree add` that ends after registering a locked worktree whose
