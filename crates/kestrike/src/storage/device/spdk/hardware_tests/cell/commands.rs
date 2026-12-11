@@ -1177,6 +1177,7 @@ pub(crate) fn open_published(
 }
 
 pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> bool) -> i32 {
+    let _said = Deferred::begin();
     let claimed = OwnerLock::acquire(&base.state)
         .map_err(|_| "lock".to_owned())
         .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| refused.code));
@@ -1275,7 +1276,6 @@ fn tenure(
         started: Vec::new(),
     };
     let storages = Storages::default();
-    let waiting = Deferred::begin();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     reported(&mut rig.started);
     let noted = announced(base, ordinal, &record, workload_sha256);
@@ -1310,7 +1310,6 @@ fn tenure(
         },
     };
     let parted = hand.parted(boot, &binding, stopped, lock);
-    drop(waiting);
     if let Err(Some(unheld)) = noted {
         unheld.tell();
     }
