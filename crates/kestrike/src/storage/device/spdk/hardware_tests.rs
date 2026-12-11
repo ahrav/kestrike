@@ -43,6 +43,7 @@
 //! driver, with its failed-stop and early-drain controls.
 
 mod cell;
+mod gated;
 mod warm_cycle;
 
 pub(crate) use cell::owner::cpus_of;
