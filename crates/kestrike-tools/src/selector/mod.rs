@@ -29,6 +29,7 @@ mod registry;
 mod report;
 mod rows;
 mod samples;
+mod sections;
 mod summaries;
 
 pub use command::{CATALOG, INVENTORY, REGISTRY, run, serve};

@@ -343,6 +343,10 @@ const fn decode(word: u64) -> State {
 
 #[cfg(all(test, loom))]
 mod authority_model {
+    macro_rules! unit_test {
+        ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+    }
+
     use super::*;
     use loom::{sync::Arc, thread};
 

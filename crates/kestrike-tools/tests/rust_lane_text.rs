@@ -970,7 +970,10 @@ fn the_asan_builds_take_the_job_count_their_measurement_was_taken_at() {
         ),
         lane,
     );
-    assert_eq!(named, ["build", "build-net", "build-failover"]);
+    assert_eq!(
+        named,
+        ["build", "build-net", "build-failover", "build-storage"]
+    );
     let measured = document("verification/asan/measurement.json");
     let count = python::decimal(jobs[0]).unwrap_or_else(|error| panic!("{error}"));
     let build_jobs = member(&measured, "build_jobs");
@@ -1046,6 +1049,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "build-worker",
             "build-net",
             "build-failover",
+            "build-storage",
             "build-library",
             "build",
             "census",
@@ -1065,15 +1069,16 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         r"  built=\(bash scripts/tool\.sh peak-rss run ",
         selection,
         r" --no-run\)\n",
-        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n"#,
+        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-storage-peak\.txt" "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n"#,
         &recorded("build-worker"), r"--test sim_worker\n",
         &recorded("build-net"), r"--test net_unit\n",
         &recorded("build-failover"), r"--test failover_unit\n",
+        &recorded("build-storage"), r"--test storage_unit\n",
         &recorded("build-library"), r"--lib \\\n",
         r"    --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools \\\n",
         r"    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute\n",
         &recorded("build"), r"--message-format=json-render-diagnostics\n",
-        r"  compiler_bound build-worker build-net build-failover build-library build\n",
+        r"  compiler_bound build-worker build-net build-failover build-storage build-library build\n",
         r#"  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"#,
@@ -1091,7 +1096,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             &format!(r#"(?m)^name = "({WORD}+)"\npath = "src/{WORD}+\.rs"$"#),
             &manifest
         ),
-        ["sim_worker", "net_unit", "failover_unit"]
+        ["sim_worker", "net_unit", "failover_unit", "storage_unit"]
     );
     assert!(lane.contains("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n"));
     assert!(bounded(&compiled(r"deadline \d+s "), lane).is_empty());
