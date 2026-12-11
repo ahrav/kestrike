@@ -154,6 +154,60 @@ its record had. The retired pairs stay readable at `820a59653b57`. The answer is
 owner's, or that of the person a recorded owner delegation names for it: the
 validator's messages say to remove or retire a run only with the owner.
 
+## Answer
+
+The answer of the owner's delegate, the side session, of 11 December 2026 at 18:36 UTC
+(its record R-chaos-34), recorded outside the repository and relayed by the maintainers.
+The session that wrote this section read the relayed text and not the record. The
+repository holds no other record of the answer, and the owner did not write it.
+
+The answer lets the session retire each run and receipt pair that this note names as
+made stale by `69a72acafebb` and `19ccc6ce024a` and that the contract check prints as
+`stale-receipt` at this note's tip. It has six conditions:
+
+1. A pair that carries any other finding is outside this answer. The session names that
+   pair, and it gets a stop note of its own.
+2. This note, written after its commits, is accepted for those two commits, named by
+   their ids, and for no other commit, from a tip whose only findings are these.
+3. Each verdict carries over. The session lists each retired verdict with the verdict of
+   its replacement beside it. Where a replacement's verdict differs, or the remade run
+   is invalid or incomplete, the pair it would replace stays in the tree, with a finding
+   under `chaos/loop/findings/` and a stop note of its own.
+4. The runs are made once: under new run ids, on one archive built at the branch's head,
+   with the first valid run of each kept and every attempt entered in
+   `chaos/loop/log.md`. The retirement alone changes no scenario status.
+5. The evidence of each retired pair stays reachable at a commit this note names, and no
+   path under `frozen_paths` changes.
+6. No push goes around the pre-push hook.
+
+**The answer read against this note.** Four points stand between the answer's words and
+the tree at this note's tip, `e7823834960b`. The session that makes the runs takes each
+to the maintainers before it retires a pair.
+
+- *The commits.* The answer names `69a72acafebb` and `19ccc6ce024a`. In the table of
+  "The finding", the `judge` change that makes the 34 receipts stale was written at
+  `951725f4c226` and reaches `main` in the merge `19ccc6ce024a`, and `69a72acafebb`
+  changed one fence row. So the fifteen pairs are the pairs this note names under
+  `19ccc6ce024a`. The acceptance of condition 2 names the ids of two of the table's four
+  commits, and `951725f4c226` and `42499a4a2cee` are outside it.
+- *The findings.* At the tip the contract check prints `stale-receipt` for each of the
+  34 receipts, so each of the fifteen pairs meets the answer's second test. It also
+  prints one `row-changed-after-run` for each of the fifteen runs, from the same row
+  change, and 16 findings that name a fence or a row: 5 `stale-probe`,
+  5 `witness-missing`, 5 `control-missing` and 1 `status-without-receipts`. Read by the
+  letter, condition 1 then puts every pair outside the answer, and the tip has findings
+  beside "these" of condition 2. Whether `row-changed-after-run` is another finding in
+  the sense of condition 1 is the delegate's to say.
+- *The runs of `ks-escape-2075`.* Conditions 3 and 4 settle question 2 of "What the
+  remake meets": one archive at the head, and the status stays `broken`. On that archive
+  a live run is expected to hold `ks-no-fill-admitted-after-close`, which
+  `record-escape-live-1125b` and `record-loop-1-1125b` broke. Those two pairs then stay
+  in the tree under condition 3, their four receipts stay stale, and the receipt replay
+  fails on them at the tip that holds the other replacements, so the push of condition 6
+  waits for their stop.
+- *Questions 1 and 3.* The answer says nothing of the identity under which the runs
+  count or of the five fence receipts. Both stay open.
+
 ## The plan behind the answer
 
 No run is made, no receipt is removed and no fence is probed until the answer stands.
