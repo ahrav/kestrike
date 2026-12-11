@@ -15,8 +15,9 @@ use kestrike_tools::python::hexdigest;
 use regex::Regex;
 
 use super::{
-    borrowed, checkout, cleared, commands, digest, env_dump, exists, lane_run, made, member, names,
-    object, parsed, private_top, read_file, run_file, string, text, written,
+    SECRET_CONFIG, SECRET_NOTE, borrowed, checkout, cleared, commands, digest, env_dump, exists,
+    holding, lane_run, made, member, names, object, parsed, private_top, read_file, run_file,
+    string, text, written,
 };
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable};
@@ -511,4 +512,25 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
         ];
         assert_eq!(recorded.lines().collect::<Vec<_>>(), expected, "{name}");
     }
+}
+
+#[test]
+fn a_token_and_a_credentialed_proxy_of_the_merged_configuration_reach_no_genmc_evidence() {
+    let chain = genmc_toolchain(&key());
+    let evidence = chain.lane.path("evidence");
+    let run = run_file(&chain.lane, "    Checking genmc-kernels v0.0.0\n");
+    let ran = chain.run(
+        &["genmc", "pr", "sb_sc"],
+        &[
+            ("STUB_RUN", run.as_os_str()),
+            ("STUB_CARGO_CONFIG", OsStr::new(SECRET_CONFIG)),
+            ("STUB_CARGO_NOTE", OsStr::new(SECRET_NOTE)),
+        ],
+    );
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(read_file(&evidence.join("cargo-config.json")), "{}\n");
+    assert_eq!(names(&evidence, "genmc-", ".argv"), ["genmc-sb_sc.argv"]);
+    assert_eq!(holding(&evidence, "s3cr3t"), Vec::<PathBuf>::new());
+    assert!(!ran.stdout.contains("s3cr3t"), "{}", ran.stdout);
+    assert!(!ran.stderr.contains("s3cr3t"), "{}", ran.stderr);
 }

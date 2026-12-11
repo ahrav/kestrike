@@ -1593,7 +1593,7 @@ kani_setup() {
 
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
-  local index count stem remaining begun left listed=1 opened started
+  local index count stem remaining begun left listed=1 opened started recorded
   # A run first removes every batch file of either form, the run record and the judgment, credit and failure of an
   # earlier run, so nothing of an earlier run with other batches stays beside this one.
   rm -f "$EVIDENCE"/kani.{argv,txt,exit} "$EVIDENCE"/kani-*.{argv,txt,exit} "$EVIDENCE"/kani-run.json{,.tmp} \
@@ -1647,7 +1647,8 @@ kani() {
   total=$(seconds_of "$KANI_TOTAL") || fail "KANI_TOTAL=$KANI_TOTAL is no positive deadline of N, Ns, Nm or Nh"
   step identity bash scripts/tool.sh judge-kani identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE"
-  (cd crates/kestrike && cargo "+$NIGHTLY" -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
+  judged recorded bash scripts/tool.sh cargo-config record --directory crates/kestrike --toolchain "$NIGHTLY" \
+    --output "$EVIDENCE/cargo-config.json"
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
   # file first, so the listing it judges is the one this step wrote.
   rm -f crates/kestrike/kani-list.json
@@ -1765,7 +1766,7 @@ kani_compare() {
 # exit record of a full-profile run from its evidence directory, since it
 # replaces the case outputs that judgment read.
 genmc() {
-  local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member
+  local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member recorded
   shift
   key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch; } \
     | sha256sum | cut -c1-16)
@@ -1798,15 +1799,15 @@ genmc() {
   # the ancestors of its working directory. RUSTC names the identified
   # toolchain's compiler and the empty wrappers disable a configured one,
   # both ahead of any config file; GenMC's own `cargo build` inherits them.
-  # The merged file configuration is recorded for the judge, which refuses
-  # entries that shape the build.
+  # `cargo-config record` writes a projection of Cargo's merged file
+  # configuration for the judge, which refuses entries that shape the build.
   unset CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET CARGO_BUILD_TARGET_DIR \
     CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}"
   export RUSTUP_TOOLCHAIN=$NIGHTLY RUSTC="$toolchain/bin/rustc" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER=''
   survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_)' || true; } \
     | { grep -vxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } | cut -d= -f1 | sort | tr '\n' ' ')
   [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
-  (cd "$package/kernels" && cargo -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
+  judged recorded bash scripts/tool.sh cargo-config record --directory "$package/kernels" --output "$EVIDENCE/cargo-config.json"
   step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   # Every case output goes, a wider profile's included, so the judge sees
   # this profile's runs alone.
@@ -2023,7 +2024,8 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made head
-  local -a argv identity=() artifact=() sources=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local -a argv identity=() artifact=() sources=() inputs=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
   export GIT_NO_REPLACE_OBJECTS=1
   if [ "$shard" = join ]; then
@@ -2110,6 +2112,7 @@ quint() {
   # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
   export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   target_dir
+  judged inputs bash scripts/tool.sh cargo-config check --directory . "${assigned[@]}"
   head=$("${own[@]}" git rev-parse --verify --quiet HEAD) || head=
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
@@ -2135,6 +2138,7 @@ quint() {
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
+  judged inputs bash scripts/tool.sh cargo-config check --directory . "${assigned[@]}"
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true

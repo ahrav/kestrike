@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use kestrike_tools::genmc::configuration::shapes_as_variable;
+
 use crate::fis_support::absent;
 use crate::fis_support::entry_rejections::root;
 use crate::pre_push_checks::push::{Run, directory, signal, top, waited, which};
@@ -42,7 +44,8 @@ const EARLIER: [&str; 8] = [
 
 const BASH: &str = r#"#!/bin/bash
 case "$1 $2" in
-  "scripts/tool.sh lane-read" | "scripts/tool.sh json-field") shift; exec "$STUB_TOOLS" . "$@" ;;
+  "scripts/tool.sh lane-read" | "scripts/tool.sh json-field" | "scripts/tool.sh cargo-config")
+    shift; exec "$STUB_TOOLS" . "$@" ;;
 esac
 case "$1 $2 $3" in
   "scripts/tool.sh judge-quint artifact")
@@ -70,6 +73,7 @@ case "$1 $2" in
     [ ! -x "${KESTRIKE_REPLAY_TOOLS-}" ] || echo executable
     [ -z "${STUB_LOCK:-}" ] || printf '# resolved\n' >> "$STUB_LOCK"
     [ -z "${STUB_SOURCE:-}" ] || { mkdir -p "${STUB_SOURCE%/*}" && : > "$STUB_SOURCE"; }
+    [ -z "${STUB_CONFIGURED:-}" ] || printf '{"paths":["/override"]}\n' > "$STUB_CONFIGURED"
     [ -z "${STUB_MOVED:-}" ] || git -c user.name=case -c user.email=case@example.invalid \
       -c commit.gpgsign=false -c core.hooksPath= commit --quiet --allow-empty -m moved
     [ -z "${STUB_SLOW:-}" ] || trap 'sleep 1; exit 143' TERM
@@ -412,6 +416,11 @@ fn quint(lane: &Lane, root: &Path, words: &[&str]) -> Command {
         .env("GITHUB_RUN_ID", "42")
         .env("GITHUB_RUN_ATTEMPT", "1")
         .env_remove("QUINT_HOST_RUN");
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(shapes_as_variable) {
+            command.env_remove(name);
+        }
+    }
     command
 }
 
@@ -1400,4 +1409,133 @@ fn the_cases_leave_the_repository_of_an_exported_git_dir_as_it_stands() {
         absent(&other.join(".git/refs/heads/master"))
             && absent(&other.join(".git/refs/heads/main"))
     );
+}
+
+const CHECK: &str = "bash scripts/tool.sh cargo-config check --directory . --assigned \
+                     CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned \
+                     CARGO_TARGET_DIR refused: cargo-config: ";
+
+#[test]
+fn the_lane_ends_at_each_variable_that_shapes_a_build_and_names_it_ahead_of_the_identity() {
+    let rows = [
+        ("RUSTFLAGS", "--cfg s3cr3t"),
+        ("CARGO_ENCODED_RUSTFLAGS", "--cfg\x1fs3cr3t"),
+        ("RUSTC", "/opt/s3cr3t/rustc"),
+        ("RUSTC_WRAPPER", ""),
+        ("RUSTC_WORKSPACE_WRAPPER", "s3cr3t"),
+        ("RUSTC_BOOTSTRAP", "1"),
+        ("CARGO_BUILD_TARGET", "s3cr3t-unknown-linux-gnu"),
+        ("CARGO_BUILD_RUSTFLAGS", "--cfg s3cr3t"),
+        ("CARGO_BUILD_RUSTC_WRAPPER", "s3cr3t"),
+        ("CARGO_PROFILE_DEV_LTO", "s3cr3t"),
+        ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "0"),
+        ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER", "s3cr3t"),
+        ("CARGO_UNSTABLE_BUILD_STD", "s3cr3t"),
+    ];
+    for (name, value) in rows {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        let mut command = quint(&lane, &root, &["quint", "1"]);
+        command.env(name, value);
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{name}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{name}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!(
+                "{CHECK}the environment sets {name}, which Cargo or rustc reads as a compiler, \
+                 flag, target, profile or source override\n"
+            ),
+            "{name}"
+        );
+        assert!(!shown(&step).contains("s3cr3t"), "{name}: {}", shown(&step));
+    }
+}
+
+#[test]
+fn the_lane_assigns_its_own_profile_and_target_directory_over_the_environment_s() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("CARGO_PROFILE_DEV_OPT_LEVEL", "3")
+        .env("CARGO_PROFILE_DEV_DEBUG", "2")
+        .env("CARGO_TARGET_DIR", lane.path("elsewhere"))
+        .env("CARGO_BUILD_JOBS", "4")
+        .env("CARGO_TERM_COLOR", "never")
+        .env("RUST_TEST_THREADS", "4");
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    assert!(absent(&lane.path("elsewhere")));
+}
+
+#[test]
+fn the_lane_ends_at_an_entry_of_cargo_s_merged_configuration_that_shapes_a_build() {
+    let rows = [
+        (
+            r#"{"build":{"rustflags":["--cfg","s3cr3t"]}}"#,
+            "build.rustflags",
+        ),
+        (r#"{"env":{"OTHER":"s3cr3t"}}"#, "env.OTHER"),
+        (r#"{"paths":["/s3cr3t"]}"#, "paths"),
+        (
+            r#"{"profile":{"dev":{"opt-level":3}},"source":{"crates-io":{"replace-with":"s3cr3t"}}}"#,
+            "profile, source",
+        ),
+        (
+            r#"{"registry":{"token":"s3cr3t"},"http":{"proxy":"http://a:s3cr3t@proxy.example"}}"#,
+            "",
+        ),
+    ];
+    for (config, entries) in rows {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        let mut command = quint(&lane, &root, &["quint", "1"]);
+        command
+            .env("STUB_CARGO_CONFIG", config)
+            .env("STUB_CARGO_NOTE", "CARGO_REGISTRY_TOKEN=s3cr3t-note");
+        let step = lane.run(command);
+        if entries.is_empty() {
+            assert_eq!(step.code, Some(0), "{config}: {}", shown(&step));
+            assert_eq!(calls(&lane), REACHED, "{config}");
+        } else {
+            assert_eq!(step.code, Some(1), "{config}: {}", shown(&step));
+            assert_eq!(calls(&lane), "", "{config}");
+            assert_eq!(
+                lane.read("evidence/failure.txt"),
+                format!("{CHECK}the cargo configuration sets {entries}\n"),
+                "{config}"
+            );
+        }
+        assert!(
+            !shown(&step).contains("s3cr3t"),
+            "{config}: {}",
+            shown(&step)
+        );
+        for name in fs::read_dir(lane.path("evidence")).expect("the evidence lists") {
+            let path = name.expect("an entry reads").path();
+            if path.is_file() {
+                assert!(!read(&path).contains("s3cr3t"), "{}", path.display());
+            }
+        }
+    }
+}
+
+#[test]
+fn an_entry_that_shapes_a_build_and_appears_while_the_runner_runs_ends_the_lane() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("STUB_CARGO_CONFIG_FILE", lane.path("merged"))
+        .env("STUB_CONFIGURED", lane.path("merged"));
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        format!("{CHECK}the cargo configuration sets paths\n")
+    );
+    assert!(absent(&lane.path("evidence/quint.exit")));
 }

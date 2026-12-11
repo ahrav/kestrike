@@ -252,3 +252,32 @@ fn private_top(lane: &Lane) -> PathBuf {
     }
     root
 }
+
+const SECRET_CONFIG: &str = r#"{"registry":{"token":"s3cr3t-registry"},"registries":{"internal":{"token":"s3cr3t-internal"}},"http":{"proxy":"http://alice:s3cr3t@proxy.example:3128"}}"#;
+
+const SECRET_NOTE: &str = "note: The following environment variables may affect the loaded \
+                           values.\nCARGO_REGISTRY_TOKEN=s3cr3t-note";
+
+fn holding(directory: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![directory.to_owned()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).expect("the directory lists") {
+            let path = entry.expect("the entry is listed").path();
+            let kind = fs::symlink_metadata(&path).expect("the entry's status reads");
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() {
+                let bytes = fs::read(&path).expect("the file reads");
+                if bytes
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes())
+                {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}

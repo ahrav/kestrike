@@ -15,8 +15,9 @@ use std::time::Duration;
 use kestrike_tools::json::{self, Object, Value};
 
 use super::{
-    SCRIPT, borrowed, checkout, cleared, commands, count, env_dump, exists, items, made, member,
-    names, object, parsed, private_top, quoted, read_file, run_file, string, text, written,
+    SCRIPT, SECRET_CONFIG, SECRET_NOTE, borrowed, checkout, cleared, commands, count, env_dump,
+    exists, holding, items, made, member, names, object, parsed, private_top, quoted, read_file,
+    run_file, string, text, written,
 };
 use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
@@ -615,4 +616,36 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
         })
         .collect();
     assert_eq!(survived, Vec::<(&String, &String)>::new());
+}
+
+#[test]
+fn a_token_and_a_credentialed_proxy_of_the_merged_configuration_reach_no_kani_evidence() {
+    let lane = Lane::new();
+    let env = kani_toolchain(&lane);
+    let run = run_file(&lane, "listed\n");
+    let mut env = borrowed(&env);
+    env.extend([
+        ("STUB_RUN", run.as_os_str()),
+        ("STUB_CARGO_CONFIG", OsStr::new(SECRET_CONFIG)),
+        ("STUB_CARGO_NOTE", OsStr::new(SECRET_NOTE)),
+    ]);
+    let step = kani_lane(
+        &lane,
+        &tools_in(private_top(&lane)),
+        &["kani", "pr"],
+        &env,
+        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+    );
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "cargo kani list wrote no kani-list.json\n"
+    );
+    assert_eq!(lane.read("evidence/cargo-config.json"), "{}\n");
+    assert_eq!(
+        holding(&lane.path("evidence"), "s3cr3t"),
+        Vec::<PathBuf>::new()
+    );
+    assert!(!step.stdout.contains("s3cr3t"), "{}", step.stdout);
+    assert!(!step.stderr.contains("s3cr3t"), "{}", step.stderr);
 }
