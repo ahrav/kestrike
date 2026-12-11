@@ -239,7 +239,7 @@ pub(crate) const REVISION_TOOLCHAIN: &str = "\n          rustup toolchain instal
 
 pub(crate) fn revision_lines(job: &str) -> String {
     format!(
-        "\n          rustup toolchain install \"$(sed -n 's/^  STABLE: \"\\([^\"]*\\)\".*/\\1/p' ../gate/.github/workflows/agent-checks.yml)\" --profile minimal\n          bash ../gate/scripts/tool.sh hardware-gate revision {job}\n          rm -rf ../gate\n"
+        "\n          case ${{CARGO_HOME:-/}} in /*) ;; *) echo \"CARGO_HOME is a relative path\" >&2; exit 1 ;; esac\n          case ${{RUSTUP_HOME:-/}} in /*) ;; *) echo \"RUSTUP_HOME is a relative path\" >&2; exit 1 ;; esac\n          case :${{PATH-/}}: in *::* | *:[!/]*) echo \"PATH holds an empty or a relative entry\" >&2; exit 1 ;; esac\n          rustup toolchain install \"$(sed -n 's/^  STABLE: \"\\([^\"]*\\)\".*/\\1/p' ../gate/.github/workflows/agent-checks.yml)\" --profile minimal\n          bash ../gate/scripts/tool.sh hardware-gate revision {job}\n          rm -rf ../gate\n"
     )
 }
 
@@ -276,19 +276,38 @@ fn checkouts(job: &str) -> Vec<workflow::Keyed> {
         .collect()
 }
 
-/// `checkout_paths` returns the two checkout paths in job order, using the empty string for a
-/// step without `path`.
-///
-/// # Panics
-///
-/// `checkout_paths` panics with `name` unless `job` has exactly two checkout steps.
-fn checkout_paths(name: &str, job: &str) -> (String, String) {
+fn checkout_paths(job: &str) -> Result<(String, String), String> {
+    use std::ffi::OsStr;
+    use std::path::{Component, Path};
+
     let placed = checkouts(job);
     let [revision, gate] = placed.as_slice() else {
-        panic!("{name}: the job has {} checkout steps", placed.len());
+        return Err(format!("the job has {} checkout steps", placed.len()));
     };
     let path = |with: &workflow::Keyed| with.find("path").unwrap_or("").to_owned();
-    (path(revision), path(gate))
+    let (revision, gate) = (path(revision), path(gate));
+    for path in [&revision, &gate] {
+        let mut parts = Path::new(path).components();
+        let one = matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(part)), None) if part == OsStr::new(path)
+        );
+        if !one {
+            return Err(format!(
+                "the checkout path {path:?} is no directory of the workspace's top"
+            ));
+        }
+    }
+    if revision == gate {
+        return Err(format!("both checkouts share the directory {revision:?}"));
+    }
+    let (at, _) = named_step(job, REVISION_STEP);
+    if at != revision {
+        return Err(format!(
+            "the revision step runs in {at:?} and the revision's checkout is {revision:?}"
+        ));
+    }
+    Ok((revision, gate))
 }
 
 /// `named_step` returns the `working-directory` of the step of `job` named `name`, the empty
@@ -354,13 +373,18 @@ fn device_lane() -> crate::rust_lane::Lane {
 }
 
 #[cfg(target_os = "linux")]
-fn revision_step(lane: &crate::rust_lane::Lane, name: &str) -> Stepped {
+fn revision_step(
+    lane: &crate::rust_lane::Lane,
+    name: &str,
+    set: &[(&str, &std::ffi::OsStr)],
+) -> Stepped {
     use crate::pre_push_checks::push::{directory, top};
     use crate::restart::shell_word;
 
     let jobs = workflow_jobs(&read(HARDWARE_WORKFLOW));
     let job = jobs.get(name);
-    let (revision, gate) = checkout_paths(name, job);
+    let (revision, gate) =
+        checkout_paths(job).unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
     let (at, script) = named_step(job, REVISION_STEP);
     let workspace = lane.path(&format!("{name}-workspace"));
     let files = lane.path(&format!("{name}-files"));
@@ -403,6 +427,7 @@ fn revision_step(lane: &crate::rust_lane::Lane, name: &str) -> Stepped {
         .arg(files.join("step.sh"))
         .current_dir(workspace.join(at))
         .envs(crate::rust_lane::tool::homes())
+        .env("PATH", absolute_search_path(lane))
         .env("GITHUB_WORKSPACE", &workspace)
         .env("GITHUB_ENV", files.join("env"))
         .env("GITHUB_OUTPUT", files.join("output"))
@@ -410,7 +435,8 @@ fn revision_step(lane: &crate::rust_lane::Lane, name: &str) -> Stepped {
         .env("INSTALLS", files.join("installs"))
         .env("REAL_PATH", crate::rust_lane::own_path())
         .env("REAL_CARGO", own_cargo())
-        .env("GATE_CARGO", files.join("cargo"));
+        .env("GATE_CARGO", files.join("cargo"))
+        .envs(set.iter().copied());
     let run = lane.run(shell);
     Stepped {
         tracked: tracked.into_iter().map(|(file, _)| file).collect(),
@@ -426,6 +452,14 @@ fn own_cargo() -> std::ffi::OsString {
     std::env::var_os("CARGO").expect("Cargo names itself to the cases")
 }
 
+#[cfg(target_os = "linux")]
+fn absolute_search_path(lane: &crate::rust_lane::Lane) -> std::ffi::OsString {
+    let entries = std::env::split_paths(&crate::rust_lane::led_by(&lane.bin()))
+        .filter(|entry| entry.is_absolute())
+        .collect::<Vec<_>>();
+    std::env::join_paths(entries).expect("a search path")
+}
+
 /// The revision step of each device job, run as the workflow's shell runs it in a revision that
 /// holds neither the launcher nor the tool: the revision's own pins and its split reach the job,
 /// the install names the pin of the default branch's checkout, and that checkout is gone.
@@ -435,7 +469,7 @@ fn each_revision_step_reads_a_revision_that_holds_no_launcher() {
     let lane = device_lane();
     let pin = matched("(?m)^  STABLE: \"([^\"]+)\"", &read(WORKFLOW))[1].to_owned();
     for name in ["hardware", "fis"] {
-        let stepped = revision_step(&lane, name);
+        let stepped = revision_step(&lane, name, &[]);
         let run = &stepped.run;
         assert_eq!(run.code, Some(0), "{name}: {}\n{}", run.stdout, run.stderr);
         let read =
@@ -453,8 +487,6 @@ fn each_revision_step_reads_a_revision_that_holds_no_launcher() {
 
 #[test]
 fn each_device_job_checks_the_revision_and_the_default_branch_out_side_by_side() {
-    use std::path::{Component, Path};
-
     let jobs = workflow_jobs(&read(HARDWARE_WORKFLOW));
     let keys = |with: &workflow::Keyed| -> Vec<String> {
         sorted(with.names())
@@ -488,18 +520,102 @@ fn each_device_job_checks_the_revision_and_the_default_branch_out_side_by_side()
             ["path", "persist-credentials"],
             "{name}: the second checkout takes the default branch of this repository"
         );
-        let (revision, gate) = checkout_paths(name, jobs.get(name));
-        for path in [&revision, &gate] {
-            let mut parts = Path::new(path).components();
+        assert_eq!(
+            checkout_paths(jobs.get(name)).map(|_| ()),
+            Ok(()),
+            "{name}: the two checkouts stand side by side under the workspace's top"
+        );
+    }
+}
+
+#[test]
+fn the_checkout_reader_refuses_paths_that_nest_or_coincide_and_a_step_outside_the_revision() {
+    let job = |revision: &str, gate: &str, at: &str| {
+        format!(
+            "    steps:\n      - uses: actions/checkout@0\n        with:\n          ref: head\n          path: {revision}\n      - uses: actions/checkout@0\n        with:\n          path: {gate}\n      - name: {REVISION_STEP}\n        working-directory: {at}\n        run: true\n"
+        )
+    };
+    assert_eq!(
+        checkout_paths(&job("revision", "gate", "revision")),
+        Ok(("revision".to_owned(), "gate".to_owned()))
+    );
+    let top = "is no directory of the workspace's top";
+    for (revision, gate, at, refusal) in [
+        ("revision/inner", "gate", "revision/inner", top),
+        ("revision", "revision/gate", "revision", top),
+        ("..", "gate", "..", top),
+        (".", "gate", ".", top),
+        ("/revision", "gate", "/revision", top),
+        ("revision/", "gate", "revision/", top),
+        ("gate", "gate", "gate", "both checkouts share the directory"),
+        ("revision", "gate", "gate", "the revision step runs in"),
+        (
+            "revision",
+            "gate",
+            "revision/inner",
+            "the revision step runs in",
+        ),
+    ] {
+        let refused = checkout_paths(&job(revision, gate, at)).expect_err("the paths are refused");
+        assert!(
+            refused.contains(refusal),
+            "{revision} {gate} {at}: {refused}"
+        );
+    }
+    let single =
+        "    steps:\n      - uses: actions/checkout@0\n        with:\n          path: revision\n";
+    assert_eq!(
+        checkout_paths(single),
+        Err("the job has 1 checkout steps".to_owned())
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn each_revision_step_refuses_a_relative_home_or_search_path_entry_ahead_of_the_launcher() {
+    use std::ffi::{OsStr, OsString};
+
+    let absolute = absolute_search_path(&device_lane());
+    let joined = |tail: &str| {
+        let mut path = absolute.clone();
+        path.push(tail);
+        path
+    };
+    let arms: [(&str, OsString); 5] = [
+        ("CARGO_HOME", OsString::from("cargo-home")),
+        ("RUSTUP_HOME", OsString::from("rustup-home")),
+        ("PATH", joined(":bin")),
+        ("PATH", joined(":")),
+        ("PATH", joined("::/usr/bin")),
+    ];
+    for name in ["hardware", "fis"] {
+        for (variable, value) in &arms {
+            let lane = device_lane();
+            let set: [(&str, &OsStr); 1] = [(variable, value)];
+            let stepped = revision_step(&lane, name, &set);
+            let run = &stepped.run;
+            assert_eq!(
+                run.code,
+                Some(1),
+                "{name} {variable}={value:?}: {}",
+                run.stderr
+            );
             assert!(
-                matches!(
-                    (parts.next(), parts.next()),
-                    (Some(Component::Normal(_)), None)
-                ),
-                "{name}: the checkout path {path:?} is no directory of the workspace's top"
+                run.stderr.starts_with(variable),
+                "{name} {variable}={value:?}: {}",
+                run.stderr
+            );
+            for started in ["installs", "cargo", "env", "output"] {
+                assert!(
+                    !stepped.files.join(started).exists(),
+                    "{name} {variable}={value:?}: the step wrote {started}"
+                );
+            }
+            assert!(
+                stepped.gate.is_dir(),
+                "{name} {variable}={value:?}: the gate's checkout is gone"
             );
         }
-        assert_ne!(revision, gate, "{name}: both checkouts share a directory");
     }
 }
 
@@ -508,7 +624,7 @@ fn each_device_job_checks_the_revision_and_the_default_branch_out_side_by_side()
 fn the_gate_s_build_reads_no_cargo_configuration_of_the_revision() {
     let lane = device_lane();
     for name in ["hardware", "fis"] {
-        let stepped = revision_step(&lane, name);
+        let stepped = revision_step(&lane, name, &[]);
         let run = &stepped.run;
         assert_eq!(run.code, Some(0), "{name}: {}\n{}", run.stdout, run.stderr);
         let mut aliased = lane.command(own_cargo());
@@ -533,7 +649,7 @@ fn the_gate_s_build_reads_no_cargo_configuration_of_the_revision() {
 fn each_revision_step_keeps_every_file_of_the_revision() {
     let lane = device_lane();
     for name in ["hardware", "fis"] {
-        let stepped = revision_step(&lane, name);
+        let stepped = revision_step(&lane, name, &[]);
         let run = &stepped.run;
         assert_eq!(run.code, Some(0), "{name}: {}\n{}", run.stdout, run.stderr);
         assert!(!stepped.gate.exists(), "{name}: the gate's checkout stays");
@@ -562,9 +678,11 @@ fn each_device_job_empties_its_workspace_ahead_of_its_checkouts() {
         assert_eq!(at, "", "{name}: the step runs in the workspace's top");
         let workspace = lane.path(&format!("{name}-workspace"));
         let outside = lane.path(&format!("{name}-outside"));
+        let sealed = workspace.join("revision/sealed");
         for held in [
             workspace.join(".cargo"),
             workspace.join("revision/target"),
+            sealed.clone(),
             outside.clone(),
         ] {
             directory(&held, 0o700);
@@ -572,10 +690,13 @@ fn each_device_job_empties_its_workspace_ahead_of_its_checkouts() {
         for file in [
             workspace.join(".cargo/config.toml"),
             workspace.join("revision/target/built"),
+            sealed.join("built"),
             outside.join("kept"),
         ] {
             fs::write(&file, "").unwrap_or_else(|error| panic!("{}: {error}", file.display()));
         }
+        let unwritable = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o500);
+        fs::set_permissions(&sealed, unwritable).expect("a directory its owner cannot write");
         std::os::unix::fs::symlink(&outside, workspace.join("link")).expect("a link");
         let step = lane.path(&format!("{name}-empty.sh"));
         fs::write(&step, script).expect("the step's script");
@@ -594,6 +715,36 @@ fn each_device_job_empties_its_workspace_ahead_of_its_checkouts() {
         assert!(
             outside.join("kept").is_file(),
             "{name}: the step removed a file outside the workspace"
+        );
+        let mounted = lane.path(&format!("{name}-mounted"));
+        directory(&mounted.join("held"), 0o700);
+        fs::write(mounted.join("kept"), "").expect("a file beside the mount point");
+        let mut probe = lane.command("unshare");
+        probe.args(["--user", "--map-root-user", "--mount", "true"]);
+        let probe = lane.run(probe);
+        if probe.code != Some(0) {
+            eprintln!(
+                "skipped: {name}: no mount in a user namespace: {}",
+                probe.stderr
+            );
+            continue;
+        }
+        let mut shell = lane.command("unshare");
+        shell
+            .args(["--user", "--map-root-user", "--mount", "bash", "-c"])
+            .arg("mount -t tmpfs none held && exec bash --noprofile --norc -eo pipefail \"$1\"")
+            .arg("bash")
+            .arg(&step)
+            .current_dir(&mounted);
+        let run = lane.run(shell);
+        assert_eq!(run.code, Some(1), "{name}: {}\n{}", run.stdout, run.stderr);
+        assert_eq!(
+            run.stderr, "a mount point stands below the workspace\n",
+            "{name}"
+        );
+        assert!(
+            mounted.join("kept").is_file(),
+            "{name}: the step removed a file beside a mount point"
         );
     }
 }

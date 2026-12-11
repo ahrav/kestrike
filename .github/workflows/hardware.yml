@@ -89,7 +89,14 @@ jobs:
       # Cargo reads the configuration of each parent of the directory it starts in, and the workspace's top is
       # the parent of both checkouts, so the job empties the workspace before it checks anything out.
       - name: Empty workspace
-        run: find . -mindepth 1 -delete
+        run: |
+          top=$(pwd -P)
+          case $top in *[[:space:]\\]*) echo "the workspace's path holds a blank or a backslash" >&2; exit 1 ;; esac
+          while read -r _ _ _ _ point _; do
+            case $point in "$top"/*) echo "a mount point stands below the workspace" >&2; exit 1 ;; esac
+          done < /proc/self/mountinfo
+          chmod -R u+w .
+          find . -mindepth 1 -xdev -delete
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
@@ -113,6 +120,9 @@ jobs:
         # revision in the working directory. The tool writes the revision's pins into GITHUB_ENV, where the later
         # assignment of a name wins, so the native install's SPDK_PKG_CONFIG_PATH replaces the portable one.
         run: |
+          case ${CARGO_HOME:-/} in /*) ;; *) echo "CARGO_HOME is a relative path" >&2; exit 1 ;; esac
+          case ${RUSTUP_HOME:-/} in /*) ;; *) echo "RUSTUP_HOME is a relative path" >&2; exit 1 ;; esac
+          case :${PATH-/}: in *::* | *:[!/]*) echo "PATH holds an empty or a relative entry" >&2; exit 1 ;; esac
           rustup toolchain install "$(sed -n 's/^  STABLE: "\([^"]*\)".*/\1/p' ../gate/.github/workflows/agent-checks.yml)" --profile minimal
           bash ../gate/scripts/tool.sh hardware-gate revision hardware
           rm -rf ../gate
@@ -164,7 +174,14 @@ jobs:
     steps:
       # Clearing the workspace's top removes stale Cargo configuration that `gate` could inherit.
       - name: Empty workspace
-        run: find . -mindepth 1 -delete
+        run: |
+          top=$(pwd -P)
+          case $top in *[[:space:]\\]*) echo "the workspace's path holds a blank or a backslash" >&2; exit 1 ;; esac
+          while read -r _ _ _ _ point _; do
+            case $point in "$top"/*) echo "a mount point stands below the workspace" >&2; exit 1 ;; esac
+          done < /proc/self/mountinfo
+          chmod -R u+w .
+          find . -mindepth 1 -xdev -delete
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
@@ -183,6 +200,9 @@ jobs:
         working-directory: revision
         # The launcher builds `hardware-gate` with the default branch's `STABLE` toolchain.
         run: |
+          case ${CARGO_HOME:-/} in /*) ;; *) echo "CARGO_HOME is a relative path" >&2; exit 1 ;; esac
+          case ${RUSTUP_HOME:-/} in /*) ;; *) echo "RUSTUP_HOME is a relative path" >&2; exit 1 ;; esac
+          case :${PATH-/}: in *::* | *:[!/]*) echo "PATH holds an empty or a relative entry" >&2; exit 1 ;; esac
           rustup toolchain install "$(sed -n 's/^  STABLE: "\([^"]*\)".*/\1/p' ../gate/.github/workflows/agent-checks.yml)" --profile minimal
           bash ../gate/scripts/tool.sh hardware-gate revision fis
           rm -rf ../gate

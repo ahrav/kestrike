@@ -1988,9 +1988,15 @@ installs the stable toolchain that the default branch's `agent-checks.yml` pins,
 install` line that reads the pin with `sed`, since the launcher builds with that toolchain and installs
 none; the launcher reads the same line by its own rule ([The launcher](#the-launcher)). The launcher
 of each step is the default branch's. The `gate` job checks that branch out. A device job first empties
-its workspace with `find . -mindepth 1 -delete`, then checks out the revision it runs into `revision`
+its workspace: the step exits 1 where `/proc/self/mountinfo` names a mount point below the workspace,
+or where the workspace's path holds a blank or a backslash, which that file writes in another form;
+it then gives the owner write permission with `chmod -R u+w .` and removes every entry with
+`find . -mindepth 1 -xdev -delete`. The job then checks out the revision it runs into `revision`
 and the default branch into `gate` beside it. Its revision step and its lane steps run in `revision`,
-where the job's `EVIDENCE` stays. The revision step starts
+where the job's `EVIDENCE` stays. The launcher resolves a relative `CARGO_HOME`, `RUSTUP_HOME` or
+`PATH` entry in the directory it starts from, which here is the revision's, so the revision step
+first exits 1 with the variable's name for a relative `CARGO_HOME` or `RUSTUP_HOME` and for an empty
+or relative entry of `PATH`. The step then starts
 `bash ../gate/scripts/tool.sh hardware-gate revision` and removes `../gate`
 behind the tool, so a revision from before the tool is read as one that holds it. Cargo reads the
 configuration of the directory it starts in and of each parent, and the launcher starts it in `gate`,
@@ -2003,9 +2009,13 @@ revision and a gate checkout placed as the workflow's `path` values place them. 
 gate's stand-in launcher starts Cargo in the gate checkout's top with an alias that the revision's
 configuration defines; the launcher's own build of the tools runs in this checkout.
 `rust_lane_workflows::each_device_job_checks_the_revision_and_the_default_branch_out_side_by_side`
-reads the checkout steps' order and keys, and
+reads the checkout steps' order and keys,
+`rust_lane_workflows::each_revision_step_refuses_a_relative_home_or_search_path_entry_ahead_of_the_launcher`
+runs the revision step under each such variable, and
 `rust_lane_workflows::each_device_job_empties_its_workspace_ahead_of_its_checkouts` runs the first
-step's line.
+step's lines over a workspace that holds a directory its owner cannot write, and in a user namespace
+over one that holds a mount point; on a host that starts no such namespace the case prints a line
+and leaves that run out.
 
 `hardware-gate admission JOBS` reads the jobs of a completed `agent-checks` run from the JSON file
 `JOBS`, as the REST API lists them, and the attempt from `RUN_ATTEMPT`. It prints `true` or `false` for
