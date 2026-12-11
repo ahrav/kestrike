@@ -221,6 +221,22 @@ fn the_deadline_stops_the_leader_and_its_child() {
 }
 
 #[test]
+fn a_zero_deadline_wins_over_a_leader_already_exited_at_the_first_poll() {
+    let run = ran(
+        "exit 0",
+        (Duration::ZERO, SHORT),
+        &Interrupt::new(),
+        &mut |child, _| {
+            let exited =
+                process::leader_left_within(child.id(), Duration::from_secs(10), POLL, &|| false)
+                    .unwrap();
+            assert_eq!(exited, Leader::Exited);
+        },
+    );
+    assert_eq!(run.ended, Ok(Bounded::Deadline));
+}
+
+#[test]
 fn the_deadline_kills_a_descendant_that_ignores_sigterm() {
     let child = "sh -c 'trap \"\" TERM; sleep 60'";
     let run = ran(

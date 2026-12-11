@@ -12,7 +12,6 @@
 use std::any::Any;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -152,8 +151,7 @@ fn the_admit_rows_replay_under_git_settings_of_the_caller_s_environment() {
     let _removed = Removed(template.clone());
     let hook = template.join("hooks").join("pre-commit");
     fs::create_dir(template.join("hooks")).expect("the hooks directory is made");
-    fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("the hook is written");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("the hook runs");
+    crate::stand_in::executable(&hook, "#!/bin/sh\nexit 1\n");
     let settings: [&[(&str, &OsStr)]; 3] = [
         &[("GIT_DEFAULT_HASH", OsStr::new("sha256"))],
         &[
