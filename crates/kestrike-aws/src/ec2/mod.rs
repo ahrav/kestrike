@@ -2,7 +2,8 @@
 //! records for the `attachments::ControlPlane` seam and, built with a
 //! `ZoneListing`, the zone's volumes for `VolumeSource`; `Instances` lists
 //! the zone's instances for `InstanceSource`. `VolumeActions`, a separate
-//! type, holds the reconciler's create, attach and detach requests.
+//! type, holds the reconciler's create, attach and detach requests and the
+//! `DescribeVolumes` read that settles an issued create token.
 //!
 //! - One request per page, one deadline per read: a read sends each page
 //!   once under the deadline the read took at its start, with no retry; a
