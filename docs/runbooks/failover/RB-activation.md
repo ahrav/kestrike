@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 26 |
 | Status | DRAFT |
-| Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. |
+| Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
-| Entry conditions | A change that opens one of the gates, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. Behind step 13's signature, a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one, is proposed. For step 11's per-release entry: an open gate, and a release to send through RB-wave step 2 or RB-rollback step 2, to resume through RB-wave step 6 or to move a host to outside the gate through RB-wave step 3 or RB-rollback step 3, that holds no format comparison record of its own or whose deployment differs from the deployment evidence of its record. |
-| Global abort | Any step below whose Precondition holds for the change fails or reads `TBD - BLOCKS EXECUTION`: a gate that is closed stays closed, no change ships or enables an owner process or its supervisor under a gate an earlier change opened, no change wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under such a gate, no change ships or enables a production build that seals a host report under such a gate, and no caller of an ungated pairing write outside the zone loop's actuation ships; and behind step 13's signature, no owner process starts, restarts or takes over a shard warm on a host that a change of an input that step 12's retake rule names bears on. On an open gate, a per-release entry of step 11 that fails or reads `TBD - BLOCKS EXECUTION` leaves the release without the record or the current deployment evidence its send, its `Resume` or its move of a host outside the gate needs: RB-wave or RB-rollback withholds that act at the step that asked for the entry. |
-| Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. Each listed host's launch record, which step 11 reads and `{approver}` reads again at step 13's signature, and its access: `TBD - BLOCKS EXECUTION`. The reads of step 12 on each host that runs an owner process, a host of a zone's directory whose launch record shows one among them (its architecture, its clock daemon's package and running executable, the daemon's arguments and configuration files, the reading of that executable's writer in machine order, the read that binds each owner executable's digest to its source revision and the proof that the revision holds the commit of the reader's repair, the deployment's evidence that binds each owner reader's paths to the daemon's segment and the hypervisor's device, the sources of the contracts' rate-error bounds, of the daemons' declared values and of the hosts' suspends, and the preflight's three reads), and the reread of each host's architecture, its daemon's running executable digest, its daemon's arguments and configuration files, its order of starts, its time source with its leap-second policy, each owner process's configured clock contract, the deployment revision, the change's commit, the owner processes each host runs with each one's executable digest from its launch record, the builds each one's supervisor would start, the read, independent of both lists, of the hosts that run or can start an owner process, the revision that executable is built from and the commit of the reader's repair that it holds, the paths, the settings, the user and the access each owner's reader takes, the deployment's evidence that binds those paths to the daemon's segment and the hypervisor's device, the deployment's records of the retained state's contracts and of its writing hosts' time sources and leap-second policies, daemon executables with the values they declared and owner executables, and the source of each contract's rate-error bound, of each daemon's declared error bound and drift rate and of each host's suspends, or the maintainers' recorded decision on them, that `{approver}` makes at step 13's signature, and their access: `TBD - BLOCKS EXECUTION`. Each owner reader's own reading behind its construction with its bounds, each host's time source with its leap-second policy, the deployment's records of the contract in effect when each retained checkpoint or suffix was written and its record, across the lineage of the retained state, of the contract and of each writing host's time source and leap-second policy, daemon executable with the values it declared and owner executables, and the maintainers' recorded decision on the rate-error bound, on the daemons' declared values and on the suspend premise where no source shows them, which step 12 reads, and their access: `TBD - BLOCKS EXECUTION`. The read, independent of the deployment's configuration and the zones' directories, of the hosts that run or can start an owner process, which step 12 reads, and its access: `TBD - BLOCKS EXECUTION`. |
+| Entry conditions | A change that opens one of the gates, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. Behind step 13's signature, a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one, is proposed. For step 11's per-release entry: an open gate, and a release to send through RB-wave step 2 or RB-rollback step 2, to resume through RB-wave step 6 or to move a host to outside the gate through RB-wave step 3 or RB-rollback step 3, that holds no format comparison record of its own or whose deployment differs from its deployment evidence. |
+| Global abort | Any step below whose Precondition holds for the change fails or reads `TBD - BLOCKS EXECUTION`: a gate that is closed stays closed, no change ships or enables an owner process or its supervisor under a gate an earlier change opened, no change wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under such a gate, no change ships or enables a production build that seals a host report under such a gate, and no caller of an ungated pairing write outside the zone loop's actuation ships; and behind step 13's signature, no owner process starts, restarts or takes over a shard warm on a host that a change of an input that step 12's retake rule names bears on. On an open gate, a per-release entry of step 11 that fails or reads `TBD - BLOCKS EXECUTION` leaves the release without the format comparison record or the deployment evidence its send, its `Resume` or its move of a host outside the gate needs: the entry records why it failed, and RB-wave or RB-rollback withholds that act at the step that asked for the entry. |
+| Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. The reconciler service's running build, each reconciler executable the service's deployment can start and their declared sets, which steps 11 and 13 read, and the read that binds a deployed report-sealing build's digest to its source revision, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. Each listed host's launch record, which step 11 reads and `{approver}` reads again at step 13's signature, and its access: `TBD - BLOCKS EXECUTION`. The reads of step 12 on each host that runs an owner process, a host of a zone's directory whose launch record shows one among them (its architecture, its clock daemon's package and running executable, the daemon's arguments and configuration files, the reading of that executable's writer in machine order, the read that binds each owner executable's digest to its source revision and the proof that the revision holds the commit of the reader's repair, the deployment's evidence that binds each owner reader's paths to the daemon's segment and the hypervisor's device, the sources of the contracts' rate-error bounds, of the daemons' declared values and of the hosts' suspends, and the preflight's three reads), and the reread of each host's architecture, its daemon's running executable digest, its daemon's arguments and configuration files, its order of starts, its time source with its leap-second policy, each owner process's configured clock contract, the deployment revision, the change's commit, the owner processes each host runs with each one's executable digest from its launch record, the builds each one's supervisor would start, the read, independent of both lists, of the hosts that run or can start an owner process, the revision that executable is built from and the commit of the reader's repair that it holds, the paths, the settings, the user and the access each owner's reader takes, the deployment's evidence that binds those paths to the daemon's segment and the hypervisor's device, the deployment's records of the retained state's contracts and of its writing hosts' time sources and leap-second policies, daemon executables with the values they declared and owner executables, and the source of each contract's rate-error bound, of each daemon's declared error bound and drift rate and of each host's suspends, or the maintainers' recorded decision on them, that `{approver}` makes at step 13's signature, and their access: `TBD - BLOCKS EXECUTION`. Each owner reader's own reading behind its construction with its bounds, each host's time source with its leap-second policy, the deployment's records of the contract in effect when each retained checkpoint or suffix was written and its record, across the lineage of the retained state, of the contract and of each writing host's time source and leap-second policy, daemon executable with the values it declared and owner executables, and the maintainers' recorded decision on the rate-error bound, on the daemons' declared values and on the suspend premise where no source shows them, which step 12 reads, and their access: `TBD - BLOCKS EXECUTION`. The read, independent of the deployment's configuration and the zones' directories, of the hosts that run or can start an owner process, which step 12 reads, and its access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 13, the decision to open the gate) |
 | Execution ownership | `{runbook_owner}` executes; `{approver}` checks. For step 11's per-release entry, `{oncall}` executes and `{approver}` checks. |
@@ -415,16 +415,18 @@ and approvals.
   on an open gate even when there is no activation change or the change enters at step 12.
 - **Target proof:** the release descriptor (`Release` in `failover/rollout/gate.rs`): its id, its target digest
   and its format list, one format set for each digest it lists; the version of each zone's `{directory_file}` and
-  each host it lists short of `retired`; for each such host, the deployment's record, at the revision the change
+  each host it lists short of `retired`; for each such host, its deployment record, at the revision the change
   ships, of the builds that have run there and of those it can start there, and the build digest its host report
   carries where a build that seals a host report has run there (`build.digest`, `BuildIdentity` in
   `failover/report.rs`; [reading a host report](README.md#reading-a-host-report)); the change's code that builds
   the identity a report-sealing process passes to its report writer; and for each digest the
   format list names, a host reports or a host can start, the executable whose SHA-256 is that digest, as
-  `BuildIdentity::running` computes it from `/proc/self/exe`. For each listed host, the deployment's launch
+  `BuildIdentity::running` computes it from `/proc/self/exe`. For each listed host, its launch
   record: the processes that read or write a format family with the build each runs, and the builds its
-  supervisor would start there. The read of a launch record: `TBD - BLOCKS EXECUTION` (no production surface
-  prints a host's processes with their builds or the builds its supervisor would start).
+  supervisor would start there. The read of a launch record: `TBD - BLOCKS EXECUTION`
+  (no production surface prints a host's processes with their builds or the builds its supervisor would
+  start). The reconciler service's running build and each reconciler executable the service's deployment can start: the digest of each and the executable with that digest, whose read the Action marks `TBD - BLOCKS EXECUTION`. For each zone, the
+  reconciler service's running build and the format set it declares; that read: `TBD - BLOCKS EXECUTION`.
 - **Action:** for every entry of the release's format list, the target's among them, confirm family by family,
   over all 21 families (`Family::COUNT` in `failover/rollout/formats.rs`) and any family either set names beyond
   them, that the listed set equals `FormatSet::current` of the artifact with that digest, in its read range and
@@ -432,28 +434,58 @@ and approvals.
   still report. Record all the listed set-to-artifact comparison results with the release id, target digest
   and whole format list in the **format comparison record**, before checking compatibility between builds.
   This record establishes which listed sets match their artifacts. A failed compatibility check still blocks
-  activation. A digest a host may still report is the one its report carries and that of each build its
+  activation. The step keeps one other record, the **deployment evidence**, and names its two records by
+  these two names alone. The deployment evidence holds what this step read of the deployment and what it
+  compared between builds: each zone's directory version; the deployment revision; each listed host with its
+  deployment record, its launch record, the digest it reports and its reference build; the build that each
+  process that reads or writes a format family runs on a listed host, and each build its supervisor would
+  start there; the reconciler service's build; the code that builds each report-sealing process's identity;
+  and each comparison between the declared sets of two builds, with its result in each direction. A host's
+  deployment record and its launch record are the deployment's own records, which this step reads: the first
+  names the builds that have run on the host and those it can start there, the second the host's processes
+  with their builds and the builds its supervisor would start.
+  A digest a host may still report is the one its report carries and that of each build its
   deployment can start there. Confirm in the change that each process that seals a host's report takes its
   identity from `BuildIdentity::running` in that same process at each of its starts, the first, after a restart
   and after a replacement of its executable. A host's reference build is the build its report carries when the
   gate accepts the `Start` or the `Rollback` that installs the release, or, on a host whose deployment record shows that no
   build that seals a host report has run there, the build its deployment starts there to seal its first report.
   For each digest a zone host may still report, whatever the host's report shows, fresh, stale or none yet,
-  confirm, before this step's deployment evidence is complete, that the build with that digest and the release's target each read
+  confirm, before the deployment evidence is complete, that the build with that digest and the release's target each read
   every version the other writes, in every family (`rollout::compatible` on their declared sets); on a host whose
   deployment record shows that no build that seals a host report has run there, the digest of the build its
   deployment starts there to seal its first report is one of them. The first isolated submission of the
   GD-13 drill ([RB-rollback](RB-rollback.md#rehearsal-game-day-gd-13)) is the one exception: its deployment
-  evidence is complete with that check recorded as failing by design, so RB-rollback step 2 sends it and the
-  drill observes `Refused(Incompatible)`. The reconciler service's build stands in this proof beside the
-  hosts' builds: its zone loop seals the planned request that each owner decodes (`PlannedRequest` in `failover/planned/request.rs`), so confirm that the request version the reconciler's build writes lies
-  inside the request read range the target's set declares. The read of the reconciler service's running build
-  and of its declared set: `TBD - BLOCKS EXECUTION`.
+  evidence is complete with that check recorded as failing by design,
+  so RB-rollback step 2 sends it and the drill observes `Refused(Incompatible)`. That submission is isolated
+  where, as the rehearsal states, it carries a release id the gate has neither installed nor holds a restart
+  of, and it goes out while the gate holds no unfinished wave, no latched halt and no unreleased action and
+  the controller holds no undecided command. A submission outside those conditions takes no exception. The
+  reconciler service's build stands in this proof beside the hosts' builds. Its zone loop seals the planned
+  request that each owner decodes (`PlannedRequest` in `failover/planned/request.rs`), a wave's restart
+  request reaches an owner on the build the wave has yet to replace as well as an owner on the target, and
+  the zone loop reads each host's report under its own report read range. So confirm that the reconciler's
+  build and the release's target each read every version the other writes, in every family, and that the
+  reconciler's build and the build with each digest a zone host may still report
+  do the same (`rollout::compatible` on their declared sets, in both directions). Make the same comparison
+  between the reconciler's build and the build of every process a launch record binds on a listed host and
+  every build a supervisor would start there, an owner whose build no host reports and no supervisor can
+  start among them: that each is compatible with the target is no comparison of the two. Each zone runs its
+  own reconciler service, and every statement of this step on the reconciler service's build holds for the
+  build of each zone's reconciler: read each, compare it with the target and with the builds of its own
+  zone's hosts, and ahead of a send, a `Resume` or a move read the reconciler of the act's own zone. Each reconciler executable the service's deployment can start in a zone stands beside that zone's running build, for an activation change and for a per-release entry alike, and every statement of this step on the reconciler service's build holds for it: read each, make the same comparisons for it and hold the one read of the shard records below against its read range as well. A zone's reconciler decodes the shard records of the store under its own read range. So make RB-wave step
+  1's read of the stored shard records for it: where a retained shard record is stored in format 4 and shard
+  format 4 lies outside the shard record read range a zone's reconciler build declares, also where the
+  release's target reads it, or a shard record or its format cannot be read, this step fails. Ahead of a send, a `Resume` or a move, that read is the acting step's own read of the stored shard records, which applies this stop for the reconciler read ranges beside its own and counts only under the hold on writes of a format-4 shard record that step 2 of the runbook that asked for the entry states (RB-wave step 2, or RB-rollback step 2 for a rollback): that step states the hold for each reader of the zone, this zone's reconciler build and each reconciler executable its deployment can start among them, whatever the target reads, with its condition on a write admitted before the hold and its end. The read of a stored shard record's format: `TBD - BLOCKS EXECUTION`. The GD-13 exception
+  covers the reconciler's comparison with the drill's target alone, recorded as failing by design where it
+  fails. The reconciler's comparisons with the builds the zone's hosts run and report, and its read of the
+  shard records, stay required of the drill.
+  The read of the reconciler service's running build, of each reconciler executable the service's deployment can start and of their declared sets: `TBD - BLOCKS EXECUTION`.
   Confirm too that every process of the host that reads or writes a format family, the report-sealing process and
   each owner process its supervisor starts after a restart or after a replacement of the executable on disk among
   them, runs the reference build or a listed build whose declared set equals the reference build's in every
   family at that acceptance, and, from it on, until the gate accepts a `Start` or a `Rollback` of another
-  release, runs the release's target, or the build it ran then where this step's record shows the two compatible
+  release, runs the release's target, or the build it ran then where the deployment evidence shows the two compatible
   in both directions (`rollout::compatible`). An
   entry is one 32-byte digest with one format set, and the artifact's declaration is the `FormatSet::current`
   compiled into the build with that digest, not the set of the checkout the person reads. The read of a
@@ -467,26 +499,29 @@ and approvals.
   artifact's declared set with the set of each digest a fresh host of the zone reports (`rollout::compatible`).
   The binding of a digest to its set is made by the release pipeline or by the controller that builds the
   descriptor, and this repository holds neither. So an entry whose version ranges pass the gate's checks can describe a build other
-  than the one its digest names, while recovery on a device reads the formats that its own binary holds. The
-  record holds for the release id, its target digest and the whole format list, the directory versions, each
-  host's reported digest, the deployment revision and the change's code that this step read. The record lists
-  how each listed host's processes are bound to their builds: the build each process that reads or writes a
-  format family runs and each build its supervisor would start there. A change of the release id, its target
-  digest, the format list, a directory version, a reported digest, the deployment revision, the change's code or
-  a process binding before step 13 is signed
-  takes this step again, and step 13 decides on the new record; an entry whose digest and set are unchanged keeps
+  than the one its digest names, while recovery on a device reads the formats that its own binary holds.
+  The format comparison record holds for the release id, its target digest and the whole format list. The
+  deployment evidence holds for the directory versions, each host's reported digest, the deployment
+  revision, the reconciler service's build and the change's code that this step read, and it lists how each
+  listed host's processes are bound to their builds: the build each process that reads or writes a format
+  family runs and each build its supervisor would start there. A change of the release id, its target
+  digest, the format list, a directory version, a reported digest, the deployment revision, the reconciler service's build and each reconciler executable its deployment can start, the change's code or a process binding before step 13 is signed takes this step again,
+  and step 13 decides on the new records;
+  an entry whose digest and set are unchanged keeps
   its comparison with its artifact, and a digest a zone host may still report keeps its comparison with the
   target only where its entry, the target digest and the target's set are unchanged. At the signature of step 13, `{approver}`
   confirms from current launch evidence, the read of each listed host's launch record made again then, that each
   recorded binding still holds and that no process that reads or writes a format family runs on a listed host
-  beyond those the record lists: a changed binding or a process beyond the record's takes this step again, also
+  beyond those the deployment evidence lists: a changed binding or a process beyond those takes this step again, also
   where every version and revision this step read is unchanged, and a binding that cannot be shown blocks the
-  signature. The record
-  covers the first send and each resend of the release it names, by a `Start`
+  signature. The build each zone's reconciler service runs is one of the recorded bindings: `{approver}` reads it
+  again at the signature, beside the launch records, a changed build takes this step again, and a build that
+  cannot be read blocks the signature. The two records
+  cover the first send and each resend of the release they name, by a `Start`
   ([RB-wave](RB-wave.md) step 2) or a `Rollback` ([RB-rollback](RB-rollback.md) step 2), after the decision as
   before it, and no other release. The proof that the release id, target digest and format list each such send
-  carries, and the deployment revision, the listed hosts, their reported digests, their processes' builds and
-  the build each supervisor would start at that send, are the ones this step read: `TBD - BLOCKS EXECUTION` (the
+  carries, and the deployment revision, the listed hosts, their reported digests, their processes' builds,
+  the build each supervisor would start, the reconciler service's build and each reconciler executable its deployment can start at that send, are the ones this step read: `TBD - BLOCKS EXECUTION` (the
   authorization names the target digest alone,
   `Authorization` in `failover/rollout/gate.rs`, and a gate binds a release id to its whole descriptor only while
   that release is installed). A release whose every entry matches lifts no other step's block.
@@ -496,52 +531,85 @@ and approvals.
   authorization refusal. `{approver}` checks the evidence. The entry serves a `Resume` of an installed release
   (RB-wave step 6, RB-rollback step 3) and a move of a host outside the gate (RB-wave step 3, RB-rollback
   step 3) as it serves a send: each of them takes this entry's checks for the installed release ahead of the
-  act. If no activation change is proposed, read the
-  deployed code that builds the report identity. A new release id, target digest or whole format list needs
+  act.
+  If no activation change is proposed, read the code that builds the report identity in the source revision
+  of each deployed build that seals a host report. The read that binds a deployed build's digest to its
+  source revision: `TBD - BLOCKS EXECUTION`.
+  A new release id, target digest or whole format list needs
   its own format comparison record. Reuse an entry's artifact comparison only when both the digest and listed
-  set are unchanged. When the deployment revision, listed hosts, reported digests, process builds or the build a supervisor
-  would start change,
-  repeat the deployment and compatibility checks before the send, the `Resume` or the move. Part-way through a wave a host can run the
+  set are unchanged.
+  When the deployment revision, listed hosts, reported digests, process builds, the build a supervisor would start, the reconciler service's build, a reconciler executable its deployment can start or a build the record lists for a host in mixed builds change, repeat the deployment and compatibility checks, the
+  reconciler's comparison among them, before the send, the `Resume` or the move. Deployment evidence counts for a host in mixed builds only where it holds the
+  comparison, in both directions, of each build the record lists for that host with the target and with the
+  reconciler service's build; evidence that holds no such comparison is taken again before the act.
+  Part-way through a wave a host can run the
   target in one process and an earlier build in another. A send of the descriptor that the controller's
   evidence shows the gate installed, equal to it in every field, also where a reopened or rebuilt gate holds
   no wave of it, as
   a renewal of its authorization, a `Start` for a later color or a resend, and a `Resume` or a move of a host
   outside the gate under that descriptor set no new reference build: the
   acceptance that installed the release set each host's. That evidence is `TBD - BLOCKS EXECUTION`: the gate's
-  action rows name a release id and a target digest and show no descriptor. The repeated checks admit such a host where each
-  process that reads or writes a format family runs the release's target or
-  the build the record shows it ran at that acceptance, the reference build or a listed build with an equal
-  set, and the
-  record shows that build and the target compatible in both directions. A supervisor bound to that earlier
+  action rows name a release id and a target digest and show no descriptor.
+  The repeated checks admit such a host where each process that reads or writes a format family runs the
+  release's target or the build the deployment evidence shows it ran at that acceptance, which is the
+  reference build, a listed build with an equal set or, behind a first rollback installation admitted as
+  below, a build that admission recorded, and the deployment evidence shows that build compatible in both
+  directions with the target and with the reconciler service's build.
+  A supervisor bound to that earlier
   build passes only for a process the wave has not restarted; for an owner the wave restarted, the supervisor
-  starts the target. A restarted owner found on the earlier build fails the check: the pending act is
-  withheld, and an installed wave that still admits is stopped by [RB-emergency-stop](RB-emergency-stop.md),
-  as the end of RB-wave step 2 or RB-rollback step 2 states. A process or a supervisor binding
-  outside those builds fails the check. The controller's launch evidence that a restart of the wave starts
-  the target, and the read of the executable a restarted owner runs at its new tenure, are
-  `TBD - BLOCKS EXECUTION`. If a rollout relies on a planned rollback,
-  prepare that rollback's format comparison record before starting the rollout. Confirm the actual outgoing
+  starts the target.
+  A restarted owner found on a build other than the release's target fails the check: the pending act is withheld, and the
+  installed wave is stopped as the step that asked for the entry states. At a send (RB-wave step 2,
+  RB-rollback step 2) and ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3)
+  that stop is by [RB-emergency-stop](RB-emergency-stop.md), also where the wave reads `Done`; ahead of a
+  `Resume` (RB-wave step 6, RB-rollback step 3) the halt stays latched. A process or a supervisor binding
+  outside those builds fails the check. A rollback release first accepted part-way through a forward wave is
+  a new release at the acceptance that installs it, and it meets that mixed-build state there: on one host
+  the report-sealing process and the owner processes can run different builds. The equal-set rule of this
+  Action does not judge that acceptance. The entry admits the first installation of such a rollback where
+  the release lists a set for the build of every process of the host that reads or writes a format family
+  and for each build its supervisor would start, the format comparison record shows each of those sets equal
+  to its artifact's declaration, and the deployment evidence shows each of those builds compatible in both directions with every other of them, with the rollback's target and with the zone's reconciler build (`rollout::compatible`). A supervisor binding passes at that installation by the rule of every later check: it starts the build its process runs then or the rollback's target, and a third build fails the entry also where its set is verified and compatible. The admission is a rollback's alone. A replacement `Start` of another release id first accepted in that state stays under the equal-set rule, which withholds it on a host of unequal builds: the way on is the rollback, and where the rollback fails its entry too, escalate to `{escalation_owner}`. The deployment
+  evidence records the build each process ran at that acceptance. From it on each process runs the
+  rollback's target or the build it ran then, and the host's reference build is the build its report carried
+  at that acceptance. A process whose build has no verified set, and a pair of those builds that fails in
+  either direction, fail the entry. The controller's evidence that a restart of the wave starts the target,
+  and the read of the executable a restarted owner runs at its new tenure, are
+  `TBD - BLOCKS EXECUTION`.
+  If a rollout relies on a planned rollback, prepare that rollback's format comparison record before starting the rollout, with a verified set for each build RB-wave step 1 names for it: RB-wave steps 1 and 2 check it, and the compatibility in both directions of the rollback's target with each of those builds, ahead of each `Start` the rollback would undo.
+  Confirm the actual outgoing
   descriptor and current deployment at each send. **Last deployment check:** the current deployment check
   that counts for a send is the last one, made for the command about to be queued, behind the sending step's
-  reads of its two history lists and behind any return to its step 1. It counts only with the controller's
-  evidence that the deployment revision, listed hosts, reported digests, process builds and the build each
-  supervisor would start, as it checked them, hold
-  through the tick that decides the queued command, apart from a process's move to the release's target that
-  the record admits: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be
+  reads of its two history lists and behind any return to its step 1.
+  It counts only with the controller's evidence that the deployment revision, listed hosts, reported
+  digests, process builds, the build each supervisor would start, the reconciler service's build and each reconciler executable its deployment can start, as it checked them, hold through the tick that decides the queued command, apart from a process's move to the
+  release's target that the deployment evidence admits: `TBD - BLOCKS EXECUTION`. The `directory_version` and shard list that the step's shard
+  record read recorded, and each record it read in a format inside the target's shard record read range, hold
+  until the sending step's hold ends, as that step states: `TBD - BLOCKS EXECUTION`.
+  Where that evidence cannot be
   shown, withhold the send. A move of a host outside the gate is no command: its last deployment check is
   made behind the move's list read and its fresh-report reads, and it counts only with the controller's
-  evidence that the checked deployment holds until the move has ended, apart from the moved host's own move
-  to the target: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be shown, the host is not moved. The descriptor, format
-  comparison record and current deployment evidence reads are `TBD - BLOCKS EXECUTION`. This read-only entry
+  evidence that the checked deployment, the `directory_version` and shard list that the move's shard
+  record read recorded, and each record it read in a format inside the target's shard record read range, hold
+  until the move has ended, apart from the moved host's own move
+  to the target: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be shown, the host is not moved. Where the
+  unshown evidence is of the shard record read, the installed wave is stopped as well, as RB-wave step 3 and
+  RB-rollback step 3 state.
+  The reads of the descriptor, of the format comparison record and of the deployment evidence are
+  `TBD - BLOCKS EXECUTION`.
+  This read-only entry
   grants no activation approval. A change subject to activation still needs the applicable steps and step
-  13's signature. The first isolated GD-13 submission takes the format comparison record and current
+  13's signature. The first isolated GD-13 submission takes the format comparison record and the
   deployment evidence even though its between-build compatibility check fails by design; the rehearsal
   governs that send and its refusal. The compatibility failure still blocks production activation.
 - **Expected invariant:** the release lists one format set for the target and for each digest a zone host may
   still report, in one entry or in several entries with equal sets, every listed set equals the declared set of
   the artifact with its digest in every family, every process of a host that reads or writes a format family
   runs a build as the action states, and the build with each digest a zone host may still report and the
-  release's target are compatible in both directions (`rollout::compatible`).
+  release's target are compatible in both directions (`rollout::compatible`), as each zone's reconciler
+  service's build is with the release's target, with the build of each such digest, with the build of every
+  process a launch record binds and with each build the record lists for a host in mixed builds; and each zone's reconciler build reads the format of every retained shard
+  record.
 - **Timeout:** none.
 - **Deviation:** the change names no release; a listed host's deployment record cannot be read, or a host on
   which a build that seals a host report has run shows no readable build digest; the change does not show that
@@ -551,9 +619,13 @@ and approvals.
   the target or for a digest a zone host may still report; a digest is listed more than once with unequal sets;
   an artifact's declaration cannot be read; a listed set differs from the artifact's declared set in any
   family, a family that only one of the two holds among them; or a build with a digest a zone host may still
-  report, the build a host's deployment starts on that host to seal its first report among them, fails
-  `rollout::compatible` with the release's target in either direction: the gate stays closed.
-- **Retry or reconcile:** none.
+  report, the build a host's deployment starts on that host to seal its first report among them,
+  fails `rollout::compatible` with the release's target in either direction; or the reconciler service's
+  build or its declared set cannot be read, or that build fails `rollout::compatible` in either direction with the release's target, with the build of a digest a zone host may still report, with the build of a process a launch record binds or a supervisor would start or with a build the record lists for a host in mixed builds; or a retained shard record is stored in a format outside the shard record read range a zone's reconciler build declares, or a shard record or its format cannot be read: the gate stays closed. On an open gate, a per-release entry fails where it meets one of these or needs a read that is `TBD - BLOCKS EXECUTION`, apart from the comparisons with the drill's target that the first isolated GD-13 submission records as failing by design: the entry records why it failed, and RB-wave or RB-rollback withholds the send, the `Resume` or the move of a host
+  outside the gate at the step that asked for the entry.
+- **Retry or reconcile:** none for an activation change. On an open gate, a per-release entry that failed is
+  taken again whole before the act that asked for it, and it keeps from the failed entry only an artifact
+  comparison whose digest and listed set are unchanged.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the release id, its target digest and its whole format list as read; each zone's directory
   version and the deployment revision; each listed host with its deployment record, the digest it reports where
@@ -562,7 +634,13 @@ and approvals.
   were bound to their builds; for each digest, where its executable was obtained and the SHA-256 computed over
   it, the listed set and the declared set read from that executable, and how each was read; and for each digest
   a zone host may still report, the comparison of its build's declared set with the target's in both directions
-  and its result.
+  and its result; the reconciler service's build and each reconciler executable the service's deployment can start, each with its declared set and how it was read, and its comparison in both directions
+  with the target's set, with the set of each digest a zone host may still report and with the set of each
+  build a launch record binds or a supervisor would start, with each result, for each zone's reconciler; the
+  format of each stored shard record as read for the reconciler's check; for a first rollback installation on a host in mixed builds, each build a process
+  of the host ran at that acceptance and each comparison the entry made of them, with the reconciler service's
+  build among them; and for
+  a per-release entry that failed on an open gate, why it failed and the act that was withheld.
 
 ### Step 12: A warm restart reads a trusted clock
 
@@ -922,28 +1000,27 @@ and approvals.
   holding by the record of that reading, and for a change that enters at step 12 steps 1 to 11 holding by the
   signed record of their last take.
 - **Target proof:** the change's commit; the launch record of each host step 11 lists, read again at the
-  signature as step 11's Target proof reads it; and the inputs of step 12's reread, as step 12's sentence on that
+  signature as step 11's Target proof reads it; the build each zone's reconciler service runs and each reconciler executable the service's deployment can start, read again then by the read step 11 marks `TBD - BLOCKS EXECUTION`; and the inputs of step 12's reread, as step 12's sentence on that
   reread names them.
 - **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes both halves of step 11's
   recheck from current launch evidence, that each recorded binding still holds and that no process that reads or
-  writes a format family runs on a listed host beyond those the record lists, and step 12's reread, and signs the
-  record only where the two halves and the reread hold. For a change that enters at step 12, `{approver}` makes
+  writes a format family runs on a listed host beyond those step 11's deployment evidence lists, and step 12's reread, and signs the record only where the two halves and the reread hold. The first half takes in the reconciler: the build each zone's reconciler service runs and the set of reconciler executables its deployment can start equal those step 11 recorded with their comparisons and their reads of the shard records; on a difference step 11 is taken again, and where that set cannot be read `{approver}` does not sign. For a change that enters at step 12, `{approver}` makes
   step 12's reread alone and signs where it holds: this step's clauses on step 11's recheck apply to every other
   change.
 - **Expected invariant:** the record names both persons and the commit, and both halves of step 11's recheck and
   step 12's reread hold; for a change that enters at step 12, the record names both persons and the commit, and
   step 12's reread holds.
 - **Timeout:** none.
-- **Deviation:** a changed binding or a process beyond the record's: `{approver}` does not sign, and step 11 is
-  taken again; a binding that cannot be shown: `{approver}` does not sign; a difference in step 12's reread, or
+- **Deviation:** a changed binding, the build of a zone's reconciler service and each reconciler executable its deployment can start among the bindings, or a process beyond
+  those step 11's deployment evidence lists: `{approver}` does not sign, and step 11 is taken again; a binding that cannot be shown: `{approver}` does not sign; a difference in step 12's reread, or
   an owner process on a listed host that step 12's record does not list: `{approver}` does not sign, and step 12
   is taken again; a value of that reread that cannot be read: `{approver}` does not sign. For a change that
-  enters at step 12 the cases on a binding and on a process beyond the record's do not arise, since step 11's
+  enters at step 12 the cases on a binding and on a process beyond that evidence's do not arise, since step 11's
   recheck is not made for it, and the cases on step 12's reread hold as they stand.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a gate opened in production is closed by a later change; ownership writes made in
   between stay.
-- **Evidence:** the signed record; the current launch evidence of every host step 11 lists; `{approver}`'s
-  recheck of each recorded binding against it; `{approver}`'s recorded finding that no process beyond those the
-  record lists reads or writes a format family on a listed host; and step 12's reread; for a change that enters
+- **Evidence:** the signed record; the current launch evidence of every host step 11 lists; the build each zone's reconciler service runs and each reconciler executable the service's deployment can start, as read at the signature; `{approver}`'s
+  recheck of each recorded binding against it; `{approver}`'s recorded finding that no process beyond those step 11's
+  deployment evidence lists reads or writes a format family on a listed host; and step 12's reread; for a change that enters
   at step 12, the signed record, the current launch evidence that step 12's reread reads, and that reread.
