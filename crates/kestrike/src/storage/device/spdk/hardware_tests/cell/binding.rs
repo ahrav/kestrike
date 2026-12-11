@@ -442,8 +442,7 @@ fn discarded(lock: &OwnerLock, record: &Mappings) -> Result<(), String> {
         Ok(_) => return Err("the mappings file: mappings-replaced".to_owned()),
         Err(error) => return Err(format!("the mappings file: unread, {error:?}")),
     }
-    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
-        .map_err(|error| format!("the mappings file: {:?}", error.kind()))
+    record_discarded(lock).map_err(|error| format!("the mappings file: {:?}", error.kind()))
 }
 
 /// `handed` writes `record` as the one mappings file of a fresh handoff directory inside the state directory `lock` holds, and returns that directory.
@@ -482,8 +481,9 @@ pub(crate) fn stale_step(requested_on_kernel: bool, same_volume: bool) -> Bindin
 
 pub(crate) fn cleared(step: Binding, lock: &OwnerLock) -> Result<(), String> {
     match step {
-        Binding::RemoveThenBind => Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
-            .map_err(|error| format!("mappings: {:?}", error.kind())),
+        Binding::RemoveThenBind => {
+            record_discarded(lock).map_err(|error| format!("mappings: {:?}", error.kind()))
+        }
         _ => Ok(()),
     }
 }
@@ -629,6 +629,42 @@ pub(crate) fn read_bytes(
 }
 
 pub(crate) type Files = Mappings;
+
+pub(crate) fn staging_refused(error: &io::Error) -> bool {
+    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Staging)
+}
+
+pub(crate) fn install_refused(error: &io::Error) -> bool {
+    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)
+}
+
+pub(crate) fn unstaged(_target: &Path) {}
+
+pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
+    lock.0.directory().anchored()
+}
+
+pub(crate) fn state_held(lock: Option<&OwnerLock>, state: &Path) -> Result<(), String> {
+    let Some(lock) = lock else {
+        return Ok(());
+    };
+    let named = fs::metadata(state).and_then(|named| lock.0.directory().is(&named));
+    match named {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            Err("the state directory's path names another directory than the locked one".to_owned())
+        }
+        Err(error) => Err(format!("the state directory: {:?}", error.kind())),
+    }
+}
+
+pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
+    Mappings::remove_in(&bind::HeldDirectory::open(dir)?, name.as_ref())
+}
+
+fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
+    Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())
+}
 
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
@@ -872,9 +908,13 @@ impl Binder {
         serial: &str,
         whole: Option<&Recorded>,
     ) -> Result<Recorded, String> {
+        let state = lock.0.state_dir();
+        if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == state) {
+            return Err("release: the owner lock is of another state directory".to_owned());
+        }
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
-        marked(&self.state_dir, &boot).map_err(|blocked| format!("release: {blocked}"))?;
+        marked(state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
         let (record, admitted) = admitted_record(&lock, (&instance, &boot), serial, whole)
             .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
         let live = (self.host.shown(serial))
@@ -1173,9 +1213,36 @@ pub(crate) fn filtered(filter: &[libc::sock_filter]) {
 }
 
 pub(crate) use crate::failover::records::Reach;
-pub(crate) use crate::soak::{
-    Draw, Records, Tenancy, begin_replay, draw, format, read_step, window_open,
-};
+use crate::soak::{CLOSED_READS, SoakFailure, Step};
+pub(crate) use crate::soak::{Draw, Records, Tenancy, begin_replay, draw, format, window_open};
+
+/// `read_step` runs the soak's read step and counts in `closed` the consecutive due reads that found the record
+/// window closed. A renewing read resets the count, and a read that is not due leaves it.
+///
+/// # Errors
+///
+/// The soak's read step's errors, and [`SoakFailure::Unrenewed`] at `CLOSED_READS` consecutive closed reads, the
+/// bound at which the soak ends a run whose window stays closed.
+pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    records: &mut Records,
+    closed: &mut u32,
+) -> Result<(), SoakFailure> {
+    let store = match crate::soak::read_step(volume, records)? {
+        Step::Idle => return Ok(()),
+        Step::Renewed => {
+            *closed = 0;
+            return Ok(());
+        }
+        Step::Closed { store } => store,
+    };
+    *closed = closed.saturating_add(1);
+    let reads = *closed;
+    match reads >= CLOSED_READS {
+        true => Err(SoakFailure::Unrenewed { reads, store }),
+        false => Ok(()),
+    }
+}
 
 macro_rules! head_form {
     ($($tokens:tt)*) => {
