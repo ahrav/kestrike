@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -176,24 +176,7 @@ struct Watched(OwnedFd);
 
 impl Watched {
     fn of(id: libc::pid_t) -> Self {
-        // SAFETY: `pidfd_open` takes a process id and a flags word and touches no memory.
-        let opened = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_open,
-                Word::from(id),
-                ZERO,
-                ZERO,
-                ZERO,
-                ZERO,
-                ZERO,
-            )
-        };
-        let descriptor = i32::try_from(opened)
-            .ok()
-            .filter(|&descriptor| descriptor >= 0)
-            .unwrap_or_else(|| panic!("pidfd_open({id}): {}", io::Error::last_os_error()));
-        // SAFETY: the call returned a descriptor that this value alone owns.
-        Self(unsafe { OwnedFd::from_raw_fd(descriptor) })
+        Self(watch(id).unwrap_or_else(|error| panic!("pidfd_open({id}): {error}")))
     }
 
     /// `ended_within` polls the pidfd until it is readable or `limit` has passed since the call,
