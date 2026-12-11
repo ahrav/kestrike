@@ -32,6 +32,7 @@ use crate::storage::{
 
 pub(crate) const FORM: u64 = 1;
 pub(crate) const SCOPE_FORM: u64 = 1;
+pub(crate) const AUTHORIZATION_FORM: u64 = 1;
 const DELTA_UNITS: u64 = 32;
 pub(crate) const EVENTS: usize = 16;
 const GUARD_LIMIT: usize = 1 << 26;
@@ -270,39 +271,13 @@ impl Shape {
     }
 
     pub(crate) fn pools(&self) -> Result<ValidatedBufferConfig, String> {
-        use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
-        let values = self.values();
-        let slots = values.read_buffers();
-        let receive = slots.and_then(|slots| slots.checked_mul(2));
-        let (Some(slots), Some(receive)) = (slots, receive) else {
+        self.values().pools().unwrap_or_else(|| {
             let source = match self.record {
                 Some(_) => "read_ops, read_ahead",
                 None => "concurrency",
             };
-            return Err(format!("{source}: the buffer pools"));
-        };
-        let pool = |kind, count, buffer_len| PoolSpec {
-            kind,
-            count,
-            buffer_len,
-        };
-        let pools = [
-            pool(PoolKind::ReadResponse, slots, values.buffer_bytes),
-            pool(PoolKind::ReceiveWrite, receive, values.buffer_bytes),
-            pool(
-                PoolKind::Maintenance,
-                values.metadata_commands,
-                values.buffer_bytes,
-            ),
-            pool(PoolKind::Reservation, 2, IO_UNIT as u32),
-        ];
-        BufferConfig {
-            hugepage: crate::storage::os::HugepageSize::TwoMiB,
-            nodes: crate::storage::placement::NodeMask::from_nodes(&[0]).ok_or("arena: node 0")?,
-            pools: &pools,
-        }
-        .validate()
-        .map_err(|error| format!("arena config: {error:?}"))
+            Err(format!("{source}: the buffer pools"))
+        })
     }
 
     pub(crate) fn try_arena(
@@ -464,6 +439,9 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
     /// A fresh driver whose reported capacity is the byte count the owner may write.
     fn driver(&mut self) -> Result<Self::Disk, Refused>;
 
+    /// `device_dir` returns the device's private cell directory, outside every state directory. The directory holds the warm open's authorization at `entry(serial)`. Precondition: during each tenure and between successive tenures of the device, across reboots, the directory and its parent stay in place and visible, and both paths keep resolving to the same directories, with no host mount over either. The cell does not detect a breach of this precondition.
+    fn device_dir(&self) -> Result<&Path, Refused>;
+
     /// Advances the device of a driver that a command table holds.
     fn service(&mut self);
 
@@ -544,18 +522,22 @@ impl Storages {
     }
 }
 
-/// What a tenure carries across its `Local`s: whether the owner file was removed, and the invalidation feed's position.
+/// `Marks` carries the retirement status of the device's authorization and the owner file, plus the invalidation feed's position, across a tenure's `Local`s.
 #[derive(Debug)]
 pub(crate) struct Marks {
     dir: PathBuf,
+    device: PathBuf,
+    serial: String,
     retired: bool,
     pub(crate) feed: u64,
 }
 
 impl Marks {
-    fn new(dir: &Path) -> Self {
+    fn new(dir: &Path, (device, serial): (&Path, &str)) -> Self {
         Self {
             dir: dir.to_owned(),
+            device: device.to_owned(),
+            serial: serial.to_owned(),
             retired: false,
             feed: 0,
         }
@@ -571,11 +553,194 @@ impl Marks {
 
     pub(super) fn retire(&mut self) -> Result<(), std::io::ErrorKind> {
         if !self.retired {
-            state::retire(&self.dir, state::OWNER).map_err(|error| error.kind())?;
+            retire_owner((&self.device, &self.serial), &self.dir).map_err(|error| error.kind())?;
             self.retired = true;
         }
         Ok(())
     }
+}
+
+/// `entry` names `serial`'s authorization in a device directory by the hex SHA-256 of the serial.
+pub(crate) fn entry(serial: &str) -> String {
+    sha256_of(serial.as_bytes())
+}
+
+/// `revoke` retires `serial`'s authorization at `device/entry(serial)` through [`state::retire`]. It treats `Ok(false)` from `state::held_private(device)` and `NotFound` from the entry's metadata lookup as successful revocation.
+pub(crate) fn revoke(device: &Path, serial: &str) -> std::io::Result<()> {
+    if !state::held_private(device)? {
+        return Ok(());
+    }
+    let entry = entry(serial);
+    match std::fs::symlink_metadata(device.join(&entry)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(_) => state::retire(device, &entry),
+    }
+}
+
+/// `retire_owner` revokes `serial`'s authorization in `device`, then retires the owner file of `dir`. A failed revocation returns its error with the owner file as it stood.
+fn retire_owner((device, serial): (&Path, &str), dir: &Path) -> std::io::Result<()> {
+    revoke(device, serial)?;
+    state::retire(dir, state::OWNER)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Overlap {
+    Apart,
+    Overlapping,
+    StateUnread(std::io::ErrorKind),
+    DeviceUnread(std::io::ErrorKind),
+}
+
+pub(crate) fn overlap(dir: &Path, device: &Path) -> Overlap {
+    overlap_by(dir, device, &dir_identity)
+}
+
+/// `Identity` reads the device number and the inode number of the entry a path names.
+pub(crate) type Identity<'i> = &'i dyn Fn(&Path) -> std::io::Result<(u64, u64)>;
+
+pub(super) fn dir_identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// `overlap_by` returns `Overlapping` for equal or nested spelled paths before validating `device`. Otherwise, a missing device parent or file name yields `DeviceUnread(InvalidInput)`. A `state::staging_prefix` error yields `DeviceUnread` with its error kind. A spelled `dir` at or below a staging-prefix sibling of `device` overlaps before resolution or identity lookup. The resolved checks apply the same nesting and staging rules to resolved `dir` and the resolved device parent joined to the original name. Identity checks on spelled and resolved paths detect aliases of either directory along the other's path. If a level of `dir` shares the identity of the device path's deepest standing ancestor, `dir` overlaps when its remaining components start with the device suffix below that ancestor, either exactly or with a staging-prefix entry replacing the device name. `NotFound` leaves an identity unknown. For any other identity error at the spelled or resolved device leaf, `overlap_by` treats the leaf identity as unknown and saves the first such error kind. A subsequent read error on a state level or device ancestor takes precedence, as does an overlap. Otherwise, the saved kind yields `DeviceUnread`. Path-resolution and non-deferred read errors retain their kind in the corresponding unread variant.
+pub(crate) fn overlap_by(dir: &Path, device: &Path, identity: Identity<'_>) -> Overlap {
+    use std::io::ErrorKind;
+    let nested = |dir: &Path, device: &Path| dir.starts_with(device) || device.starts_with(dir);
+    if nested(dir, device) {
+        return Overlap::Overlapping;
+    }
+    let Some((parent, name)) = device.parent().zip(device.file_name()) else {
+        return Overlap::DeviceUnread(ErrorKind::InvalidInput);
+    };
+    let prefix = match state::staging_prefix(device) {
+        Ok(prefix) => prefix,
+        Err(error) => return Overlap::DeviceUnread(error.kind()),
+    };
+    let staged = |next: &std::ffi::OsStr| next.as_bytes().starts_with(prefix.as_bytes());
+    let staging = |level: &Path, beside: Option<&Path>| {
+        level.parent() == beside && level.file_name().is_some_and(staged)
+    };
+    if dir.ancestors().any(|level| staging(level, Some(parent))) {
+        return Overlap::Overlapping;
+    }
+    let device_resolved = match resolved(parent) {
+        Ok(parent) => parent.join(name),
+        Err(error) => return Overlap::DeviceUnread(error.kind()),
+    };
+    let dir_resolved = match resolved(dir) {
+        Ok(dir) => dir,
+        Err(error) => return Overlap::StateUnread(error.kind()),
+    };
+    if nested(&dir_resolved, &device_resolved) {
+        return Overlap::Overlapping;
+    }
+    let beside = device_resolved.parent();
+    if dir_resolved.ancestors().any(|level| staging(level, beside)) {
+        return Overlap::Overlapping;
+    }
+    type Read = Option<(u64, u64)>;
+    struct Walks {
+        spelled: Vec<Read>,
+        resolved: Vec<Read>,
+    }
+    let read = |level: &Path| match identity(level) {
+        Ok(read) => Ok(Some(read)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.kind()),
+    };
+    let walked =
+        |path: &Path| -> Result<Vec<Read>, ErrorKind> { path.ancestors().map(read).collect() };
+    let unread = std::cell::Cell::new(None);
+    let leafless = |path: &Path| -> Result<Vec<Read>, ErrorKind> {
+        let own = read(path).unwrap_or_else(|kind| {
+            unread.set(unread.get().or(Some(kind)));
+            None
+        });
+        let above = path.ancestors().skip(1).map(read);
+        std::iter::once(Ok(own)).chain(above).collect()
+    };
+    let walks = |spelled: Result<Vec<Read>, ErrorKind>, resolved: &dyn Fn() -> _| {
+        Ok::<_, ErrorKind>(Walks {
+            spelled: spelled?,
+            resolved: resolved()?,
+        })
+    };
+    let devices = match walks(leafless(device), &|| leafless(&device_resolved)) {
+        Ok(devices) => devices,
+        Err(kind) => return Overlap::DeviceUnread(kind),
+    };
+    let dirs = match walks(walked(dir), &|| walked(&dir_resolved)) {
+        Ok(dirs) => dirs,
+        Err(kind) => return Overlap::StateUnread(kind),
+    };
+    fn hung<'p>(path: &'p Path, levels: &[Read]) -> Option<(Read, Vec<&'p std::ffi::OsStr>)> {
+        let depth = 1 + levels[1..].iter().position(Option::is_some)?;
+        let below = path.ancestors().take(depth).map(Path::file_name);
+        let mut missing = below.collect::<Option<Vec<_>>>()?;
+        missing.reverse();
+        Some((levels[depth], missing))
+    }
+    let anchors = [
+        hung(device, &devices.spelled),
+        hung(&device_resolved, &devices.resolved),
+    ];
+    let aliased = |path: &Path, levels: &[Read]| {
+        let under = |depth: usize, at: usize| {
+            let level = path.ancestors().nth(depth - 1 - at);
+            level.and_then(Path::file_name)
+        };
+        anchors.iter().flatten().any(|(held, missing)| {
+            (1..levels.len()).any(|depth| {
+                let along =
+                    |count: usize| (0..count).all(|at| under(depth, at) == Some(missing[at]));
+                let last = missing.len() - 1;
+                levels[depth] == *held
+                    && (along(depth.min(missing.len()))
+                        || (depth > last && along(last) && under(depth, last).is_some_and(staged)))
+            })
+        })
+    };
+    if aliased(dir, &dirs.spelled) || aliased(&dir_resolved, &dirs.resolved) {
+        return Overlap::Overlapping;
+    }
+    let own = |walks: &Walks| walks.spelled[0].or(walks.resolved[0]);
+    let above = |walks: &Walks| -> Vec<(u64, u64)> {
+        let levels = walks.spelled[1..].iter().chain(&walks.resolved[1..]);
+        levels.flatten().copied().collect()
+    };
+    let within = |own: Read, other: Read, above: &[(u64, u64)]| {
+        own.is_some_and(|own| other == Some(own) || above.contains(&own))
+    };
+    let (dir_own, device_own) = (own(&dirs), own(&devices));
+    let overlapping =
+        within(device_own, dir_own, &above(&dirs)) || within(dir_own, device_own, &above(&devices));
+    match (overlapping, unread.get()) {
+        (true, _) => Overlap::Overlapping,
+        (false, Some(kind)) => Overlap::DeviceUnread(kind),
+        (false, None) => Overlap::Apart,
+    }
+}
+
+/// `resolved` canonicalizes the longest existing prefix of `path` and appends the missing suffix. Each suffix component must be `Component::Normal`; `resolved` returns `InvalidInput` on violation. Only `NotFound` triggers a parent lookup; `resolved` propagates other lookup errors.
+fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    let mut standing = path;
+    loop {
+        match std::fs::symlink_metadata(standing) {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                standing = standing.parent().ok_or(error)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let below = path.strip_prefix(standing).unwrap_or(path);
+    let plain = |part| matches!(part, std::path::Component::Normal(_));
+    if !below.components().all(plain) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(std::fs::canonicalize(standing)?.join(below))
 }
 
 pub(crate) struct Tenure<'s, 'a, D: crate::storage::Disk> {
@@ -591,6 +756,8 @@ pub(crate) struct OwnerFile {
     pub(crate) serial: String,
     pub(crate) session: u64,
     pub(crate) captured: Captured,
+    /// `checkpoint` draws a nonce for each clean stop. When serial, session and checkpoint counters match, distinct nonces bind each line's authorization to its stop's owner file.
+    pub(crate) nonce: u128,
 }
 
 /// `OwnerScope::parse` accepts a scope line only when `OwnerScope::line` reproduces its bytes exactly, including the trailing newline.
@@ -627,6 +794,24 @@ impl OwnerScope {
     }
 }
 
+/// `Authorization` binds the device serial to the SHA-256 digest of the owner line a clean stop published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Authorization {
+    pub(crate) serial: String,
+    pub(crate) owner_sha256: String,
+}
+
+impl Authorization {
+    pub(crate) fn line(&self) -> String {
+        let value = serde_json::json!({
+            "form": AUTHORIZATION_FORM,
+            "serial": self.serial,
+            "owner_sha256": self.owner_sha256,
+        });
+        format!("{value}\n")
+    }
+}
+
 impl<'s, 'a, D: crate::storage::Disk> Tenure<'s, 'a, D> {
     pub(crate) fn volume(&self) -> &RigVolume<'s, 'a, D> {
         &self.volume
@@ -648,6 +833,7 @@ impl OwnerFile {
             "serial": self.serial,
             "session": self.session,
             "checkpoint": self.captured.line(),
+            "nonce": format!("{:032x}", self.nonce),
         });
         format!("{value}\n")
     }
@@ -659,10 +845,11 @@ impl OwnerFile {
             serial: object.get("serial")?.as_str()?.to_owned(),
             session: object.get("session")?.as_u64()?,
             captured: Captured::parse(object.get("checkpoint")?.as_str()?)?,
+            nonce: u128::from_str_radix(object.get("nonce")?.as_str()?, 16).ok()?,
         };
         let activated = crate::storage::recovery::Session::is_activated(file.session);
         let agreed = file.session == file.captured.named.session;
-        (activated && agreed && file.line() == text).then_some(file)
+        (activated && agreed && file.nonce != 0 && file.line() == text).then_some(file)
     }
 }
 
@@ -974,6 +1161,43 @@ fn scoped<'a, R: CellRig<'a>>(
     }
 }
 
+/// `authorized` returns `Ok(true)` when `state::held_private(device)` returns `Ok(true)` and the record at `entry(serial)`, read within `state::AUTHORIZATION_LIMIT` bytes, equals byte for byte the [`Authorization`] line of `serial` and the SHA-256 of `file.line()`. Directory-check and entry-read errors produce an `owner-file` refusal. All other outcomes yield `Ok(false)`.
+pub(super) fn authorized(device: &Path, serial: &str, file: &OwnerFile) -> Result<bool, Refused> {
+    let failed = |error: std::io::Error| Refused {
+        reason: Some(format!("authorization {:?}", error.kind())),
+        ..Refused::new("owner-file")
+    };
+    if !state::held_private(device).map_err(failed)? {
+        return Ok(false);
+    }
+    let limit = state::AUTHORIZATION_LIMIT;
+    let bytes = state::read_bounded(device, &entry(serial), limit).map_err(failed)?;
+    let expected = Authorization {
+        serial: serial.to_owned(),
+        owner_sha256: sha256_of(file.line().as_bytes()),
+    };
+    Ok(bytes.is_some_and(|bytes| bytes.len() <= limit && bytes == expected.line().as_bytes()))
+}
+
+/// `authorize` creates `device` if missing and publishes an [`Authorization`] at `entry(serial)` binding `serial` to the SHA-256 of `line`. If the serialized record exceeds `state::AUTHORIZATION_LIMIT` bytes, `authorize` returns a `Cut` before changing `device`.
+pub(super) fn authorize(device: &Path, serial: &str, line: &[u8]) -> Result<(), Cut> {
+    let record = Authorization {
+        serial: serial.to_owned(),
+        owner_sha256: sha256_of(line),
+    }
+    .line();
+    if record.len() > state::AUTHORIZATION_LIMIT {
+        return Err(Cut::new(format!(
+            "owner-authorization {} bytes",
+            record.len()
+        )));
+    }
+    let failed =
+        |error: std::io::Error| Cut::new(format!("owner-authorization {:?}", error.kind()));
+    state::made_private(device).map_err(failed)?;
+    state::publish(device, &entry(serial), record.as_bytes()).map_err(failed)
+}
+
 /// `open` goes directly to a cold open if the owner file is absent, is noncanonical, or names another serial. For a canonical owner file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves both the owner file and the scope line. If `placed` or `sourced` refuses the scoped file, `open` goes directly to a cold open. If all three checks accept the file, `open` attempts a warm load. If the load is refused and the refused warm volume shuts, `open` attempts a cold open under the next session. Before attaching cold, `open` removes the owner file if present and syncs the directory even if the file was absent.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
@@ -1005,6 +1229,10 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         if !dir.is_absolute() {
             return Err(Refused::new("state-directory"));
         }
+        let device = rig.device_dir()?.to_owned();
+        if overlap(dir, &device) != Overlap::Apart {
+            return Err(Refused::new("state-directory"));
+        }
         let standing = standing(rig, dir).inspect_err(|_| record.owner_file = true)?;
         record.owner_file = standing.is_some();
         let layout = shape.admitted().map_err(Refused::shape)?;
@@ -1032,6 +1260,13 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 }
             }
         }
+        if let Some(file) = placing
+            && !authorized(&device, rig.serial(), file)?
+        {
+            placing = None;
+            record.fallback = true;
+            record.reason_code = "Unauthorized".to_owned();
+        }
         let mut drawn = None;
         if let Some(file) = placing {
             let storage = storages.slot(&storages.first, (shape, true))?;
@@ -1046,7 +1281,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
-                            let marks = Marks::new(dir);
+                            let marks = Marks::new(dir, (&device, rig.serial()));
                             let shape = carried;
                             return Ok(Tenure {
                                 volume,
@@ -1080,7 +1315,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 authority
             }
         };
-        let mut marks = Marks::new(dir);
+        let mut marks = Marks::new(dir, (&device, rig.serial()));
         marks.retire().map_err(|kind| Refused {
             reason: Some(format!("{kind:?}")),
             ..Refused::new("owner-file")
@@ -1118,13 +1353,23 @@ pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
     tenure: Tenure<'_, 'a, R::Disk>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<OwnerFile, Cut> {
+    clean_stop_by(rig, tenure, admit, crate::entropy::os_entropy)
+}
+
+pub(super) fn clean_stop_by<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    tenure: Tenure<'_, 'a, R::Disk>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+    draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
+) -> Result<OwnerFile, Cut> {
     let Tenure {
         mut volume,
         marks,
         layout,
         shape,
     } = tenure;
-    let written = checkpoint(rig, (marks.dir(), layout, &shape), &mut volume, admit);
+    let dir = (marks.dir(), layout, &shape);
+    let written = checkpoint(rig, dir, &mut volume, admit, draw);
     let shut = shut(rig, volume);
     match written {
         Ok(file) => shut.map(|()| file),
@@ -1180,6 +1425,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     (dir, layout, shape): (&Path, Layout, &Shape),
     volume: &mut RigVolume<'_, 'a, R::Disk>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
+    draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
 ) -> Result<OwnerFile, Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("owner-file {:?}", error.kind()));
     // A refusal keeps the owner file.
@@ -1209,6 +1455,8 @@ fn checkpoint<'a, R: CellRig<'a>>(
         &EngineBudget::unlimited(),
     )
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
+    let nonce = crate::entropy::nonce_from(draw)
+        .map_err(|error| Cut::new(format!("owner-nonce {error:?}")))?;
     let file = OwnerFile {
         serial: rig.serial().to_owned(),
         session,
@@ -1216,10 +1464,12 @@ fn checkpoint<'a, R: CellRig<'a>>(
             named: stage.named(),
             entries: entries.len(),
         },
+        nonce: u128::from_be_bytes(nonce),
     };
     // A charge refusal returns before owner-file retirement and checkpoint-unit writes.
     enveloped(rig, &Dry::attached(volume), (shape, layout), &file)?;
-    state::retire(dir, state::OWNER).map_err(failed)?;
+    let device = rig.device_dir().map_err(Cut::from)?.to_owned();
+    retire_owner((&device, rig.serial()), dir).map_err(failed)?;
     let mut out = Vec::with_capacity(EVENTS);
     for unit in 0..stage.units().len() as u32 {
         // A refusal ends the unit writes.
@@ -1261,6 +1511,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     if line.len() > state::OWNER_LIMIT {
         return Err(Cut::new(format!("owner-file {} bytes", line.len())));
     }
+    authorize(&device, rig.serial(), line.as_bytes())?;
     bound(rig, dir, (shape.bytes, &line))?;
     state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
     Ok(file)
@@ -1285,6 +1536,10 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     if !dir.is_absolute() {
         return Err(Cut::new("state-directory"));
     }
+    let device = rig.device_dir().map_err(Cut::from)?.to_owned();
+    if overlap(dir, &device) != Overlap::Apart {
+        return Err(Cut::new("state-directory"));
+    }
     let end = shape.prefix().map_err(Cut::new)?;
     let cap = rig.cap();
     if cap != shape.bytes {
@@ -1293,7 +1548,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     admit_store(dir)?;
     // A refusal returns with the owner file, the soak store and the medium unchanged.
     admit()?;
-    state::retire(dir, state::OWNER)
+    retire_owner((&device, rig.serial()), dir)
         .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
     admit()?;
     let disk = rig.driver().map_err(Cut::from)?;
@@ -1498,17 +1753,6 @@ fn clear(root: &File, names: Vec<std::ffi::CString>) -> Result<(), Cut> {
     Ok(())
 }
 
-fn aside(from: &Path, to: &Path) -> std::io::Result<()> {
-    let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
-    let (from, to) = (name(from)?, name(to)?);
-    let (cwd, flags) = (libc::AT_FDCWD, libc::RENAME_NOREPLACE);
-    // SAFETY: `from` and `to` are `CString`s owned by this function, so both pointers name readable NUL-terminated strings until `renameat2` returns.
-    match unsafe { libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), flags) } {
-        0 => Ok(()),
-        _ => Err(std::io::Error::last_os_error()),
-    }
-}
-
 pub(super) fn identity(root: &File) -> std::io::Result<(u64, String)> {
     use std::os::unix::fs::MetadataExt;
     let meta = root.metadata()?;
@@ -1671,7 +1915,7 @@ fn set_aside(dir: &Path, name: &str, line: &str) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
     state::publish(dir, RETIRING, line.as_bytes()).map_err(failed)?;
-    aside(&dir.join(name), &removed)
+    state::aside(&dir.join(name), &removed)
         .and_then(|()| state::sync_directory(dir))
         .map_err(failed)
 }
@@ -1756,7 +2000,7 @@ pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cu
         retired(dir, KEPT, (staged, earlier, marker))?;
     }
     state::publish(dir, KEEPING, line.as_bytes()).map_err(failed)?;
-    aside(&store, &kept)
+    state::aside(&store, &kept)
         .and_then(|()| state::sync_directory(dir))
         .map_err(failed)
 }
@@ -1805,7 +2049,7 @@ pub(super) fn retire_marked(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut>
         return Ok(());
     }
     let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
-    aside(&dir.join(crate::soak::STORE_DIR), &removed)
+    state::aside(&dir.join(crate::soak::STORE_DIR), &removed)
         .and_then(|()| state::sync_directory(dir))
         .map_err(failed)?;
     emptied(dir, &root, names)
@@ -1849,7 +2093,7 @@ pub(super) fn recover_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(),
     let (staged, live, marker) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
     let (_, replacement, _) = kept_admitted(dir, mounted, owner)?;
     let install = || {
-        aside(&kept, &store)
+        state::aside(&kept, &store)
             .and_then(|()| state::sync_directory(dir))
             .map_err(failed)
     };

@@ -905,11 +905,6 @@ fn the_scan_places_each_name_of_a_grouped_import() {
     }
 }
 
-/// Each file of another case module that the links cases name selects the links cases' row. Each
-/// such file that the host stop cases name selects the host stop row, apart from the three the guide
-/// lists as exempt from `Check::HostStop`. One of those files, `pre_push_checks/push.rs`, selects
-/// `Check::LinksSelfTest`. The scan reads `crate::` paths, grouped imports included, as [`placed`]
-/// states.
 #[test]
 fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
     let unheld = Held {

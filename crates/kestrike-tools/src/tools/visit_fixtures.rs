@@ -1,3 +1,8 @@
+//! The replay runs traces from `quint/visit.qnt` through the storage facade.
+//!
+//! Each directed trace runs one recipe from `visit::recipes` with `RECIPE_SEED`.
+//! Each named seed in [`SEEDS`] drives [`STEPS`] executions of the model's `step`.
+
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;

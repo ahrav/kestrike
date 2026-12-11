@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
 use super::ops::{Class, Request, STAGED_LIMIT, overstaged};
-use super::owner::Shape;
+use super::owner::{Overlap, Shape};
 use super::phases::Plan;
 use super::tape::Tape;
 use super::timed::Row;
@@ -114,13 +114,56 @@ checkpoint's further units are charged at the clean stop ahead of the restart, a
 2^28 bytes, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
 with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256
-of the owner line, ahead of the owner file cell-owner. For an owner file that is not canonical or names another
+of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop: a later
+clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws are equal.
+A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of the checkpoint's writes:
+the owner file, its scope line and the authorization stay as they stood. The stop still runs the volume's shutdown.
+For an owner file that is not canonical or names another
 device, an open goes on to a cold attach and removes the file ahead of it. An open refuses a canonical owner file
 naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file)
 or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept. The
 run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run
 meets no such file. No exercise command zeroes: there such a file stands until the operator empties the state
-directory. Read behind the bind: the keys the tape adds, at the
+directory. A clean stop also publishes, ahead of cell-owner-scope,
+the device's authorization of its warm open: one line in the device directory /var/lib/kestrike-cell, outside every
+state directory, under the hex SHA-256 of the volume's serial, holding the serial and the SHA-256 of the owner line.
+An open loads an owner file only where that line names it; any other owner file that passes those checks and fits
+the shape's layout opens cold as the fallback with the reason Unauthorized, and an unreadable line, or a device
+directory that is no directory of mode 0700 of the cell's user, refuses the open (owner-file). A state directory
+at, inside or holding the device directory is refused (state-directory), by its spelling or by its resolved
+path, or by its device and inode where a bind mount gives one directory two names, as is one at or inside a staging
+name /var/lib/.kestrike-cell.staging.<pid>, and the run refuses such a KESTRIKE_CELL_STATE as it reads its inputs,
+ahead of any act. These checks read the two directories and their ancestors alone: a mount of the device directory
+below the state directory is read by none of them, and the host's layout must not make one. Where a check cannot
+read the device directory or /var/lib, for a cause other than an absent entry, the run is refused as it reads its
+inputs (`device-directory view <kind>`). Every tenure
+must see the host's device directory: an open, a clean stop or a zeroing whose mount namespace, root, /var/lib or
+/var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it, or whose
+/var/lib or an ancestor of it is owned by a user other than root or writable by its group or others, is refused
+(device-directory) ahead of any use of the device directory; the caller's root must be the same mount as process
+1's root, by its mount id. A device directory that is a symbolic link, or that holds an entry that is itself a
+directory, is refused the same
+way (device-directory). The operator's precondition: the same device directory and /var/lib stay in place and
+visible during each tenure and between successive tenures of the device, across reboots too, with no change of an
+ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition,
+and the claim holds only while it is kept. Every build that runs a tenure on the device must hold the
+authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first
+directory's next open then attempts a warm load behind it; the load's own checks of the session and of the
+checkpoint it reads from the medium decide whether that open is warm. The first clean stop creates the device
+directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process, while it holds the lock of
+the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place, and removes
+only that staging name, where it is an empty directory of the cell's user; a file or a non-empty directory there,
+or a lock file that is no private regular file of the cell's user, cuts the stop (owner-authorization). A creator
+tries the lock up to 100 times and pauses 10 ms between a try that finds it held and the next; where the
+hundredth try still finds it held, the clean stop is cut with `owner-authorization WouldBlock`. A
+staging directory a process left when it ended stays until the
+operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID
+removes it at a first creation of its own, while it stands empty. A cold open, a tenure's first fill
+or invalidation, a clean stop and a zeroing revoke the line durably ahead of their first write. The state
+directory's owner lock holds one user of the device from the line's read through each revocation inside that
+directory; no lock spans two state directories, so the claim covers tenures of one device that run one after
+another and none that overlap. A tenure on another host revokes nothing here, and a medium and line rolled back
+together, or a line restored from a copy, lie outside the claim. Read behind the bind: the keys the tape adds, at the
 plan's sizing, and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
 its cut. Zeroing checks the live driver's grant against the shape's table depth ahead of its first write, a
 grant below it cut as `table DepthExceedsDevice`, then its own four-command table, the device transfer limit for
@@ -226,7 +269,7 @@ boot over a controller on its kernel driver. Each later command of the boot refu
 the bound volume` where the node has another name), until the cell's pass that empties the state directory,
 or a reboot, ends it.";
 
-const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
+pub(crate) const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
 pub(crate) const MAX_RECORD: u64 = 1024 * 1024 * 1024;
 
@@ -264,17 +307,65 @@ pub(crate) struct Base {
     pub(crate) wc_manifest: PathBuf,
 }
 
+/// `Placed` classifies a state path's overlap with the cell's device directory.
+pub(crate) type Placed<'p> = &'p dyn Fn(&std::path::Path) -> Overlap;
+
+pub(crate) fn placed(state: &std::path::Path) -> Overlap {
+    super::owner::overlap(state, std::path::Path::new(super::device::DEVICE_DIR))
+}
+
 impl Reader<'_> {
     pub(crate) fn base(&self) -> Result<Base, String> {
-        Ok(Base {
-            run: self.run()?,
-            cycle: self.number("CYCLE")?,
-            device: self.device()?,
-            bytes: self.bytes()?,
-            state: self.path("STATE")?,
-            limit_s: self.limit_s()?,
-            wc_manifest: self.path("WC_MANIFEST")?,
-        })
+        match self.base_by(&placed)? {
+            (base, None) => Ok(base),
+            (_, Some(kind)) => Err(format!("device-directory view {kind:?}")),
+        }
+    }
+
+    /// When `base_by` succeeds with `Some(kind)` from `Overlap::DeviceUnread`, `stop_base` returns the `Base` and `base` returns `Err(format!("device-directory view {kind:?}"))`. Otherwise both methods return the same result.
+    pub(crate) fn stop_base(&self) -> Result<Base, String> {
+        self.stop_base_by(&placed)
+    }
+
+    /// `stop_base_by` accepts `Overlap::DeviceUnread(kind)` when the remaining validation succeeds.
+    pub(crate) fn stop_base_by(&self, placed: Placed<'_>) -> Result<Base, String> {
+        self.base_by(placed).map(|(base, _)| base)
+    }
+
+    /// On success, `base_by` pairs the `Base` with `Some(kind)` for `Overlap::DeviceUnread(kind)` and `None` otherwise. It returns `Err(Self::name("STATE"))` for `Overlap::Overlapping`. For `Overlap::StateUnread(InvalidInput)`, it continues validation if the state path contains `Component::ParentDir`. It returns the same error for every other `Overlap::StateUnread`.
+    pub(crate) fn base_by(
+        &self,
+        placed: Placed<'_>,
+    ) -> Result<(Base, Option<std::io::ErrorKind>), String> {
+        let (run, cycle) = (self.run()?, self.number("CYCLE")?);
+        let (device, bytes) = (self.device()?, self.bytes()?);
+        let (state, unread) = self.state(placed)?;
+        let (limit_s, wc_manifest) = (self.limit_s()?, self.path("WC_MANIFEST")?);
+        let base = Base {
+            run,
+            cycle,
+            device,
+            bytes,
+            state,
+            limit_s,
+            wc_manifest,
+        };
+        Ok((base, unread))
+    }
+
+    /// `state` reads `KESTRIKE_CELL_STATE` as an absolute path and returns `Err(Self::name("STATE"))` for `Overlap::Overlapping`. It pairs the path with `Some(kind)` for `Overlap::DeviceUnread(kind)` and with `None` for `Overlap::Apart`. For `Overlap::StateUnread(InvalidInput)` it returns the path with `None` when the path contains `Component::ParentDir`, and it returns the variable's name for every other `Overlap::StateUnread`.
+    pub(crate) fn state(
+        &self,
+        placed: Placed<'_>,
+    ) -> Result<(PathBuf, Option<std::io::ErrorKind>), String> {
+        let state = self.path("STATE")?;
+        let stepped = (state.components()).any(|part| part == std::path::Component::ParentDir);
+        match placed(&state) {
+            Overlap::Apart => Ok((state, None)),
+            Overlap::DeviceUnread(kind) => Ok((state, Some(kind))),
+            Overlap::StateUnread(std::io::ErrorKind::InvalidInput) if stepped => Ok((state, None)),
+            Overlap::Overlapping | Overlap::StateUnread(_) => Err(Self::name("STATE")),
+        }
     }
 
     pub(crate) fn name(short: &str) -> String {
@@ -318,9 +409,8 @@ impl Reader<'_> {
 
     pub(crate) fn device(&self) -> Result<PathBuf, String> {
         let node = self.text("DEVICE")?;
-        let plain =
-            |node: &str| !node.is_empty() && node.bytes().all(|b| b.is_ascii_alphanumeric());
-        Self::held("DEVICE", node.strip_prefix("/dev/").is_some_and(plain))?;
+        let named = node.strip_prefix("/dev/").is_some_and(node_name);
+        Self::held("DEVICE", named)?;
         Ok(PathBuf::from(node))
     }
 
@@ -408,6 +498,10 @@ impl Inputs {
     }
 }
 
+pub(crate) fn node_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 fn pages(count: &str) -> Option<u64> {
     let plain = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
     let pages = plain.then(|| count.parse::<u64>().ok()).flatten();
@@ -432,7 +526,7 @@ const POPULATION_MAX: u64 = 1 << 32;
 const CONCURRENCY_MAX: u32 = 1024;
 const RATE_MAX: u64 = 1_000_000;
 const DURATION_MAX_S: u64 = 86_400;
-const SEED_LIMIT: u64 = 1 << 24;
+pub(crate) const SEED_LIMIT: u64 = 1 << 24;
 const SHARE_DIGITS_MAX: usize = 9;
 const KIND_MAX_BYTES: usize = 32;
 const WEIGHT_SUM_MAX: u64 = 1 << 32;

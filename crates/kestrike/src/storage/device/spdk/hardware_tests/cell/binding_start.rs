@@ -484,6 +484,16 @@ pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
 }
 
+/// `serial_admitted` is the volume ID rule: the start form's measure command has the EBS kind alone.
+pub(crate) fn serial_admitted(serial: &str) -> bool {
+    bind::is_volume_id(serial)
+}
+
+/// `vol-0123` and `vol0123` both normalize to the EBS controller serial `vol0123`. Other device serials retain their original text.
+pub(crate) fn serial_normal(serial: &str) -> String {
+    serial_of(serial).unwrap_or_else(|| serial.to_owned())
+}
+
 /// `private_state_dir` checks that only root or `owner` can write `state` or its ancestors or retarget a link on
 /// the way to it. The error names an entry that breaks the rule.
 pub(crate) fn private_state_dir(state: &Path, owner: u32) -> Result<(), PathBuf> {
@@ -989,6 +999,34 @@ pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -
 
 pub(crate) fn detached(mut disk: SpdkDisk<'_>, undone: &crate::native::Unregistered) -> bool {
     disk.detach(undone)
+}
+
+/// `filtered` installs `filter` on the calling thread, which keeps it for the rest of its life.
+pub(crate) fn filtered(filter: &[libc::sock_filter]) {
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("a filter's statements fit a u16 count"),
+        filter: filter.as_ptr().cast_mut(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `prctl` reads its four operands after the option as `unsigned long` values, the `c_ulong` type of each operand here, and `PR_SET_NO_NEW_PRIVS` reads them as integers alone.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(
+        unprivileged,
+        0,
+        "premise: this thread sets no_new_privs: {}",
+        io::Error::last_os_error()
+    );
+    let mode = libc::c_ulong::from(libc::SECCOMP_MODE_FILTER);
+    let address = (&raw const program).expose_provenance() as libc::c_ulong;
+    // SAFETY: `prctl` reads its four operands after the option as `c_ulong` values. The second is the address of `program`, which points at the statements of `filter`; both live through the call, during which the kernel reads and copies them.
+    let installed = unsafe { libc::prctl(libc::PR_SET_SECCOMP, mode, address, unused, unused) };
+    assert_eq!(
+        installed,
+        0,
+        "premise: this thread installs its filter: {}",
+        io::Error::last_os_error()
+    );
 }
 
 pub(crate) enum Reach {}

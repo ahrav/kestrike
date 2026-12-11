@@ -124,14 +124,20 @@ fn a_tip_without_a_base_asks_git_once_whether_it_holds_the_registry() {
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let printed = format!("-c core.precomposeUnicode=false cat-file blob {head}:{REGISTRY}");
-    assert_eq!(asked(), [printed], "with a base");
+    let checks = asked();
+    assert_eq!(checks.len(), 2, "{checks:?}");
+    assert_eq!(checks[0], printed);
+    assert!(
+        checks[1].contains("ls-tree") && checks[1].contains("tla/Lifecycle.tla"),
+        "{checks:?}"
+    );
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     tracks_an_unrelated_root(|args| fx.git(args));
     fx.clear();
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let listed = format!(
-        "-c core.precomposeUnicode=false ls-tree -z --full-tree {head} -- :(literal){REGISTRY}"
+        "-c core.precomposeUnicode=false ls-tree -z --full-tree {head} -- :(literal){REGISTRY} :(literal)verification :(literal)verification/models"
     );
     assert_eq!(asked(), [listed], "without a base");
 }
@@ -492,6 +498,111 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_backing_file_change_for_an_enrolled_alias_runs_the_links_check() {
+    let fx = Fixture::new();
+    let ordinary = links(&fx);
+    let model = "tla/Lifecycle.tla";
+    let backing = "models/Body.tla";
+    let source = fs::read_to_string(fx.repo.join(model)).unwrap();
+    fx.commit(&[(backing, &source)]);
+    let base = fx.link(model, "../models/Body.tla");
+    let control = fx.commit(&[(backing, &format!("{source}\n"))]);
+    fx.git(&["checkout", "-q", "--detach", &ordinary]);
+    let run = fx.push(&[(&control, &base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("maps every action of its enrolled models")
+    );
+    fx.clear();
+    fx.git(&["checkout", "-q", "--detach", &control]);
+    let changed = source.replacen("Next == ", "PanelOnly == TRUE\nNext == PanelOnly \\/ ", 1);
+    let tip = fx.commit(&[(backing, &changed)]);
+    fx.git(&["checkout", "-q", "--detach", &ordinary]);
+    let run = fx.push(&[(&tip, &control)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.linked(&tip));
+    assert!(run.stderr.contains(
+        "tla/Lifecycle.tla: action PanelOnly of Next is in no completing case's coverage"
+    ));
+
+    fx.clear();
+    fx.git(&["checkout", "-q", "--detach", &control]);
+    let registry = fs::read_to_string(fx.repo.join(REGISTRY)).unwrap();
+    fx.commit(&[("models/links.json", &registry)]);
+    let base = fx.link("verification/models", "../models");
+    let tip = fx.commit(&[(backing, &changed)]);
+    fx.git(&["checkout", "-q", "--detach", &ordinary]);
+    let run = fx.push(&[(&tip, &base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.linked(&tip));
+    assert!(run.stderr.contains(
+        "tla/Lifecycle.tla: action PanelOnly of Next is in no completing case's coverage"
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn links_checks_registry_parent_removal_and_unbased_presence() {
+    for (parent, backup, link) in [
+        ("verification/models", "saved/links.json", "../saved"),
+        ("verification", "saved/models/links.json", "saved"),
+    ] {
+        let fx = Fixture::new();
+        links(&fx);
+        let registry = fs::read_to_string(fx.repo.join(REGISTRY)).unwrap();
+        fx.commit(&[(backup, &registry)]);
+        let linked = fx.link(parent, link);
+        fx.git(&["rm", "-q", "--", parent]);
+        fx.git(&["commit", "-q", "-m", "remove alias"]);
+        let absent = fx.git(&["rev-parse", "HEAD"]);
+        let run = fx.push(&[(&absent, &linked)]);
+        assert!(run.linked(&absent), "{}", run.stderr);
+        assert!(
+            run.stderr
+                .contains("unreadable verification/models/links.json"),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(run.code, Some(1));
+        fx.clear();
+        fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        tracks_an_unrelated_root(|args| fx.git(args));
+        let run = fx.push(&[(&linked, ZERO)]);
+        assert!(run.linked(&linked), "{}", run.stderr);
+        assert!(
+            run.stdout
+                .contains("maps every action of its enrolled models"),
+            "{}",
+            run.stderr
+        );
+        let run = fx.push(&[(&absent, ZERO)]);
+        assert!(!run.linked(&absent), "{}", run.stderr);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn checkout_attributes_for_a_registry_dependency_run_links() {
+    let fx = Fixture::new();
+    let base = links(&fx);
+    let tip = fx.commit(&[(
+        "verification/models/.gitattributes",
+        "links.json working-tree-encoding=UTF-16\n",
+    )]);
+    let run = fx.push(&[(&tip, &base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.linked(&tip), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("unreadable verification/models/links.json"),
+        "{}",
+        run.stderr
+    );
+}
+
 /// Among the TLA fixtures, only enrolled models select a links row. The links module and the
 /// tool root select both links rows; `acceptance/mod.rs` selects the links check alone.
 #[cfg(target_os = "linux")]
@@ -501,11 +612,11 @@ fn each_links_input_runs_its_checks() {
     let base = links(&fx);
     let cases = [
         (REGISTRY, false, vec![], true),
-        ("tla/Lifecycle.tla", false, vec![], true),
-        ("tla/Identity.tla", false, vec![], true),
-        ("tla/Recovery.tla", false, vec![], true),
-        ("tla/Device.tla", false, vec![], true),
-        ("tla/Other.fixture", false, vec![], false),
+        ("tla/Lifecycle.tla", true, vec![], true),
+        ("tla/Identity.tla", true, vec![], true),
+        ("tla/Recovery.tla", true, vec![], true),
+        ("tla/Device.tla", true, vec![], true),
+        ("tla/Other.fixture", true, vec![], false),
         ("crates/plain.rs", false, vec![], false),
         (
             "crates/kestrike-tools/src/links/check.rs",
@@ -562,6 +673,8 @@ fn each_links_input_runs_its_checks() {
         );
         assert_eq!(fx.ran(), expected, "{path}");
         assert_eq!(run.linked(&head), links, "{path}: {}", run.stderr);
+        let passes = run.stdout.lines().filter(|line| *line == "model-links: verification/models/links.json maps every action of its enrolled models").count();
+        assert_eq!(passes, usize::from(links), "{path}: {}", run.stdout);
     }
 }
 

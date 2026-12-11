@@ -33,13 +33,19 @@ use super::state;
 use super::tools::{Clock, children_awaited, limits_as_errors, sha256_of};
 use super::units::{
     OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
-    ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit, unit_name,
+    digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
+    unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
 use crate::storage::owner_fixture::TestPlatform;
 
 const ORDINAL: &str = "ORDINAL";
+/// The unit variable that carries the SHA-256 of the workload snapshot `start` chose the owner by.
+const CHOSEN: &str = "WORKLOAD_SHA256";
+const WITHHELD: [&str; 3] = ["EVENT", "PEER_OPEN", "PEER_LEDGER"];
+/// `submitted` sets `NO_IOMMU` to `1` in the unit's environment when `no_iommu_allowed()` returns true.
+const NO_IOMMU: &str = "KESTRIKE_ALLOW_NO_IOMMU";
 const PASSED: [&str; 10] = [
     "RUN",
     "CYCLE",
@@ -262,12 +268,55 @@ impl Owner for Binder {
     }
 }
 
-pub(crate) fn unit_env(var: Var<'_>, ordinal: u64) -> Vec<(String, String)> {
+/// `unit_env` is the launch data `start` gives every kind's owner unit: each variable of `PASSED` that the starter
+/// holds as UTF-8 text, then the start's ordinal and `workload_sha256`, the digest of the workload snapshot `start`
+/// chose the owner by. The starter's event and peer variables are not among them. `submitted` adds the kind's own
+/// variables behind these.
+pub(crate) fn unit_env(var: Var<'_>, ordinal: u64, workload_sha256: &str) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = (PASSED.iter())
         .filter_map(|short| Some((Reader::name(short), Reader(var).set(short).ok()??)))
         .collect();
     env.push((Reader::name(ORDINAL), ordinal.to_string()));
+    env.push((Reader::name(CHOSEN), workload_sha256.to_owned()));
     env
+}
+
+fn owned_names() -> impl Iterator<Item = String> {
+    let cell = PASSED.iter().chain(&WITHHELD).chain([&ORDINAL, &CHOSEN]);
+    cell.map(|short| Reader::name(short))
+        .chain([NO_IOMMU.to_owned()])
+}
+
+pub(crate) fn kind_env(passed: Vec<(String, String)>) -> Vec<(String, String)> {
+    let owned = |name: &str| {
+        // The service manager splits an assignment at its first `=`.
+        let key = name.split('=').next().unwrap_or(name);
+        owned_names().any(|held| held == key)
+    };
+    passed
+        .into_iter()
+        .filter(|(name, _)| !owned(name))
+        .collect()
+}
+
+/// `chosen` holds the owner to the workload `start` chose it by: `loaded`, the SHA-256 of the bytes the owner
+/// admitted, equals the digest `start` passed as launch data. The owner calls it ahead of its entry, so a refusal
+/// leaves the device, the owner file and the cycle's records as they stood.
+///
+/// # Errors
+///
+/// `chosen` returns the variable's name where it is unset, is not UTF-8 or is not 64 lowercase hexadecimal digits,
+/// and the name with the reason where it holds another digest than `loaded`.
+pub(crate) fn chosen(var: Var<'_>, ordinal: u64, loaded: &str) -> Result<(), String> {
+    let passed = Reader(var).text(CHOSEN)?;
+    Reader::held(CHOSEN, digest_formed(&passed))?;
+    if passed != loaded {
+        return Err(format!(
+            "{}: the owner of start {ordinal} admitted another workload than start chose it by",
+            Reader::name(CHOSEN)
+        ));
+    }
+    Ok(())
 }
 
 /// `blank` rejects a ledger that already holds acts because each cycle's pattern is written once.
@@ -994,8 +1043,19 @@ enum Held {
     Unread(std::io::ErrorKind),
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
 fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
-    match state::read(dir, name) {
+    let read = state::read(dir, name);
+    #[cfg(test)]
+    let read = match UNREAD.take() {
+        Some(errno) => Err(std::io::Error::from_raw_os_error(errno)),
+        None => read,
+    };
+    match read {
         Ok(Some(text)) if text == line => Held::Confirmed,
         Ok(Some(text)) if text == pending => Held::Pending,
         Ok(Some(_)) => Held::Other,
@@ -1304,6 +1364,8 @@ pub(crate) fn owner_by(
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
             super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
             let workload = admitted_workload(&exercise)?;
+            let loaded = sha256_of(&workload);
+            chosen(var, ordinal, &loaded)?;
             let (word, _, mut shape) = exercise.kinded(&workload)?;
             let binder = kind(binder(&exercise.base), Some(&word))?;
             let serial = identity_serial(&exercise.base.state, &exercise.base)?;
@@ -1313,7 +1375,7 @@ pub(crate) fn owner_by(
             let pair = cpus()?;
             startable(&pair)?;
             shape.cpus = Some(pair);
-            Ok((ordinal, shape, (serial, sha256_of(&workload)), binder))
+            Ok((ordinal, shape, (serial, loaded), binder))
         });
         match read {
             Ok((ordinal, shape, (serial, loaded), binder)) => {
@@ -1796,13 +1858,17 @@ pub(crate) fn submitted(
     release: impl FnOnce(u64) -> bool,
 ) -> Result<(), Vec<String>> {
     let dir = base.state.as_path();
-    let mut env = unit_env(var, ordinal);
-    env.extend(binder.passed());
+    let mut env = unit_env(var, ordinal, workload_sha256);
+    env.extend(kind_env(binder.passed()));
     if no_iommu_allowed() {
-        env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
+        env.push((NO_IOMMU.to_owned(), "1".to_owned()));
     }
+    let unset: Vec<String> = owned_names()
+        .filter(|name| env.iter().all(|(set, _)| set != name))
+        .collect();
     let unit = unit_name(base, ordinal);
-    let words = cased_words(&unit, base.limit_s, &env, executable, binder.case());
+    let launch = (env.as_slice(), unset.as_slice());
+    let words = cased_words(&unit, base.limit_s, launch, executable, binder.case());
     let ran = units.run(&words);
     let opened = (ran.as_ref())
         .map_err(ToString::to_string)
@@ -1824,13 +1890,33 @@ fn stop_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
-    let base = match Reader(var).base() {
+    let caller = (0, (own_euid(), &Host::system()));
+    let units = |base: &Base| Systemd::new(base.limit_s);
+    stop_as(
+        var,
+        &super::inputs::placed,
+        caller,
+        kind,
+        units,
+        &mut clock_us,
+    )
+}
+
+/// When `placed` reports `Overlap::DeviceUnread`, `stop_as` calls `stop_by` if the remaining input validation succeeds. On input validation failure, `stop_as` returns 2 before calling `units`.
+pub(crate) fn stop_as<U: Units>(
+    var: Var<'_>,
+    placed: super::inputs::Placed<'_>,
+    caller: (u32, (u32, &Host)),
+    kind: Kind<'_>,
+    units: impl FnOnce(&Base) -> U,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> i32 {
+    let base = match Reader(var).stop_base_by(placed) {
         Ok(base) => base,
         Err(reason) => return usage(&reason),
     };
-    let mut units = Systemd::new(base.limit_s);
-    let caller = (own_euid(), &Host::system());
-    stop_by(&base, (0, caller), kind, &mut units, &mut clock_us)
+    let mut units = units(&base);
+    stop_by(&base, caller, kind, &mut units, clock)
 }
 
 /// Recovery uses the cycle's unit names and reads the state path directly.
@@ -2001,8 +2087,8 @@ pub(crate) fn announced(
     let line = ready_record(base, ordinal, workload_sha256);
     let read = confirmed(&within, &name, (&pending, &line, None), &mut state::publish);
     match read {
-        Held::Confirmed | Held::Unread(_) => Ok(()),
-        Held::Pending | Held::Other | Held::Absent => Err(None),
+        Held::Confirmed => Ok(()),
+        Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => Err(None),
     }
 }
 

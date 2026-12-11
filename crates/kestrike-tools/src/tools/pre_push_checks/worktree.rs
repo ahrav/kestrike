@@ -582,11 +582,6 @@ fn checks_in(
             say(&format!("pre-push: {}: {line}", short(tip))).map_err(Ended::Stream)?;
             continue;
         }
-        let unit = if row.tools_target {
-            unit.as_deref_mut()
-        } else {
-            None
-        };
         let paired = matches!(check, Check::Contract | Check::Judges);
         let output = paired
             .then(|| comparison::capture(tree))
@@ -609,11 +604,11 @@ fn checks_in(
                 .process_group(0);
             Ok(())
         };
-        let code = match unit {
-            None if row.tools_target => {
+        let code = match (row.tools_target, unit.as_deref_mut()) {
+            (true, None) => {
                 unreachable!("run_checks takes the lock for each tip whose row placed holds for")
             }
-            None => {
+            (false, _) => {
                 if paired && let Err(reason) = private_build(top, tree, tip)? {
                     failures.push(format!("{command}: {reason}"));
                     continue;
@@ -627,7 +622,7 @@ fn checks_in(
                     cancel::wait(&mut child, || true).map(|status| status.code())
                 }
             }
-            Some(unit) => {
+            (true, Some(unit)) => {
                 let held = match unit.lock {
                     Ok(held) => held,
                     Err(reason) => {
@@ -859,7 +854,7 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
             Some("the test selection's check runs on Linux alone, so this host does not run it")
         }
         Check::Admit => Some(
-            "the admission runs on Linux alone, so this host does not run it; run bash scripts/tool.sh verify-receipts admit on a Linux host before the push",
+            "the admission runs on Linux alone, so this host does not run it; run the announced admission command at the same tip on Linux, keeping its base argument",
         ),
         Check::HostStop => Some(
             "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",

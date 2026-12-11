@@ -9,7 +9,8 @@ use regex::Regex;
 
 use super::dispatch::{Module, read_model};
 use super::{
-    Case, Command, DISPATCH, Family, InputTexts, Refusal, Traces, session_argv, session_cases,
+    Case, Command, DISPATCH, Family, InputTexts, Refusal, Traces, forms, session_argv,
+    session_cases,
 };
 use crate::json::{Object, Value};
 use crate::{classes, fixtures, python};
@@ -52,19 +53,14 @@ fn instance(case: &Case) -> Result<String, Refusal> {
     ))
 }
 
-pub(super) fn apply_mutations(case: &Case, mut text: String) -> Result<String, Refusal> {
+pub(super) fn apply_mutations(case: &Case, text: String) -> Result<String, Refusal> {
     let f = case.fields();
-    for (old, new) in &f.mutations {
-        let n = text.matches(old).count();
-        if n != 1 {
-            return Err(Refusal(format!(
-                "{}: mutation target count is {n}, expected 1",
-                f.name
-            )));
-        }
-        text = text.replace(old, new);
-    }
-    Ok(text)
+    forms::replaced(text, &f.mutations).map_err(|n| {
+        Refusal(format!(
+            "{}: mutation target count is {n}, expected 1",
+            f.name
+        ))
+    })
 }
 
 static IMPORT: LazyLock<Regex> =

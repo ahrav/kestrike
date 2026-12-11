@@ -15,9 +15,7 @@ use crate::json::{Object, Value};
 use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, text, texts};
-use crate::quint_check::recorded_tests::{
-    blobs, frozen_modules_hold, other_blob, rows, texts_hold, unmutated,
-};
+use crate::quint_check::recorded_tests::{self, blobs, frozen_modules_hold, other_blob, rows};
 use crate::quint_check::standbys::reduce::{Names, entries, prune};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
@@ -167,12 +165,7 @@ fn row_holds(
     source: &Path,
     same: bool,
 ) -> Result<(), String> {
-    let probe = if same {
-        case.clone()
-    } else {
-        unmutated(case).map_err(|refusal| refusal.to_string())?
-    };
-    texts_hold(&probe, recorded, source, "tenure.qnt", same)
+    recorded_tests::row_holds(case, recorded, source, "tenure.qnt", same)
 }
 
 fn inputs_row(label: &str, row: &Value) {

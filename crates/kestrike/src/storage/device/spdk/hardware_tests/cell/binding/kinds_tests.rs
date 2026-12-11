@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::super::binding_tests::{BDF, EBS, on_driver, planted, rebooted, stated};
 use super::super::super::commands::{Owner, Settle, owner_by, ruled_by, settle_by, stop_by};
+use super::super::super::commands_tests::euid;
 use super::super::super::inputs::{Inputs, Reader};
 use super::super::super::measure::{
     Reads, Standing, Steps, Stopped, bind, concluded, custody_ended, device as probed, returned,
@@ -16,7 +17,7 @@ use super::super::super::owner_tests::{Scratch, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
     Binder, HANDOFF, Host, Manifest, OwnerLock, Record, RecordStep, Recorded, held, mappings_path,
-    moved, spawn_quiet,
+    moved, serial_admitted, spawn_quiet,
 };
 use super::{Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding};
@@ -875,7 +876,8 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
         stated: hdd(),
     };
     assert_eq!(st1.passed(), [named(VOLUME, VOLUME_ID)]);
-    let words = super::super::super::units::cased_words("unit", 60, &passed, "/x", local.case());
+    let launch = (passed.as_slice(), [].as_slice());
+    let words = super::super::super::units::cased_words("unit", 60, launch, "/x", local.case());
     let exact = words.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(words[exact + 1], OWNER_CASE);
     assert!(words.contains(&format!("--setenv=KESTRIKE_CELL_SERIAL={LOCAL_SERIAL}")));
@@ -1032,11 +1034,6 @@ fn a_release_is_refused_where_the_stated_serial_shows_at_another_address_than_th
     }
 }
 
-fn euid() -> u32 {
-    // SAFETY: `geteuid` always returns the calling process's effective user ID.
-    unsafe { libc::geteuid() }
-}
-
 struct Cycle {
     _scratch: Scratch,
     state: PathBuf,
@@ -1046,22 +1043,18 @@ struct Cycle {
     guarded: bool,
 }
 
-fn private_scratch() -> Scratch {
-    let private =
-        |scratch: &Scratch| super::super::private_state_dir(scratch.path(), euid()).is_ok();
-    let scratch = Scratch::new();
-    if private(&scratch) {
-        return scratch;
-    }
-    let executable = std::env::current_exe().unwrap();
-    Scratch::under(executable.parent().unwrap())
-}
-
 impl Cycle {
     fn of(word: &str, pairs: &[(&str, &str)], serial: &str) -> Self {
+        use super::super::super::commands_tests::{launch_data, private_scratch};
         use super::super::super::exercise::{record_name, start_record};
         use super::super::super::{record, state as files};
-        let scratch = private_scratch();
+        // The rows through the commands' guard run in the host's PID namespace alone, on a scratch the commands
+        // admit; outside it no such scratch is selected.
+        let in_host = Host::system().in_initial_pid_namespace().ok() == Some(true);
+        let scratch = match in_host {
+            true => private_scratch(),
+            false => Scratch::new(),
+        };
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();
         let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
@@ -1078,11 +1071,11 @@ impl Cycle {
             "{word}"
         );
         let path = scratch.path().join("workload.json");
-        std::fs::write(&path, workload).unwrap();
+        std::fs::write(&path, &workload).unwrap();
         let mut vars = variables(&state);
         let named = |short: &str| Reader::name(short);
         vars.insert(named("WORKLOAD"), path.to_str().unwrap().to_owned());
-        vars.insert(named("ORDINAL"), "1".to_owned());
+        launch_data(&mut vars, workload.as_bytes());
         vars.extend(
             pairs
                 .iter()
@@ -1091,7 +1084,6 @@ impl Cycle {
         let base = Reader(&|name| vars.get(name).map(std::ffi::OsString::from))
             .base()
             .unwrap();
-        let in_host = Host::system().in_initial_pid_namespace().ok() == Some(true);
         let ruled = ruled_by(&base, euid());
         let guarded = in_host && ruled.is_ok();
         if !guarded {
@@ -2293,5 +2285,23 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
                 assert_eq!(count(line), usize::from(shown), "{row}: {line}: {told}");
             }
         }
+    }
+}
+
+#[test]
+fn a_stated_serial_of_1_to_20_printable_characters_is_admitted_beside_a_volume_id() {
+    let longest = "serial-of-20-letters";
+    assert_eq!(longest.len(), 20);
+    for serial in [
+        longest,
+        "!~",
+        SPARE_SERIAL,
+        VOLUME_SERIAL,
+        "vol0123456789abcdef01",
+    ] {
+        assert!(serial_admitted(serial), "{serial}");
+    }
+    for serial in ["", "serial-of-21-letters-", "sp ace", "a=b", "s\u{e9}rial"] {
+        assert!(!serial_admitted(serial), "{serial:?}");
     }
 }

@@ -641,8 +641,7 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
     let line = unrunnable(Check::Admit, false).expect("the row is skipped off Linux");
     assert_eq!(
         line,
-        "the admission runs on Linux alone, so this host does not run it; run bash scripts/tool.sh \
-         verify-receipts admit on a Linux host before the push"
+        "the admission runs on Linux alone, so this host does not run it; run the announced admission command at the same tip on Linux, keeping its base argument"
     );
     let line = unrunnable(Check::HostStop, false).expect("the row is skipped off Linux");
     assert!(line.contains("run on Linux alone"), "{line}");
