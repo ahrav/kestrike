@@ -178,7 +178,7 @@ stop_group() {
         [[ ${record##*) } == [!Z]" $BASHPID "* ]] || break 2
       done
       now=0
-      builtin read -r -t 0.05 -n 1 2>/dev/null <> /dev/ptmx || now=$?
+      builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || now=$?
       [ "$now" -gt 128 ] || break
     done
     wait -n "$leader" "$grace" || true
@@ -364,7 +364,7 @@ deadline() {
       [[ ${record##*) } == [!Z]" $BASHPID "* ]] || break 2
     done
     pause=0
-    builtin read -r -t 0.05 -n 1 2>/dev/null <> /dev/ptmx || pause=$?
+    builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || pause=$?
     [ "$pause" -gt 128 ] || break
   done
   wait -n -p finished "$CHILD" "$TIMER" || code=$?
