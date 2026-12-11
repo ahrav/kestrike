@@ -478,3 +478,33 @@ fn the_built_paths_are_the_workspace_manifest_the_compiled_packages_and_the_writ
         );
     }
 }
+
+#[test]
+fn the_first_refusal_in_the_order_of_the_checks_is_the_one_returned() {
+    let checkout = committed();
+    let before = checkout.head();
+    checkout.git(&["commit", "--quiet", "--allow-empty", "-m", "two"]);
+    let after = checkout.head();
+    fs::write(checkout.top.join(".cargo/config"), "").expect("the file is written");
+    checkout.git(&["update-index", "--assume-unchanged", "scripts/tool.sh"]);
+    checkout.write("scripts/tool.sh", "two\n");
+    checkout.write("Cargo.toml", "two\n");
+    assert_eq!(
+        refusal(checkout.checked(&before)),
+        format!(
+            "the checkout moved from the commit {before} to the commit {after} while the Quint lane ran"
+        )
+    );
+    assert_eq!(
+        refusal(checkout.checked(&after)),
+        "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
+    );
+    fs::remove_file(checkout.top.join(".cargo/config")).expect("the file is removed");
+    assert_eq!(refusal(checkout.checked(&after)), differs(" M Cargo.toml"));
+    checkout.write("Cargo.toml", "one\n");
+    assert_eq!(
+        refusal(checkout.checked(&after)),
+        "the sources the Quint lane builds hold an index entry marked to be skipped: h \
+         scripts/tool.sh"
+    );
+}
