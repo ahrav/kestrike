@@ -414,13 +414,12 @@ fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
     tenured
 }
 
-const AHEAD_OF_THE_STORE: [&str; 7] = [
+const AHEAD_OF_THE_STORE: [&str; 6] = [
     "binding",
     "local",
     "pair",
     "bounds",
     "sizing-pattern",
-    "sizing-storage",
     "store",
 ];
 
@@ -791,9 +790,7 @@ fn device<'a, 'l>(
 }
 
 fn direct() -> Direct {
-    Direct {
-        limits: ReservationLimits::new(8, 2, 1_000_000, 1_000_000).unwrap(),
-    }
+    Direct::new().unwrap()
 }
 
 fn untouched(rig: &Spdk<'_, '_>) -> bool {
@@ -883,9 +880,11 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
     }
 
     let mut rig = device(&held, &env, &arena, own());
-    let mut shipped = Direct {
-        limits: super::super::cell::device::limits().unwrap(),
-    };
+    let mut shipped = direct();
+    assert_eq!(
+        Inside::<Spdk<'_, '_>>::limits(&shipped),
+        super::super::cell::device::limits().unwrap()
+    );
     let tenured = on_device(&mut rig, &mut shipped, 4);
     assert_eq!(
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
@@ -1330,4 +1329,131 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
         .filter(|(name, _)| name == "cell-open.1")
         .count();
     assert_eq!(opens, 1, "{order:?}");
+}
+
+#[test]
+fn a_shape_past_the_rig_s_cap_or_over_a_saturated_page_is_refused_ahead_of_the_driver() {
+    let setup = owner_setup();
+    let wide = Shape {
+        bytes: shape().bytes * 2,
+        ..shape()
+    };
+    let run = Run {
+        shape: wide,
+        ..Run::of(1)
+    };
+    refused_with_no_driver(&setup, run, "sizing-pattern");
+
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    assert_eq!(
+        tenure_of(&mut rig, &mut Doubled::new(), &setup, 2).open,
+        Opened::Cold
+    );
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let key = Key::Page(shard, 0);
+    let read = client
+        .read::<crate::failover::records::CoveragePage>(key)
+        .unwrap();
+    let saturated = crate::failover::records::CoveragePage {
+        saturated: true,
+        ..read.value().clone()
+    };
+    client.replace(&read, saturated).unwrap();
+    drop(client);
+    refused_with_no_driver(&setup, Run::of(3), "sizing-pages");
+}
+
+#[test]
+fn a_shape_of_two_operations_in_flight_opens_fresh() {
+    let setup = owner_setup();
+    let double = Shape {
+        concurrency: 2,
+        ..shape()
+    };
+    let arena = double.arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let run = Run {
+        shape: double,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None)
+    );
+}
+
+#[test]
+fn a_refused_start_s_stop_text_stays_when_the_rig_records_its_stop_unproven() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    rig.driver_refused = Some(Refused {
+        stop: Some("halt".to_owned()),
+        ..Refused::new("driver-start")
+    });
+    let mut doubled = Doubled {
+        unstopped: true,
+        ..Doubled::new()
+    };
+    let tenured = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    assert_eq!(tenured.stopped, Stopped::Unproven("halt".to_owned()));
+}
+
+#[test]
+fn a_writer_that_panics_ends_the_tenure_refused_with_its_record_refused() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        let refused = String::from_utf8_lossy(bytes).contains("\"refused\"");
+        if name.starts_with("cell-open.") && !refused {
+            panic!("the publisher fails");
+        }
+        state::publish(dir, name, bytes)
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "Exit::Fault"),
+        "{tenured:?}"
+    );
+    assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
+    assert_eq!(rig.stops, 1);
+}
+
+#[test]
+fn a_failed_accepted_open_keeps_the_start_record_s_first_observed_turn() {
+    let setup = owner_setup();
+    let firsts = std::sync::Mutex::new(Vec::new());
+    let opens = AtomicU32::new(0);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        if names_a_publish(name, bytes) {
+            let value: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            let turn = value["first_publish"]["turn_us"].clone();
+            firsts.lock().unwrap().push(turn);
+        }
+        if name.starts_with("cell-open.") && opens.fetch_add(1, Ordering::AcqRel) == 0 {
+            return Err(io::Error::other("ahead of the rename"));
+        }
+        state::publish(dir, name, bytes)
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
+    let firsts = firsts.into_inner().unwrap();
+    assert_eq!(firsts.len(), 2, "{firsts:?}");
+    assert_eq!(firsts[0], firsts[1]);
+    let start = record(&setup, "cell-gated.1");
+    assert_eq!(start["first_publish"]["turn_us"], firsts[0]);
 }

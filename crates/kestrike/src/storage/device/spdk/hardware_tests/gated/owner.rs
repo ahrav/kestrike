@@ -11,8 +11,6 @@
 //! - PAIR-BEFORE-CONNECT: The connect hands out the rig's driver only when the host-local record holds the caller's
 //!   whole pair and the adapter's driver issues as that pair.
 //! - SEED-ONCE: The owner seeds an empty store with shard and volume records and refuses a half-seeded store.
-//! - RECORDS-IN-THE-LOCK: The start and open records stand in the owner lock's state directory. The open record
-//!   reads `cold` or `warm` only when the tenure returns an accepted open.
 //! - TURNS-HAND-OFF: A serving turn delegates the open's record writes to a writer thread and polls for the write
 //!   result.
 
@@ -42,8 +40,8 @@ use crate::failover::fresh::Refusals;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    Ancestry, AttachmentEvent, CreationSource, ERA, EXECUTION, EventKind, Execution, Lineage,
-    Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
+    Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
@@ -132,7 +130,14 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
 
 /// The device rig's adapter hands the rig's capped driver to the cache unchanged.
 pub(crate) struct Direct {
-    pub(crate) limits: ReservationLimits,
+    limits: ReservationLimits,
+}
+
+impl Direct {
+    pub(crate) fn new() -> Result<Self, Refused> {
+        let limits = super::super::cell::device::limits()?;
+        Ok(Self { limits })
+    }
 }
 
 impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
@@ -495,16 +500,26 @@ where
                 open: Opened::Refused,
                 code: ending.code,
                 reason: ending.reason,
-                ended: written.or(ending.record),
+                ended: joined(ending.record, written),
                 stopped: ending.stopped,
                 installed: 0,
             }
         }
     };
-    if inside.unproven(rig) && !matches!(tenured.stopped, Stopped::Unproven(_)) {
-        tenured.stopped = Stopped::Unproven("rig-unstopped".to_owned());
+    if inside.unproven(rig) {
+        tenured.stopped = match tenured.stopped {
+            Stopped::Clean => Stopped::Unproven("rig-unstopped".to_owned()),
+            Stopped::Unfinished(what) | Stopped::Unproven(what) => Stopped::Unproven(what),
+        };
     }
     tenured
+}
+
+fn joined(first: Option<String>, then: Option<String>) -> Option<String> {
+    match (first, then) {
+        (Some(first), Some(then)) => Some(format!("{first}; {then}")),
+        (first, then) => first.or(then),
+    }
 }
 
 struct Prepared<S, L> {
@@ -560,8 +575,8 @@ fn prepared(
             (named, Vec::new(), None)
         }
         Err(StoreError::Absent) => {
-            let storage = carried(&sized.layout)?;
             started(&[], false)?;
+            let storage = carried(&sized.layout)?;
             let seeded = seed(&mut client, records((shard, &holder, namespace), sized))?;
             started(&seeded, false)?;
             (false, seeded, Some(storage))
@@ -582,9 +597,13 @@ fn prepared(
         );
         return Err(Ending::named("sizing-pages")(why));
     }
-    let storage = match built {
-        Some(storage) => storage,
-        None => carried(&recorded.layout)?,
+    if ours {
+        pages_hold(&mut client, &record)?;
+    }
+    let storage = match (built, ours) {
+        (Some(storage), _) => storage,
+        (None, true) => carried(&recorded.layout)?,
+        (None, false) => carried(&sized.layout)?,
     };
     Ok(Prepared {
         client,
@@ -598,6 +617,27 @@ fn prepared(
         seeded,
         storage,
     })
+}
+
+fn pages_hold<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    record: &ShardRecord,
+) -> Result<(), Ending> {
+    let cap = record.page_cap.get() as usize;
+    for page in 0..record.pages.get() {
+        let read = (client.read::<CoveragePage>(Key::Page(record.shard, page)))
+            .map_err(|error| Ending::clean(store_code(&error)))?;
+        let held = read.value();
+        if held.saturated || held.encoded_len() > cap {
+            let why = format!(
+                "pattern: coverage page {page} holds {} bytes of a {cap}-byte cap, saturated {}",
+                held.encoded_len(),
+                held.saturated
+            );
+            return Err(Ending::named("sizing-pages")(why));
+        }
+    }
+    Ok(())
 }
 
 fn kept<'a, R: CellRig<'a>, T>(rig: &RefCell<&mut R>, held: T, what: &str) -> Result<(), Cut> {
@@ -618,6 +658,14 @@ where
     if held.pair() != gated.pair || inside.issued(rig, gated.pair) != gated.pair {
         return Err(Ending::clean("pair"));
     }
+    if gated.shape.bytes > rig.cap() {
+        let why = format!(
+            "bytes: the shape's {} bytes pass the rig's cap of {}",
+            gated.shape.bytes,
+            rig.cap()
+        );
+        return Err(Ending::named("sizing-pattern")(why));
+    }
     let limits = inside.limits();
     let (report, preempt) = (limits.report_timeout(), limits.preempt_timeout());
     if report.min(preempt) < DEADLINE_FLOOR_US {
@@ -634,8 +682,10 @@ fn endpoint(storage: &Storage<TestPlatform>, read_ops: u32) -> OwnerConfig {
     config.request_slots = config.request_slots.min(read_ops).max(1);
     config.peer_requests = config.peer_requests.min(config.request_slots);
     let fills = u32::try_from(storage.fill_capacity()).unwrap_or(u32::MAX);
-    config.put.puts = config.put.puts.min(fills);
-    config.put.peer_puts = config.put.peer_puts.min(config.put.puts);
+    let room = config.request_slots.saturating_sub(config.get_reserve);
+    config.put.puts = config.put.puts.min(fills).min(room);
+    let peer_room = config.peer_requests.saturating_sub(config.peer_get_reserve);
+    config.put.peer_puts = config.put.peer_puts.min(config.put.puts).min(peer_room);
     config.put.run_waiters = config.put.run_waiters.min(config.put.puts);
     config
 }
@@ -886,13 +936,15 @@ where
     let installed = owner.recovery_report().warm.installed;
     let session = (owner.tenure().generation().get(), owner.tenure().get());
     let named_here = |client: Option<Client<_, _>>| {
-        let mut client = client?;
-        let read = client.read::<ShardRecord>(Key::Shard(shard)).ok()?;
-        read.value()
-            .checkpoint
-            .is_some_and(|checkpoint| checkpoint.session == session.1)
-            .then_some(())
+        let Some(mut client) = client else {
+            return Ok(false);
+        };
+        let read = (client.read::<ShardRecord>(Key::Shard(shard)))
+            .map_err(|error| format!("first publish read {}", store_code(&error)))?;
+        let checkpoint = read.value().checkpoint;
+        Ok(checkpoint.is_some_and(|checkpoint| checkpoint.session == session.1))
     };
+    let mut observed: Option<u64> = None;
     let (exit, released, write, named_at_end) = std::thread::scope(|threads| {
         let (submit, submitted) = mpsc::channel::<u64>();
         let (report, reported) = mpsc::channel::<io::Result<()>>();
@@ -902,8 +954,11 @@ where
                 return;
             };
             let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
-            let written = (scope.start(named, seeded_here, first))
-                .and_then(|()| scope.accepted(open, code_here, session));
+            let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (scope.start(named, seeded_here, first))
+                    .and_then(|()| scope.accepted(open, code_here, session))
+            }));
+            let written = written.unwrap_or_else(|_| Err(io::Error::other("the writer panicked")));
             drop(report.send(written));
         });
         let lane = CpuSet::current()
@@ -945,6 +1000,7 @@ where
                             .flatten()
                             .and_then(|entry| entry.checkpoint);
                         if checkpoint.is_some_and(|named| named.session == session.1) {
+                            observed = Some(now);
                             write = match submit.send(now) {
                                 Ok(()) => Write::Running,
                                 Err(_) => Write::Done(Err("open record writer".to_owned())),
@@ -984,7 +1040,7 @@ where
             write = Write::Done(write.polled(&reported, true).unwrap_or(Ok(())));
         }
         let named_at_end = match write {
-            Write::Done(Ok(())) => None,
+            Write::Done(Ok(())) => Ok(false),
             _ => named_here(client),
         };
         (exit, released, write, named_at_end)
@@ -995,13 +1051,15 @@ where
     };
     if !matches!(written, Some(Ok(()))) {
         let record = match named_at_end {
-            Some(()) => {
-                let first = json!({"cause": "time-ceiling", "turn_us": turns.now()});
+            Ok(true) => {
+                let turn_us = observed.unwrap_or_else(|| turns.now());
+                let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
                 (scope.start(named, &seeded, first))
                     .err()
                     .map(|error| record_error(&error))
             }
-            None => None,
+            Ok(false) => None,
+            Err(why) => Some(why),
         };
         let code = match written {
             Some(Err(_)) => "Exit::Fault".to_owned(),
@@ -1017,10 +1075,15 @@ where
             ..Ending::behind(code, released)
         }));
     }
+    let detail = |exit: &Exit| match exit_reason(exit) {
+        Some(reason) => format!("{}: {reason}", exit_code(exit)),
+        None => exit_code(exit),
+    };
     let ended = match (&exit, turns.failed()) {
-        (_, true) => Some("clock".to_owned()),
+        (Exit::Stopped, true) => Some("clock".to_owned()),
+        (exit, true) => Some(format!("clock, {}", detail(exit))),
         (Exit::Stopped, false) => None,
-        (exit, false) => Some(exit_code(exit)),
+        (exit, false) => Some(detail(exit)),
     };
     Ok(Tenured {
         open,
