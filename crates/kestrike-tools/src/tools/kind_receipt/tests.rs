@@ -391,9 +391,28 @@ fn check_passes_where_the_kind_s_directory_and_the_directory_that_holds_it_grant
         }
     };
     modes(0o111);
+    let listed = fs::read_dir(&beside)
+        .map(drop)
+        .map_err(|error| error.kind());
     let searched = check(&kind);
     modes(0o755);
+    assert_eq!(
+        listed,
+        Err(std::io::ErrorKind::PermissionDenied),
+        "the mode denies this process a read of the directory, so the case runs as a user the mode binds"
+    );
     assert_eq!(searched, Ok(()));
+    fs::remove_file(seed_of(&kind)).unwrap();
+    fs::set_permissions(&beside, Permissions::from_mode(0o311)).unwrap();
+    let digest = hexdigest(b"x");
+    let seeded = seed(&kind, &Receipt::new(COMMIT, &digest, &digest).unwrap());
+    modes(0o755);
+    assert_eq!(
+        seeded,
+        Ok(()),
+        "a seeding under a parent that grants write and search alone"
+    );
+    assert!(seed_of(&kind).is_file());
 }
 
 #[test]
