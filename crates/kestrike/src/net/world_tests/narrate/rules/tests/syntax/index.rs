@@ -61,6 +61,16 @@ fn pat_attrs(pat: &Pat) -> &[Attribute] {
     )
 }
 
+fn diverging_macro(mac: &syn::Macro) -> bool {
+    let path = &mac.path.segments;
+    path.last().is_some_and(|last| {
+        let name = last.ident.unraw();
+        (name == "panic" || name == "unreachable")
+            && (path.len() == 1
+                || path.len() == 2 && (path[0].ident == "core" || path[0].ident == "std"))
+    })
+}
+
 fn type_ends(ty: &syn::Type, expected: &str) -> bool {
     match ty {
         syn::Type::Paren(ty) => type_ends(&ty.elem, expected),
@@ -131,6 +141,11 @@ struct Scope {
 enum OpaqueSource {
     Syntax,
     Macro { item: bool },
+}
+
+struct Slots<T> {
+    values: Vec<T>,
+    conditional: bool,
 }
 
 struct Index {
@@ -278,7 +293,7 @@ impl Index {
     fn register(&mut self, sig: &Signature, visible: bool) -> usize {
         let id = self.file.functions.len();
         let site = self.site(sig.ident.span());
-        let arity = self.active_params(sig).len();
+        let arity = self.active_params(sig).values.len();
         self.file.functions.push(Function {
             name: name(&sig.ident),
             site,
@@ -292,7 +307,7 @@ impl Index {
         id
     }
 
-    fn function(&mut self, sig: &Signature, body: &Block, visible: bool) {
+    fn function(&mut self, sig: &Signature, body: &Block, visible: bool, local_impl: bool) {
         let id = self
             .block_functions
             .remove(&sig.ident.span().byte_range().start)
@@ -313,9 +328,14 @@ impl Index {
             }],
         );
         self.visit_signature(sig);
-        for (arg, input) in self.active_params(sig).into_iter().enumerate() {
+        let inputs = self.active_params(sig);
+        for (arg, input) in inputs.values.into_iter().enumerate() {
             self.bind_pattern(input, |_, projection| match projection {
-                Some([]) => Binding::rule(Value::Parameter(id, arg)),
+                Some([]) if local_impl => {
+                    Binding::rule(Value::Unknown("local impl helper calls are unresolved"))
+                }
+                Some([]) if !inputs.conditional => Binding::rule(Value::Parameter(id, arg)),
+                Some([]) => Binding::rule(Value::Unknown("conditional rule parameter slot")),
                 _ => Binding::rule(Value::Unknown("unsupported parameter pattern")),
             });
         }
@@ -367,14 +387,15 @@ impl Index {
             self.function = id;
         }
         self.scopes.push(Scope::default());
-        let inputs: Vec<_> = closure
-            .inputs
-            .iter()
-            .filter(|pat| self.active(pat_attrs(pat)))
-            .collect();
-        for (index, pat) in inputs.into_iter().enumerate() {
+        let inputs = self.slots(closure.inputs.iter().map(|pat| (pat, pat_attrs(pat))));
+        for (index, pat) in inputs.values.into_iter().enumerate() {
             self.bind_pattern(pat, |ident, projection| match (id, projection) {
-                (Some(id), Some([])) => Binding::rule(Value::Parameter(id, index)),
+                (Some(id), Some([])) if !inputs.conditional => {
+                    Binding::rule(Value::Parameter(id, index))
+                }
+                (Some(_), Some([])) => {
+                    Binding::rule(Value::Unknown("conditional rule parameter slot"))
+                }
                 (None, _) => Binding::rule(Value::Unbound(name(ident), previous)),
                 _ => Binding::rule(Value::Unknown("unsupported closure parameter")),
             });
@@ -386,6 +407,9 @@ impl Index {
     }
 
     fn visit_owned_item(&mut self, item: &Item) {
+        if !self.active(item_attrs(item)) {
+            return;
+        }
         let candidate = match item {
             Item::Fn(item) if matches!(item.vis, Visibility::Inherited) => Some(&item.sig.ident),
             Item::Const(item) if matches!(item.vis, Visibility::Inherited) => Some(&item.ident),
@@ -408,7 +432,7 @@ impl Index {
                 ..Owner::default()
             });
         }
-        self.visit_item(item);
+        self.active_item(item);
         if self.owner != previous {
             for attr in item_attrs(item) {
                 self.attribute_owners
@@ -416,6 +440,14 @@ impl Index {
             }
         }
         self.owner = previous;
+    }
+
+    fn active_item(&mut self, item: &Item) {
+        if let Item::Verbatim(tokens) = item {
+            self.opaque(item.span(), "unparsed item", tokens);
+        } else {
+            visit::visit_item(self, item);
+        }
     }
 
     fn constant(&mut self, ident: &Ident, expr: &Expr, ty: &syn::Type, local: bool) {
@@ -459,11 +491,7 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_item(&mut self, item: &'ast Item) {
         if self.active(item_attrs(item)) {
-            if let Item::Verbatim(tokens) = item {
-                self.opaque(item.span(), "unparsed item", tokens);
-            } else {
-                visit::visit_item(self, item);
-            }
+            self.active_item(item);
         }
     }
 
@@ -507,7 +535,9 @@ impl<'ast> Visit<'ast> for Index {
                     format!("opaque {origin} can hide a module declaration"),
                 );
             }
-            return;
+            if item.content.is_none() {
+                return;
+            }
         }
         let part = modules::Part {
             name: name(&item.ident),
@@ -561,6 +591,7 @@ impl<'ast> Visit<'ast> for Index {
             &item.sig,
             &item.block,
             !matches!(item.vis, Visibility::Inherited),
+            false,
         );
     }
 
@@ -573,6 +604,7 @@ impl<'ast> Visit<'ast> for Index {
                 &item.sig,
                 &item.block,
                 self.is_trait_impl || !matches!(item.vis, Visibility::Inherited),
+                !self.scopes.is_empty(),
             );
         }
     }
@@ -592,7 +624,7 @@ impl<'ast> Visit<'ast> for Index {
             for attr in &item.attrs {
                 self.visit_attribute(attr);
             }
-            self.function(&item.sig, body, true);
+            self.function(&item.sig, body, true, false);
         } else {
             visit::visit_trait_item_fn(self, item);
         }
@@ -601,7 +633,7 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         let previous_trait = std::mem::replace(&mut self.is_trait_impl, item.trait_.is_some());
         let previous = self.is_failure_impl;
-        self.is_failure_impl = matches!(&*item.self_ty, syn::Type::Path(ty) if ty.path.segments.last().is_some_and(|seg| seg.ident.unraw() == "Failure"));
+        self.is_failure_impl = type_ends(&item.self_ty, "Failure");
         visit::visit_item_impl(self, item);
         self.is_failure_impl = previous;
         self.is_trait_impl = previous_trait;
@@ -677,8 +709,10 @@ impl<'ast> Visit<'ast> for Index {
         let args = self.active_args(&call.args);
         if let Expr::Path(callee) = peel(&call.func) {
             if self.failure_path(&callee.path, callee.qself.as_ref()) {
-                if args.len() == 2 {
-                    let value = self.value(args[1], &[]);
+                if args.conditional {
+                    self.error(callee.span(), "conditional rule argument slot");
+                } else if args.values.len() == 2 {
+                    let value = self.value(args.values[1], &[]);
                     self.push(callee.span(), Event::Sink(value));
                 } else {
                     self.error(callee.span(), "a violation without two arguments");
@@ -704,7 +738,7 @@ impl<'ast> Visit<'ast> for Index {
                         .iter()
                         .any(|seg| !seg.arguments.is_empty());
                 let shadowed = binding.is_some() && local.is_none();
-                let args = args.iter().map(|arg| self.value(arg, &[])).collect();
+                let args = self.call_values(args);
                 self.push(
                     callee.span(),
                     Event::Call(Call {
@@ -730,7 +764,7 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let method = name(&call.method);
         let args = self.active_args(&call.args);
-        let args = args.iter().map(|arg| self.value(arg, &[])).collect();
+        let args = self.call_values(args);
         self.push(
             call.method.span(),
             Event::Call(Call {
@@ -815,10 +849,8 @@ impl<'ast> Visit<'ast> for Index {
             if let Some((_, diverge)) = &init.diverge {
                 self.visit_expr(diverge);
             }
-            if !attrs.conditional {
-                self.bind_expr(&local.pat, &init.expr);
-                return;
-            }
+            self.bind_expr(&local.pat, &init.expr, attrs.conditional);
+            return;
         }
         if attrs.conditional {
             self.bind_pattern(&local.pat, |_, _| {
@@ -921,17 +953,17 @@ impl<'ast> Visit<'ast> for Index {
         if let Some(ident) = &item.ident {
             self.visit_ident(ident);
         }
-        self.macro_tokens(&item.mac, item.ident.is_none());
+        self.macro_tokens(&item.mac, item.ident.is_none(), item.ident.as_ref());
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        self.macro_tokens(mac, false);
+        self.macro_tokens(mac, false, None);
     }
 }
 
 impl Index {
-    fn macro_tokens(&mut self, mac: &syn::Macro, item: bool) {
-        let path = path_names(&mac.path).join("::");
+    fn macro_tokens(&mut self, mac: &syn::Macro, item: bool, definition: Option<&Ident>) {
+        let path = definition.map_or_else(|| path_names(&mac.path).join("::"), name);
         if mac.tokens.is_empty() {
             return;
         }
@@ -1012,22 +1044,44 @@ impl Index {
         }
     }
 
-    fn active_params<'a>(&mut self, sig: &'a Signature) -> Vec<&'a Pat> {
-        sig.inputs
-            .iter()
-            .filter_map(|input| match input {
-                FnArg::Typed(input) if self.active(&input.attrs) => Some(input.pat.as_ref()),
-                _ => None,
-            })
-            .collect()
+    fn slots<'a, T>(&mut self, entries: impl Iterator<Item = (T, &'a [Attribute])>) -> Slots<T> {
+        let mut slots = Slots {
+            values: Vec::new(),
+            conditional: false,
+        };
+        for (value, attrs) in entries {
+            if let Some(attrs) = self.checked_attrs(attrs) {
+                slots.values.push(value);
+                slots.conditional |= attrs.conditional;
+            }
+        }
+        slots
+    }
+
+    fn active_params<'a>(&mut self, sig: &'a Signature) -> Slots<&'a Pat> {
+        self.slots(sig.inputs.iter().filter_map(|input| match input {
+            FnArg::Typed(input) => Some((input.pat.as_ref(), input.attrs.as_slice())),
+            FnArg::Receiver(_) => None,
+        }))
     }
 
     fn active_args<'a>(
         &mut self,
         args: &'a syn::punctuated::Punctuated<Expr, syn::Token![,]>,
-    ) -> Vec<&'a Expr> {
-        args.iter()
-            .filter(|arg| self.active(expr_attrs(arg)))
+    ) -> Slots<&'a Expr> {
+        self.slots(args.iter().map(|expr| (expr, expr_attrs(expr))))
+    }
+
+    fn call_values(&mut self, args: Slots<&Expr>) -> Vec<Value> {
+        args.values
+            .into_iter()
+            .map(|arg| {
+                if args.conditional {
+                    Value::Unknown("conditional rule argument slot")
+                } else {
+                    self.value(arg, &[])
+                }
+            })
             .collect()
     }
 
@@ -1090,7 +1144,19 @@ impl Index {
                     path.push(original.clone());
                 }
                 if !path.is_empty() {
-                    self.push(alias.span(), Event::Reference(path, None));
+                    let local = if path.len() == 1 {
+                        self.scopes
+                            .iter()
+                            .rev()
+                            .find_map(|scope| scope.items.get(&path[0]))
+                            .and_then(|binding| match binding {
+                                Binding::Callable(id, true) => Some(*id),
+                                _ => None,
+                            })
+                    } else {
+                        None
+                    };
+                    self.push(alias.span(), Event::Reference(path, local));
                 }
                 let rename = matches!(original.as_str(), "Failure" | "Violation");
                 if !self.history_ending {
@@ -1236,14 +1302,16 @@ impl Index {
                 return self.visit_expr(expr);
             }
             Expr::Return(_) | Expr::Continue(_) | Expr::Break(_) => return self.visit_expr(expr),
-            Expr::Macro(node)
-                if node.mac.path.is_ident("panic") || node.mac.path.is_ident("unreachable") =>
-            {
+            Expr::Macro(node) if diverging_macro(&node.mac) => {
                 return self.visit_expr(expr);
             }
-            _ => Vec::new(),
+            _ => Slots {
+                values: Vec::new(),
+                conditional: false,
+            },
         };
-        let value = match args.as_slice() {
+        let value = match args.values.as_slice() {
+            [_] if args.conditional => Value::Unknown("conditional returned rule operand"),
             [arg] => self.value(arg, &[]),
             _ => Value::Unknown("unsupported forwarded return"),
         };
@@ -1331,32 +1399,37 @@ impl Index {
         let mut sink = false;
         while let Some((group, names, inherited_import)) = groups.pop() {
             let tokens: Vec<_> = group.into_iter().collect();
+            let imports = if names {
+                opaque_imports(&tokens)
+            } else {
+                BTreeSet::new()
+            };
             let mut in_import = inherited_import;
             for (index, token) in tokens.iter().enumerate() {
                 match token {
-                    TokenTree::Group(group) => groups.push((
-                        group.stream(),
-                        names && !declared_ending_group(&tokens[..index], group.delimiter()),
-                        in_import,
-                    )),
+                    TokenTree::Group(group) => {
+                        sink |= possible_module_attribute(
+                            &tokens[..index],
+                            group,
+                            &tokens[index + 1..],
+                        );
+                        groups.push((
+                            group.stream(),
+                            names && !declared_ending_group(&tokens[..index], group.delimiter()),
+                            in_import,
+                        ));
+                    }
                     TokenTree::Ident(ident) => {
                         let word = name(ident);
                         let tail = &tokens[index + 1..];
-                        in_import |= ident == "use";
+                        in_import |= imports.contains(&index);
                         if names
                             && (!in_import
                                 || matches!(tail, [TokenTree::Ident(as_kw), ..] if as_kw == "as"))
                         {
                             self.push(ident.span(), Event::HistoryName(word.clone()));
                         }
-                        sink |= opaque_sink(
-                            if self.is_failure_impl && word == "Self" {
-                                "Failure"
-                            } else {
-                                &word
-                            },
-                            tail,
-                        );
+                        sink |= opaque_sink(&word, tail, self.is_failure_impl);
                         self.word(word.clone());
                         words.insert(word);
                     }
@@ -1400,33 +1473,97 @@ impl Index {
                 constants,
                 sink,
                 item: matches!(source, OpaqueSource::Macro { item: true }),
-                block: self.block,
+                block: if history { self.block } else { None },
             },
         );
+    }
+}
+
+fn opaque_imports(tokens: &[TokenTree]) -> BTreeSet<usize> {
+    let mut starts = BTreeSet::new();
+    let mut candidate = None;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            TokenTree::Ident(ident) if ident == "use" => candidate = Some(index),
+            TokenTree::Punct(punct) if punct.as_char() == ';' => {
+                if let Some(start) = candidate.take()
+                    && syn::parse2::<syn::ItemUse>(tokens[start..=index].iter().cloned().collect())
+                        .is_ok()
+                {
+                    starts.insert(start);
+                }
+            }
+            _ => {}
+        }
+    }
+    starts
+}
+
+fn path_sep(a: &proc_macro2::Punct, b: &proc_macro2::Punct) -> bool {
+    a.as_char() == ':' && b.as_char() == ':' && a.spacing() == proc_macro2::Spacing::Joint
+}
+
+fn possible_module_attribute(
+    prefix: &[TokenTree],
+    group: &proc_macro2::Group,
+    tail: &[TokenTree],
+) -> bool {
+    if group.delimiter() != proc_macro2::Delimiter::Bracket
+        || !matches!(prefix.last(), Some(TokenTree::Punct(hash)) if hash.as_char() == '#')
+        || !matches!(group.stream().into_iter().next(), Some(TokenTree::Punct(dollar)) if dollar.as_char() == '$')
+    {
+        return false;
+    }
+    match tail {
+        [TokenTree::Ident(kw), ..] if kw == "mod" => true,
+        [TokenTree::Ident(vis), TokenTree::Ident(kw), ..]
+        | [
+            TokenTree::Ident(vis),
+            TokenTree::Group(_),
+            TokenTree::Ident(kw),
+            ..,
+        ] => vis == "pub" && kw == "mod",
+        _ => false,
     }
 }
 
 fn declared_ending_group(header: &[TokenTree], delimiter: proc_macro2::Delimiter) -> bool {
     delimiter == proc_macro2::Delimiter::Parenthesis
         && matches!(header, [.., TokenTree::Ident(owner), TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Ident(item)]
-            if owner.unraw() == "Expect" && a.as_char() == ':' && b.as_char() == ':' && item.unraw() == "Violation")
+            if owner.unraw() == "Expect" && path_sep(a, b) && item.unraw() == "Violation")
 }
 
-fn opaque_sink(word: &str, tail: &[TokenTree]) -> bool {
+fn opaque_sink(word: &str, tail: &[TokenTree], in_failure_impl: bool) -> bool {
     if word == "Violation" {
         return matches!(tail, [TokenTree::Group(group), ..] if group.delimiter() == proc_macro2::Delimiter::Brace && group.stream().into_iter().any(|token| matches!(token, TokenTree::Ident(ident) if ident.unraw() == "rule")));
     }
-    if !matches!(word, "Failure" | "Expect") {
+    if !matches!(word, "Failure" | "Expect") && !(in_failure_impl && word == "Self") {
         return false;
+    }
+    if let [
+        TokenTree::Punct(close),
+        TokenTree::Punct(a),
+        TokenTree::Punct(b),
+        TokenTree::Ident(variant),
+        ..,
+    ] = tail
+        && close.as_char() == '>'
+        && path_sep(a, b)
+        && variant.unraw() == "Violation"
+    {
+        return word != "Expect";
     }
     match tail {
         [TokenTree::Ident(ident), ..] => word == "Failure" && ident == "as",
         [TokenTree::Punct(first), TokenTree::Punct(second), next, ..]
-            if first.as_char() == ':' && second.as_char() == ':' =>
+            if path_sep(first, second) =>
         {
             match next {
                 TokenTree::Ident(ident) => ident.unraw() == "Violation",
-                TokenTree::Punct(punct) => word == "Failure" && punct.as_char() == '*',
+                TokenTree::Punct(punct) => {
+                    (word == "Failure" && punct.as_char() == '*')
+                        || (word != "Expect" && punct.as_char() == '$')
+                }
                 TokenTree::Group(group) => {
                     word == "Failure" && group.delimiter() == proc_macro2::Delimiter::Brace
                 }

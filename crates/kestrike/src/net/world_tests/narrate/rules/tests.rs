@@ -252,6 +252,20 @@ fn item_macro_arguments_and_block_macros_can_obstruct_a_constant() {
     let unrelated = r#"fn before() { wrap! { const RULE_TEXT: &str = "hidden elsewhere"; } }"#;
     let same_file = format!("{remote}\n{unrelated}\n{sink}");
     assert_ast_rules(ast_scan(&same_file), &["visible"]);
+    let disjoint = format!("{unrelated}\n{sink}");
+    assert_ast_rules(
+        ast_fixture(&[("fixture.rs", &disjoint), ("remote.rs", remote)], false).scan(),
+        &["visible"],
+    );
+    let sibling_block = r#"fn raise() { { wrap! { const RULE_TEXT: &str = "sibling"; } } Violation { rule: RULE_TEXT }; }"#;
+    assert_ast_rules(
+        ast_fixture(
+            &[("fixture.rs", sibling_block), ("remote.rs", remote)],
+            false,
+        )
+        .scan(),
+        &["visible"],
+    );
     let in_block = format!(
         "{remote}\nfn raise() {{ wrap! {{ const RULE_TEXT: &str = \"hidden here\"; }} Violation {{ rule: RULE_TEXT }}; }}"
     );
@@ -259,6 +273,25 @@ fn item_macro_arguments_and_block_macros_can_obstruct_a_constant() {
     assert!(report.rules.is_empty(), "{report:?}");
     assert_eq!(report.failures.len(), 1, "{report:?}");
     assert!(report.failures[0].ends_with("opaque wrap can declare rule constant RULE_TEXT"));
+}
+
+#[test]
+fn macro_definition_markers_cover_variant_and_attribute_parameters() {
+    for (name, text) in [
+        (
+            "raise",
+            r#"macro_rules! raise { ($variant:ident) => { Failure::$variant(0, "hidden") }; } fn run() { raise!(Violation); }"#,
+        ),
+        (
+            "load",
+            r#"macro_rules! load { ($attr:meta) => { #[$attr] pub mod child; }; } load!(path = "elsewhere.rs");"#,
+        ),
+    ] {
+        let report = ast_scan(text);
+        assert!(report.rules.is_empty(), "{report:?}");
+        assert_eq!(report.failures.len(), 1, "{report:?}");
+        assert!(report.failures[0].starts_with(&format!("fixture.rs:1:1: opaque {name}")));
+    }
 }
 
 /// A source that raises a rule the catalog lacks, a catalog that lacks a
@@ -813,7 +846,15 @@ fn configured_parameters_and_arguments_use_live_slots() {
             "raw config name",
         ],
     );
-    let invalid = ast_scan("#[cfg()] fn broken() {} fn run() { broken(); }");
+    let invalid = ast_fixture(
+        &[(
+            "fixture.rs",
+            "#[cfg()] fn broken() { Violation { rule: \"invalid\" }; } pub fn run() { broken(); }",
+        )],
+        true,
+    )
+    .scan();
+    assert!(invalid.rules.is_empty());
     assert_eq!(invalid.failures.len(), 1);
     assert!(invalid.failures[0].ends_with("cfg takes one predicate"));
     let missing = ast_scan(
@@ -822,6 +863,37 @@ fn configured_parameters_and_arguments_use_live_slots() {
     assert!(missing.rules.is_empty());
     assert_eq!(missing.failures.len(), 1);
     assert!(missing.failures[0].ends_with("emit without its rule argument"));
+}
+
+#[test]
+fn configuration_cannot_guess_a_rule_slot() {
+    for (source, failure) in [
+        (
+            r#"fn emit(#[cfg(option)] _note: &str, rule: &str) { Violation { rule }; } fn run() { emit("optional", "live"); }"#,
+            "conditional rule parameter slot",
+        ),
+        (
+            r#"fn emit(_note: &str, rule: &str) { Violation { rule }; } fn run() { emit(#[cfg(option)] "optional", "live"); }"#,
+            "conditional rule argument slot",
+        ),
+        (
+            r#"fn run() { Failure::Violation(0, #[cfg(option)] "maybe"); }"#,
+            "conditional rule argument slot",
+        ),
+        (
+            r#"fn run() { let (_, rule) = (0, #[cfg(option)] "maybe"); Violation { rule }; }"#,
+            "conditional tuple rule slot",
+        ),
+        (
+            r#"fn run() { let emit = |#[cfg(option)] _note, rule| Violation { rule }; emit("optional", "live"); }"#,
+            "conditional rule parameter slot",
+        ),
+    ] {
+        let report = ast_scan(source);
+        assert!(report.rules.is_empty(), "{report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(report.failures[0].ends_with(failure), "{report:?}");
+    }
 }
 
 #[test]
@@ -862,7 +934,12 @@ fn rule_block_labels_and_escaping_breaks_are_distinct() {
     assert_ast_rules(
         ast_scan(
             r#"
-        fn run() { 'outer: loop { let rule = match x { 0 => break 'outer, _ => "still a rule" }; Violation { rule }; } }
+        fn run() { 'outer: loop { let rule = match x {
+            0 => break 'outer,
+            1 => ::core::panic!("panic arm"),
+            2 => std::unreachable!("unreachable arm"),
+            _ => "still a rule",
+        }; Violation { rule }; } }
     "#,
         ),
         &["still a rule"],
@@ -877,10 +954,19 @@ fn disabled_members_leave_attributes_and_initializers_out() {
             const LIVE: Failure = Failure::Violation(0, "live const");
             #[cfg(any())] wrap!(Failure::Violation(0, "disabled trait macro"));
         }
-        impl Shape { #[cfg(any())] wrap! { fn child() { Failure::Violation(0, "disabled impl macro"); } } }
+        impl Shape {
+            #[cfg(any())] wrap! { fn child() { Failure::Violation(0, "disabled impl item macro"); } }
+            #[cfg(any())] wrap!(Failure::Violation(0, "disabled opaque impl macro"));
+            wrap! { fn enabled() { Failure::Violation(0, "enabled impl macro"); } }
+        }
         unsafe extern "C" { #[cfg(any())] wrap!(Failure::Violation(0, "disabled extern macro")); }
     "#;
-    assert_ast_rules(ast_scan(text), &["live const"]);
+    assert_ast_rules(ast_scan(text), &["live const", "enabled impl macro"]);
+    let enabled_opaque =
+        ast_scan(r#"trait Mode { wrap!(Failure::Violation(0, "enabled opaque macro")); }"#);
+    assert!(enabled_opaque.rules.is_empty());
+    assert_eq!(enabled_opaque.failures.len(), 1);
+    assert!(enabled_opaque.failures[0].contains("opaque wrap can hide a rule sink"));
 }
 
 #[test]
@@ -905,7 +991,7 @@ fn associated_aliases_and_qualified_failure_constructors_are_covered() {
             r#"
         trait Mode { #[cfg(any())] type Error = Failure; }
         fn run() { match x { Failure::Violation { 0: _, .. } => (), _ => () } <Failure>::Violation(0, "qualified"); }
-        impl Failure { fn own() { Self::Violation(0, "inside impl"); } }
+        impl (Failure) { fn own() { Self::Violation(0, "inside impl"); } }
     "#,
         ),
         &["qualified", "inside impl"],
@@ -1021,6 +1107,8 @@ fn opaque_verbatim_and_failure_impl_markers_are_located() {
     for text in [
         r#"wrap! { trait T { pub const ERROR: Failure = Failure::Violation(0, "hidden"); } }"#,
         r#"impl Failure { fn run() { wrap!(Self::Violation(0, "hidden")); } }"#,
+        r#"fn run() { wrap!(<Failure>::Violation(0, "qualified opaque")); }"#,
+        r#"wrap!(tokens, type E = crate::Failure;);"#,
     ] {
         let report = ast_scan(text);
         assert!(report.rules.is_empty(), "{report:?}");
@@ -1032,6 +1120,14 @@ fn opaque_verbatim_and_failure_impl_markers_are_located() {
         ast_scan(r#"impl Other { fn run() { wrap!(Self::Violation(0, "ordinary variant")); } }"#),
         &[],
     );
+    assert_ast_rules(
+        ast_scan("impl Failure { fn run() { wrap!(<Self as Trait>::method()); } }"),
+        &[],
+    );
+    let loop_pattern = ast_scan("fn run() { for box Failure::Violation(_, _) in values {} }");
+    assert!(loop_pattern.rules.is_empty());
+    assert_eq!(loop_pattern.failures.len(), 1, "{loop_pattern:?}");
+    assert!(loop_pattern.failures[0].contains("opaque unparsed syntax"));
     let marked = r#"wrap! { trait T { pub const RULE_TEXT: &str = "hidden"; } }"#;
     let sink = "fn run() { Violation { rule: RULE_TEXT }; }";
     let remote = "const RULE_TEXT: &str = \"remote\";";
@@ -1053,6 +1149,12 @@ fn opaque_verbatim_and_failure_impl_markers_are_located() {
 
 #[test]
 fn parsed_macro_declarations_supply_obstructions_instead_of_bindings() {
+    assert_ast_rules(
+        ast_scan(
+            r#"wrap! { mod inline { fn producer() { Failure::Violation(0, "inline payload rule"); } } }"#,
+        ),
+        &["inline payload rule"],
+    );
     let sink = "fn run() { Failure::Violation(0, RULE_TEXT); }";
     let remote = "pub const RULE_TEXT: &str = \"remote\";";
     let payload = r#"const RULE_TEXT: &str = "hidden";"#;
@@ -1269,6 +1371,8 @@ fn history_names_exempt_unrenamed_imports_and_declared_endings() {
         (r#"fn run() { emit("actual\x20rule"); }"#, true),
         (r#"fn run() { emit("actual rule"suffix); }"#, true),
         ("fn run() { assert_eq!(observed, r#SAVED); }", true),
+        ("fn run() { pass!(use, r#SAVED); }", true),
+        ("fn run() { pass!(Expect : : Violation(r#SAVED)); }", true),
         (r#"fn run() { notice!("actual\x20rule"); }"#, true),
         ("fn run() { vec![Expect::Violation(0, r#SAVED)]; }", false),
         ("fn run() { Expect::Violation(0, pass!(r#SAVED)); }", false),
@@ -1430,6 +1534,7 @@ fn mutable_borrows_and_compound_assignments_invalidate_rule_bindings() {
         "(_, rule) = replace_pair();",
         "let raw = &raw mut rule; consume(raw);",
         "let ref mut slot = rule; *slot = replace();",
+        "#[cfg(option)] let ref mut slot = rule; consume(slot);",
     ] {
         let source =
             format!("fn run() {{ let mut rule = \"old\"; {write} Violation {{ rule }}; }}");
@@ -1550,6 +1655,34 @@ fn renamed_helper_imports_preserve_the_source_path() {
     "#
     );
     assert_ast_rules(ast_scan(&unrelated), &["direct"]);
+    let local = ast_scan(
+        r#"
+        fn run() {
+            fn emit(rule: &str) { Violation { rule }; }
+            use emit as send;
+            send("local alias");
+        }
+    "#,
+    );
+    assert!(local.rules.is_empty(), "{local:?}");
+    assert_eq!(local.failures.len(), 1);
+    assert!(local.failures[0].ends_with("emit used other than as a call"));
+}
+
+#[test]
+fn helpers_in_local_impls_are_reported_when_their_calls_are_unresolved() {
+    let report = ast_scan(
+        r#"
+        fn run() {
+            struct Local;
+            impl Local { fn send(&self, rule: &str) { Violation { rule }; } }
+            Local.send("local receiver");
+        }
+    "#,
+    );
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 1);
+    assert!(report.failures[0].ends_with("local impl helper calls are unresolved"));
 }
 
 #[test]
@@ -1681,6 +1814,10 @@ fn forwarded_rules_resolve_each_returned_value() {
     );
     assert_eq!(unresolved.failures.len(), 1);
     assert!(failed(&unresolved, "unsupported forwarded return"));
+    let conditional = forwarding(r#"Some(#[cfg(option)] "possibly absent")"#);
+    assert!(conditional.rules.is_empty());
+    assert_eq!(conditional.failures.len(), 1);
+    assert!(failed(&conditional, "conditional returned rule operand"));
 }
 
 /// A cataloged rule resolves from its full hash, a short and a long rule

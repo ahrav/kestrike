@@ -299,8 +299,8 @@ impl<'a> Solver<'a> {
                     let local = path.len() == 1 && other == file && at.inline == site.inline;
                     let shadows = local
                         && block.is_some_and(|(start, end)| (start..=end).contains(&site.place));
-                    if constants.contains(name)
-                        || *item && local && (block.is_none() || shadows) && words.contains(name)
+                    if (block.is_none() || shadows)
+                        && (constants.contains(name) || *item && local && words.contains(name))
                     {
                         hidden.push((other, at, macro_name, shadows));
                     }
