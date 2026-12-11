@@ -716,24 +716,36 @@ processing on Linux alone (`record` of `crates/kestrike-tools/src/tools/chaos_va
 on another target each standard descriptor reads as open, and a tool writes to the null device the
 Rust runtime opened where the script's interpreter holds `None`. That recorder is the one initializer
 the package's sources register, and the validator, the judges, the harness and the fence probe read it
-through `closed_at_start` of the same file. The first case of
+through `closed_at_start` of the same file. The case
+`the_package_registers_one_initializer_and_defines_closed_at_start_once` of
 `cargo test -p kestrike-tools --test tools -- start_recorder::` reads the tokens of each `.rs` file under
-the package's `src/` whose text holds `link_section` or `closed_at_start`. It compares source tokens
-alone: a pass covers the registrations spelled in those files. It says nothing of an initializer that a
-dependency or the Rust runtime links in, of which function a tool calls, or of a source compiled from
-another place or under another suffix. It fails on a second `link_section`, whatever section it names; on
+the package's `src/` whose text holds `link_section` or `closed_at_start`. It compares the direct tokens
+of each item and of each operand list, with the text of each parenthesized or square group among them
+as it is written and each braced group as `{..}`: a pass covers the registrations spelled with the
+identifier `link_section` in those files. It says nothing of an initializer that a
+dependency or the Rust runtime links in, of which function a tool calls, of a source compiled from
+another place or under another suffix, or of a `cfg` on a whole file, since an inner attribute stays
+out of the item's tokens. It fails on a second `link_section`, whatever section it names; on
 a `link_section` whose item, with its outer attributes, is other than
 `#[cfg(target_os = "linux")] #[used] #[unsafe(link_section = ".init_array")] static RECORD: extern "C" fn() = record;`
 at the file's top level; on a second `fn closed_at_start`; on operands in the recorder's file that
 directly follow the identifier `fcntl`, name `F_GETFD` and differ in their tokens from
 `fd, libc::F_GETFD, 0 as libc::c_ulong`; and on an identifier `F_GETFD` in that file outside such
-operands. Its walk fails where `src` is a link, and on a visible entry that is neither a regular file
-nor a directory where its name ends in `.rs`, where it leads to a directory, or where the read of what
-it leads to fails. It passes over a hidden entry of that kind by its name alone, an editor's lock
-link among them, and over each other visible one, as a backup link that leads to a file. A second case
-plants each of those forms.
-On Linux, a third case walks a planted tree, and a fourth starts the built `chaos-run-scenario --help`
-with descriptor 1 closed and requires the help on standard error. `chaos-validate-contract` starts on
+operands. A doc comment among the item's attributes and a comma behind the last operand change no
+line. Its walk fails where `src` is a link, and on a visible entry that is neither a regular file
+nor a directory where its name ends in `.rs`, where it leads to a directory, or where the lookup of
+what it leads to fails. A hidden entry of that kind fails no walk, an editor's lock link that leads
+nowhere among them, and the walk passes over each other visible one, as a backup link that leads to a
+file; it opens no entry it passes over. The case
+`the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read` plants each form of the
+report. On Linux, the case
+`the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_the_rest` plants each
+form of the walk in a tree, and the case
+`the_harness_writes_its_help_on_standard_error_where_it_started_without_standard_output` starts the
+built `chaos-run-scenario` through `restart::bounded`, which needs a kernel with `pidfd_open` and
+`waitid` with `P_PIDFD`: it requires the help on standard error where descriptor 1 started closed, and
+the usage behind a refused argument on standard output where descriptor 2 started closed.
+`chaos-validate-contract` starts on
 every target, and off Linux it also keeps UTF-8 for names, arguments and output whatever the locale,
 where on Linux it takes the codec of the locale's codeset
 (`chaos_contract::locale::of_environment`). A judge's results under an address space limit rest on
