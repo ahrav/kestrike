@@ -68,7 +68,7 @@ const START_FORM: u64 = 1;
 pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
                               commit can build; the gated owner runs the cache's own sequences for the other exercises";
 const PLAYED: [&str; 1] = ["attachment-listing"];
-const WINDOW_US: u64 = 10_000_000;
+pub(crate) const WINDOW_US: u64 = 10_000_000;
 const REPORT_PERIOD_US: u64 = 100_000;
 const VIEW_US: u64 = 50_000;
 const LISTING_US: u64 = 1_000_000;
@@ -649,7 +649,7 @@ fn kept<'a, R: CellRig<'a>, T>(rig: &RefCell<&mut R>, held: T, what: &str) -> Re
     Err(Cut::unproven(what))
 }
 
-fn preflight<'a, R, W>(rig: &R, inside: &W, gated: &Gated<'_>) -> Result<(), Ending>
+fn preflight<'a, R, W>(rig: &R, inside: &W, gated: &Gated<'_>) -> Result<ReservationLimits, Ending>
 where
     R: CellRig<'a>,
     W: Inside<'a, R>,
@@ -678,7 +678,14 @@ where
         );
         return Err(Ending::named("bounds")(why));
     }
-    carried(rig, limits, gated.shape).map_err(Ending::named("bounds"))
+    if preempt > WINDOW_US {
+        let why = format!(
+            "the limits' preempt timeout of {preempt} us passes the window of {WINDOW_US} us"
+        );
+        return Err(Ending::named("bounds")(why));
+    }
+    carried(rig, limits, gated.shape).map_err(Ending::named("bounds"))?;
+    Ok(limits)
 }
 
 fn carried<'a, R: CellRig<'a>>(
@@ -746,8 +753,7 @@ where
     W: Inside<'a, R>,
 {
     let gate = HostGate::qualified();
-    preflight(rig, inside, &gated)?;
-    let limits = inside.limits();
+    let limits = preflight(rig, inside, &gated)?;
     let bounded = |error: &dyn std::fmt::Debug| Ending::named("bounds")(format!("{error:?}"));
     let bounds = Bounds::new(
         limits.registrants(),

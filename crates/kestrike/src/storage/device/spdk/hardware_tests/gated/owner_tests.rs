@@ -1517,6 +1517,13 @@ fn limits_the_rig_s_arena_or_table_cannot_carry_are_refused_bounds_ahead_of_ever
         assert!(store_records(&setup).is_empty(), "{names}");
         assert!(!setup.state.join("cell-gated.1").exists(), "{names}");
         assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+        let (mut rig, _) = self::rig(&arena);
+        let corrected = tenure_of(&mut rig, &mut Doubled::new(), &setup, 2);
+        assert_eq!(
+            (corrected.open, corrected.code.as_str()),
+            (Opened::Cold, "opened fresh"),
+            "{names}: {corrected:?}"
+        );
     }
 
     let setup = owner_setup();
@@ -1552,4 +1559,95 @@ fn a_copy_s_owner_lock_is_made_by_exclusive_create_and_a_standing_lock_entry_is_
     let lock = locked_new(&fresh).unwrap();
     assert!(fresh.join("bind.lock").is_file());
     assert_eq!(lock.0.state_dir(), fresh.canonicalize().unwrap());
+}
+
+struct Shifting {
+    doubled: Doubled,
+    later: ReservationLimits,
+    reads: Cell<u32>,
+}
+
+impl<'a> Inside<'a, Sim<'a>> for Shifting {
+    type Disk = Capped<Reserving>;
+
+    fn limits(&self) -> ReservationLimits {
+        match self.reads.replace(self.reads.get() + 1) {
+            0 => self.doubled.limits,
+            _ => self.later,
+        }
+    }
+
+    fn issued(&self, rig: &Sim<'a>, caller: Pair) -> Pair {
+        self.doubled.issued(rig, caller)
+    }
+
+    fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
+        self.doubled.binds(rig, local)
+    }
+
+    fn unproven(&self, rig: &Sim<'a>) -> bool {
+        self.doubled.unproven(rig)
+    }
+
+    fn wrap(&mut self, capped: Capped<SimDisk>, pair: Pair) -> Capped<Reserving> {
+        self.doubled.wrap(capped, pair)
+    }
+
+    fn unwrap(&mut self, disk: Capped<Reserving>) -> Capped<SimDisk> {
+        self.doubled.unwrap(disk)
+    }
+}
+
+#[test]
+fn the_limits_the_preflight_checked_are_the_limits_the_tenure_runs_under() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let mut shifting = Shifting {
+        doubled: Doubled::new(),
+        later: ReservationLimits::new(8, 3, 1_000_000, 1_000_000).unwrap(),
+        reads: Cell::new(0),
+    };
+    let tenured = tenured_by(&mut rig, &mut shifting, &setup, Run::of(1));
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Cold, "opened fresh"),
+        "{tenured:?}"
+    );
+    assert_eq!((shifting.reads.get(), drivers.get(), rig.stops), (1, 1, 1));
+}
+
+#[test]
+fn a_preempt_timeout_past_the_window_is_refused_bounds_ahead_of_every_store_write() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let window = super::owner::WINDOW_US;
+    for preempt in [window + 1, u64::MAX] {
+        let setup = owner_setup();
+        let (mut rig, drivers) = rig(&arena);
+        let mut doubled = Doubled {
+            limits: ReservationLimits::new(8, 2, 1_000_000, preempt).unwrap(),
+            ..Doubled::new()
+        };
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, Run::of(1));
+        assert_eq!(
+            (tenured.open, tenured.code.as_str()),
+            (Opened::Refused, "bounds"),
+            "{preempt}: {tenured:?}"
+        );
+        assert!(
+            (tenured.reason.as_deref()).is_some_and(|why| why.contains("preempt timeout")),
+            "{tenured:?}"
+        );
+        assert!(store_records(&setup).is_empty());
+        assert!(!setup.state.join("cell-gated.1").exists());
+        assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+    }
+    let setup = owner_setup();
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled {
+        limits: ReservationLimits::new(8, 2, 1_000_000, window).unwrap(),
+        ..Doubled::new()
+    };
+    let tenured = tenured_by(&mut rig, &mut doubled, &setup, Run::of(1));
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
 }
