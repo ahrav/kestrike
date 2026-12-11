@@ -1,5 +1,9 @@
 //! Tests derive expected state from protocol rules; the byte oracle reads each object back through the volume from the simulated device, against payloads the test builds, and `sequence` reads the shard's sequence word through its report.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Barrier, Mutex};
 
